@@ -282,3 +282,6 @@ Session 31: Docker 기본 seccomp에서 unshare EPERM 재현. Playwright v1.62.0
 ## TS-02-53 — seccomp 체크아웃 해시 및 CNN fixture 조회 시계
 
 Session 32: 이전 Windows CRLF 작업본 hash와 Git LF blob hash가 달라 새 체크아웃에서 browser-check가 거부될 수 있었다. LF 정책/바이트 기준 digest 고정(규칙 변경 없음), 실제 17 profile/보안 설정 regression 3 passed 및 browser-check 성공. Backend 전체 최초 397 passed/1 failed: CNN revision2 저장 후 host cutoff 조회가 revision1을 반환. 합성 review time을 양쪽 clock 이하로, PIT cutoff를 DB clock으로 변경. 독립 PG17 및 수정 후 전체 backend 398 passed, 제품 권한·PIT 경계 변경 없음. [Session32](../../.ai-context/phases/phase-02/2026-11-28-32.md).
+## TS-02-54 — 실제 FedWatch의 iframe 세션 URL 및 postback 구조
+
+일반 Chrome에서 공개 상위 페이지 내 QuikStrike 및 Probabilities 메뉴 표시 확인. iframe src와 실제 frame URL이 다르고 insid/qsid query fields가 추가된다. 메뉴는 __doPostBack 방식. 실제 네트워크 postback 및 확률 표는 iframe input obstructed로 검증하지 못했다. 기존 GET/exact URL/no redirect 계약은 관측된 URL 흐름과 불일치. session URL manifest 거부 및 미검수 method/navigation 전체 실패 처리 보완, 38개 관련 테스트 Windows/Linux Docker 양쪽 통과. 실제 수집 활성화/권한 확대 없음. [Session 34](../../.ai-context/phases/phase-02/2026-11-28-34.md).

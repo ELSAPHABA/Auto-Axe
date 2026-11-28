@@ -4,6 +4,8 @@
 
 ## METADATA (메타데이터)
 
+- **최신 Session 34:** [CME 실제 공개 브라우저 구조 검수](phases/phase-02/2026-11-28-34.md). 일반 Chrome에서 지정 한국어 페이지 및 QuikStrike Current/Probabilities 메뉴 정상 표시. iframe public src와 실제 frame URL 다름(insid/qsid 세션성 query fields), Probabilities visible anchor __doPostBack. 기존 exact URL transport 불일치, 실제 postback request/table 미확인(iframe input obstructed). 세션 URL manifest 거부 및 미검수 method/navigation 전체 실패 처리 추가. 실제 확률/세션 값 저장 없음, source 비활성 유지. 승인 및 실제 transport/DOM/저장 검수 필요. Phase2 VALIDATION_PENDING.
+
 - **최신 Session 33:** [운영 core HTTP/SSE 재현 검수](phases/phase-02/2026-11-28-33.md). 시작 f555123 clean. 기존 563개 로컬 테스트 기록 유지. `scripts/phase2_core_smoke.py` 추가, 실제 임시 PG17/0026 및 운영 API/Web 기동, HTTP 인증/미승인 차단, 실제 Web proxy SSE ready/heartbeat/reconnect/열린 세션 폐기 resync/재접속 401 검증 exit0. 임시 자원 정리 확인. 실제 운영 .env.phase2, 공급자 이용권 및 실측, IdP/egress/soak/원격 CI 여전히 미검증. Phase2 VALIDATION_PENDING.
 
 - **최신 2026-11-28 Session 32:** [로컬 통합 회귀 재검증](phases/phase-02/2026-11-28-32.md). 시작 6700bdf clean. Windows CRLF/Git LF seccomp hash 차이 수정(정책 JSON 의미 동일), 17 profile config 및 보안 unit 3 pass, CI 등록, browser-check pass. 전체 scraper Docker 143 pass, frontend 15+1 E2E, executor 3 pass. backend 최초 397 pass/1 fail(CNN PIT cutoff host clock), DB clock fixture 수정 후 전체 398 pass. 합계 563개 로컬 테스트 통과. 새 PG17/0026_fedwatch와 내부 네트워크로 운영 core 실제 기동, Web proxy health/auth 200, unauth/revoke 401, 미승인 FedWatch 403. 실제 .env.phase2 없음, 공급자 실측/권한/IdP/egress/soak 및 원격 CI 미검증, Phase2 VALIDATION_PENDING/Phase3 미착수.

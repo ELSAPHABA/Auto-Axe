@@ -37,6 +37,21 @@ class Fence:
         if self.requests > 160:
             self.error = SourceBlocked("FedWatch browser request limit exceeded")
         if (
+            self.error is None
+            and parts.scheme == "https"
+            and parts.hostname in HOSTS
+            and parts.port in (None, 443)
+            and not parts.username
+            and not parts.password
+        ):
+            # A provider's own session navigation or postback may be a normal
+            # browser action, but it is not yet part of the reviewed transport.
+            # Fail the entire capture rather than silently reading stale DOM.
+            if req.method != "GET":
+                self.error = SourceBlocked("FedWatch browser method requires review")
+            elif req.is_navigation_request() and req.url not in (URL, self.frame):
+                self.error = SourceBlocked("FedWatch browser navigation requires review")
+        if (
             self.error
             or parts.scheme != "https"
             or parts.hostname not in HOSTS

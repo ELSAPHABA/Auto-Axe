@@ -9,7 +9,7 @@ from collections.abc import Callable
 from datetime import date
 from decimal import Decimal
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlsplit
 
 from scrapling import Selector
 
@@ -34,6 +34,14 @@ def frame_url(value: str) -> str:
         or len(value) > 2048
     ):
         raise SchemaChanged("unreviewed FedWatch iframe")
+    # The ordinary browser view can acquire session-specific query values.
+    # A reviewed manifest must describe the public entry, never a captured
+    # session URL. Do not store/replay such identifiers or infer their values.
+    if any(
+        key.casefold() in {"insid", "qsid"}
+        for key, _ in parse_qsl(parts.query, keep_blank_values=True)
+    ):
+        raise SchemaChanged("session-specific FedWatch iframe is not a reviewed entry")
     return value
 
 

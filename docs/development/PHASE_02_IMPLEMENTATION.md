@@ -2,7 +2,11 @@
 
 2026-11-27 KST. 원본 [Phase 계획](PHASE_PLAN.md) §5의 P2.1~P2.8을 변경하지 않는다. [상세 세션 기록](../../.ai-context/phases/phase-02/2026-11-27-01.md) · [별도 트러블슈팅](../troubleshooting/phase-02.md) · [전체 운영 맥락](../../.ai-context/CONTEXT.md).
 
-## 최신 사용자 변경 — Session 33
+## 최신 사용자 변경 — Session 34
+
+[Session 34](../../.ai-context/phases/phase-02/2026-11-28-34.md): 일반 Chrome에서 실제 CME Current 화면과 Probabilities 메뉴를 확인했다. 공개 iframe src와 세션별 실제 URL의 불일치, postback 메뉴 구조를 발견했다. 미검수 navigation/method 및 세션 URL manifest를 차단하도록 보완했고 관련 38개 테스트가 Windows/Linux Docker 양쪽에서 통과했다. 메뉴 입력 제한으로 전체 테이블 미검증, 실제 수집 미완성, 서면 승인 및 실제 transport/DOM 검수 필요. Phase2 VALIDATION_PENDING.
+
+## 이전 사용자 변경 — Session 33
 
 [Session 33](../../.ai-context/phases/phase-02/2026-11-28-33.md): 기존 563개 테스트 완료 상태에서 반복 가능한 disposable core smoke를 추가했다. 실제 PG17/0026 및 운영 Web proxy HTTP/SSE ready/heartbeat/reconnect/권한 폐기 resync/재접속 401 통과. 실제 공급자·OIDC·egress·장시간 검증 미실시. Phase2 VALIDATION_PENDING.
 

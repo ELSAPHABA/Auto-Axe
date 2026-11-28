@@ -175,6 +175,42 @@ def test_browser_fence_rejects_unapproved_navigation(fixture):
     route.abort.assert_called_once()
 
 
+@pytest.mark.parametrize("key", ["insid", "qsid", "QSId", "%71sid"])
+def test_manifest_cannot_pin_session_identifier(fixture, key):
+    contract, _ = fixture
+    with pytest.raises(SchemaChanged, match="session-specific"):
+        fedwatch.frame_url(f"{contract.frame_url}&{key}=synthetic")
+
+
+@pytest.mark.parametrize(
+    "method, suffix, reason",
+    [
+        ("GET", "&insid=fixture&qsid=fixture", "navigation requires review"),
+        ("POST", "", "method requires review"),
+    ],
+)
+def test_unreviewed_browser_flow_aborts_entire_capture(fixture, method, suffix, reason):
+    from autoaxe_scraper.fedwatch_browser import Fence
+
+    contract, _ = fixture
+    assert contract.frame_url
+    fence = Fence(contract.frame_url)
+    route = MagicMock()
+    route.request.url = contract.frame_url + suffix
+    route.request.method = method
+    route.request.resource_type = "document"
+    route.request.is_navigation_request.return_value = True
+    fence.handle(route)
+    assert fence.error is not None and reason in str(fence.error)
+    route.fetch.assert_not_called()
+    route.abort.assert_called_once()
+    # A subsequent valid GET must not mask the incompatible flow.
+    route.request.url = contract.frame_url
+    route.request.method = "GET"
+    fence.handle(route)
+    route.fetch.assert_not_called()
+
+
 @pytest.mark.parametrize("status", [302, 403, 429])
 def test_browser_fence_stops_on_iframe_denial(fixture, status):
     from autoaxe_scraper.fedwatch_browser import Fence
