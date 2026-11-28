@@ -4,6 +4,8 @@
 
 ## METADATA (메타데이터)
 
+- **최신 Session 36:** [CME 실제 문서 경로 재검수](phases/phase-02/2026-11-28-36.md). 시작 4f4140a clean. 정상 공개 Chrome parent, iframe QuikStrikeTools.aspx entry → 로드된 QuikStrikeView.aspx(동일 host), Probabilities postback 메뉴 확인. HTTP method/status/redirect 미확인, browser attachment 종료로 click/표 미검증. v2 same-path 계약 불일치 regression 추가, 추측 v3 구현 없음. 실제 source grant/실데이터 없음, Phase2 VALIDATION_PENDING.
+
 - **최신 Session 35:** [CME 세션/Postback 검수 후보](phases/phase-02/2026-11-28-35.md). 시작 2fe2c25. CME v2 reviewed manifest + exact postback target, same-frame browser session GET 및 클릭으로 발생한 단일 form POST 구현, 실제 Chromium/Scrapling 합성 전체 흐름 통과. 302 route callback 누락 실험 때문에 HTTP redirects 계속 금지. Windows/Linux Docker 관련 54 tests 양쪽 통과. 실제 공급자 redirect/POST/DOM/확률 및 서면 이용권 미검증, source 비활성 유지. Phase2 VALIDATION_PENDING.
 
 - **최신 Session 34:** [CME 실제 공개 브라우저 구조 검수](phases/phase-02/2026-11-28-34.md). 일반 Chrome에서 지정 한국어 페이지 및 QuikStrike Current/Probabilities 메뉴 정상 표시. iframe public src와 실제 frame URL 다름(insid/qsid 세션성 query fields), Probabilities visible anchor __doPostBack. 기존 exact URL transport 불일치, 실제 postback request/table 미확인(iframe input obstructed). 세션 URL manifest 거부 및 미검수 method/navigation 전체 실패 처리 추가. 실제 확률/세션 값 저장 없음, source 비활성 유지. 승인 및 실제 transport/DOM/저장 검수 필요. Phase2 VALIDATION_PENDING.

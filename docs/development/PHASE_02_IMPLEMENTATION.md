@@ -2,7 +2,11 @@
 
 2026-11-27 KST. 원본 [Phase 계획](PHASE_PLAN.md) §5의 P2.1~P2.8을 변경하지 않는다. [상세 세션 기록](../../.ai-context/phases/phase-02/2026-11-27-01.md) · [별도 트러블슈팅](../troubleshooting/phase-02.md) · [전체 운영 맥락](../../.ai-context/CONTEXT.md).
 
-## 최신 사용자 변경 — Session 35
+## 최신 사용자 변경 — Session 36
+
+[Session 36](../../.ai-context/phases/phase-02/2026-11-28-36.md): 공개 parent page에서 QuikStrikeTools.aspx iframe entry와 실제 QuikStrikeView.aspx 로드 경로 불일치 확인. 기존 v2 동일 path 계약은 실제 관측과 불일치. Browser attachment 종료로 Probabilities 입력/전체 표/네트워크 경로 미확인. 경로 불일치 regression 추가, 실제 승인 및 수집 미완료. Phase2 VALIDATION_PENDING.
+
+## 이전 사용자 변경 — Session 35
 
 [Session 35](../../.ai-context/phases/phase-02/2026-11-28-35.md): CME version 2 검수 후보 manifest 및 동일 iframe client-side session navigation/단일 reviewed POST 지원. 실제 Chromium/Scrapling 합성 full-flow 및 Windows/Linux Docker 관련 54 tests 양쪽 통과. Redirect는 계속 차단; 실제 provider flow/DOM/이용권/수집 미검증. Phase2 VALIDATION_PENDING.
 

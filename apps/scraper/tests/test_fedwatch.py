@@ -205,6 +205,16 @@ def test_session_url_matches(fixture, suffix, accepted):
     assert fedwatch.session_url_matches(contract.frame_url, contract.frame_url + suffix) is accepted
 
 
+def test_session_v2_does_not_support_observed_view_path(fixture):
+    # Session 36 observed a different document path in the public UI.
+    # Do not mistake same-path synthetic success for live compatibility.
+    contract, _ = fixture
+    assert contract.frame_url
+    changed = contract.frame_url.replace("QuikStrikeTools.aspx", "QuikStrikeView.aspx")
+    changed += "&insid=123&qsid=11111111-2222-3333-4444-555555555555"
+    assert not fedwatch.session_url_matches(contract.frame_url, changed)
+
+
 def test_price_header_cannot_hide_target_band():
     with pytest.raises(SchemaChanged, match="cannot be a target range"):
         fedwatch.parse_display(
