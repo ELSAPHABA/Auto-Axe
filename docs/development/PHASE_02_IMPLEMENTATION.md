@@ -2,7 +2,11 @@
 
 2026-11-27 KST. 원본 [Phase 계획](PHASE_PLAN.md) §5의 P2.1~P2.8을 변경하지 않는다. [상세 세션 기록](../../.ai-context/phases/phase-02/2026-11-27-01.md) · [별도 트러블슈팅](../troubleshooting/phase-02.md) · [전체 운영 맥락](../../.ai-context/CONTEXT.md).
 
-## 최신 사용자 변경 — Session 37
+## 최신 사용자 변경 — Session 38
+
+[Session 38](../../.ai-context/phases/phase-02/2026-11-28-38.md): 기존 v3 후보 보존. CME 공식 약관/연락처 확인 및 [실제 수집 검수 재개 조건](../indicator-collection/CME_FedWatch_LIVE_ACCEPTANCE.md)과 승인 문의 초안 추가. 최신 전체 scraper Linux Docker 167 passed. actual provider authorization/HTTP/DOM/data acceptance blocked. 제품 코드/권한 변경 없음. Phase2 VALIDATION_PENDING.
+
+## 이전 사용자 변경 — Session 37
 
 [Session 37](../../.ai-context/phases/phase-02/2026-11-28-37.md): 검수된 session_path를 명시한 CME v3 후보 구현. 실제 관측 경로 변경을 합성 client-side HTTP 200/POST로 재현, 동일 origin/query/frame 경계 유지. Windows/Linux Docker 관련 56 tests 양쪽 통과. 실제 HTTP redirect/POST/DOM 및 공급자 승인 미검증. Phase2 VALIDATION_PENDING.
 

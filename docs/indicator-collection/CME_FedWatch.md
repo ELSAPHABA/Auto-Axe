@@ -4,6 +4,8 @@ Session 29, 2026-11-28. User-selected source: [CME FedWatch Korean page](https:/
 
 ## Permission and operation
 
+Session 38: [실제 수집 검수 재개 조건 및 이용권 문의 초안](CME_FedWatch_LIVE_ACCEPTANCE.md). Real-source acceptance is blocked until the applicable authorization and actual provider-flow evidence are available. Do not treat repeated offline regressions or another candidate manifest version as successful live collection.
+
 The [CME market data terms](https://www.cmegroup.com/trading/market-data-explanation-disclaimer.html) restrict automated extraction without prior written authorization. The [official FedWatch API](https://www.cmegroup.com/market-data/market-data-api/fedwatch-api.html) advertises paid access and is outside the free-only scope. Source remains disabled/unverified. Obtain applicable written permission and independent source/DOM/egress review before scheduling. No actual provider traffic, grant, or production data insertion in Session 29. Do not use a fixture manifest as live evidence.
 
 ## Implementation

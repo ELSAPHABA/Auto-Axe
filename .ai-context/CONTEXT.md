@@ -4,6 +4,8 @@
 
 ## METADATA (메타데이터)
 
+- **최신 Session 38:** [CME 실제 검수 선행조건](phases/phase-02/2026-11-28-38.md). 시작 906922e clean, .env.phase2 없음. 공식 이용조건 및 GAM 연락처 재확인, [실제 검수 재개/승인 문의 초안](../docs/indicator-collection/CME_FedWatch_LIVE_ACCEPTANCE.md) 추가. 최신 전체 scraper Linux Docker 167 passed. 실제 권한/HTTP/DOM/수집 증거 없으므로 실제 수집 BLOCKED, 제품 코드/권한 변경 없음. Phase2 VALIDATION_PENDING.
+
 - **최신 Session 37:** [CME 문서 경로 변경 대응 후보](phases/phase-02/2026-11-28-37.md). 시작 8b761a2 clean. CME v3 manifest에 검수된 QuikStrikeView.aspx session_path 추가, same-origin/entry query/동일 frame 및 단일 client-side 200 GET/POST 경계 유지, v1/v2 유지. Chromium/Scrapling 합성 v2/v3 flow 및 Windows/Linux Docker 동일 56 tests 양쪽 통과. 실제 redirect/query/POST/표/이용권/수집 미검증, source 비활성 유지. Phase2 VALIDATION_PENDING.
 
 - **최신 Session 36:** [CME 실제 문서 경로 재검수](phases/phase-02/2026-11-28-36.md). 시작 4f4140a clean. 정상 공개 Chrome parent, iframe QuikStrikeTools.aspx entry → 로드된 QuikStrikeView.aspx(동일 host), Probabilities postback 메뉴 확인. HTTP method/status/redirect 미확인, browser attachment 종료로 click/표 미검증. v2 same-path 계약 불일치 regression 추가, 추측 v3 구현 없음. 실제 source grant/실데이터 없음, Phase2 VALIDATION_PENDING.
