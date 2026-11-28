@@ -1,0 +1,324 @@
+# Existing migrated databases, HTTPS/OIDC, and operator-enforced egress only.
+# Use scripts/phase2_ops.py to validate explicitly selected profiles.
+# No fixture data writer, database bootstrap, admin DSN, order executor or MCP.
+name: autoaxe-phase2
+x-backend: &backend
+  build:
+    context: ../..
+    dockerfile: apps/backend/Dockerfile
+    target: backend
+  read_only: true
+  tmpfs: [/tmp]
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  init: true
+  restart: unless-stopped
+  pids_limit: 128
+  mem_limit: 768m
+  cpus: 1.0
+x-runtime: &runtime
+  AUTOAXE_ENVIRONMENT: fixture
+  AUTOAXE_LIVE_ENABLED: "false"
+  AUTOAXE_EXTERNAL_MCP_ENABLED: "false"
+x-market-env: &market-env
+  <<: *runtime
+  AUTOAXE_MARKET_RUNTIME_DSN: ${AUTOAXE_MARKET_RUNTIME_DSN:-}
+x-collector: &collector
+  <<: *backend
+  networks: [market, collector-egress]
+  environment: *market-env
+x-worker: &worker
+  read_only: true
+  tmpfs: [/tmp]
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  init: true
+  restart: unless-stopped
+  pids_limit: 64
+  mem_limit: 384m
+  cpus: 0.5
+  depends_on:
+    scrape-broker: {condition: service_healthy}
+  entrypoint: ["/app/.venv/bin/python", "-m", "autoaxe_scraper.worker"]
+  environment: &worker-env
+    AUTOAXE_SCRAPE_BROKER_HOST: scrape-broker
+    AUTOAXE_SCRAPE_BROKER_PORT: "8443"
+    AUTOAXE_SCRAPE_BROKER_CA: /run/scrape-tls/server-ca.pem
+    AUTOAXE_SCRAPER_CERT: /run/scrape-tls/worker.pem
+    AUTOAXE_SCRAPER_KEY: /run/scrape-tls/worker.key
+  volumes:
+    - type: bind
+      source: ${AUTOAXE_SCRAPER_TLS_DIR:-./unconfigured-worker-tls}
+      target: /run/scrape-tls
+      read_only: true
+      bind: {create_host_path: false}
+services:
+  api:
+    <<: *backend
+    build:
+      context: ../..
+      dockerfile: apps/backend/Dockerfile
+      target: api
+    networks: [app, identity, market]
+    environment:
+      <<: *runtime
+      AUTOAXE_APP_RUNTIME_DSN: ${AUTOAXE_APP_RUNTIME_DSN:-}
+      AUTOAXE_MARKET_READ_DSN: ${AUTOAXE_MARKET_READ_DSN:-}
+      AUTOAXE_OWNER_SUBJECT_REF: ${AUTOAXE_OWNER_SUBJECT_REF:-}
+      AUTOAXE_PUBLIC_ORIGIN: ${AUTOAXE_PUBLIC_ORIGIN:-}
+      AUTOAXE_OIDC_ISSUER: ${AUTOAXE_OIDC_ISSUER:-}
+      AUTOAXE_OIDC_CLIENT_ID: ${AUTOAXE_OIDC_CLIENT_ID:-}
+      AUTOAXE_OIDC_REDIRECT_URI: ${AUTOAXE_OIDC_REDIRECT_URI:-}
+      AUTOAXE_OIDC_CLIENT_SECRET: ${AUTOAXE_OIDC_CLIENT_SECRET:-}
+      AUTOAXE_SESSION_KEY: ${AUTOAXE_SESSION_KEY:-}
+    healthcheck:
+      test: ["CMD", "/app/.venv/bin/python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/system/health', timeout=2).close()"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+  web:
+    <<: *backend
+    build:
+      context: ../..
+      dockerfile: apps/web/Dockerfile
+    networks: [app, edge]
+    environment:
+      AUTOAXE_API_TARGET: http://api:8000
+    depends_on:
+      api: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4173/api/v1/system/health').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+  official:
+    <<: *collector
+    profiles: [official]
+    # User-deferred BEA, Census, FRED and SEC are NOT in the production list.
+    command: ["/app/.venv/bin/python", "-m", "autoaxe.entrypoints.official_poll_cli", "--execute-approved", "--daemon", "--tasks", "bls_actual", "bls_calendar", "fed_calendar", "ecb_dfr", "boe_rate", "boj_effective"]
+  boj-documents:
+    <<: *collector
+    profiles: [official]
+    command: ["/app/.venv/bin/python", "-m", "autoaxe.entrypoints.document_scheduler_cli", "--execute-approved", "--daemon", "--sources", "boj"]
+  mexc:
+    <<: *collector
+    profiles: [mexc]
+    command: ["/app/.venv/bin/python", "-m", "autoaxe.entrypoints.mexc_cli", "--allow-mexc", "--daemon"]
+  mexc-ws:
+    <<: *collector
+    profiles: [mexc]
+    command: ["/app/.venv/bin/python", "-m", "autoaxe.entrypoints.mexc_ws_cli", "--allow-mexc-ws", "--daemon"]
+  binance-qqq:
+    <<: *collector
+    profiles: [binance-qqq]
+    command: ["/app/.venv/bin/python", "-m", "autoaxe.entrypoints.binance_qqq_cli", "--allow-binance-qqq", "--daemon"]
+  ratios:
+    <<: *collector
+    profiles: [ratios]
+    command: ["/app/.venv/bin/python", "-m", "autoaxe.entrypoints.market_poll_cli", "--scope", "ratios", "--execute-approved", "--daemon"]
+  yahoo-treasury:
+    <<: *collector
+    profiles: [yahoo-treasury]
+    environment: &yahoo-http-env
+      <<: *market-env
+      AUTOAXE_YAHOO_HTTP_CONTRACT: /run/yahoo/http.json
+      AUTOAXE_YAHOO_HTTP_CONTRACT_SHA256: ${AUTOAXE_YAHOO_HTTP_CONTRACT_SHA256:-}
+    volumes: &yahoo-http-volume
+      - type: bind
+        source: ${AUTOAXE_YAHOO_HTTP_CONTRACT:-./unconfigured-yahoo-contract.json}
+        target: /run/yahoo/http.json
+        read_only: true
+        bind: {create_host_path: false}
+    command: ["/app/.venv/bin/python", "-m", "autoaxe.entrypoints.market_poll_cli", "--scope", "yahoo-treasury", "--execute-approved", "--daemon"]
+  treasury-fallback:
+    <<: *collector
+    profiles: [treasury-fallback]
+    command: ["/app/.venv/bin/python", "-m", "autoaxe.entrypoints.market_poll_cli", "--scope", "treasury-fallback", "--execute-approved", "--daemon"]
+  binance-spot:
+    <<: *collector
+    profiles: [binance-spot]
+    restart: "no"
+    command: ["/app/.venv/bin/python", "-m", "autoaxe.entrypoints.market_stream_cli", "--scope", "spot", "--execute-approved"]
+  binance-metals:
+    <<: *collector
+    profiles: [binance-metals]
+    restart: "no"
+    command: ["/app/.venv/bin/python", "-m", "autoaxe.entrypoints.market_stream_cli", "--scope", "metals", "--execute-approved"]
+  oil:
+    <<: *collector
+    profiles: [oil]
+    build:
+      context: ../..
+      dockerfile: apps/backend/Dockerfile
+      target: equity-collector
+    environment:
+      <<: *market-env
+      AUTOAXE_YAHOO_OIL_EVIDENCE: ${AUTOAXE_YAHOO_OIL_EVIDENCE:-}
+    command: ["/app/.venv/bin/python", "-m", "autoaxe.entrypoints.oil_fallback_cli", "--allow-binance-oil", "--daemon"]
+  vix:
+    <<: *collector
+    profiles: [vix]
+    build:
+      context: ../..
+      dockerfile: apps/backend/Dockerfile
+      target: equity-collector
+    command: ["/app/.venv/bin/python", "-m", "autoaxe.entrypoints.vix_cli", "--allow-vix-ws", "--evidence-ref", "${AUTOAXE_VIX_EVIDENCE:-}", "--daemon"]
+  equity-volume:
+    <<: *collector
+    profiles: [equity-volume]
+    build:
+      context: ../..
+      dockerfile: apps/backend/Dockerfile
+      target: equity-collector
+    command: ["/app/.venv/bin/python", "-m", "autoaxe.entrypoints.equity_cli", "volume", "--allow-yahoo", "--continuous"]
+  equity-daily:
+    <<: *collector
+    profiles: [equity-daily]
+    build:
+      context: ../..
+      dockerfile: apps/backend/Dockerfile
+      target: equity-collector
+    environment:
+      <<: *yahoo-http-env
+      AUTOAXE_EQUITY_CALENDAR_MANIFEST: /run/yahoo/calendar.json
+      AUTOAXE_EQUITY_CALENDAR_SHA256: ${AUTOAXE_EQUITY_CALENDAR_SHA256:-}
+    volumes:
+      - type: bind
+        source: ${AUTOAXE_YAHOO_HTTP_CONTRACT:-./unconfigured-yahoo-contract.json}
+        target: /run/yahoo/http.json
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${AUTOAXE_EQUITY_CALENDAR_MANIFEST:-./unconfigured-calendar.json}
+        target: /run/yahoo/calendar.json
+        read_only: true
+        bind: {create_host_path: false}
+    command: ["/app/.venv/bin/python", "-m", "autoaxe.entrypoints.equity_cli", "daily", "--allow-yahoo", "--continuous"]
+  pizzint-collector:
+    <<: *collector
+    profiles: [pizzint]
+    build:
+      context: ../..
+      dockerfile: apps/backend/Dockerfile
+      target: pizzint-collector
+    command: ["/app/.venv/bin/python", "-m", "autoaxe.entrypoints.pizzint_cli"]
+  scrape-broker:
+    <<: *backend
+    profiles: [cnn, dram, toss]
+    networks: [market, control]
+    environment:
+      <<: *runtime
+      AUTOAXE_SCRAPE_BROKER_HOST: "0.0.0.0"
+      AUTOAXE_SCRAPE_BROKER_PORT: "8443"
+      AUTOAXE_SCRAPE_BROKER_MARKET_DSN: ${AUTOAXE_SCRAPE_BROKER_MARKET_DSN:-}
+      AUTOAXE_SCRAPE_BROKER_CERT: /run/scrape-tls/server.pem
+      AUTOAXE_SCRAPE_BROKER_KEY: /run/scrape-tls/server.key
+      AUTOAXE_SCRAPE_BROKER_CLIENT_CA: /run/scrape-tls/client-ca.pem
+      AUTOAXE_SCRAPER_CERT_SHA256: ${AUTOAXE_SCRAPER_CERT_SHA256:-}
+    command: ["/app/.venv/bin/python", "-m", "autoaxe.entrypoints.scrape_broker"]
+    volumes:
+      - type: bind
+        source: ${AUTOAXE_SCRAPE_BROKER_TLS_DIR:-./unconfigured-broker-tls}
+        target: /run/scrape-tls
+        read_only: true
+        bind: {create_host_path: false}
+    healthcheck:
+      # TCP listener only; no certificate material is exposed to the probe.
+      test: ["CMD", "/app/.venv/bin/python", "-c", "import socket; socket.create_connection(('127.0.0.1',8443),2).close()"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+  cnn-scheduler:
+    <<: *backend
+    profiles: [cnn]
+    networks: [market]
+    environment: &scheduler-env
+      <<: *runtime
+      AUTOAXE_SCRAPE_BROKER_MARKET_DSN: ${AUTOAXE_SCRAPE_BROKER_MARKET_DSN:-}
+    command: ["/app/.venv/bin/python", "-m", "autoaxe.entrypoints.scrape_scheduler_cli", "schedule", "--sources", "cnn", "--daemon"]
+  dram-scheduler:
+    <<: *backend
+    profiles: [dram]
+    networks: [market]
+    environment: *scheduler-env
+    command: ["/app/.venv/bin/python", "-m", "autoaxe.entrypoints.scrape_scheduler_cli", "schedule", "--sources", "dramexchange", "--daemon"]
+  toss-scheduler:
+    <<: *backend
+    profiles: [toss]
+    networks: [market]
+    environment: *scheduler-env
+    command: ["/app/.venv/bin/python", "-m", "autoaxe.entrypoints.scrape_scheduler_cli", "schedule", "--sources", "toss", "--daemon"]
+  cnn-worker:
+    <<: *worker
+    profiles: [cnn]
+    build:
+      context: ../..
+      dockerfile: apps/scraper/Dockerfile
+      target: scraper
+    networks: [control, cnn-egress]
+    command: ["cnn", "--daemon"]
+  dram-worker:
+    <<: *worker
+    profiles: [dram]
+    build:
+      context: ../..
+      dockerfile: apps/scraper/Dockerfile
+      target: scraper
+    networks: [control, dram-egress]
+    environment:
+      <<: *worker-env
+      AUTOAXE_SCRAPE_DOM_CONTRACT: /run/dram/contract.json
+      AUTOAXE_SCRAPE_DOM_CONTRACT_SHA256: ${AUTOAXE_DRAM_DOM_SHA256:-}
+    volumes:
+      - type: bind
+        source: ${AUTOAXE_SCRAPER_TLS_DIR:-./unconfigured-worker-tls}
+        target: /run/scrape-tls
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${AUTOAXE_DRAM_DOM_CONTRACT:-./unconfigured-dram-contract.json}
+        target: /run/dram/contract.json
+        read_only: true
+        bind: {create_host_path: false}
+    command: ["dramexchange", "--daemon"]
+  toss-worker:
+    <<: *worker
+    profiles: [toss]
+    build:
+      context: ../..
+      dockerfile: apps/scraper/Dockerfile
+      target: toss-browser
+    networks: [control, toss-egress]
+    environment:
+      <<: *worker-env
+      AUTOAXE_TOSS_EGRESS_VERIFIED: ${AUTOAXE_TOSS_EGRESS_VERIFIED:-0}
+    command: ["toss", "--daemon"]
+    shm_size: 256m
+    pids_limit: 256
+    mem_limit: 1g
+networks:
+  control: {internal: true}
+  app:
+    external: true
+    name: ${AUTOAXE_BFF_APP_NETWORK:-unconfigured-app}
+  edge:
+    external: true
+    name: ${AUTOAXE_BFF_EDGE_NETWORK:-unconfigured-edge}
+  identity:
+    external: true
+    name: ${AUTOAXE_IDENTITY_NETWORK:-unconfigured-identity}
+  market:
+    external: true
+    name: ${AUTOAXE_MARKET_NETWORK:-unconfigured-market}
+  collector-egress:
+    external: true
+    name: ${AUTOAXE_COLLECTOR_EGRESS_NETWORK:-unconfigured-collector-egress}
+  cnn-egress:
+    external: true
+    name: ${AUTOAXE_CNN_EGRESS_NETWORK:-unconfigured-cnn-egress}
+  dram-egress:
+    external: true
+    name: ${AUTOAXE_DRAM_EGRESS_NETWORK:-unconfigured-dram-egress}
+  toss-egress:
+    external: true
+    name: ${AUTOAXE_TOSS_EGRESS_NETWORK:-unconfigured-toss-egress}

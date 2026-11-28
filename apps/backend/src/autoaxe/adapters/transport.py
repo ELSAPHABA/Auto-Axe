@@ -87,7 +87,7 @@ class ProviderTransport:
             raise ValueError("expected ratio array")
         return normalize_ratio(symbol, kind, rows, datetime.now(UTC))
 
-    async def treasury(self, month: str) -> list[Candidate]:
+    async def treasury(self, month: str, *, series_id: str | None = None) -> list[Candidate]:
         if (
             len(month) != 6
             or not month.isascii()
@@ -96,12 +96,18 @@ class ProviderTransport:
         ):
             raise ValueError("invalid month")
         series = ["UST_2Y_TREASURY" if t == "2Y" else f"UST_{t}_PAR_YIELD" for t in TREASURY]
+        if series_id is not None:
+            if series_id not in series:
+                raise ValueError("unsupported Treasury series")
+            series = [series_id]
         raw = await self._get(
             TREASURY_XML,
             {"data": "daily_treasury_yield_curve", "field_tdr_date_value_month": month},
             series,
         )
-        return normalize_treasury(raw, datetime.now(UTC))
+        return [
+            row for row in normalize_treasury(raw, datetime.now(UTC)) if row.series_id in series
+        ]
 
     async def futures_recovery(self, symbol: str, after: int) -> list[dict[str, Any]]:
         if symbol not in FUTURES or after < 0:

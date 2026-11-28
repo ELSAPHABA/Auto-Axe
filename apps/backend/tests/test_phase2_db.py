@@ -1,11 +1,13 @@
 """PostgreSQL 17 real role isolation, session revocation, scrape lease and quarantine."""
 
 import asyncio
+import json
 import secrets
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import httpx
 import psycopg
 import pytest
 from fastapi.testclient import TestClient
@@ -26,6 +28,7 @@ from autoaxe.application.document_scheduler import Scan, save_scan
 from autoaxe.application.mexc_poll import poll_once as poll_mexc
 from autoaxe.application.mexc_ws_worker import run_session
 from autoaxe.application.official_macro import OfficialSourceError
+from autoaxe.application.official_poll import TASKS, fetch_release
 from autoaxe.application.official_poll import poll_once as poll_official
 from autoaxe.application.pizzint_poll import SERIES, poll_once
 from autoaxe.application.scrape_broker import (
@@ -1060,6 +1063,136 @@ def test_sessions_scraper_permissions_and_quarantine(monkeypatch):
         bea_row = next(r for r in bea_response.json()["data"] if r["actual"] is not None)
         assert bea_row["period_match"]["event_key"] == "fixture-bea-pce"
         assert bea_row["released_at"] is None
+
+        # User-deferred credentialed sources: real scheduler, parser, ledger and
+        # authenticated BFF against this disposable PG only. All HTTP is mocked.
+        for key in ("AUTOAXE_BEA_API_KEY", "AUTOAXE_CENSUS_API_KEY", "AUTOAXE_FRED_API_KEY"):
+            monkeypatch.setenv(key, "fixture-only-not-a-real-credential")
+        monkeypatch.setenv("AUTOAXE_SEC_CONTACT", "Fixture research@example.test")
+        mock_cases = {
+            "bea_gdp": (
+                {
+                    "BEAAPI": {
+                        "Results": {
+                            "Data": [
+                                {
+                                    "TableName": "T10101",
+                                    "LineNumber": "1",
+                                    "TimePeriod": "2026Q3",
+                                    "LineDescription": "Gross domestic product",
+                                    "DataValue": "2.4",
+                                }
+                            ]
+                        }
+                    }
+                },
+                "US_GDP:2026Q3",
+                "2.4",
+            ),
+            "bea_pce": (
+                {
+                    "BEAAPI": {
+                        "Results": {
+                            "Data": [
+                                {
+                                    "TableName": "T20807",
+                                    "LineNumber": "1",
+                                    "TimePeriod": "2026M09",
+                                    "LineDescription": "Personal consumption expenditures",
+                                    "DataValue": "0.3",
+                                }
+                            ]
+                        }
+                    }
+                },
+                "US_PCE:2026M09",
+                "0.3",
+            ),
+            "census_retail": (
+                [
+                    [
+                        "cell_value",
+                        "time",
+                        "category_code",
+                        "data_type_code",
+                        "seasonally_adj",
+                        "error_data",
+                    ],
+                    ["-0.3", "2026-10", "44X72", "MPCSM", "yes", "no"],
+                ],
+                "US_RETAIL_SALES:2026-10",
+                "-0.3",
+            ),
+            "fred_lower": (
+                {"observations": [{"date": "2026-11-26", "value": "3.5"}]},
+                "FED_TARGET_LOWER:2026-11-26",
+                "3.5",
+            ),
+            "fred_upper": (
+                {"observations": [{"date": "2026-11-26", "value": "3.75"}]},
+                "FED_TARGET_UPPER:2026-11-26",
+                "3.75",
+            ),
+            "sec_filings": (
+                '<feed xmlns="http://www.w3.org/2005/Atom"><entry><id>fixture-only-sec</id>'
+                '<title>Fixture 8-K</title><link href="https://www.sec.gov/Archives/fixture.htm"/>'
+                "</entry></feed>",
+                "8K:fixture-only-sec",
+                None,
+            ),
+        }
+        for source in ("bea", "census", "fred", "sec_edgar"):
+            with psycopg.connect(admin, dbname="autoaxe_market") as conn:
+                set_permission(
+                    conn,
+                    source,
+                    approved=True,
+                    evidence="disposable synthetic final integration only",
+                    fetch=True,
+                    storage=True,
+                    redistribution=False,
+                )
+        for task_id, (raw, event_key, expected) in mock_cases.items():
+            task = TASKS[task_id]
+            request_count = []
+
+            def respond(request, task=task, raw=raw, request_count=request_count):
+                assert str(request.url).split("?", 1)[0] == task.url.split("?", 1)[0]
+                request_count.append(1)
+                return (
+                    httpx.Response(
+                        200, content=raw.encode(), headers={"content-type": "application/atom+xml"}
+                    )
+                    if isinstance(raw, str)
+                    else httpx.Response(
+                        200,
+                        content=json.dumps(raw).encode(),
+                        headers={"content-type": "application/json"},
+                    )
+                )
+
+            with httpx.Client(transport=httpx.MockTransport(respond), trust_env=False) as client:
+
+                def mock_fetch(permit, task_id=task_id, client=client):
+                    # Use the disposable DB clock for deterministic PIT visibility,
+                    # independent of host/VM wall-clock skew.
+                    with psycopg.connect(market) as conn:
+                        received = conn.execute("SELECT clock_timestamp()").fetchone()[0]
+                    return fetch_release(task_id, client, permit, clock=lambda: received)
+
+                assert poll_official(market, task_id, mock_fetch) == "stored"
+                assert poll_official(market, task_id, mock_fetch) == "not_due"
+                assert request_count == [1]
+            # No data is visible without owner authorization; no provider
+            # grants or data from this disposable cluster survive the test.
+            response = api.get(
+                "/api/v1/dashboard/official-events",
+                params={"source_id": task.source},
+                cookies={"__Host-autoaxe-sid": authenticated_sid},
+            )
+            assert response.status_code == 200
+            row = next(r for r in response.json()["data"] if r["event_key"] == event_key)
+            assert row["actual"] == expected and row["released_at"] is None
         with psycopg.connect(app_runtime) as conn:
             revoke(conn, authenticated_sid)
         assert (

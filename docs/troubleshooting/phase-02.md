@@ -267,3 +267,6 @@
 ## TS-02-48 — Scrapling Fetcher의 DNS 고정 연결 옵션 및 DRAM 후보 검수
 - Scrapling 0.4.15 Fetcher.get/FetcherSession 공개 인자와 curl-cffi 0.17.0 Session.request는 요청별 CURLOPT_RESOLVE 옵션을 노출하지 않는다. 단순 HTTP 전환 시 기존 DNS pinning이 제거될 수 있어 FetcherSession의 새 내부 curl session 계약을 확인 후 검증된 단일 IP 및 TLS·no-proxy 옵션을 설정한다. 버전 고정, 내부 계약 변경 시 fail closed, 일반 fetcher만 사용.
 - 네트워크 없는 Docker의 실제 loopback HTTPS 시험에서 IP pinning, TLS 호스트/CA 검증, 무proxy, redirect/429, 과대·압축 응답 차단 확인. 실사이트 및 운영 이용 권한 미검증. 첫 회귀 시험의 실패는 기존 DRAM 후보에 없는 automated_trading_allowed 필드를 기대한 새 테스트의 문제였으며 실제 manual_review_required/unit_verified 계약에 맞춰 정정했다. [Session27](../../.ai-context/phases/phase-02/2026-11-28-27.md).
+## TS-02-49 — 통합 검증 중 Pong 및 DB/호스트 시간·출력 경계 (Session 28)
+
+MEXC pending pong에 다음 ping이 기존 deadline을 덮어쓰지 않도록 수정, 관련 회귀 통과. 전체 pytest 최초 395 passed/2 failed: Phase1 revoke-test claim None(원인 확정하지 않음), Phase2 새 mock PIT row 미표시(시간 차 가능성, mock clock만 DB 기반으로 변경). 재검증 2 passed. 기존 실측 정책 및 운영 permission/cutoff 유지. 임시 dev stack API/Web restart 직후 호스트 HTTP reset 발생, 내부 API/프록시 모두 2 persisted rows 확인. 새 operational core 첫 테스트 env edge 변수 오기 수정 후 up exit0, 후속 ps stdout cp949 decoding으로 추가 HTTP 검증 미실행. config capture UTF-8 명시. 실제 운영 및 최종 전체 CI 증거로 확대하지 않는다. [Session 28](../../.ai-context/phases/phase-02/2026-11-28-28.md).

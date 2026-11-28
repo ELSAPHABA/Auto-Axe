@@ -277,3 +277,6 @@ Session 15 final regression: backend **360 passed / 23 deprecation warnings / 17
 - 기존 PG volume 0004 migration exit0; Compose PG/API/Web healthy, `GET /api/v1/dashboard/indicators?limit=100` **96 indicators, 1 synthetic, 95 unverified/null**, root HTTP 200; down/ps -a clean, disposable volume 보존.
 - pnpm audit 및 backend pip-audit no known vulnerabilities (unpublished local backend excluded), **실제 외부 공급자 접속이나 주문 없음**. 원격 CI/commit 검증은 Phase 2 로그 종료 섹션 참조.
 - **GitHub 최종 구현 CI:** `main` 구현 커밋 `1bd6c8a`의 [Actions run 45926311285](https://github.com/ELSAPHABA/Auto-Axe/actions/runs/45926311285)는 **completed/success, 4/4 jobs**. 초기 CI에서만 발생한 Linux `mypy --config-file` 주석 누락 두 건은 [TS-02-09](../troubleshooting/phase-02.md)에 자세히 기록하고 코드 수정 후 재검증했다. 이 성공은 Fixture/인가 차단 경계를 검증한 것으로, 운영 실제 사이트 접근 권한을 부여하지 않는다.
+## Session 28 — 운영 통합 (2026-11-28)
+
+[상세 기록](../../.ai-context/phases/phase-02/2026-11-28-28.md), [실행 가이드](../user-guide/PHASE2_OPERATIONS.md). 사용자 승인으로 BEA/Census/FRED/SEC 모의 테스트만 수행(운영 대상 제외). 통합 Compose/API/Web/16 opt-in profile, runtime CLI, preflight, MEXC pong 수정. 격리 PG/API/Web 및 fixture 재시작 저장 확인, 운영 core 임시 DB 기동 exit0. Backend 최초 395 passed/2 failed, 두 실패 재검증 2 passed, 변경 provider/WS 67 passed. 실제 운영 공급자/IdP/HTTPS/egress/장시간 soak 및 최종 전체 CI 미검증. Phase 2 전체 exit 보류(VALIDATION_PENDING), Phase 3 미착수.

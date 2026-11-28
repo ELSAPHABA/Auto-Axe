@@ -16,6 +16,7 @@ def main() -> None:
     parser.add_argument("--allow-binance-oil", required=True, action="store_true")
     parser.add_argument(
         "--yahoo-provider-evidence",
+        default=os.getenv("AUTOAXE_YAHOO_OIL_EVIDENCE") or None,
         help="Exact approved source evidence reference covering automated CL=F/BZ=F WS use; "
         "without this, Yahoo remains disabled.",
     )

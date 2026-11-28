@@ -232,6 +232,7 @@ async def test_missing_pong_times_out(monkeypatch):
     with pytest.raises(TimeoutError, match="pong"):
         await collect(socket, session_seconds=1)
     assert socket.closed and socket.sent[-1] == {"method": "ping"}
+    assert socket.sent.count({"method": "ping"}) == 1
 
 
 @pytest.mark.asyncio

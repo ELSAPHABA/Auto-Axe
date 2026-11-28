@@ -35,6 +35,27 @@ def test_catalog():
     assert FUTURES_WS.startswith("wss://fstream.binance.com/market/stream?streams=")
 
 
+@pytest.mark.asyncio
+async def test_treasury_fallback_scoped_transport():
+    calls = []
+    permitted = []
+    xml = b'<feed xmlns="http://www.w3.org/2005/Atom"><entry><NEW_DATE>2026-11-25</NEW_DATE><BC_2YEAR>4.6</BC_2YEAR></entry></feed>'  # noqa: E501
+
+    def respond(request):
+        calls.append(request)
+        return httpx.Response(200, content=xml)
+
+    transport = ProviderTransport(
+        permitted.append, network_opt_in=True, http_transport=httpx.MockTransport(respond)
+    )
+    rows = await transport.treasury("202611", series_id="UST_2Y_TREASURY")
+    assert len(calls) == 1 and {row.series_id for row in rows} == {"UST_2Y_TREASURY"}
+    assert rows[0].value == "4.6" and set(permitted) == {"UST_2Y_TREASURY"}
+    with pytest.raises(ValueError, match="unsupported Treasury series"):
+        await transport.treasury("202611", series_id="UST_2Y_TOSS")
+    assert len(calls) == 1
+
+
 @pytest.mark.parametrize("symbol", ["BTCUSDT", *FUTURES])
 def test_trade_parity(symbol):
     spot = symbol == "BTCUSDT"

@@ -1,0 +1,50 @@
+# Phase 2 운영 환경 통합
+
+2026-11-28 Session 28. 운영 배포 구성과 격리 검증은 실제 서비스 활성화와 다르다. Phase 2는 읽기 전용 지표 조회 단계로 LIVE 주문 및 외부 MCP는 비활성이다. BEA, Census, FRED, SEC는 사용자 요청에 따라 테스트에서만 합성 응답을 사용하고 운영 수집 대상에서 제외한다.
+
+## 구성 및 준비
+
+`infra/compose/phase2-operational.yaml`은 기존에 마이그레이션된 PostgreSQL 17, 기존 HTTPS reverse proxy/OIDC 및 검증된 egress 네트워크에 연결한다. 자동 DB 생성, 마이그레이션, grant 부여, 모의 데이터 생성 및 외부 주문은 수행하지 않는다. 실제 DB 관리자 권한으로 백업 및 마이그레이션 head `0025_seibro_rounding`을 먼저 확인한다(버전 테이블 `ops.alembic_version`). 런타임 role에는 관리자 권한을 부여하지 않는다. 기존 개발용 `dev.yaml`과는 별개이다.
+
+1. `docs/examples/phase2.env.example`을 루트 `.env.phase2`에 복사한다. 실제 비밀번호/키/DSN/인증서/공급자 계약은 Git에 저장하지 않는다. 세부 발급 절차는 [PROVIDER_SETUP](PROVIDER_SETUP.md) 참조.
+2. `AUTOAXE_APP_RUNTIME_DSN`은 `autoaxe_app_runtime`, `AUTOAXE_MARKET_READ_DSN`은 `autoaxe_market_read`, 수집용 DSN은 `autoaxe_market_runtime` 권한의 기존 DB로 설정한다. 사전 provision된 owner의 issuer|subject와 `indicators:read` scope가 필요하다.
+3. 정확한 HTTPS issuer, public origin, client ID/redirect URI(`.../api/v1/auth/callback`), 필요 시 client secret, 32-byte base64url session key를 설정한다. 키는 `python -c "import base64,secrets; print(base64.urlsafe_b64encode(secrets.token_bytes(32)).decode())"`로 로컬 생성 가능하다. 실제 OIDC 로그인/HTTPS 인증서 검증은 별도 수행한다.
+4. app/market은 internal network로, identity/edge 및 provider egress는 서로 구별된 네트워크로 구성한다. Docker 네트워크 이름이나 internal 속성만으로 목적지 allowlist가 보장되지 않으므로 실제 호스트 방화벽, TLS/DNS/redirect 및 격리 테스트를 수행해야 한다. 외부 공개 port 또는 Docker socket을 worker에 추가하지 않는다. broker와 worker의 mTLS 파일 및 지문, Yahoo/DRAM reviewed manifest와 SHA-256, VIX 근거 등 해당 profile에 필요한 실제 증빙은 독립 검수 후 준비한다.
+
+## 실행
+
+루트에서 실행한다. `config`는 비밀이 포함된 확장 Compose를 출력하지 않고 구조만 확인한다. `up`은 기존 인프라의 실제 존재, runtime 설정 및 읽기 전용 DB/owner preflight를 요구한다. 프로필은 공급자 권한 및 egress 확인 후 필요한 것만 명시한다.
+
+```powershell
+Copy-Item docs/examples/phase2.env.example .env.phase2
+python scripts/phase2_ops.py config
+# 실제 설정이 완료된 경우에만
+python scripts/phase2_ops.py up --confirm-existing-infra
+python scripts/phase2_ops.py --profile official --profile pizzint config
+# 실제 공급자 승인 및 egress 확인 후에만
+python scripts/phase2_ops.py --profile official --profile pizzint up --confirm-existing-infra --confirm-egress
+python scripts/phase2_ops.py --profile official --profile pizzint ps
+python scripts/phase2_ops.py --profile official --profile pizzint logs
+python scripts/phase2_ops.py --profile official --profile pizzint down
+```
+
+`--profile`은 반복 가능. 운영 중인 모든 profile을 포함해 상태 조회/종료한다. `down -v`는 운영에서 사용하지 않는다. `up` 성공과 collector의 데이터 수신 성공은 다르다. 권한 미확인/수집 실패/TTL 초과는 정상 데이터로 치환하지 않는다.
+
+| 프로필 | 역할 |
+|---|---|
+| 기본 | API/BFF + Web, 기존 DB와 연결 |
+| official | BLS/Fed 일정, ECB/BoE/BOJ 및 BOJ 문서; BEA/Census/FRED/SEC 제외 |
+| mexc / binance-qqq | MEXC REST/WS, Binance QQQ REST |
+| ratios / yahoo-treasury / treasury-fallback | 기존 5분 ratio, Yahoo 900초 국채 4종, 미 재무부 2Y 일별 원본 조회 및 source 선택 |
+| binance-spot / binance-metals / oil | BTC 현물, 금·은·구리, WTI/Brent 전용 스트림 |
+| vix / equity-volume / equity-daily | VIX 10초 TTL, 주식 거래량, OHLCV/지표 |
+| pizzint | DOUGHCON 전용 기존 300초 수집 |
+| cnn / dram / toss | 격리 worker, private mTLS broker, 영속 scheduler |
+
+SEIBro는 기존 신뢰 호스트의 backend 환경에서 별도 실행한다. Docker socket을 컨테이너에 노출하지 않는 설계이다. 전용 이미지 빌드/네트워크/승인 후 `python -m autoaxe.entrypoints.seibro_review_cli run-daily --execute-approved --egress-verified` (backend venv, `AUTOAXE_MARKET_RUNTIME_DSN`, `AUTOAXE_SEIBRO_RESTRICTED_EGRESS_NETWORK` 및 기존 이미지/Compose 설정 필요). 운영 예약·15 scope 원자적 승격을 유지한다. 기존 [Compose 안내](../../infra/compose/README.md) 및 SEIBro 문서를 참조한다. BTC 현물 gap 복구는 검증된 historicalTrades 경로가 준비되기 전 fail closed; 금속 복구는 10 페이지/10,000 ID 제한. spot/metals 장애 시 검수 후 재시작하며 무제한 재접속하지 않는다.
+
+## 검수 및 남은 단계
+
+- 네 지연 공급자의 MockTransport 및 임시 PG17 검증은 `apps/backend/tests/test_phase2_db.py` 등에서 수행한다. 가짜 키/값/권한은 실제 운영에 복사하지 않는다. 실제 API 키 준비는 이번 통합 개발의 필수 선행 조건에서 제외한다.
+- `dev.yaml`에서 fixture collector→PostgreSQL→API→Web proxy를 기동하고 재시작 후 영속 레코드 확인. 실제 운영 Compose의 core도 별도의 내부 네트워크/임시 DB에서 기동했다. 실제 운영 OIDC/HTTPS/egress, 모든 profile 실제 실행 및 24~48h soak는 아직 확인하지 않았다.
+- 실제 권한과 설정을 확보한 소스부터 한 개씩 가동하여 HTTP/WS 상태, 저장/검수/원본 시각, SSE reconnect 및 권한 폐기, DB/컨테이너 재시작, 지연/메모리/CPU/장시간 수집을 확인한다. 실패 원인과 재검증 증거를 세션 문서에 남긴다. 미승인 소스에 대한 승인 우회 및 실제 주문은 하지 않는다.

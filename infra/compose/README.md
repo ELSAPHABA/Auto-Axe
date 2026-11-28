@@ -306,3 +306,6 @@ network restrictions. Provider failures do not cause retries within a job;
 broker cooldown and Retry-After remain authoritative. Ordinary Chrome DOM
 inspection succeeded; hardened container live execution and production grants
 have not been verified.
+# Phase 2 통합 운영 진입점 (Session 28)
+
+`phase2-operational.yaml` 및 `scripts/phase2_ops.py` 사용법은 [Phase 2 운영 가이드](../../docs/user-guide/PHASE2_OPERATIONS.md)를 참조한다. 기존 개별 Compose는 보존한다. 실제 DB/IdP/egress 준비 전에는 `config`와 격리 테스트만 수행한다. BEA/Census/FRED/SEC는 사용자 승인에 따라 mock test 전용이며 이 운영 구성에서 제외한다.

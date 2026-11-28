@@ -196,7 +196,7 @@ async def stream_tickers(
                 now = loop.time()
                 if pong_due is not None and now >= pong_due:
                     raise TimeoutError("MEXC pong deadline expired")
-                if now >= next_ping:
+                if pong_due is None and now >= next_ping:
                     await _send(ws, {"method": "ping"}, permit)
                     next_ping = loop.time() + PING_SECONDS
                     pong_due = loop.time() + PONG_TIMEOUT
@@ -204,7 +204,7 @@ async def stream_tickers(
                 wait = min(
                     5.0,
                     deadline - now,
-                    next_ping - now,
+                    next_ping - now if pong_due is None else 5.0,
                     pong_due - now if pong_due is not None else 5.0,
                 )
                 if wait <= 0:
