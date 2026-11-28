@@ -30,6 +30,8 @@ class DOMContract:
     selectors: dict[str, str]
     frame_url: str | None = None
     render_mode: str = "static"
+    futures_price_header: str | None = None
+    meeting_date_format: str = "iso"
 
     def check(self, source: str, version: int | None = None) -> None:
         if (
@@ -63,7 +65,11 @@ def load_contract(source: str) -> DOMContract:
                 "evidence_ref",
                 "selectors",
             }
-            | ({"frame_url", "render_mode"} if source == "cme_fedwatch" else set())
+            | (
+                {"frame_url", "render_mode", "futures_price_header", "meeting_date_format"}
+                if source == "cme_fedwatch"
+                else set()
+            )
         )
         or type(data["version"]) is not int
         or data["version"] != 1
@@ -75,7 +81,8 @@ def load_contract(source: str) -> DOMContract:
         or not isinstance(data["evidence_ref"], str)
         or not 1 <= len(data["evidence_ref"].strip()) <= 512
         or not isinstance(data["selectors"], dict)
-        or set(data["selectors"]) != FIELDS[source]
+        or set(data["selectors"])
+        != (FIELDS[source] | ({"probabilities_tab"} if source == "cme_fedwatch" else set()))
         or any(
             not isinstance(s, str) or not 1 <= len(s) <= 256 or "::" in s
             for s in data["selectors"].values()
@@ -92,11 +99,25 @@ def load_contract(source: str) -> DOMContract:
 
         if not isinstance(frame, str):
             raise SchemaChanged("reviewed FedWatch iframe URL required")
-        if mode not in ("static", "dynamic"):
-            raise SchemaChanged("reviewed FedWatch rendering mode required")
+        if mode != "dynamic":
+            raise SchemaChanged("FedWatch requires reviewed normal browser navigation")
         frame_url(frame)
+        header = data["futures_price_header"]
+        if header is not None and (
+            not isinstance(header, str) or not 1 <= len(header.strip()) <= 80
+        ):
+            raise SchemaChanged("reviewed futures price header required")
+        if data["meeting_date_format"] not in ("iso", "day_month_year"):
+            raise SchemaChanged("reviewed meeting date format required")
     contract = DOMContract(
-        source, data["permission_version"], expires, data["selectors"], frame, mode
+        source,
+        data["permission_version"],
+        expires,
+        data["selectors"],
+        frame,
+        mode,
+        data.get("futures_price_header"),
+        data.get("meeting_date_format", "iso"),
     )
     contract.check(source)
     return contract

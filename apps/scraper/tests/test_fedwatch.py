@@ -1,3 +1,6 @@
+import hashlib
+import json
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -6,7 +9,7 @@ import pytest
 
 from autoaxe_scraper import fedwatch
 from autoaxe_scraper.parsers import SchemaChanged
-from autoaxe_scraper.reviewed_dom import DOMContract
+from autoaxe_scraper.reviewed_dom import DOMContract, load_contract
 
 
 @pytest.fixture
@@ -57,35 +60,90 @@ def test_bad_display(fixture, old, new):
         fedwatch.parse_table(contract, html.replace(old, new), today=datetime.now(UTC).date())
 
 
-def test_fetch_fixed_frame_and_revocation(monkeypatch, fixture):
+def test_direct_iframe_fetch_disabled(fixture):
+    contract, _ = fixture
+    permit = MagicMock()
+    with pytest.raises(SchemaChanged, match="direct iframe requests disabled"):
+        fedwatch.fetch_fedwatch(contract, permit=permit)
+    permit.assert_not_called()
+
+
+def reviewed_fixture(fixture):
     contract, html = fixture
-    calls = []
-
-    def fake_fetch(url, ip):
-        calls.append(url)
-        if url == contract.frame_url:
-            return html
-        return f'<iframe id="frame" src="{contract.frame_url}"></iframe>'
-
-    monkeypatch.setattr(fedwatch, "public_addresses", lambda host: ["203.0.113.1"])
-    monkeypatch.setattr(fedwatch, "_fetch_pinned_html", fake_fetch)
-
-    def deny():
-        raise RuntimeError("revoked")
-
-    with pytest.raises(RuntimeError, match="revoked"):
-        fedwatch.fetch_fedwatch(contract, permit=deny)
-    assert not calls
-    result = fedwatch.fetch_fedwatch(contract, permit=lambda: None)
-    assert result["value"] == "7.0"
-    assert calls == [fedwatch.fixed_target("cme_fedwatch").url, contract.frame_url]
-    monkeypatch.setattr(
-        fedwatch,
-        "_fetch_pinned_html",
-        lambda url, ip: '<iframe id="frame" src="https://example.com/"></iframe>',
+    # Deliberately invented values/labels; the guide only establishes that
+    # futures prices are listed and the probabilities view is a separate tab.
+    contract = replace(
+        contract,
+        render_mode="dynamic",
+        selectors={**contract.selectors, "probabilities_tab": "#probabilities"},
+        futures_price_header="Fixture Futures Price",
+        meeting_date_format="day_month_year",
     )
-    with pytest.raises(SchemaChanged, match="iframe changed"):
-        fedwatch.fetch_fedwatch(contract, permit=lambda: None)
+    day = datetime.now(UTC).date() + timedelta(days=7)
+    for date in (day, day + timedelta(days=42)):
+        html = html.replace(date.isoformat(), date.strftime("%d %b %Y"))
+    html = html.replace("<th>375-400</th>", "<th>Fixture Futures Price</th><th>375-400</th>")
+    html = html.replace("<td>48.0%</td>", "<td>96.25</td><td>48.0%</td>")
+    html = html.replace("<td>30%</td>", "<td>96.5</td><td>30%</td>")
+    return contract, html
+
+
+def test_reviewed_extra_column_and_date(fixture):
+    contract, html = reviewed_fixture(fixture)
+    result = fedwatch.parse_table(contract, html, today=datetime.now(UTC).date())
+    assert result["value"] == "7.0"
+    assert len(result["details"]["meetings"][0]["probabilities"]) == 3
+    assert "96.25" not in str(result)
+    with pytest.raises(SchemaChanged):
+        fedwatch.parse_table(
+            contract,
+            html.replace("Fixture Futures Price", "Unknown"),
+            today=datetime.now(UTC).date(),
+        )
+    with pytest.raises(SchemaChanged):
+        fedwatch.parse_table(
+            replace(contract, futures_price_header=None), html, today=datetime.now(UTC).date()
+        )
+
+
+def test_manifest_requires_reviewed_tab_and_browser(monkeypatch, tmp_path, fixture):
+    from autoaxe_scraper.policy import fixed_target
+
+    contract, _ = reviewed_fixture(fixture)
+    path = tmp_path / "contract.json"
+    data = {
+        "version": 1,
+        "source_id": contract.source_id,
+        "source_url": fixed_target(contract.source_id).url,
+        "permission_version": 1,
+        "expires_at": contract.expires_at.isoformat(),
+        "evidence_ref": "synthetic test only",
+        "selectors": contract.selectors,
+        "frame_url": contract.frame_url,
+        "render_mode": "dynamic",
+        "futures_price_header": contract.futures_price_header,
+        "meeting_date_format": contract.meeting_date_format,
+    }
+    monkeypatch.setenv("AUTOAXE_SCRAPE_DOM_CONTRACT", str(path))
+
+    def write(payload):
+        raw = json.dumps(payload).encode()
+        path.write_bytes(raw)
+        monkeypatch.setenv("AUTOAXE_SCRAPE_DOM_CONTRACT_SHA256", hashlib.sha256(raw).hexdigest())
+
+    write(data)
+    assert load_contract(contract.source_id) == contract
+    write({**data, "render_mode": "static"})
+    with pytest.raises(SchemaChanged, match="normal browser"):
+        load_contract(contract.source_id)
+    write(
+        {
+            **data,
+            "selectors": {k: v for k, v in contract.selectors.items() if k != "probabilities_tab"},
+        }
+    )
+    with pytest.raises(SchemaChanged):
+        load_contract(contract.source_id)
 
 
 def test_worker_requires_reviewed_egress(monkeypatch, fixture):
@@ -95,6 +153,10 @@ def test_worker_requires_reviewed_egress(monkeypatch, fixture):
     monkeypatch.delenv("AUTOAXE_FEDWATCH_EGRESS_VERIFIED", raising=False)
     broker = MagicMock()
     with pytest.raises(worker.BrokerError, match="egress"):
+        worker.run_once(broker, "cme_fedwatch", contract=contract)
+    broker.post.assert_not_called()
+    monkeypatch.setenv("AUTOAXE_FEDWATCH_EGRESS_VERIFIED", "1")
+    with pytest.raises(worker.BrokerError, match="reviewed FedWatch browser"):
         worker.run_once(broker, "cme_fedwatch", contract=contract)
     broker.post.assert_not_called()
 
@@ -111,6 +173,28 @@ def test_browser_fence_rejects_unapproved_navigation(fixture):
     fence.handle(route)
     route.fetch.assert_not_called()
     route.abort.assert_called_once()
+
+
+@pytest.mark.parametrize("status", [302, 403, 429])
+def test_browser_fence_stops_on_iframe_denial(fixture, status):
+    from autoaxe_scraper.fedwatch_browser import Fence
+
+    contract, _ = fixture
+    assert contract.frame_url
+    fence = Fence(contract.frame_url)
+    route = MagicMock()
+    route.request.url = contract.frame_url
+    route.request.method = "GET"
+    route.request.resource_type = "document"
+    route.request.is_navigation_request.return_value = True
+    route.fetch.return_value.status = status
+    route.fetch.return_value.headers = {"retry-after": "900"} if status == 429 else {}
+    fence.handle(route)
+    assert fence.error is not None and fence.error.status == status
+    route.fetch.assert_called_once_with(timeout=4000, max_redirects=0, max_retries=0)
+    route.fulfill.assert_not_called()
+    fence.handle(route)
+    route.fetch.assert_called_once()
 
 
 def test_visible_iframe_dom_only(fixture):
@@ -152,17 +236,18 @@ def test_visible_iframe_dom_only(fixture):
 
 
 def test_scrapling_dynamic_session_offline(monkeypatch, fixture):
-    from dataclasses import replace
-
     from playwright.sync_api import sync_playwright
 
     from autoaxe_scraper import fedwatch_browser as browser
 
-    contract, html = fixture
+    contract, html = reviewed_fixture(fixture)
     with sync_playwright() as pw:
         if not Path(pw.chromium.executable_path).is_file():
             pytest.skip("pinned Chromium not installed")
-    contract = replace(contract, render_mode="dynamic")
+    html = (
+        '<button id="probabilities" onclick="document.getElementById(\'rates\').hidden=false">'
+        "Probabilities</button>" + html.replace('id="rates"', 'id="rates" hidden')
+    )
     monkeypatch.setenv("AUTOAXE_FEDWATCH_EGRESS_VERIFIED", "1")
     monkeypatch.setattr(browser, "public_addresses", lambda host: ["203.0.113.1"])
     requests = []

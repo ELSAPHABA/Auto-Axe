@@ -2,7 +2,11 @@
 
 2026-11-27 KST. 원본 [Phase 계획](PHASE_PLAN.md) §5의 P2.1~P2.8을 변경하지 않는다. [상세 세션 기록](../../.ai-context/phases/phase-02/2026-11-27-01.md) · [별도 트러블슈팅](../troubleshooting/phase-02.md) · [전체 운영 맥락](../../.ai-context/CONTEXT.md).
 
-## 최신 사용자 변경 — 2026-11-28 Session 29
+## 최신 사용자 변경 — 2026-11-28 Session 30
+
+[Session 30](../../.ai-context/phases/phase-02/2026-11-28-30.md): FedWatch 공식 가이드/공개 iframe 검수(직접 열람 접근 거부), 정적 직접 요청 제거, 승인형 DynamicSession Probabilities 탭 및 열/날짜 계약 강화. Windows 32 passed, Docker 신규 빌드 해시 불일치, 기존 이미지 격리 runtime 14 passed/2 failed(Chromium sandbox 기동 실패). 실제 공급자 수집 및 운영 런타임 미완료. Phase2 VALIDATION_PENDING.
+
+## 이전 사용자 변경 — 2026-11-28 Session 29
 
 [Session 29](../../.ai-context/phases/phase-02/2026-11-28-29.md), [FedWatch 명세](../indicator-collection/CME_FedWatch.md): 미국 금리 인상 확률 추가, Scrapling 선택형 수집기/검수, 0026 migration, API 및 기준금리 UI, 17번째 opt-in profile. 실제 CME 이용권·DOM·운영 미검증, 합성 검증과 분리. Phase2 VALIDATION_PENDING.
 

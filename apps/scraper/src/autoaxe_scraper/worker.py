@@ -169,6 +169,12 @@ def run_once(
         raise BrokerError("reviewed FedWatch contract required")
     if source == "cme_fedwatch" and os.environ.get("AUTOAXE_FEDWATCH_EGRESS_VERIFIED") != "1":
         raise BrokerError("restricted FedWatch egress not verified")
+    if source == "cme_fedwatch" and (
+        contract is None
+        or contract.render_mode != "dynamic"
+        or "probabilities_tab" not in contract.selectors
+    ):
+        raise BrokerError("reviewed FedWatch browser and probabilities tab required")
     if contract is not None:
         contract.check(source)
     data = broker.post(BROKER_PATH + "/claim", {"source_id": source, "lease_seconds": 30})

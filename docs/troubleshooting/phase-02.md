@@ -273,3 +273,6 @@ MEXC pending pong에 다음 ping이 기존 deadline을 덮어쓰지 않도록 �
 ## TS-02-50 — FedWatch iframe 계약 및 합성 테스트 검증
 
 CME 서면 이용 승인/실제 DOM 미확인 상태에서 실제 공급자 호출을 하지 않았다. 명시적 FetcherSession/DynamicSession 계약과 고정 iframe, 25bp 분포 및 표시 반올림 검증, source time null을 사용한다. 초기 Ruff/mypy 오류는 타입/형식 수정, 신규 UI 테스트 2건 실패는 합성 인증 응답의 authenticated metadata 누락 수정으로 해결했다. 최종 scraper 27 passed, 실제 임시 PostgreSQL 통합 1 passed, UI 15 passed 및 build 성공. 기존 Playwright 종료 경고와 Vite 500kB 초과 경고 유지. [Session 29](../../.ai-context/phases/phase-02/2026-11-28-29.md).
+## TS-02-51 — CME 직접 iframe 접근 거부 및 Linux sandbox 검수
+
+공개 FedWatch iframe 링크를 일반 웹 열람 도구에서 한 번 열었으나 QuikStrike unexpected null referrer 접근 거부. 직접 FetcherSession 수집 경로 제거, DynamicSession normal parent-page navigation과 reviewed Probabilities 탭만 승인형 운영 대상. 실제 이용권/DOM 미검증, Windows 32 pass. 새 Docker 이미지 빌드에서 Debian fonts-liberation Hash Sum mismatch로 apt exit100. 기존 브라우저 이미지에 현 src/tests를 bind한 network-none/운영 보안 옵션 시험에서 14 pass/2 fail, Chromium No usable sandbox. OS/호스트 제한의 세부 원인은 미확정. 해시 검증, Chromium sandbox, no-new-privileges 유지; 실제 환경 검수 전 활성화 금지. [Session 30](../../.ai-context/phases/phase-02/2026-11-28-30.md).

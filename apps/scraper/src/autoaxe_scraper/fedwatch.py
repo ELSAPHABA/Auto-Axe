@@ -6,18 +6,15 @@ The reviewed rendering mode is explicit; no fallback on failed requests.
 
 import re
 from collections.abc import Callable
-from datetime import UTC, date, datetime
+from datetime import date
 from decimal import Decimal
 from typing import Any
 from urllib.parse import urlsplit
 
 from scrapling import Selector
 
-from autoaxe_scraper.dram_fetcher import _fetch_pinned_html
 from autoaxe_scraper.parsers import SchemaChanged, text
-from autoaxe_scraper.policy import fixed_target
 from autoaxe_scraper.reviewed_dom import DOMContract, one
-from autoaxe_scraper.transport import public_addresses
 
 SID = "US_FED_RATE_PROBABILITY"
 SOURCE = "cme_fedwatch"
@@ -68,20 +65,39 @@ def parse_table(contract: DOMContract, html: str, *, today: date) -> dict[str, A
         heads,
         [[text(cell) for cell in row.css("td")] for row in rows[1:]],
         today=today,
+        futures_price_header=contract.futures_price_header,
+        meeting_date_format=contract.meeting_date_format,
     )
 
 
 def parse_display(
-    title: str, current_label: str, heads: list[str], data: list[list[str]], *, today: date
+    title: str,
+    current_label: str,
+    heads: list[str],
+    data: list[list[str]],
+    *,
+    today: date,
+    futures_price_header: str | None = None,
+    meeting_date_format: str = "iso",
 ) -> dict[str, Any]:
     if title != "Target Rate - Probabilities":
         raise SchemaChanged("wrong FedWatch section")
     current = bp(current_label)
     if not 1 <= len(data) <= 24:
         raise SchemaChanged("unexpected FedWatch row count")
-    if not 2 <= len(heads) <= 82 or heads[0] != "Meeting Date":
+    if not 2 <= len(heads) <= 83 or heads[0] != "Meeting Date":
         raise SchemaChanged("unexpected FedWatch header")
-    ranges = [bp(label) for label in heads[1:]]
+    # The public user guide says the probabilities view also lists futures
+    # prices. Ignore only a single exact independently reviewed header.
+    price_index = None
+    if futures_price_header is not None:
+        if heads[1:].count(futures_price_header) != 1 or futures_price_header == heads[0]:
+            raise SchemaChanged("reviewed futures price header absent or ambiguous")
+        price_index = heads.index(futures_price_header)
+    probability_indices = [i for i in range(1, len(heads)) if i != price_index]
+    if not 1 <= len(probability_indices) <= 81:
+        raise SchemaChanged("unexpected probability column count")
+    ranges = [bp(heads[i]) for i in probability_indices]
     if any((low - current[0]) % 25 for low, _ in ranges):
         raise SchemaChanged("target ranges not aligned to current rate")
     if ranges != sorted(set(ranges)) or any(
@@ -93,14 +109,27 @@ def parse_display(
         if len(cells) != len(heads):
             raise SchemaChanged("FedWatch row width changed")
         try:
-            meeting = date.fromisoformat(cells[0])
+            raw_date = cells[0]
+            if meeting_date_format == "iso":
+                meeting = date.fromisoformat(raw_date)
+                if meeting.isoformat() != raw_date:
+                    raise ValueError("noncanonical ISO date")
+            elif meeting_date_format == "day_month_year":
+                match = re.fullmatch(r"([0-9]{1,2}) ([A-Z][a-z]{2}) ([0-9]{4})", raw_date)
+                if not match:
+                    raise ValueError("unexpected date")
+                day, month, year = match.groups()
+                months = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
+                meeting = date(int(year), months.index(month) + 1, int(day))
+            else:
+                raise ValueError("unreviewed date format")
         except ValueError as exc:
             raise SchemaChanged("unverified meeting date") from exc
-        if meeting < today or (meeting - today).days > 730 or meeting.isoformat() != cells[0]:
+        if meeting < today or (meeting - today).days > 730:
             raise SchemaChanged("meeting date outside reviewed horizon")
         probabilities: list[dict[str, Any]] = []
         tolerance = Decimal(0)
-        for (low, high), raw in zip(ranges, cells[1:], strict=True):
+        for (low, high), raw in zip(ranges, (cells[i] for i in probability_indices), strict=True):
             if not re.fullmatch(r"\d{1,3}(?:\.\d{1,4})?%", raw):
                 raise SchemaChanged("invalid probability display")
             p = Decimal(raw[:-1])
@@ -152,29 +181,9 @@ def fetch_fedwatch(contract: DOMContract, *, permit: Callable[[], None]) -> dict
     contract.check(SOURCE)
     if not contract.frame_url:
         raise SchemaChanged("reviewed iframe URL required")
-    expected = frame_url(contract.frame_url)
-    if contract.render_mode == "dynamic":
-        from autoaxe_scraper.fedwatch_browser import fetch_rendered
+    frame_url(contract.frame_url)
+    if contract.render_mode != "dynamic":
+        raise SchemaChanged("FedWatch direct iframe requests disabled")
+    from autoaxe_scraper.fedwatch_browser import fetch_rendered
 
-        return fetch_rendered(contract, permit=permit)
-    if contract.render_mode != "static":
-        raise SchemaChanged("unknown FedWatch rendering mode")
-
-    def fetch(url: str) -> str:
-        permit()
-        host = urlsplit(url).hostname
-        assert host is not None
-        addresses = public_addresses(host)
-        permit()
-        html = _fetch_pinned_html(url, addresses[0])
-        permit()
-        return html
-
-    parent = fetch(fixed_target(SOURCE).url)
-    frame = one(Selector(parent), contract.selectors["iframe"])
-    if frame.attrib.get("src") != expected:
-        raise SchemaChanged("FedWatch iframe changed")
-    # No redirect, arbitrary iframe, hidden endpoint, browser fallback or retry.
-    result = parse_table(contract, fetch(expected), today=datetime.now(UTC).date())
-    permit()
-    return result
+    return fetch_rendered(contract, permit=permit)

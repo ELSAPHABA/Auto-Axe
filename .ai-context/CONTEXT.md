@@ -4,6 +4,8 @@
 
 ## METADATA (메타데이터)
 
+- **최신 사용자 확정 2026-11-28 session 30:** [FedWatch 검수](phases/phase-02/2026-11-28-30.md). 기준 HEAD eebdf43. 공식 가이드/한국어 페이지 확인, 공개 iframe 링크의 직접 열람은 QuikStrike null referrer 접근 거부(실제 확률 미수신), CME 서면 이용권 미확인. 직접 FetcherSession 경로 제거, DynamicSession만 승인형 운영 대상, visible Probabilities tab 및 futures-price column/date format reviewed 계약 강화. Windows 32 passed, Ruff/mypy 통과. 신규 Docker 이미지 Debian fonts-liberation Hash Sum mismatch 실패; 기존 browser image+현재 코드/운영 보안 옵션/network none에서 14 pass/2 fail(Chromium No usable sandbox). 실제 DOM/권한/egress/sandbox host 원인 미검증. 보안 완화 없음, source 비활성, Phase2 VALIDATION_PENDING, Phase3 미착수.
+
 - **최신 사용자 확정 2026-11-28 session 29:** [FedWatch 추가](phases/phase-02/2026-11-28-29.md). 기준 HEAD 6a8188d. 지정 CME 한국어 URL Target Rate - Probabilities, Scrapling FetcherSession/DynamicSession 선택형 reviewed DOM, 0026 migration, 전체 회의 확률 snapshot 및 차기 인상 scalar, owner-only 비거래/비배포, 최소 900초(권한 검수 필요), 17번째 opt-in profile. CME 사전 서면 승인 요구 및 실제 DOM 미검증으로 운영 기본 비활성; 실제 자동 수집 성공으로 간주 금지. Phase2 VALIDATION_PENDING, Phase3 미착수.
 
 - **최신 사용자 확정 2026-11-28 session 28:** [운영 환경 통합](phases/phase-02/2026-11-28-28.md). 기준 HEAD 6182c19. BEA/Census/FRED/SEC는 API 미준비로 mock만 테스트 후 넘어가라는 사용자 승인, 운영 대상 제외. 6 mock task→실제 임시 PG→인가 BFF, MEXC pong fix, 16 opt-in profile 운영 Compose/CLI/preflight/가이드, 새 ratio/Treasury/spot/metal runtime 연결. 개발 fixture Docker 기동+재시작 2 synthetic rows 보존, 운영 core 별도 내부 네트워크 임시 DB `up --wait` exit0, 후속 ps cp949 문제. 전체 backend 395 passed/2 failed 후 해당 2개 재검증 통과, 변경 provider/WS 67 passed; 최종 전체 CI 미실행. 실제 운영 infra/소스 권한/egress/24~48h soak 및 실제 수집 미검증. Phase2 IN_PROGRESS/VALIDATION_PENDING, Phase3 미착수.

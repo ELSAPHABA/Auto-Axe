@@ -112,6 +112,13 @@ def read_visible(page: Page, contract: DOMContract) -> dict[str, Any]:
     frame = element.content_frame() if element else None
     if frame is None or frame.url != contract.frame_url:
         raise SchemaChanged("FedWatch frame navigation changed")
+    # Current is the default view in the public user guide. Only interact with
+    # the uniquely reviewed visible Probabilities control, never guess a selector.
+    if "probabilities_tab" in selectors:
+        tab = visible_one(frame.locator(selectors["probabilities_tab"]))
+        if " ".join(tab.inner_text(timeout=1000).split()) != "Probabilities":
+            raise SchemaChanged("reviewed Probabilities tab changed")
+        tab.click(timeout=3000)
     root = visible_one(frame.locator(selectors["root"]))
     title = " ".join(visible_one(root.locator(selectors["title"])).inner_text().split())
     current = " ".join(visible_one(root.locator(selectors["current"])).inner_text().split())
@@ -119,11 +126,19 @@ def read_visible(page: Page, contract: DOMContract) -> dict[str, Any]:
     rows = table.locator("tr")
     if not 2 <= rows.count() <= 25:
         raise SchemaChanged("FedWatch rendered row count invalid")
-    heads = visible_cells(visible_one(rows.nth(0)).locator("th"), 82)
-    data = [visible_cells(visible_one(row).locator("td"), 82) for row in rows.all()[1:]]
+    heads = visible_cells(visible_one(rows.nth(0)).locator("th"), 83)
+    data = [visible_cells(visible_one(row).locator("td"), 83) for row in rows.all()[1:]]
     if frame.url != contract.frame_url or page.url != URL:
         raise SchemaChanged("FedWatch navigation changed during capture")
-    return parse_display(title, current, heads, data, today=datetime.now(UTC).date())
+    return parse_display(
+        title,
+        current,
+        heads,
+        data,
+        today=datetime.now(UTC).date(),
+        futures_price_header=contract.futures_price_header,
+        meeting_date_format=contract.meeting_date_format,
+    )
 
 
 def fetch_rendered(contract: DOMContract, *, permit: Callable[[], None]) -> dict[str, Any]:
