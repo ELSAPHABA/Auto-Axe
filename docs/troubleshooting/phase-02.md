@@ -285,3 +285,6 @@ Session 32: 이전 Windows CRLF 작업본 hash와 Git LF blob hash가 달라 새
 ## TS-02-54 — 실제 FedWatch의 iframe 세션 URL 및 postback 구조
 
 일반 Chrome에서 공개 상위 페이지 내 QuikStrike 및 Probabilities 메뉴 표시 확인. iframe src와 실제 frame URL이 다르고 insid/qsid query fields가 추가된다. 메뉴는 __doPostBack 방식. 실제 네트워크 postback 및 확률 표는 iframe input obstructed로 검증하지 못했다. 기존 GET/exact URL/no redirect 계약은 관측된 URL 흐름과 불일치. session URL manifest 거부 및 미검수 method/navigation 전체 실패 처리 보완, 38개 관련 테스트 Windows/Linux Docker 양쪽 통과. 실제 수집 활성화/권한 확대 없음. [Session 34](../../.ai-context/phases/phase-02/2026-11-28-34.md).
+## TS-02-55 — FedWatch reviewed browser session/postback 후보
+
+Session 35: 합성 302 route.fulfill 후 다음 URL route callback을 받지 못하고 timeout되는 것을 관측하여 HTTP redirect 계속 차단. CME v2 manifest에서 동일 iframe에 한정한 browser-initiated session GET 및 검수 링크 클릭에 따른 단일 form POST 지원. 합성 실 Chromium/Scrapling 전체 flow 통과; 미검수/다른 frame/duplicate/redirect 및 잘못된 form 차단. 실제 공급자 HTTP 흐름, 테이블, 권한 및 수집은 아직 미검증. [Session35](../../.ai-context/phases/phase-02/2026-11-28-35.md).

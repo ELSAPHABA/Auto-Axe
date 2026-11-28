@@ -4,6 +4,8 @@
 
 ## METADATA (메타데이터)
 
+- **최신 Session 35:** [CME 세션/Postback 검수 후보](phases/phase-02/2026-11-28-35.md). 시작 2fe2c25. CME v2 reviewed manifest + exact postback target, same-frame browser session GET 및 클릭으로 발생한 단일 form POST 구현, 실제 Chromium/Scrapling 합성 전체 흐름 통과. 302 route callback 누락 실험 때문에 HTTP redirects 계속 금지. Windows/Linux Docker 관련 54 tests 양쪽 통과. 실제 공급자 redirect/POST/DOM/확률 및 서면 이용권 미검증, source 비활성 유지. Phase2 VALIDATION_PENDING.
+
 - **최신 Session 34:** [CME 실제 공개 브라우저 구조 검수](phases/phase-02/2026-11-28-34.md). 일반 Chrome에서 지정 한국어 페이지 및 QuikStrike Current/Probabilities 메뉴 정상 표시. iframe public src와 실제 frame URL 다름(insid/qsid 세션성 query fields), Probabilities visible anchor __doPostBack. 기존 exact URL transport 불일치, 실제 postback request/table 미확인(iframe input obstructed). 세션 URL manifest 거부 및 미검수 method/navigation 전체 실패 처리 추가. 실제 확률/세션 값 저장 없음, source 비활성 유지. 승인 및 실제 transport/DOM/저장 검수 필요. Phase2 VALIDATION_PENDING.
 
 - **최신 Session 33:** [운영 core HTTP/SSE 재현 검수](phases/phase-02/2026-11-28-33.md). 시작 f555123 clean. 기존 563개 로컬 테스트 기록 유지. `scripts/phase2_core_smoke.py` 추가, 실제 임시 PG17/0026 및 운영 API/Web 기동, HTTP 인증/미승인 차단, 실제 Web proxy SSE ready/heartbeat/reconnect/열린 세션 폐기 resync/재접속 401 검증 exit0. 임시 자원 정리 확인. 실제 운영 .env.phase2, 공급자 이용권 및 실측, IdP/egress/soak/원격 CI 여전히 미검증. Phase2 VALIDATION_PENDING.

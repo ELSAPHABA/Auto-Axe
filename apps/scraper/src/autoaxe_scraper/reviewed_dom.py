@@ -32,6 +32,7 @@ class DOMContract:
     render_mode: str = "static"
     futures_price_header: str | None = None
     meeting_date_format: str = "iso"
+    postback_target: str | None = None
 
     def check(self, source: str, version: int | None = None) -> None:
         if (
@@ -52,6 +53,12 @@ def load_contract(source: str) -> DOMContract:
     if len(raw) > 16384 or hashlib.sha256(raw).hexdigest() != digest:
         raise SchemaChanged("DOM contract hash mismatch")
     data = json.loads(raw)
+    session_flow = (
+        source == "cme_fedwatch"
+        and isinstance(data, dict)
+        and type(data.get("version")) is int
+        and data["version"] == 2
+    )
     if (
         not isinstance(data, dict)
         or set(data)
@@ -70,9 +77,10 @@ def load_contract(source: str) -> DOMContract:
                 if source == "cme_fedwatch"
                 else set()
             )
+            | ({"postback_target"} if session_flow else set())
         )
         or type(data["version"]) is not int
-        or data["version"] != 1
+        or data["version"] != (2 if session_flow else 1)
         or data["source_id"] != source
         or source not in FIELDS
         or data["source_url"] != fixed_target(source).url
@@ -109,6 +117,12 @@ def load_contract(source: str) -> DOMContract:
             raise SchemaChanged("reviewed futures price header required")
         if data["meeting_date_format"] not in ("iso", "day_month_year"):
             raise SchemaChanged("reviewed meeting date format required")
+        if session_flow and (
+            not isinstance(data["postback_target"], str)
+            or not re.fullmatch(r"[A-Za-z0-9_]+(?:\$[A-Za-z0-9_]+)+", data["postback_target"])
+            or len(data["postback_target"]) > 256
+        ):
+            raise SchemaChanged("reviewed postback target required")
     contract = DOMContract(
         source,
         data["permission_version"],
@@ -118,6 +132,7 @@ def load_contract(source: str) -> DOMContract:
         mode,
         data.get("futures_price_header"),
         data.get("meeting_date_format", "iso"),
+        data.get("postback_target"),
     )
     contract.check(source)
     return contract

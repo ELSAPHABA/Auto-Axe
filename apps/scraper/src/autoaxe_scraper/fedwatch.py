@@ -55,6 +55,34 @@ def bp(raw: str) -> tuple[int, int]:
     return low, high
 
 
+def session_url_matches(entry: str, current: str) -> bool:
+    """Recognize a browser-generated session URL, never construct or replay one."""
+    base = urlsplit(frame_url(entry))
+    try:
+        parts = urlsplit(current)
+        if (
+            len(current) > 2048
+            or not current.isascii()
+            or (parts.scheme, parts.netloc, parts.path) != (base.scheme, base.netloc, base.path)
+            or parts.fragment
+        ):
+            return False
+        fields = parse_qsl(parts.query, keep_blank_values=True, strict_parsing=True)
+        stable = [(k, v) for k, v in fields if k not in {"insid", "qsid"}]
+        if sorted(stable) != sorted(parse_qsl(base.query, keep_blank_values=True)):
+            return False
+        insid = [v for k, v in fields if k == "insid"]
+        qsid = [v for k, v in fields if k == "qsid"]
+        return (
+            len(insid) == len(qsid) == 1
+            and re.fullmatch(r"[0-9]{1,20}", insid[0]) is not None
+            and re.fullmatch(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", qsid[0])
+            is not None
+        )
+    except ValueError:
+        return False
+
+
 def parse_table(contract: DOMContract, html: str, *, today: date) -> dict[str, Any]:
     contract.check(SOURCE)
     root = one(Selector(html), contract.selectors["root"])
@@ -101,6 +129,9 @@ def parse_display(
     if futures_price_header is not None:
         if heads[1:].count(futures_price_header) != 1 or futures_price_header == heads[0]:
             raise SchemaChanged("reviewed futures price header absent or ambiguous")
+        # A manifest cannot hide a valid rate band as a futures-price column.
+        if re.fullmatch(r"\d{1,4}\s*[-–]\s*\d{1,4}", futures_price_header):
+            raise SchemaChanged("futures price header cannot be a target range")
         price_index = heads.index(futures_price_header)
     probability_indices = [i for i in range(1, len(heads)) if i != price_index]
     if not 1 <= len(probability_indices) <= 81:

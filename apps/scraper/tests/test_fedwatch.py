@@ -133,6 +133,14 @@ def test_manifest_requires_reviewed_tab_and_browser(monkeypatch, tmp_path, fixtu
 
     write(data)
     assert load_contract(contract.source_id) == contract
+    write({**data, "version": 2, "postback_target": "fixture$probabilities"})
+    assert load_contract(contract.source_id).postback_target == "fixture$probabilities"
+    write({**data, "version": 2})
+    with pytest.raises(SchemaChanged):
+        load_contract(contract.source_id)
+    write({**data, "version": 2, "postback_target": "arbitrary javascript()"})
+    with pytest.raises(SchemaChanged):
+        load_contract(contract.source_id)
     write({**data, "render_mode": "static"})
     with pytest.raises(SchemaChanged, match="normal browser"):
         load_contract(contract.source_id)
@@ -180,6 +188,169 @@ def test_manifest_cannot_pin_session_identifier(fixture, key):
     contract, _ = fixture
     with pytest.raises(SchemaChanged, match="session-specific"):
         fedwatch.frame_url(f"{contract.frame_url}&{key}=synthetic")
+
+
+@pytest.mark.parametrize(
+    "suffix,accepted",
+    [
+        ("&insid=123&qsid=11111111-2222-3333-4444-555555555555", True),
+        ("&insid=123&qsid=11111111-2222-3333-4444-555555555555&extra=1", False),
+        ("&insid=123&insid=456&qsid=11111111-2222-3333-4444-555555555555", False),
+        ("&insid=123&qsid=invalid", False),
+        ("&qsid=11111111-2222-3333-4444-555555555555", False),
+    ],
+)
+def test_session_url_matches(fixture, suffix, accepted):
+    contract, _ = fixture
+    assert fedwatch.session_url_matches(contract.frame_url, contract.frame_url + suffix) is accepted
+
+
+def test_price_header_cannot_hide_target_band():
+    with pytest.raises(SchemaChanged, match="cannot be a target range"):
+        fedwatch.parse_display(
+            "Target Rate - Probabilities",
+            "375-400",
+            ["Meeting Date", "375-400", "400-425"],
+            [["2026-12-09", "90%", "10%"]],
+            today=datetime(2026, 11, 28, tzinfo=UTC).date(),
+            futures_price_header="375-400",
+        )
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "unarmed",
+        "foreign_frame",
+        "wrong_target",
+        "duplicate_target",
+        "nonempty_argument",
+        "wrong_media",
+        "redirect",
+        "repeated",
+        "oversize",
+    ],
+)
+def test_reviewed_postback_fails_closed(fixture, case):
+    from autoaxe_scraper.fedwatch_browser import URL, Fence
+
+    contract, _ = fixture
+    assert contract.frame_url
+    fence = Fence(contract.frame_url, "fixture$probabilities")
+    fence.parent_frame = MagicMock()
+    fence.parent_frame.url = URL
+    fence.entry_frame = MagicMock()
+    fence.entry_loaded = True
+    session = contract.frame_url + "&insid=123&qsid=11111111-2222-3333-4444-555555555555"
+    fence.session_url = session
+    fence.entry_frame.url = session
+    fence.entry_frame.parent_frame = fence.parent_frame
+    if case != "unarmed":
+        fence.arm_postback(session)
+    route = MagicMock()
+    req = route.request
+    req.url = session
+    req.method = "POST"
+    req.redirected_from = None
+    req.is_navigation_request.return_value = True
+    req.resource_type = "document"
+    req.frame = fence.entry_frame
+    req.headers = {"content-type": "application/x-www-form-urlencoded"}
+    req.post_data_buffer = b"__EVENTTARGET=fixture%24probabilities&__EVENTARGUMENT="
+    if case == "foreign_frame":
+        req.frame = MagicMock()
+        req.frame.parent_frame = fence.parent_frame
+        req.frame.url = session
+    elif case == "wrong_target":
+        req.post_data_buffer = b"__EVENTTARGET=fixture%24other&__EVENTARGUMENT="
+    elif case == "duplicate_target":
+        req.post_data_buffer += b"&__EVENTTARGET=fixture%24probabilities"
+    elif case == "nonempty_argument":
+        req.post_data_buffer += b"unexpected"
+    elif case == "wrong_media":
+        req.headers = {"content-type": "application/json"}
+    elif case == "redirect":
+        req.redirected_from = MagicMock()
+    elif case == "repeated":
+        fence.postback_complete = True
+    elif case == "oversize":
+        req.post_data_buffer += b"&extra=" + b"x" * (512 * 1024)
+    fence.handle(route)
+    assert fence.error is not None
+    route.fetch.assert_not_called()
+    route.abort.assert_called_once()
+
+
+def test_reviewed_flow_real_browser_offline(monkeypatch, fixture):
+    """Exercise the actual fence and normal browser form, no provider requests."""
+    from playwright.sync_api import sync_playwright
+
+    from autoaxe_scraper import fedwatch_browser as browser
+
+    contract, html = reviewed_fixture(fixture)
+    contract = replace(contract, postback_target="fixture$probabilities")
+    with sync_playwright() as pw:
+        if not Path(pw.chromium.executable_path).is_file():
+            pytest.skip("pinned Chromium not installed")
+    assert contract.frame_url
+    entry = contract.frame_url
+    session = entry + "&insid=123&qsid=11111111-2222-3333-4444-555555555555"
+    initial = "<script>setTimeout(()=>location.assign(" + json.dumps(session) + "), 100)</script>"
+    current = (
+        '<form method="post"><input type="hidden" name="__EVENTTARGET" id="target">'
+        '<input type="hidden" name="__EVENTARGUMENT" id="arg" value="">'
+        "<a id=\"probabilities\" href=\"javascript:__doPostBack('fixture$probabilities','')\">"
+        "Probabilities</a></form>"
+        '<script>function __doPostBack(t,a){document.getElementById("target").value=t;'
+        'document.getElementById("arg").value=a;document.forms[0].submit()}</script>'
+    )
+    calls = []
+    fence_state = []
+
+    class OfflineRoute:
+        def __init__(self, route):
+            self.route = route
+            self.request = route.request
+
+        def fetch(self, **kwargs):
+            assert kwargs == {"timeout": 4000, "max_redirects": 0, "max_retries": 0}
+            key = (self.request.method, self.request.url)
+            calls.append(key)
+            bodies = {
+                ("GET", browser.URL): f'<iframe id="frame" src="{entry}"></iframe>',
+                ("GET", entry): initial,
+                ("GET", session): current,
+                ("POST", session): html,
+            }
+            body = bodies.get(key)
+            response = MagicMock()
+            response.status = 200 if body is not None else 404
+            response.headers = {}
+            response.body.return_value = (body or "").encode()
+            return response
+
+        def fulfill(self, *, response):
+            self.route.fulfill(
+                status=response.status, content_type="text/html", body=response.body()
+            )
+
+        def abort(self, reason):
+            self.route.abort(reason)
+
+    def configure(context, fence):
+        fence_state.append(fence)
+        context.route("**/*", lambda route: fence.handle(OfflineRoute(route)))
+        context.route_web_socket("**/*", lambda ws: ws.close(code=1008, reason="offline"))
+
+    monkeypatch.setattr(browser, "configure", configure)
+    monkeypatch.setattr(browser, "public_addresses", lambda host: ["203.0.113.1"])
+    monkeypatch.setenv("AUTOAXE_FEDWATCH_EGRESS_VERIFIED", "1")
+    permit = MagicMock()
+    result = fedwatch.fetch_fedwatch(contract, permit=permit)
+    assert result["value"] == "7.0"
+    assert fence_state[0].postback_complete
+    assert calls == [("GET", browser.URL), ("GET", entry), ("GET", session), ("POST", session)]
+    assert permit.call_count == 5
 
 
 @pytest.mark.parametrize(
