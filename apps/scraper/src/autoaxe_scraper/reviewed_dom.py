@@ -33,6 +33,7 @@ class DOMContract:
     futures_price_header: str | None = None
     meeting_date_format: str = "iso"
     postback_target: str | None = None
+    session_path: str | None = None
 
     def check(self, source: str, version: int | None = None) -> None:
         if (
@@ -57,8 +58,9 @@ def load_contract(source: str) -> DOMContract:
         source == "cme_fedwatch"
         and isinstance(data, dict)
         and type(data.get("version")) is int
-        and data["version"] == 2
+        and data["version"] in (2, 3)
     )
+    changed_path_flow = session_flow and data["version"] == 3
     if (
         not isinstance(data, dict)
         or set(data)
@@ -78,9 +80,10 @@ def load_contract(source: str) -> DOMContract:
                 else set()
             )
             | ({"postback_target"} if session_flow else set())
+            | ({"session_path"} if changed_path_flow else set())
         )
         or type(data["version"]) is not int
-        or data["version"] != (2 if session_flow else 1)
+        or data["version"] != (3 if changed_path_flow else 2 if session_flow else 1)
         or data["source_id"] != source
         or source not in FIELDS
         or data["source_url"] != fixed_target(source).url
@@ -123,6 +126,8 @@ def load_contract(source: str) -> DOMContract:
             or len(data["postback_target"]) > 256
         ):
             raise SchemaChanged("reviewed postback target required")
+        if changed_path_flow and data["session_path"] != "/User/QuikStrikeView.aspx":
+            raise SchemaChanged("reviewed FedWatch session document path required")
     contract = DOMContract(
         source,
         data["permission_version"],
@@ -133,6 +138,7 @@ def load_contract(source: str) -> DOMContract:
         data.get("futures_price_header"),
         data.get("meeting_date_format", "iso"),
         data.get("postback_target"),
+        data.get("session_path"),
     )
     contract.check(source)
     return contract

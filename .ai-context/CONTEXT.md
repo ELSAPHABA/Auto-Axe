@@ -4,6 +4,8 @@
 
 ## METADATA (메타데이터)
 
+- **최신 Session 37:** [CME 문서 경로 변경 대응 후보](phases/phase-02/2026-11-28-37.md). 시작 8b761a2 clean. CME v3 manifest에 검수된 QuikStrikeView.aspx session_path 추가, same-origin/entry query/동일 frame 및 단일 client-side 200 GET/POST 경계 유지, v1/v2 유지. Chromium/Scrapling 합성 v2/v3 flow 및 Windows/Linux Docker 동일 56 tests 양쪽 통과. 실제 redirect/query/POST/표/이용권/수집 미검증, source 비활성 유지. Phase2 VALIDATION_PENDING.
+
 - **최신 Session 36:** [CME 실제 문서 경로 재검수](phases/phase-02/2026-11-28-36.md). 시작 4f4140a clean. 정상 공개 Chrome parent, iframe QuikStrikeTools.aspx entry → 로드된 QuikStrikeView.aspx(동일 host), Probabilities postback 메뉴 확인. HTTP method/status/redirect 미확인, browser attachment 종료로 click/표 미검증. v2 same-path 계약 불일치 regression 추가, 추측 v3 구현 없음. 실제 source grant/실데이터 없음, Phase2 VALIDATION_PENDING.
 
 - **최신 Session 35:** [CME 세션/Postback 검수 후보](phases/phase-02/2026-11-28-35.md). 시작 2fe2c25. CME v2 reviewed manifest + exact postback target, same-frame browser session GET 및 클릭으로 발생한 단일 form POST 구현, 실제 Chromium/Scrapling 합성 전체 흐름 통과. 302 route callback 누락 실험 때문에 HTTP redirects 계속 금지. Windows/Linux Docker 관련 54 tests 양쪽 통과. 실제 공급자 redirect/POST/DOM/확률 및 서면 이용권 미검증, source 비활성 유지. Phase2 VALIDATION_PENDING.

@@ -30,6 +30,7 @@ class Fence:
         frame: str,
         postback_target: str | None = None,
         permit: Callable[[], None] | None = None,
+        session_path: str | None = None,
     ) -> None:
         self.frame = frame_url(frame)
         if postback_target is not None and (
@@ -38,6 +39,11 @@ class Fence:
         ):
             raise SchemaChanged("invalid postback target")
         self.postback_target = postback_target
+        if session_path is not None and (
+            not postback_target or session_path != "/User/QuikStrikeView.aspx"
+        ):
+            raise SchemaChanged("invalid reviewed session document path")
+        self.session_path = session_path
         self.permit = permit
         self.entry_loaded = False
         self.parent_frame: Frame | None = None
@@ -90,7 +96,7 @@ class Fence:
                 and frame == self.entry_frame
                 and self.session_url is None
                 and frame.url == self.frame
-                and session_url_matches(self.frame, req.url)
+                and session_url_matches(self.frame, req.url, self.session_path)
             ):
                 return "session"
         if (
@@ -247,11 +253,11 @@ def read_visible(page: Page, contract: DOMContract, fence: Fence | None = None) 
         if fence is None:
             raise SchemaChanged("reviewed browser flow required")
         frame.wait_for_url(
-            lambda url: session_url_matches(contract.frame_url or "", url),
+            lambda url: session_url_matches(contract.frame_url or "", url, contract.session_path),
             timeout=4000,
             wait_until="domcontentloaded",
         )
-        if frame.url != fence.session_url:
+        if frame.url != fence.session_url or frame != fence.entry_frame:
             raise SchemaChanged("FedWatch session transition not observed")
     elif frame.url != contract.frame_url:
         raise SchemaChanged("FedWatch frame navigation changed")
@@ -300,7 +306,7 @@ def fetch_rendered(contract: DOMContract, *, permit: Callable[[], None]) -> dict
     contract.check(SOURCE)
     if os.getenv("AUTOAXE_FEDWATCH_EGRESS_VERIFIED") != "1" or not contract.frame_url:
         raise SourceBlocked("restricted FedWatch egress and reviewed frame required")
-    fence = Fence(contract.frame_url, contract.postback_target, permit)
+    fence = Fence(contract.frame_url, contract.postback_target, permit, contract.session_path)
     permit()
     for host in sorted(HOSTS):
         public_addresses(host)

@@ -55,15 +55,18 @@ def bp(raw: str) -> tuple[int, int]:
     return low, high
 
 
-def session_url_matches(entry: str, current: str) -> bool:
+def session_url_matches(entry: str, current: str, session_path: str | None = None) -> bool:
     """Recognize a browser-generated session URL, never construct or replay one."""
     base = urlsplit(frame_url(entry))
+    if session_path not in (None, "/User/QuikStrikeView.aspx"):
+        return False
     try:
         parts = urlsplit(current)
         if (
             len(current) > 2048
             or not current.isascii()
-            or (parts.scheme, parts.netloc, parts.path) != (base.scheme, base.netloc, base.path)
+            or (parts.scheme, parts.netloc, parts.path)
+            != (base.scheme, base.netloc, session_path or base.path)
             or parts.fragment
         ):
             return False

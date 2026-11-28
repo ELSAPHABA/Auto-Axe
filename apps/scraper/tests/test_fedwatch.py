@@ -135,6 +135,27 @@ def test_manifest_requires_reviewed_tab_and_browser(monkeypatch, tmp_path, fixtu
     assert load_contract(contract.source_id) == contract
     write({**data, "version": 2, "postback_target": "fixture$probabilities"})
     assert load_contract(contract.source_id).postback_target == "fixture$probabilities"
+    v3 = {
+        **data,
+        "version": 3,
+        "postback_target": "fixture$probabilities",
+        "session_path": "/User/QuikStrikeView.aspx",
+    }
+    assert load_contract(contract.source_id).session_path is None
+    write(v3)
+    assert load_contract(contract.source_id).session_path == "/User/QuikStrikeView.aspx"
+    for invalid in (
+        None,
+        "/User/QuikStrikeTools.aspx",
+        "/User/Other.aspx",
+        "https://example.test/",
+    ):
+        write({**v3, "session_path": invalid})
+        with pytest.raises(SchemaChanged):
+            load_contract(contract.source_id)
+    write({k: v for k, v in v3.items() if k != "session_path"})
+    with pytest.raises(SchemaChanged):
+        load_contract(contract.source_id)
     write({**data, "version": 2})
     with pytest.raises(SchemaChanged):
         load_contract(contract.source_id)
@@ -213,6 +234,15 @@ def test_session_v2_does_not_support_observed_view_path(fixture):
     changed = contract.frame_url.replace("QuikStrikeTools.aspx", "QuikStrikeView.aspx")
     changed += "&insid=123&qsid=11111111-2222-3333-4444-555555555555"
     assert not fedwatch.session_url_matches(contract.frame_url, changed)
+    path = "/User/QuikStrikeView.aspx"
+    assert fedwatch.session_url_matches(contract.frame_url, changed, path)
+    assert not fedwatch.session_url_matches(contract.frame_url, changed + "&other=1", path)
+    assert not fedwatch.session_url_matches(
+        contract.frame_url, changed.replace("QuikStrikeView.aspx", "Other.aspx"), path
+    )
+    assert not fedwatch.session_url_matches(
+        contract.frame_url, changed.replace("cmegroup-tools.quikstrike.net", "example.test"), path
+    )
 
 
 def test_price_header_cannot_hide_target_band():
@@ -291,20 +321,23 @@ def test_reviewed_postback_fails_closed(fixture, case):
     route.abort.assert_called_once()
 
 
-def test_reviewed_flow_real_browser_offline(monkeypatch, fixture):
+@pytest.mark.parametrize("session_path", [None, "/User/QuikStrikeView.aspx"])
+def test_reviewed_flow_real_browser_offline(monkeypatch, fixture, session_path):
     """Exercise the actual fence and normal browser form, no provider requests."""
     from playwright.sync_api import sync_playwright
 
     from autoaxe_scraper import fedwatch_browser as browser
 
     contract, html = reviewed_fixture(fixture)
-    contract = replace(contract, postback_target="fixture$probabilities")
+    contract = replace(contract, postback_target="fixture$probabilities", session_path=session_path)
     with sync_playwright() as pw:
         if not Path(pw.chromium.executable_path).is_file():
             pytest.skip("pinned Chromium not installed")
     assert contract.frame_url
     entry = contract.frame_url
     session = entry + "&insid=123&qsid=11111111-2222-3333-4444-555555555555"
+    if session_path is not None:
+        session = session.replace("/User/QuikStrikeTools.aspx", session_path)
     initial = "<script>setTimeout(()=>location.assign(" + json.dumps(session) + "), 100)</script>"
     current = (
         '<form method="post"><input type="hidden" name="__EVENTTARGET" id="target">'
