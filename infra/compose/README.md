@@ -168,6 +168,8 @@ only the displayed buy/sell amount, with the other three fields null. Basis
 3/4 preserve the full amount set, marking derived values explicitly. Never attach the
 browser to the market network or disable the Chromium sandbox.
 
+Session 31: browser services use the checked-in [Chromium seccomp profile](security/README.md) with cap_drop ALL and no-new-privileges retained. Run `python scripts/phase2_ops.py browser-check` on the intended host before enabling the separate SEIBro launcher or standalone browser workers. It requires no provider network or credentials.
+
 ### SEIBro daily collection (0024_seibro_daily)
 
 Session 24 supersedes the single-query schedule for normal US collection. The

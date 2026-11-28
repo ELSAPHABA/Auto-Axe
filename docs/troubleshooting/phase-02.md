@@ -276,3 +276,6 @@ CME 서면 이용 승인/실제 DOM 미확인 상태에서 실제 공급자 호�
 ## TS-02-51 — CME 직접 iframe 접근 거부 및 Linux sandbox 검수
 
 공개 FedWatch iframe 링크를 일반 웹 열람 도구에서 한 번 열었으나 QuikStrike unexpected null referrer 접근 거부. 직접 FetcherSession 수집 경로 제거, DynamicSession normal parent-page navigation과 reviewed Probabilities 탭만 승인형 운영 대상. 실제 이용권/DOM 미검증, Windows 32 pass. 새 Docker 이미지 빌드에서 Debian fonts-liberation Hash Sum mismatch로 apt exit100. 기존 브라우저 이미지에 현 src/tests를 bind한 network-none/운영 보안 옵션 시험에서 14 pass/2 fail, Chromium No usable sandbox. OS/호스트 제한의 세부 원인은 미확정. 해시 검증, Chromium sandbox, no-new-privileges 유지; 실제 환경 검수 전 활성화 금지. [Session 30](../../.ai-context/phases/phase-02/2026-11-28-30.md).
+## TS-02-52 — Chromium 사용자 namespace 및 브라우저 이미지 패키지 무결성
+
+Session 31: Docker 기본 seccomp에서 unshare EPERM 재현. Playwright v1.62.0 profile에서 unshare 성공했으나 chroot 단계 실패; namespace-local chroot syscall 추가 후 기존 이미지 16/16, 신규 이미지 3개 브라우저 수집기 68/68 통과. Chromium namespace/BPF/TSYNC 활성 진단, Yama 항목 No. cap_drop ALL/no-new-privileges/sandbox 유지. Debian HTTPS 전환 후 hash mismatch 없이 새 이미지 성공(원인 미확정). 브라우저 전용 프로필/해시 및 browser-check 도입. 실제 provider 승인/DOM/egress 별도. [Session31](../../.ai-context/phases/phase-02/2026-11-28-31.md).

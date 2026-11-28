@@ -4,6 +4,8 @@
 
 ## METADATA (메타데이터)
 
+- **최신 2026-11-28 Session 31:** [브라우저 운영 인프라 검수](phases/phase-02/2026-11-28-31.md). 기준 5cd3cba. Debian HTTPS 전환 후 새 이미지 build 성공, default seccomp에서 unshare EPERM 재현→Playwright v1.62.0 profile 적용 후 unshare 통과/Chromium chroot 실패→chroot syscall 추가 후 sandbox 유지 기동. 브라우저 전용 allowlist 및 라이선스/해시 고정, FedWatch/Toss/SEIBro Compose 연결, browser-check 및 통합 시작 전 검사. 새 이미지 network-none 회귀 68 passed, 실제 Chromium namespace/BPF 진단 및 Compose smoke 통과. 기존 Playwright 종료 경고 유지. CME 서면 이용권·실제 DOM/확률 데이터, 실제 운영 egress 및 전체 CI/soak 미검증. Phase2 VALIDATION_PENDING, Phase3 미착수.
+
 - **최신 사용자 확정 2026-11-28 session 30:** [FedWatch 검수](phases/phase-02/2026-11-28-30.md). 기준 HEAD eebdf43. 공식 가이드/한국어 페이지 확인, 공개 iframe 링크의 직접 열람은 QuikStrike null referrer 접근 거부(실제 확률 미수신), CME 서면 이용권 미확인. 직접 FetcherSession 경로 제거, DynamicSession만 승인형 운영 대상, visible Probabilities tab 및 futures-price column/date format reviewed 계약 강화. Windows 32 passed, Ruff/mypy 통과. 신규 Docker 이미지 Debian fonts-liberation Hash Sum mismatch 실패; 기존 browser image+현재 코드/운영 보안 옵션/network none에서 14 pass/2 fail(Chromium No usable sandbox). 실제 DOM/권한/egress/sandbox host 원인 미검증. 보안 완화 없음, source 비활성, Phase2 VALIDATION_PENDING, Phase3 미착수.
 
 - **최신 사용자 확정 2026-11-28 session 29:** [FedWatch 추가](phases/phase-02/2026-11-28-29.md). 기준 HEAD 6a8188d. 지정 CME 한국어 URL Target Rate - Probabilities, Scrapling FetcherSession/DynamicSession 선택형 reviewed DOM, 0026 migration, 전체 회의 확률 snapshot 및 차기 인상 scalar, owner-only 비거래/비배포, 최소 900초(권한 검수 필요), 17번째 opt-in profile. CME 사전 서면 승인 요구 및 실제 DOM 미검증으로 운영 기본 비활성; 실제 자동 수집 성공으로 간주 금지. Phase2 VALIDATION_PENDING, Phase3 미착수.

@@ -1,0 +1,2 @@
+# Byte-pinned Chromium policy: identical on Windows and Linux checkout.
+infra/compose/security/chromium-seccomp.json text eol=lf

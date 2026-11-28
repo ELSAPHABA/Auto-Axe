@@ -18,6 +18,8 @@
 ```powershell
 Copy-Item docs/examples/phase2.env.example .env.phase2
 python scripts/phase2_ops.py config
+# 브라우저 수집기를 사용할 호스트에서 실행 (실제 공급자 접속 없음)
+python scripts/phase2_ops.py browser-check
 # 실제 설정이 완료된 경우에만
 python scripts/phase2_ops.py up --confirm-existing-infra
 python scripts/phase2_ops.py --profile official --profile pizzint config
@@ -29,6 +31,8 @@ python scripts/phase2_ops.py --profile official --profile pizzint down
 ```
 
 `--profile`은 반복 가능. 운영 중인 모든 profile을 포함해 상태 조회/종료한다. `down -v`는 운영에서 사용하지 않는다. `up` 성공과 collector의 데이터 수신 성공은 다르다. 권한 미확인/수집 실패/TTL 초과는 정상 데이터로 치환하지 않는다.
+
+Session 31에서 Chromium용 allowlist seccomp 프로필을 추가했다. Toss/FedWatch 통합 시작 전에는 프로필 해시/보안 설정과 network-none browser-check를 확인한다. 별도 SEIBro 실행 전에도 같은 호스트에서 browser-check를 수행한다. 이 검사는 Chromium namespace 및 Seccomp-BPF 활성 여부를 검증하지만 실제 공급자 데이터, egress 또는 이용권을 증명하지는 않는다. [프로필 출처·보안 조건](../../infra/compose/security/README.md).
 
 | 프로필 | 역할 |
 |---|---|

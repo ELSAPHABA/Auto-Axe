@@ -2,7 +2,11 @@
 
 2026-11-27 KST. 원본 [Phase 계획](PHASE_PLAN.md) §5의 P2.1~P2.8을 변경하지 않는다. [상세 세션 기록](../../.ai-context/phases/phase-02/2026-11-27-01.md) · [별도 트러블슈팅](../troubleshooting/phase-02.md) · [전체 운영 맥락](../../.ai-context/CONTEXT.md).
 
-## 최신 사용자 변경 — 2026-11-28 Session 30
+## 최신 사용자 변경 — 2026-11-28 Session 31
+
+[Session 31](../../.ai-context/phases/phase-02/2026-11-28-31.md): Session 30 브라우저 이미지 빌드 및 Linux sandbox 오류 해결. Debian HTTPS, browser-specific seccomp, no-new-privileges/cap_drop ALL 유지, 3개 브라우저 수집기 공통 구성, network-none browser-check. 신규 이미지 68 passed, Chromium 내부 sandbox 진단 및 Compose smoke 성공. 실제 CME 이용권/DOM/수집 및 운영 egress/soak 미검증. Phase2 VALIDATION_PENDING.
+
+## 이전 사용자 변경 — 2026-11-28 Session 30
 
 [Session 30](../../.ai-context/phases/phase-02/2026-11-28-30.md): FedWatch 공식 가이드/공개 iframe 검수(직접 열람 접근 거부), 정적 직접 요청 제거, 승인형 DynamicSession Probabilities 탭 및 열/날짜 계약 강화. Windows 32 passed, Docker 신규 빌드 해시 불일치, 기존 이미지 격리 runtime 14 passed/2 failed(Chromium sandbox 기동 실패). 실제 공급자 수집 및 운영 런타임 미완료. Phase2 VALIDATION_PENDING.
 

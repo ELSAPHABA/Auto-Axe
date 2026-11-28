@@ -17,4 +17,6 @@ The [CME market data terms](https://www.cmegroup.com/trading/market-data-explana
 
 ## Tests
 
+Session 31: HTTPS Debian package downloads fixed the observed build hash mismatch. A Chromium-specific allowlist seccomp profile (Playwright v1.62.0 plus namespace-local chroot) permits sandbox initialization in the isolated Linux container. Fresh browser image and combined FedWatch/Toss/SEIBro regression tests passed (68 tests); Chromium sandbox diagnostic and network-none Compose smoke passed. This resolves the reproduced local infrastructure blockers, not the provider's access permission or real DOM verification. See [browser security notes](../../infra/compose/security/README.md).
+
 Synthetic HTML and real offline Chromium iframe DOM extraction, backend independently validated distribution, disposable PostgreSQL 17 scheduling, candidate rejection, review/promotion/idempotency, read-only owner visibility and permission-version changes. Session 30 additionally verifies the offline tab click, ignored futures price column, strict manifest, direct-request rejection and HTTP denial fences. Actual provider collection remains unverified. See Sessions 29 and 30 for exact outcomes.

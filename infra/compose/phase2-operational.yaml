@@ -256,6 +256,7 @@ services:
     command: ["/app/.venv/bin/python", "-m", "autoaxe.entrypoints.scrape_scheduler_cli", "schedule", "--sources", "cme_fedwatch", "--daemon"]
   fedwatch-worker:
     <<: *worker
+    security_opt: ["no-new-privileges:true", "seccomp:./security/chromium-seccomp.json"]
     profiles: [fedwatch]
     build:
       context: ../..
@@ -317,6 +318,7 @@ services:
     command: ["dramexchange", "--daemon"]
   toss-worker:
     <<: *worker
+    security_opt: ["no-new-privileges:true", "seccomp:./security/chromium-seccomp.json"]
     profiles: [toss]
     build:
       context: ../..

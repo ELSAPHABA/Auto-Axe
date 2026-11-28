@@ -12,6 +12,7 @@ RUN uv sync --locked && useradd --uid 10003 --no-create-home scraper
 FROM scraper-base AS seibro-browser
 ENV PLAYWRIGHT_BROWSERS_PATH=/opt/playwright HOME=/tmp
 RUN uv sync --locked --group browser \
+    && sed -i 's|http://deb.debian.org/|https://deb.debian.org/|g' /etc/apt/sources.list.d/debian.sources \
     && /app/.venv/bin/python -m playwright install --with-deps chromium
 USER 10003
 ENTRYPOINT ["/app/.venv/bin/python", "-m", "autoaxe_scraper.seibro_browser", "--reserved-capture"]

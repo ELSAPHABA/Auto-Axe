@@ -1,14 +1,20 @@
 """Phase 2 operational entry point. Never bootstrap, grant, or seed real DBs."""
 
 import argparse
+import hashlib
 import json
 import re
 import subprocess
 from pathlib import Path
 from urllib.parse import urlsplit
+from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parents[1]
 COMPOSE = ROOT / "infra/compose/phase2-operational.yaml"
+SECURITY = ROOT / "infra/compose/security"
+BROWSER_PROFILE = "seccomp:./security/chromium-seccomp.json"
+BROWSER_PROFILE_SHA256 = "3eadd4dc0f2a76847234d29dfda2f99e9889ceab4e709905193e28486507364f"
+BROWSER_SERVICES = {"fedwatch-worker", "toss-worker"}
 PROFILES = (
     "official", "mexc", "binance-qqq", "ratios", "yahoo-treasury", "treasury-fallback",
     "binance-spot", "binance-metals", "oil", "vix", "equity-volume",
@@ -43,6 +49,17 @@ def validate(config, *, operational=False):
             raise ValueError("live/MCP execution must remain disabled")
         if svc.get("privileged") or svc.get("ports") or svc.get("network_mode"):
             raise ValueError("unexpected privilege, public port or network mode")
+        if name in BROWSER_SERVICES:
+            if (
+                set(svc.get("security_opt", [])) != {"no-new-privileges:true", BROWSER_PROFILE}
+                or set(svc.get("cap_drop", [])) != {"ALL"}
+                or svc.get("cap_add")
+                or not svc.get("read_only")
+                or svc.get("pid")
+                or svc.get("ipc") == "host"
+            ):
+                raise ValueError("browser sandbox boundary changed")
+            verify_browser_profile()
         for mount in svc.get("volumes", []):
             if not mount.get("read_only") or "docker.sock" in str(mount).lower():
                 raise ValueError("unsafe operational bind mount")
@@ -104,11 +121,41 @@ def validate(config, *, operational=False):
             raise ValueError(f"required isolated network unavailable: {name}")
 
 
+def verify_browser_profile():
+    if hashlib.sha256((SECURITY / "chromium-seccomp.json").read_bytes()).hexdigest() != BROWSER_PROFILE_SHA256:
+        raise ValueError("browser seccomp profile digest mismatch")
+
+
+def browser_check():
+    """Build and attest the browser image without DB, provider or TLS secrets."""
+    verify_browser_profile()
+    image = "autoaxe-browser-preflight:local"
+    subprocess.run(
+        ["docker", "build", "--target", "toss-browser", "-f", "apps/scraper/Dockerfile",
+         "-t", image, "."], cwd=ROOT, check=True,
+    )
+    name = "autoaxe-browser-check-" + uuid4().hex
+    try:
+        subprocess.run(
+        ["docker", "run", "--rm", "--name", name, "--network", "none", "--read-only",
+         "--tmpfs", "/tmp", "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true",
+         "--security-opt", f"seccomp={SECURITY / 'chromium-seccomp.json'}",
+         "--init", "--pids-limit", "128", "--memory", "1g", "--cpus", "0.5",
+         "--shm-size", "128m", "--user", "10003:10003",
+         "--mount", f"type=bind,source={SECURITY / 'browser_smoke.py'},target=/run/browser_smoke.py,readonly",
+         "--entrypoint", "/app/.venv/bin/python", image, "/run/browser_smoke.py"],
+            cwd=ROOT, check=True, timeout=60,
+        )
+    except subprocess.TimeoutExpired:
+        subprocess.run(["docker", "rm", "-f", name], cwd=ROOT, capture_output=True, timeout=10, check=False)
+        raise
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--env-file", type=Path, default=ROOT / ".env.phase2")
     parser.add_argument("--profile", action="append", choices=PROFILES, default=[])
-    parser.add_argument("action", choices=("config", "up", "ps", "logs", "down"))
+    parser.add_argument("action", choices=("config", "up", "ps", "logs", "down", "browser-check"))
     parser.add_argument("--confirm-existing-infra", action="store_true")
     parser.add_argument("--confirm-egress", action="store_true")
     args = parser.parse_args()
@@ -116,7 +163,9 @@ def main():
     for profile in sorted(set(args.profile)):
         base += ["--profile", profile]
     try:
-        if args.action in {"config", "up"}:
+        if args.action == "browser-check":
+            browser_check()
+        elif args.action in {"config", "up"}:
             config = json.loads(captured(base + ["config", "--format", "json"]))
             validate(config, operational=args.action == "up")
             if args.action == "config":
@@ -124,6 +173,8 @@ def main():
                 return
             if not args.confirm_existing_infra or args.profile and not args.confirm_egress:
                 raise ValueError("explicit existing-infrastructure and selected egress confirmation required")
+            if BROWSER_SERVICES & config["services"].keys():
+                browser_check()
             # Preflight is inside the API image, using only read/app roles.
             # No credentials are printed and no DB initialization occurs.
             subprocess.run(base + ["build", "api"], cwd=ROOT, check=True)
@@ -135,7 +186,7 @@ def main():
             command = {"ps": ["ps", "--all"], "logs": ["logs", "--tail", "100"],
                        "down": ["down"]}[args.action]
             subprocess.run(base + command, cwd=ROOT, check=True)
-    except (ValueError, OSError, subprocess.CalledProcessError) as exc:
+    except (ValueError, OSError, subprocess.SubprocessError) as exc:
         # Do not stringify process errors; the command can contain secrets.
         parser.exit(1, f"Phase 2 operation refused: {exc if isinstance(exc, ValueError) else 'command failed'}\n")
 

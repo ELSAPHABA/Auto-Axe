@@ -91,7 +91,7 @@ services:
     tmpfs: ["/tmp"]
     shm_size: 256m
     cap_drop: [ALL]
-    security_opt: ["no-new-privileges:true"]
+    security_opt: ["no-new-privileges:true", "seccomp:./security/chromium-seccomp.json"]
     pids_limit: 256
     mem_limit: 1g
     cpus: 1.0
