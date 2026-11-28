@@ -4,6 +4,8 @@
 
 ## METADATA (메타데이터)
 
+- **최신 Session 33:** [운영 core HTTP/SSE 재현 검수](phases/phase-02/2026-11-28-33.md). 시작 f555123 clean. 기존 563개 로컬 테스트 기록 유지. `scripts/phase2_core_smoke.py` 추가, 실제 임시 PG17/0026 및 운영 API/Web 기동, HTTP 인증/미승인 차단, 실제 Web proxy SSE ready/heartbeat/reconnect/열린 세션 폐기 resync/재접속 401 검증 exit0. 임시 자원 정리 확인. 실제 운영 .env.phase2, 공급자 이용권 및 실측, IdP/egress/soak/원격 CI 여전히 미검증. Phase2 VALIDATION_PENDING.
+
 - **최신 2026-11-28 Session 32:** [로컬 통합 회귀 재검증](phases/phase-02/2026-11-28-32.md). 시작 6700bdf clean. Windows CRLF/Git LF seccomp hash 차이 수정(정책 JSON 의미 동일), 17 profile config 및 보안 unit 3 pass, CI 등록, browser-check pass. 전체 scraper Docker 143 pass, frontend 15+1 E2E, executor 3 pass. backend 최초 397 pass/1 fail(CNN PIT cutoff host clock), DB clock fixture 수정 후 전체 398 pass. 합계 563개 로컬 테스트 통과. 새 PG17/0026_fedwatch와 내부 네트워크로 운영 core 실제 기동, Web proxy health/auth 200, unauth/revoke 401, 미승인 FedWatch 403. 실제 .env.phase2 없음, 공급자 실측/권한/IdP/egress/soak 및 원격 CI 미검증, Phase2 VALIDATION_PENDING/Phase3 미착수.
 
 - **최신 2026-11-28 Session 31:** [브라우저 운영 인프라 검수](phases/phase-02/2026-11-28-31.md). 기준 5cd3cba. Debian HTTPS 전환 후 새 이미지 build 성공, default seccomp에서 unshare EPERM 재현→Playwright v1.62.0 profile 적용 후 unshare 통과/Chromium chroot 실패→chroot syscall 추가 후 sandbox 유지 기동. 브라우저 전용 allowlist 및 라이선스/해시 고정, FedWatch/Toss/SEIBro Compose 연결, browser-check 및 통합 시작 전 검사. 새 이미지 network-none 회귀 68 passed, 실제 Chromium namespace/BPF 진단 및 Compose smoke 통과. 기존 Playwright 종료 경고 유지. CME 서면 이용권·실제 DOM/확률 데이터, 실제 운영 egress 및 전체 CI/soak 미검증. Phase2 VALIDATION_PENDING, Phase3 미착수.

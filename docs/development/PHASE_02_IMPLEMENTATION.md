@@ -2,7 +2,11 @@
 
 2026-11-27 KST. 원본 [Phase 계획](PHASE_PLAN.md) §5의 P2.1~P2.8을 변경하지 않는다. [상세 세션 기록](../../.ai-context/phases/phase-02/2026-11-27-01.md) · [별도 트러블슈팅](../troubleshooting/phase-02.md) · [전체 운영 맥락](../../.ai-context/CONTEXT.md).
 
-## 최신 사용자 변경 — 2026-11-28 Session 32
+## 최신 사용자 변경 — Session 33
+
+[Session 33](../../.ai-context/phases/phase-02/2026-11-28-33.md): 기존 563개 테스트 완료 상태에서 반복 가능한 disposable core smoke를 추가했다. 실제 PG17/0026 및 운영 Web proxy HTTP/SSE ready/heartbeat/reconnect/권한 폐기 resync/재접속 401 통과. 실제 공급자·OIDC·egress·장시간 검증 미실시. Phase2 VALIDATION_PENDING.
+
+## 이전 사용자 변경 — 2026-11-28 Session 32
 
 [Session 32](../../.ai-context/phases/phase-02/2026-11-28-32.md): 재개 시 기존 브라우저 인프라 커밋 확인, seccomp LF checkout digest 수정 및 구성 CI 테스트 추가. Docker 전체 scraper 143 passed, frontend 15+1 E2E, executor 3 passed, 운영 구성 3 passed. Backend 최초 397 passed/1 failed(CNN PIT 조회 fixture clock), 수정 후 전체 398 passed. 합계 563개 로컬 테스트 통과. 최신 마이그레이션 0026으로 운영 core 재기동 및 Web proxy 인증/미승인·폐기 차단 확인. 실제 공급자/운영 OIDC·egress/soak 및 원격 CI는 별도, Phase2 VALIDATION_PENDING.
 
