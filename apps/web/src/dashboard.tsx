@@ -223,6 +223,7 @@ function IndicatorCard({ row }: { row: IndicatorView }) {
         : row.label;
   if (row.indicator_id === "PENTAGON_PIZZA_PIZZINT")
     return <DoughconCard row={row} />;
+  if (row.indicator_id === "US_FED_RATE_PROBABILITY") return <FedWatchCard />;
   return (
     <article className="indicator-card" aria-label={label}>
       <div className="indicator-card-top">
@@ -275,6 +276,107 @@ function IndicatorCard({ row }: { row: IndicatorView }) {
           원본·시계열 상세
         </Link>
       )}
+    </article>
+  );
+}
+
+export function FedWatchCard() {
+  const session = useQuery({
+    queryKey: ["auth", "session"],
+    queryFn: hasAuthorizedSession,
+    retry: false,
+    refetchInterval: 30_000,
+  });
+  const history = useQuery({
+    queryKey: ["authorized", "history", "US_FED_RATE_PROBABILITY"],
+    queryFn: () => getApprovedMarketSeries("US_FED_RATE_PROBABILITY", 1),
+    enabled: session.data === true && !session.isError,
+    retry: false,
+    refetchInterval: 30_000,
+  });
+  const [selected, setSelected] = useState("");
+  const point =
+    session.data === true && !session.isError && !history.isError
+      ? history.data?.data[0]
+      : undefined;
+  const distribution = point?.fedwatch;
+  const meetings = distribution?.meetings ?? [];
+  const meeting =
+    meetings.find((m) => m.meeting_date === selected) ?? meetings[0];
+  const asOf = history.data?.meta.as_of?.slice(0, 10);
+  const expired = meeting && asOf && meeting.meeting_date < asOf;
+  const range = (low: number, high: number) =>
+    `${(low / 100).toFixed(2)}–${(high / 100).toFixed(2)}%`;
+  return (
+    <article className="indicator-card" aria-label="미국 금리 인상 확률">
+      <div className="indicator-card-top">
+        <span className="indicator-source">CME FedWatch</span>
+      </div>
+      <h3>미국 금리 인상 확률</h3>
+      {distribution && meeting ? (
+        <>
+          <label>
+            FOMC 회의{" "}
+            <select
+              value={meeting.meeting_date}
+              onChange={(e) => setSelected(e.target.value)}
+            >
+              {meetings.map((m) => (
+                <option key={m.meeting_date}>{m.meeting_date}</option>
+              ))}
+            </select>
+          </label>
+          <p className="indicator-note">
+            수집 당시 목표금리{" "}
+            {range(
+              distribution.current_lower_bp,
+              distribution.current_upper_bp,
+            )}
+          </p>
+          <div className="indicator-value">
+            {expired ? "—" : meeting.hike}
+            <span>%</span>
+          </div>
+          {expired && <p role="status">지난 회의의 과거 검수 데이터입니다.</p>}
+          <p>
+            인하 {meeting.cut}% · 동결 {meeting.hold}% · 인상 {meeting.hike}%
+          </p>
+          <table>
+            <thead>
+              <tr>
+                <th>목표금리</th>
+                <th>확률</th>
+              </tr>
+            </thead>
+            <tbody>
+              {meeting.probabilities.map((p) => (
+                <tr key={p.lower_bp}>
+                  <td>{range(p.lower_bp, p.upper_bp)}</td>
+                  <td>{p.probability}%</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <p className="indicator-note">
+            수집 시각 (UTC): {point?.received_at} · 원본 갱신 시각 미확인. 미래
+            회의는 현재 목표금리 대비 확률이며 회의 자체의 인상 확률과 다릅니다.
+          </p>
+        </>
+      ) : (
+        <>
+          <div className="indicator-value">—</div>
+          <p className="indicator-note">
+            승인된 수집 데이터 없음 · 실제 수집 권한 및 DOM 검수 필요
+          </p>
+        </>
+      )}
+      <a
+        href="https://www.cmegroup.com/ko/markets/interest-rates/cme-fedwatch-tool.html"
+        target="_blank"
+        rel="noreferrer"
+      >
+        CME FedWatch 원본
+      </a>
     </article>
   );
 }

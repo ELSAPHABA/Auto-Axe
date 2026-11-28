@@ -2,7 +2,7 @@
 
 import os
 from datetime import date
-from typing import Annotated
+from typing import Annotated, Any
 
 import psycopg
 from fastapi import APIRouter, Cookie, HTTPException, Query, Request
@@ -10,6 +10,8 @@ from fastapi import APIRouter, Cookie, HTTPException, Query, Request
 from autoaxe.adapters.authorized_cnn import CnnGraphPage, read_cnn_graphs
 from autoaxe.adapters.contracts import Contract, Identifier, Money, UtcTime
 from autoaxe.domain.catalog import catalog
+from autoaxe.domain.fedwatch import SID as FEDWATCH_SID
+from autoaxe.domain.fedwatch import validate_details
 from autoaxe.domain.owner_access import is_configured_owner
 from autoaxe.entrypoints.auth import SESSION_COOKIE
 from autoaxe.entrypoints.auth import _dsn as identity_dsn
@@ -60,6 +62,38 @@ class DailyBar(Contract):
     features: dict[str, Money | None]
 
 
+class FedWatchOutcome(Contract):
+    lower_bp: int
+    upper_bp: int
+    probability: Money
+
+
+class FedWatchMeeting(Contract):
+    meeting_date: date
+    probabilities: list[FedWatchOutcome]
+    cut: Money
+    hold: Money
+    hike: Money
+
+
+class FedWatchDistribution(Contract):
+    current_lower_bp: int
+    current_upper_bp: int
+    meetings: list[FedWatchMeeting]
+
+
+def fedwatch_view(row: dict[str, Any]) -> FedWatchDistribution:
+    details = row["metadata"]["fedwatch"]
+    return FedWatchDistribution(
+        current_lower_bp=details["current_lower_bp"],
+        current_upper_bp=details["current_upper_bp"],
+        meetings=[
+            FedWatchMeeting.model_validate(m)
+            for m in validate_details(details, row["received_at"].date())
+        ],
+    )
+
+
 class AuthorizedPoint(Contract):
     event_key: str
     revision: int
@@ -70,6 +104,7 @@ class AuthorizedPoint(Contract):
     available_at: UtcTime
     bar: DailyBar | None = None
     fundamentals: dict[str, Money | None] | None = None
+    fedwatch: FedWatchDistribution | None = None
 
 
 class AuthorizedMeta(Contract):
@@ -167,6 +202,7 @@ def list_authorized_market_observations(
                 }
                 if series_id in {"NVDA_FUNDAMENTALS", "QLD_FUNDAMENTALS"}
                 else None,
+                fedwatch=fedwatch_view(row) if series_id == FEDWATCH_SID else None,
             )
             for row in rows
         ],

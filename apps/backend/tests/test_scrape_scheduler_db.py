@@ -76,7 +76,11 @@ def test_generic_scheduler_and_review_fences(monkeypatch, cnn_details):
                             source,
                             version,
                             Jsonb(dict.fromkeys(SERIES[source], 1)),
-                            86400 if source == "dramexchange" else 300,
+                            86400
+                            if source == "dramexchange"
+                            else 900
+                            if source == "cme_fedwatch"
+                            else 300,
                         ),
                     )
                 return version
@@ -134,6 +138,83 @@ def test_generic_scheduler_and_review_fences(monkeypatch, cnn_details):
                         reviewed_at,
                     ),
                 )
+
+        from autoaxe.adapters.authorized_market_api import fedwatch_view
+        from autoaxe.infrastructure.authorized_market import authorized_observations
+
+        assert tick("cme_fedwatch") == "blocked"
+        grant("cme_fedwatch")
+        assert tick("cme_fedwatch") == "scheduled"
+        fw = lease("cme_fedwatch")
+        date = (datetime.now(UTC) + timedelta(days=10)).date().isoformat()
+        candidate = {
+            "series_id": "US_FED_RATE_PROBABILITY",
+            "value": "7",
+            "source_event_at": None,
+            "quality": "manual_review_required",
+            "automated_trading_allowed": False,
+            "details": {
+                "current_lower_bp": 375,
+                "current_upper_bp": 400,
+                "meetings": [
+                    {
+                        "meeting_date": date,
+                        "probabilities": [
+                            {"lower_bp": 350, "upper_bp": 375, "probability": "45"},
+                            {"lower_bp": 375, "upper_bp": 400, "probability": "48"},
+                            {"lower_bp": 400, "upper_bp": 425, "probability": "7"},
+                        ],
+                    }
+                ],
+            },
+        }
+        with psycopg.connect(market) as conn:
+            with pytest.raises(ValueError, match="probability mismatch"):
+                complete(
+                    conn,
+                    fw.job_id,
+                    fw.source_id,
+                    fw.lease_token,
+                    fw.nonce,
+                    [{**candidate, "value": "8"}],
+                )
+            with pytest.raises(PermissionDenied):
+                gate(conn, candidate["series_id"], "trading")
+        quarantine(fw, [candidate])
+        review(fw, {candidate["series_id"]: "percent"})
+        with psycopg.connect(market) as conn:
+            assert promote_reviewed(conn, fw.job_id) == "promoted"
+            assert promote_reviewed(conn, fw.job_id) == "duplicate"
+        read_dsn = psycopg.conninfo.make_conninfo(
+            **opts,
+            dbname="autoaxe_market",
+            user="autoaxe_market_read",
+            password=passwords["autoaxe_market_read"],
+        )
+        with psycopg.connect(read_dsn) as conn:
+            cutoff = conn.execute("SELECT clock_timestamp()").fetchone()[0]
+            with pytest.raises(PermissionDenied):
+                authorized_observations(conn, series_id=candidate["series_id"], cutoff=cutoff)
+            rows = authorized_observations(
+                conn,
+                series_id=candidate["series_id"],
+                cutoff=cutoff,
+                private_use=True,
+            )
+            assert len(rows) == 1
+            assert fedwatch_view(rows[0]).meetings[0].hike == "7"
+        grant("cme_fedwatch", adapter=False)
+        with psycopg.connect(read_dsn) as conn:
+            cutoff = conn.execute("SELECT clock_timestamp()").fetchone()[0]
+            assert (
+                authorized_observations(
+                    conn,
+                    series_id=candidate["series_id"],
+                    cutoff=cutoff,
+                    private_use=True,
+                )
+                == []
+            )
 
         assert tick("toss") == "blocked"
         grant("toss", adapter=False)

@@ -4,6 +4,8 @@
 
 ## METADATA (메타데이터)
 
+- **최신 사용자 확정 2026-11-28 session 29:** [FedWatch 추가](phases/phase-02/2026-11-28-29.md). 기준 HEAD 6a8188d. 지정 CME 한국어 URL Target Rate - Probabilities, Scrapling FetcherSession/DynamicSession 선택형 reviewed DOM, 0026 migration, 전체 회의 확률 snapshot 및 차기 인상 scalar, owner-only 비거래/비배포, 최소 900초(권한 검수 필요), 17번째 opt-in profile. CME 사전 서면 승인 요구 및 실제 DOM 미검증으로 운영 기본 비활성; 실제 자동 수집 성공으로 간주 금지. Phase2 VALIDATION_PENDING, Phase3 미착수.
+
 - **최신 사용자 확정 2026-11-28 session 28:** [운영 환경 통합](phases/phase-02/2026-11-28-28.md). 기준 HEAD 6182c19. BEA/Census/FRED/SEC는 API 미준비로 mock만 테스트 후 넘어가라는 사용자 승인, 운영 대상 제외. 6 mock task→실제 임시 PG→인가 BFF, MEXC pong fix, 16 opt-in profile 운영 Compose/CLI/preflight/가이드, 새 ratio/Treasury/spot/metal runtime 연결. 개발 fixture Docker 기동+재시작 2 synthetic rows 보존, 운영 core 별도 내부 네트워크 임시 DB `up --wait` exit0, 후속 ps cp949 문제. 전체 backend 395 passed/2 failed 후 해당 2개 재검증 통과, 변경 provider/WS 67 passed; 최종 전체 CI 미실행. 실제 운영 infra/소스 권한/egress/24~48h soak 및 실제 수집 미검증. Phase2 IN_PROGRESS/VALIDATION_PENDING, Phase3 미착수.
 
 - **최신 사용자 확정 2026-11-28 session 27:** [DRAMeXchange Fetcher 전환](phases/phase-02/2026-11-28-27.md). 기준 HEAD 46b9966. Scrapling FetcherSession + Selector, curl-cffi 0.17.0 고정 및 IP pin/TLS/무proxy/1MB 스트림 제한 유지. browser fallback 없음. Windows 전체 125 passed/2 skipped, 새 기본 Docker 이미지 격리 20+1 passed(보류 2건 포함, distinct 127), Chromium 바이너리 없음, Ruff/mypy/lock 통과. 실제 공급자/운영 권한 미검증. Phase2 exit BLOCKED.

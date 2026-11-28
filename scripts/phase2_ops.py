@@ -12,7 +12,7 @@ COMPOSE = ROOT / "infra/compose/phase2-operational.yaml"
 PROFILES = (
     "official", "mexc", "binance-qqq", "ratios", "yahoo-treasury", "treasury-fallback",
     "binance-spot", "binance-metals", "oil", "vix", "equity-volume",
-    "equity-daily", "pizzint", "cnn", "dram", "toss",
+    "equity-daily", "pizzint", "cnn", "dram", "toss", "fedwatch",
 )
 CORE_ENV = (
     "AUTOAXE_APP_RUNTIME_DSN", "AUTOAXE_MARKET_READ_DSN",
@@ -82,6 +82,8 @@ def validate(config, *, operational=False):
             raise ValueError("VIX requires an exact reviewed evidence reference")
         if name == "toss-worker" and env.get("AUTOAXE_TOSS_EGRESS_VERIFIED") != "1":
             raise ValueError("Toss requires independently verified restricted egress")
+        if name == "fedwatch-worker" and env.get("AUTOAXE_FEDWATCH_EGRESS_VERIFIED") != "1":
+            raise ValueError("FedWatch requires independently verified restricted egress")
         for mount in svc.get("volumes", []):
             if mount.get("type") == "bind" and not Path(mount["source"]).exists():
                 raise ValueError(f"missing read-only evidence/TLS mount for {name}")

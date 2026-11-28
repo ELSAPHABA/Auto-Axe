@@ -107,6 +107,16 @@
             "title": "Event Key",
             "type": "string"
           },
+          "fedwatch": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FedWatchDistribution"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "fundamentals": {
             "anyOf": [
               {
@@ -1079,6 +1089,99 @@
         ],
         "title": "FamilyState",
         "type": "string"
+      },
+      "FedWatchDistribution": {
+        "additionalProperties": false,
+        "properties": {
+          "current_lower_bp": {
+            "title": "Current Lower Bp",
+            "type": "integer"
+          },
+          "current_upper_bp": {
+            "title": "Current Upper Bp",
+            "type": "integer"
+          },
+          "meetings": {
+            "items": {
+              "$ref": "#/components/schemas/FedWatchMeeting"
+            },
+            "title": "Meetings",
+            "type": "array"
+          }
+        },
+        "required": [
+          "current_lower_bp",
+          "current_upper_bp",
+          "meetings"
+        ],
+        "title": "FedWatchDistribution",
+        "type": "object"
+      },
+      "FedWatchMeeting": {
+        "additionalProperties": false,
+        "properties": {
+          "cut": {
+            "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$",
+            "title": "Cut",
+            "type": "string"
+          },
+          "hike": {
+            "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$",
+            "title": "Hike",
+            "type": "string"
+          },
+          "hold": {
+            "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$",
+            "title": "Hold",
+            "type": "string"
+          },
+          "meeting_date": {
+            "format": "date",
+            "title": "Meeting Date",
+            "type": "string"
+          },
+          "probabilities": {
+            "items": {
+              "$ref": "#/components/schemas/FedWatchOutcome"
+            },
+            "title": "Probabilities",
+            "type": "array"
+          }
+        },
+        "required": [
+          "meeting_date",
+          "probabilities",
+          "cut",
+          "hold",
+          "hike"
+        ],
+        "title": "FedWatchMeeting",
+        "type": "object"
+      },
+      "FedWatchOutcome": {
+        "additionalProperties": false,
+        "properties": {
+          "lower_bp": {
+            "title": "Lower Bp",
+            "type": "integer"
+          },
+          "probability": {
+            "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$",
+            "title": "Probability",
+            "type": "string"
+          },
+          "upper_bp": {
+            "title": "Upper Bp",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "lower_bp",
+          "upper_bp",
+          "probability"
+        ],
+        "title": "FedWatchOutcome",
+        "type": "object"
       },
       "FixtureChange": {
         "additionalProperties": false,

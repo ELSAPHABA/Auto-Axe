@@ -25,7 +25,7 @@ from autoaxe_scraper.transport import (
     fetch_cnn_fear_greed,
 )
 
-HTTP_SOURCES = frozenset({"cnn", "dramexchange", "toss"})
+HTTP_SOURCES = frozenset({"cnn", "dramexchange", "toss", "cme_fedwatch"})
 BROKER_PATH = "/internal/v1/scrape/jobs"
 MAX_BROKER_BYTES = 262_144
 JOB_BUDGET_SECONDS = 25
@@ -165,6 +165,10 @@ def run_once(
         raise BrokerError("source uses a fixed dedicated adapter")
     if source == "dramexchange" and (contract is None) == (fixture_parser is None):
         raise BrokerError("reviewed DOM contract required; fixtures must be injected explicitly")
+    if source == "cme_fedwatch" and (contract is None or fixture_parser is not None):
+        raise BrokerError("reviewed FedWatch contract required")
+    if source == "cme_fedwatch" and os.environ.get("AUTOAXE_FEDWATCH_EGRESS_VERIFIED") != "1":
+        raise BrokerError("restricted FedWatch egress not verified")
     if contract is not None:
         contract.check(source)
     data = broker.post(BROKER_PATH + "/claim", {"source_id": source, "lease_seconds": 30})
@@ -193,6 +197,11 @@ def run_once(
             from autoaxe_scraper.toss_browser import fetch_toss_two_year
 
             parsed = fetch_toss_two_year(permit=permit)
+        elif source == "cme_fedwatch":
+            from autoaxe_scraper.fedwatch import fetch_fedwatch
+
+            assert contract is not None
+            parsed = fetch_fedwatch(contract, permit=permit)
         else:
             from autoaxe_scraper.dram_fetcher import fetch_dramexchange_html
 

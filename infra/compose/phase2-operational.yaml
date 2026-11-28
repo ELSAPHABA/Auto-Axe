@@ -204,7 +204,7 @@ services:
     command: ["/app/.venv/bin/python", "-m", "autoaxe.entrypoints.pizzint_cli"]
   scrape-broker:
     <<: *backend
-    profiles: [cnn, dram, toss]
+    profiles: [cnn, dram, toss, fedwatch]
     networks: [market, control]
     environment:
       <<: *runtime
@@ -248,6 +248,40 @@ services:
     networks: [market]
     environment: *scheduler-env
     command: ["/app/.venv/bin/python", "-m", "autoaxe.entrypoints.scrape_scheduler_cli", "schedule", "--sources", "toss", "--daemon"]
+  fedwatch-scheduler:
+    <<: *backend
+    profiles: [fedwatch]
+    networks: [market]
+    environment: *scheduler-env
+    command: ["/app/.venv/bin/python", "-m", "autoaxe.entrypoints.scrape_scheduler_cli", "schedule", "--sources", "cme_fedwatch", "--daemon"]
+  fedwatch-worker:
+    <<: *worker
+    profiles: [fedwatch]
+    build:
+      context: ../..
+      dockerfile: apps/scraper/Dockerfile
+      target: toss-browser
+    networks: [control, fedwatch-egress]
+    environment:
+      <<: *worker-env
+      AUTOAXE_SCRAPE_DOM_CONTRACT: /run/fedwatch/contract.json
+      AUTOAXE_SCRAPE_DOM_CONTRACT_SHA256: ${AUTOAXE_FEDWATCH_DOM_SHA256:-}
+      AUTOAXE_FEDWATCH_EGRESS_VERIFIED: ${AUTOAXE_FEDWATCH_EGRESS_VERIFIED:-0}
+    volumes:
+      - type: bind
+        source: ${AUTOAXE_SCRAPER_TLS_DIR:-./unconfigured-worker-tls}
+        target: /run/scrape-tls
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${AUTOAXE_FEDWATCH_DOM_CONTRACT:-./unconfigured-fedwatch-contract.json}
+        target: /run/fedwatch/contract.json
+        read_only: true
+        bind: {create_host_path: false}
+    command: ["cme_fedwatch", "--daemon"]
+    shm_size: 256m
+    pids_limit: 256
+    mem_limit: 1g
   cnn-worker:
     <<: *worker
     profiles: [cnn]
@@ -322,3 +356,6 @@ networks:
   toss-egress:
     external: true
     name: ${AUTOAXE_TOSS_EGRESS_NETWORK:-unconfigured-toss-egress}
+  fedwatch-egress:
+    external: true
+    name: ${AUTOAXE_FEDWATCH_EGRESS_NETWORK:-unconfigured-fedwatch-egress}

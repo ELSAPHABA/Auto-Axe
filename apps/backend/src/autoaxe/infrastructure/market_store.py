@@ -12,7 +12,9 @@ from psycopg.types.json import Jsonb
 
 from autoaxe.domain.canonical import canonical_sha256
 from autoaxe.domain.catalog import SOURCE_URLS, catalog
-from autoaxe.domain.market import Candidate
+from autoaxe.domain.fedwatch import SID as FEDWATCH_SID
+from autoaxe.domain.fedwatch import validate_candidate as validate_fedwatch
+from autoaxe.domain.market import Candidate, Quality
 from autoaxe.domain.types import utc_string
 
 MARKET_DBS = {"autoaxe_market", "autoaxe_dev", "autoaxe_test"}
@@ -92,8 +94,8 @@ def gate(conn: Connection[Any], series_id: str, action: str = "storage") -> dict
         raise PermissionDenied("retired PizzINT series")
     if series_id == "UST_2Y_NAVER":
         raise PermissionDenied("retired Naver series")
-    if series_id == "UST_2Y_TOSS" and action == "redistribution":
-        raise PermissionDenied("Toss observations are private only")
+    if series_id in {"UST_2Y_TOSS", "US_FED_RATE_PROBABILITY"} and action == "redistribution":
+        raise PermissionDenied("observations are private only")
     if series_id == "PENTAGON_PIZZA_PIZZINT" and action == "trading":
         raise PermissionDenied("DOUGHCON is informational only")
     if action == "trading" and series_id in {
@@ -102,6 +104,7 @@ def gate(conn: Connection[Any], series_id: str, action: str = "storage") -> dict
         "BRENT_YAHOO_FUTURES_WS",
         "VIX_YAHOO_WS",
         "CNN_FEAR_GREED_CNN",
+        "US_FED_RATE_PROBABILITY",
     }:
         raise PermissionDenied("unverified WebSocket series is informational only")
     with conn.cursor(row_factory=dict_row) as cur:
@@ -179,6 +182,25 @@ def emit(
 def ingest(conn: Connection[Any], item: Candidate) -> tuple[str, int, bool]:
     """Lock per series, recheck gate, deduplicate and atomically append + outbox."""
     verify_connection(conn, write=True)
+    if item.series_id == FEDWATCH_SID:
+        if (
+            item.quality != Quality.MANUAL_CHECKED
+            or item.source_event_at is not None
+            or item.metadata.get("source_time_verified") is not False
+            or item.metadata.get("automated_trading_allowed") is not False
+        ):
+            raise ValueError("FedWatch requires reviewed nontrading display values")
+        validate_fedwatch(
+            {
+                "series_id": item.series_id,
+                "value": item.value,
+                "source_event_at": None,
+                "quality": "manual_review_required",
+                "automated_trading_allowed": False,
+                "details": item.metadata.get("fedwatch"),
+            },
+            item.received_at.date(),
+        )
     # Admin permission updates must use the same source lock (see set_permission).
     series = catalog().get(item.series_id)
     if series is None:
@@ -324,7 +346,11 @@ def set_permission(
     """Administrator-only; must never be exposed through an unauthenticated endpoint."""
     if source not in SOURCE_URLS or not evidence.strip():
         raise ValueError("missing source/permission evidence")
-    if (source == "pizzint" and trading) or (source == "toss" and redistribution):
+    if (
+        (source == "pizzint" and trading)
+        or (source == "toss" and redistribution)
+        or (source == "cme_fedwatch" and (trading or redistribution))
+    ):
         raise ValueError("source is private/informational only")
     conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("source:" + source,))
     conn.execute(

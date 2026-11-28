@@ -331,6 +331,7 @@ export interface components {
             bar?: components["schemas"]["DailyBar"] | null;
             /** Event Key */
             event_key: string;
+            fedwatch?: components["schemas"]["FedWatchDistribution"] | null;
             /** Fundamentals */
             fundamentals?: {
                 [key: string]: string | null;
@@ -662,6 +663,40 @@ export interface components {
          * @enum {string}
          */
         FamilyState: "YES" | "NO" | "UNKNOWN";
+        /** FedWatchDistribution */
+        FedWatchDistribution: {
+            /** Current Lower Bp */
+            current_lower_bp: number;
+            /** Current Upper Bp */
+            current_upper_bp: number;
+            /** Meetings */
+            meetings: components["schemas"]["FedWatchMeeting"][];
+        };
+        /** FedWatchMeeting */
+        FedWatchMeeting: {
+            /** Cut */
+            cut: string;
+            /** Hike */
+            hike: string;
+            /** Hold */
+            hold: string;
+            /**
+             * Meeting Date
+             * Format: date
+             */
+            meeting_date: string;
+            /** Probabilities */
+            probabilities: components["schemas"]["FedWatchOutcome"][];
+        };
+        /** FedWatchOutcome */
+        FedWatchOutcome: {
+            /** Lower Bp */
+            lower_bp: number;
+            /** Probability */
+            probability: string;
+            /** Upper Bp */
+            upper_bp: number;
+        };
         /** FixtureChange */
         FixtureChange: {
             /** Expected Version */

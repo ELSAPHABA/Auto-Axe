@@ -16,6 +16,7 @@ from autoaxe_scraper.parsers import DRAM_ITEMS, SchemaChanged, decimal, text
 from autoaxe_scraper.policy import fixed_target
 
 FIELDS = {
+    "cme_fedwatch": {"iframe", "root", "title", "current", "table"},
     "naver": {"root", "symbol", "yield", "timestamp"},
     "dramexchange": {"root", "title", "table", "timestamp"},
 }
@@ -27,6 +28,8 @@ class DOMContract:
     permission_version: int
     expires_at: datetime
     selectors: dict[str, str]
+    frame_url: str | None = None
+    render_mode: str = "static"
 
     def check(self, source: str, version: int | None = None) -> None:
         if (
@@ -50,15 +53,18 @@ def load_contract(source: str) -> DOMContract:
     if (
         not isinstance(data, dict)
         or set(data)
-        != {
-            "version",
-            "source_id",
-            "source_url",
-            "permission_version",
-            "expires_at",
-            "evidence_ref",
-            "selectors",
-        }
+        != (
+            {
+                "version",
+                "source_id",
+                "source_url",
+                "permission_version",
+                "expires_at",
+                "evidence_ref",
+                "selectors",
+            }
+            | ({"frame_url", "render_mode"} if source == "cme_fedwatch" else set())
+        )
         or type(data["version"]) is not int
         or data["version"] != 1
         or data["source_id"] != source
@@ -79,7 +85,19 @@ def load_contract(source: str) -> DOMContract:
     expires = datetime.fromisoformat(data["expires_at"])
     if expires.utcoffset() is None:
         raise SchemaChanged("missing contract timezone")
-    contract = DOMContract(source, data["permission_version"], expires, data["selectors"])
+    frame = data.get("frame_url")
+    mode = data.get("render_mode", "static")
+    if source == "cme_fedwatch":
+        from autoaxe_scraper.fedwatch import frame_url
+
+        if not isinstance(frame, str):
+            raise SchemaChanged("reviewed FedWatch iframe URL required")
+        if mode not in ("static", "dynamic"):
+            raise SchemaChanged("reviewed FedWatch rendering mode required")
+        frame_url(frame)
+    contract = DOMContract(
+        source, data["permission_version"], expires, data["selectors"], frame, mode
+    )
     contract.check(source)
     return contract
 

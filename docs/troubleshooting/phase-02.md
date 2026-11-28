@@ -270,3 +270,6 @@
 ## TS-02-49 — 통합 검증 중 Pong 및 DB/호스트 시간·출력 경계 (Session 28)
 
 MEXC pending pong에 다음 ping이 기존 deadline을 덮어쓰지 않도록 수정, 관련 회귀 통과. 전체 pytest 최초 395 passed/2 failed: Phase1 revoke-test claim None(원인 확정하지 않음), Phase2 새 mock PIT row 미표시(시간 차 가능성, mock clock만 DB 기반으로 변경). 재검증 2 passed. 기존 실측 정책 및 운영 permission/cutoff 유지. 임시 dev stack API/Web restart 직후 호스트 HTTP reset 발생, 내부 API/프록시 모두 2 persisted rows 확인. 새 operational core 첫 테스트 env edge 변수 오기 수정 후 up exit0, 후속 ps stdout cp949 decoding으로 추가 HTTP 검증 미실행. config capture UTF-8 명시. 실제 운영 및 최종 전체 CI 증거로 확대하지 않는다. [Session 28](../../.ai-context/phases/phase-02/2026-11-28-28.md).
+## TS-02-50 — FedWatch iframe 계약 및 합성 테스트 검증
+
+CME 서면 이용 승인/실제 DOM 미확인 상태에서 실제 공급자 호출을 하지 않았다. 명시적 FetcherSession/DynamicSession 계약과 고정 iframe, 25bp 분포 및 표시 반올림 검증, source time null을 사용한다. 초기 Ruff/mypy 오류는 타입/형식 수정, 신규 UI 테스트 2건 실패는 합성 인증 응답의 authenticated metadata 누락 수정으로 해결했다. 최종 scraper 27 passed, 실제 임시 PostgreSQL 통합 1 passed, UI 15 passed 및 build 성공. 기존 Playwright 종료 경고와 Vite 500kB 초과 경고 유지. [Session 29](../../.ai-context/phases/phase-02/2026-11-28-29.md).

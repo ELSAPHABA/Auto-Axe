@@ -16,14 +16,17 @@ from autoaxe.application.cnn_graphs import save_graphs, validate_details
 from autoaxe.application.market_worker import record_health
 from autoaxe.domain.canonical import canonical_sha256
 from autoaxe.domain.catalog import SOURCE_URLS, catalog
+from autoaxe.domain.fedwatch import SID as FEDWATCH_SID
+from autoaxe.domain.fedwatch import validate_candidate as validate_fedwatch
 from autoaxe.domain.market import Candidate, Quality
 from autoaxe.domain.types import decimal_string, utc_string
 from autoaxe.infrastructure.jobs import retry_after
 from autoaxe.infrastructure.market_store import PermissionDenied, gate, ingest, verify_connection
 from autoaxe.infrastructure.sessions import digest
 
-SOURCES = {"cnn", "pizzint", "dramexchange", "seibro", "toss"}
+SOURCES = {"cnn", "pizzint", "dramexchange", "seibro", "toss", "cme_fedwatch"}
 SERIES = {
+    "cme_fedwatch": (FEDWATCH_SID,),
     "cnn": ("CNN_FEAR_GREED_CNN",),
     "dramexchange": ("DRAM_DDR5_UDIMM_AUTO", "DRAM_DDR5_RDIMM_AUTO"),
     "toss": ("UST_2Y_TOSS",),
@@ -73,7 +76,7 @@ def adapter_grant(conn: Connection[Any], source: str, version: int) -> int:
     # A renewed approval is not a license to shorten an outstanding Retry-After.
     if circuit and ((circuit[0] == version and circuit[1]) or circuit[2]):
         raise PermissionDenied("source circuit open")
-    return max(int(row[0]), 900) if source == "toss" else int(row[0])
+    return max(int(row[0]), 900) if source in {"toss", "cme_fedwatch"} else int(row[0])
 
 
 def reap(conn: Connection[Any], source: str) -> int:
@@ -431,6 +434,11 @@ def complete(
 
 def validate_candidates(source: str, candidates: list[dict[str, Any]]) -> None:
     """Constrain quarantined candidate schema even if a trusted worker is compromised."""
+    if source == "cme_fedwatch":
+        if len(candidates) != 1:
+            raise ValueError("expected one FedWatch snapshot")
+        validate_fedwatch(candidates[0], datetime.now(UTC).date())
+        return
     common = {"series_id", "value", "source_event_at", "quality"}
     dram_items = {
         "DRAM_DDR5_UDIMM_AUTO": "DDR5 UDIMM 16GB 4800/5600",
@@ -659,6 +667,8 @@ def promote_reviewed(conn: Connection[Any], job_id: str) -> str:
                     symbol="ROB.US2YT-RR",
                     source_time_verified=False,
                 )
+            if source == "cme_fedwatch":
+                metadata.update(fedwatch=item["details"], source_time_verified=False)
             candidate = Candidate(
                 sid,
                 key,

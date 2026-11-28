@@ -40,6 +40,10 @@ class SourcePolicy:
 
 
 SOURCES = {
+    "cme_fedwatch": SourcePolicy(
+        "cme_fedwatch",
+        "https://www.cmegroup.com/ko/markets/interest-rates/cme-fedwatch-tool.html",
+    ),
     "cnn": SourcePolicy(
         "cnn",
         "https://production.dataviz.cnn.io/index/fearandgreed/graphdata",

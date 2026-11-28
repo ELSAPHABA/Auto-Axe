@@ -18,6 +18,15 @@ class IndicatorDefinition:
 
 STATIC = (
     IndicatorDefinition(
+        "US_FED_RATE_PROBABILITY",
+        "미국 금리 인상 확률",
+        "rates",
+        "cme_fedwatch",
+        "percent",
+        "15m",
+        "차기 FOMC 현재 목표금리 대비 상승 확률; 수집 권한/원본 시각 미확인",
+    ),
+    IndicatorDefinition(
         "UST_2Y_TOSS",
         "미국 국채 2년 (토스증권)",
         "market",

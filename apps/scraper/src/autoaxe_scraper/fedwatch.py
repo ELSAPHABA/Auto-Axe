@@ -1,0 +1,180 @@
+"""Permission-gated FedWatch adapter; no guessed live selectors or API.
+
+Only an independently reviewed public iframe URL and DOM contract are accepted.
+The reviewed rendering mode is explicit; no fallback on failed requests.
+"""
+
+import re
+from collections.abc import Callable
+from datetime import UTC, date, datetime
+from decimal import Decimal
+from typing import Any
+from urllib.parse import urlsplit
+
+from scrapling import Selector
+
+from autoaxe_scraper.dram_fetcher import _fetch_pinned_html
+from autoaxe_scraper.parsers import SchemaChanged, text
+from autoaxe_scraper.policy import fixed_target
+from autoaxe_scraper.reviewed_dom import DOMContract, one
+from autoaxe_scraper.transport import public_addresses
+
+SID = "US_FED_RATE_PROBABILITY"
+SOURCE = "cme_fedwatch"
+
+
+def frame_url(value: str) -> str:
+    parts = urlsplit(value)
+    if (
+        parts.scheme != "https"
+        or parts.hostname != "cmegroup-tools.quikstrike.net"
+        or parts.port is not None
+        or parts.username
+        or parts.password
+        or parts.fragment
+        or parts.path != "/User/QuikStrikeTools.aspx"
+        or not parts.query
+        or len(value) > 2048
+    ):
+        raise SchemaChanged("unreviewed FedWatch iframe")
+    return value
+
+
+def bp(raw: str) -> tuple[int, int]:
+    match = re.fullmatch(r"(\d{1,4})\s*[-–]\s*(\d{1,4})", raw)
+    if not match:
+        raise SchemaChanged("expected target range in basis points")
+    low, high = map(int, match.groups())
+    if not 0 <= low < high <= 2000 or high - low != 25:
+        raise SchemaChanged("unexpected target range")
+    return low, high
+
+
+def parse_table(contract: DOMContract, html: str, *, today: date) -> dict[str, Any]:
+    contract.check(SOURCE)
+    root = one(Selector(html), contract.selectors["root"])
+    title = text(one(root, contract.selectors["title"]))
+    current = text(one(root, contract.selectors["current"]))
+    table = one(root, contract.selectors["table"])
+    # Reviewed contract requires a visible table with ISO dates and bps headers;
+    # other layouts/date formats must be independently reviewed before enabling.
+    rows = table.css("tr")
+    if not 2 <= len(rows) <= 25:
+        raise SchemaChanged("unexpected FedWatch row count")
+    heads = [text(cell) for cell in rows[0].css("th")]
+    return parse_display(
+        title,
+        current,
+        heads,
+        [[text(cell) for cell in row.css("td")] for row in rows[1:]],
+        today=today,
+    )
+
+
+def parse_display(
+    title: str, current_label: str, heads: list[str], data: list[list[str]], *, today: date
+) -> dict[str, Any]:
+    if title != "Target Rate - Probabilities":
+        raise SchemaChanged("wrong FedWatch section")
+    current = bp(current_label)
+    if not 1 <= len(data) <= 24:
+        raise SchemaChanged("unexpected FedWatch row count")
+    if not 2 <= len(heads) <= 82 or heads[0] != "Meeting Date":
+        raise SchemaChanged("unexpected FedWatch header")
+    ranges = [bp(label) for label in heads[1:]]
+    if any((low - current[0]) % 25 for low, _ in ranges):
+        raise SchemaChanged("target ranges not aligned to current rate")
+    if ranges != sorted(set(ranges)) or any(
+        a[1] != b[0] for a, b in zip(ranges, ranges[1:], strict=False)
+    ):
+        raise SchemaChanged("noncontiguous target ranges")
+    meetings: list[dict[str, Any]] = []
+    for cells in data:
+        if len(cells) != len(heads):
+            raise SchemaChanged("FedWatch row width changed")
+        try:
+            meeting = date.fromisoformat(cells[0])
+        except ValueError as exc:
+            raise SchemaChanged("unverified meeting date") from exc
+        if meeting < today or (meeting - today).days > 730 or meeting.isoformat() != cells[0]:
+            raise SchemaChanged("meeting date outside reviewed horizon")
+        probabilities: list[dict[str, Any]] = []
+        tolerance = Decimal(0)
+        for (low, high), raw in zip(ranges, cells[1:], strict=True):
+            if not re.fullmatch(r"\d{1,3}(?:\.\d{1,4})?%", raw):
+                raise SchemaChanged("invalid probability display")
+            p = Decimal(raw[:-1])
+            if not 0 <= p <= 100:
+                raise SchemaChanged("probability outside range")
+            tolerance += Decimal(1).scaleb(-len(raw[:-1].partition(".")[2])) / 2
+            probabilities.append({"lower_bp": low, "upper_bp": high, "probability": str(p)})
+        total = sum((Decimal(p["probability"]) for p in probabilities), Decimal(0))
+        if abs(total - 100) > min(tolerance, Decimal("0.5")):
+            raise SchemaChanged("probability total mismatch")
+        for direction in (-1, 0, 1):
+            subtotal = sum(
+                (
+                    Decimal(p["probability"])
+                    for p in probabilities
+                    if ((p["lower_bp"] > current[0]) - (p["lower_bp"] < current[0])) == direction
+                ),
+                Decimal(0),
+            )
+            if subtotal > 100:
+                raise SchemaChanged("probability subtotal exceeds 100")
+        meetings.append({"meeting_date": meeting.isoformat(), "probabilities": probabilities})
+    dates = [m["meeting_date"] for m in meetings]
+    if dates != sorted(set(dates)):
+        raise SchemaChanged("duplicate or unordered meeting dates")
+    hike = sum(
+        (
+            Decimal(p["probability"])
+            for p in meetings[0]["probabilities"]
+            if p["lower_bp"] > current[0]
+        ),
+        Decimal(0),
+    )
+    return {
+        "series_id": SID,
+        "value": str(hike),
+        "source_event_at": None,
+        "quality": "manual_review_required",
+        "automated_trading_allowed": False,
+        "details": {
+            "current_lower_bp": current[0],
+            "current_upper_bp": current[1],
+            "meetings": meetings,
+        },
+    }
+
+
+def fetch_fedwatch(contract: DOMContract, *, permit: Callable[[], None]) -> dict[str, Any]:
+    contract.check(SOURCE)
+    if not contract.frame_url:
+        raise SchemaChanged("reviewed iframe URL required")
+    expected = frame_url(contract.frame_url)
+    if contract.render_mode == "dynamic":
+        from autoaxe_scraper.fedwatch_browser import fetch_rendered
+
+        return fetch_rendered(contract, permit=permit)
+    if contract.render_mode != "static":
+        raise SchemaChanged("unknown FedWatch rendering mode")
+
+    def fetch(url: str) -> str:
+        permit()
+        host = urlsplit(url).hostname
+        assert host is not None
+        addresses = public_addresses(host)
+        permit()
+        html = _fetch_pinned_html(url, addresses[0])
+        permit()
+        return html
+
+    parent = fetch(fixed_target(SOURCE).url)
+    frame = one(Selector(parent), contract.selectors["iframe"])
+    if frame.attrib.get("src") != expected:
+        raise SchemaChanged("FedWatch iframe changed")
+    # No redirect, arbitrary iframe, hidden endpoint, browser fallback or retry.
+    result = parse_table(contract, fetch(expected), today=datetime.now(UTC).date())
+    permit()
+    return result

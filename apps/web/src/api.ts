@@ -107,13 +107,17 @@ export async function getAuthorizedSnapshot(): Promise<AuthorizedSnapshot> {
 
 export async function getApprovedMarketSeries(
   seriesId: string,
+  limit = 200,
 ): Promise<ApprovedMarketPage> {
   if (!/^[A-Za-z0-9_:.-]{1,128}$/.test(seriesId))
     throw new Error("잘못된 지표 ID");
+  if (!Number.isInteger(limit) || limit < 1 || limit > 200)
+    throw new Error("잘못된 조회 건수");
   const response = await fetch(
     "/api/v1/dashboard/authorized/market/" +
       encodeURIComponent(seriesId) +
-      "?limit=200",
+      "?limit=" +
+      limit,
     { credentials: "same-origin", cache: "no-store" },
   );
   if (!response.ok)
