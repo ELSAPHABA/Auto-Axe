@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 COMPOSE = ROOT / "infra/compose/phase2-operational.yaml"
 SECURITY = ROOT / "infra/compose/security"
 BROWSER_PROFILE = "seccomp:./security/chromium-seccomp.json"
-BROWSER_PROFILE_SHA256 = "3eadd4dc0f2a76847234d29dfda2f99e9889ceab4e709905193e28486507364f"
+BROWSER_PROFILE_SHA256 = "77b352bf6d10708bea372c0067ad4ba9b45b082746bebc93274648735399f850"
 BROWSER_SERVICES = {"fedwatch-worker", "toss-worker"}
 PROFILES = (
     "official", "mexc", "binance-qqq", "ratios", "yahoo-treasury", "treasury-fallback",

@@ -64,6 +64,8 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
       - run: python3 scripts/init_dev_env.py
       - run: docker compose --env-file .env.phase0 -f infra/compose/dev.yaml config --quiet
+      - name: Validate operational profiles and browser policy
+        run: python3 scripts/test_phase2_ops.py
       - run: docker compose --env-file .env.phase0 -f infra/compose/dev.yaml up --build -d --wait
       - run: curl --fail --retry 5 --retry-connrefused http://127.0.0.1:18174/api/v1/system/health
       - run: docker compose --env-file .env.phase0 -f infra/compose/dev.yaml --profile fixture-collect run --rm fixture-collector

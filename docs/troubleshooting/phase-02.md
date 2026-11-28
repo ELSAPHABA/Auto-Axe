@@ -279,3 +279,6 @@ CME 서면 이용 승인/실제 DOM 미확인 상태에서 실제 공급자 호�
 ## TS-02-52 — Chromium 사용자 namespace 및 브라우저 이미지 패키지 무결성
 
 Session 31: Docker 기본 seccomp에서 unshare EPERM 재현. Playwright v1.62.0 profile에서 unshare 성공했으나 chroot 단계 실패; namespace-local chroot syscall 추가 후 기존 이미지 16/16, 신규 이미지 3개 브라우저 수집기 68/68 통과. Chromium namespace/BPF/TSYNC 활성 진단, Yama 항목 No. cap_drop ALL/no-new-privileges/sandbox 유지. Debian HTTPS 전환 후 hash mismatch 없이 새 이미지 성공(원인 미확정). 브라우저 전용 프로필/해시 및 browser-check 도입. 실제 provider 승인/DOM/egress 별도. [Session31](../../.ai-context/phases/phase-02/2026-11-28-31.md).
+## TS-02-53 — seccomp 체크아웃 해시 및 CNN fixture 조회 시계
+
+Session 32: 이전 Windows CRLF 작업본 hash와 Git LF blob hash가 달라 새 체크아웃에서 browser-check가 거부될 수 있었다. LF 정책/바이트 기준 digest 고정(규칙 변경 없음), 실제 17 profile/보안 설정 regression 3 passed 및 browser-check 성공. Backend 전체 최초 397 passed/1 failed: CNN revision2 저장 후 host cutoff 조회가 revision1을 반환. 합성 review time을 양쪽 clock 이하로, PIT cutoff를 DB clock으로 변경. 독립 PG17 및 수정 후 전체 backend 398 passed, 제품 권한·PIT 경계 변경 없음. [Session32](../../.ai-context/phases/phase-02/2026-11-28-32.md).

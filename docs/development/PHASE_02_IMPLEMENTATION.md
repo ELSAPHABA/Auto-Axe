@@ -2,7 +2,11 @@
 
 2026-11-27 KST. 원본 [Phase 계획](PHASE_PLAN.md) §5의 P2.1~P2.8을 변경하지 않는다. [상세 세션 기록](../../.ai-context/phases/phase-02/2026-11-27-01.md) · [별도 트러블슈팅](../troubleshooting/phase-02.md) · [전체 운영 맥락](../../.ai-context/CONTEXT.md).
 
-## 최신 사용자 변경 — 2026-11-28 Session 31
+## 최신 사용자 변경 — 2026-11-28 Session 32
+
+[Session 32](../../.ai-context/phases/phase-02/2026-11-28-32.md): 재개 시 기존 브라우저 인프라 커밋 확인, seccomp LF checkout digest 수정 및 구성 CI 테스트 추가. Docker 전체 scraper 143 passed, frontend 15+1 E2E, executor 3 passed, 운영 구성 3 passed. Backend 최초 397 passed/1 failed(CNN PIT 조회 fixture clock), 수정 후 전체 398 passed. 합계 563개 로컬 테스트 통과. 최신 마이그레이션 0026으로 운영 core 재기동 및 Web proxy 인증/미승인·폐기 차단 확인. 실제 공급자/운영 OIDC·egress/soak 및 원격 CI는 별도, Phase2 VALIDATION_PENDING.
+
+## 이전 사용자 변경 — 2026-11-28 Session 31
 
 [Session 31](../../.ai-context/phases/phase-02/2026-11-28-31.md): Session 30 브라우저 이미지 빌드 및 Linux sandbox 오류 해결. Debian HTTPS, browser-specific seccomp, no-new-privileges/cap_drop ALL 유지, 3개 브라우저 수집기 공통 구성, network-none browser-check. 신규 이미지 68 passed, Chromium 내부 sandbox 진단 및 Compose smoke 성공. 실제 CME 이용권/DOM/수집 및 운영 egress/soak 미검증. Phase2 VALIDATION_PENDING.
 

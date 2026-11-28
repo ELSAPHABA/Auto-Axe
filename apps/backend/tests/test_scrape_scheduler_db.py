@@ -115,10 +115,11 @@ def test_generic_scheduler_and_review_fences(monkeypatch, cnn_details):
 
         def review(item, units, *, hash_override=None, decision="checked"):
             with psycopg.connect(admin, dbname="autoaxe_market") as conn:
-                # Docker VM and Windows host clocks can differ. Use known
-                # host-side fixture times, leaving the production future-time
-                # fence unchanged.
-                reviewed_at = datetime.now(UTC)
+                # Keep synthetic review times at or before both clocks.
+                # Production rejects future host timestamps, while the BFF
+                # reads point-in-time history using the database clock.
+                db_now = conn.execute("SELECT clock_timestamp()").fetchone()[0]
+                reviewed_at = min(db_now, datetime.now(UTC))
                 conn.execute(
                     "UPDATE ops.scrape_results SET submitted_at=%s WHERE job_id=%s",
                     (reviewed_at - timedelta(seconds=1), item.job_id),
@@ -427,7 +428,7 @@ def test_generic_scheduler_and_review_fences(monkeypatch, cnn_details):
             password=passwords["autoaxe_market_read"],
         )
         with psycopg.connect(reader) as conn:
-            cutoff = datetime.now(UTC)
+            cutoff = conn.execute("SELECT clock_timestamp()").fetchone()[0]
             page = read_cnn_graphs(conn, cutoff, private_use=True)
             assert page.current.score == "65"
             assert page.current.comparisons["previous_close"] == "40.5"
@@ -464,7 +465,9 @@ def test_generic_scheduler_and_review_fences(monkeypatch, cnn_details):
                 conn.execute("SELECT count(*) FROM indicators.cnn_graph_points").fetchone()[0] == 18
             )
         with psycopg.connect(reader) as conn:
-            page2 = read_cnn_graphs(conn, datetime.now(UTC), private_use=True)
+            page2 = read_cnn_graphs(
+                conn, conn.execute("SELECT clock_timestamp()").fetchone()[0], private_use=True
+            )
             assert page2.graphs["market_volatility_vix"][0].revision == 2
             assert page2.graphs["market_volatility_vix"][0].value == "22"
             assert (
