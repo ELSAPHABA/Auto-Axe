@@ -694,7 +694,9 @@ def test_phase3_versioned_registry_and_durable_dry_run(monkeypatch):
         # Market preview reads committed, permission-pinned scalar inputs only.
         # These grants and observations exist solely in this disposable PG17.
         from autoaxe.domain.canonical import canonical_sha256
+        from autoaxe.domain.equity_samples import history_candidates
         from autoaxe.domain.market import Candidate
+        from autoaxe.domain.stock_groups import StockGroup
         from autoaxe.infrastructure.market_store import ingest, set_permission
 
         market_graph = Graph.model_validate(
@@ -737,6 +739,38 @@ def test_phase3_versioned_registry_and_durable_dry_run(monkeypatch):
         preview_url = ROOT + "/dry-runs/market-preview-run/market-preview"
         assert other.get(preview_url).status_code == 401
         assert owner.get(preview_url).json()["points"][0]["status"] == "denied"
+        daily_group = StockGroup.model_validate(
+            {
+                "group_id": "daily-market",
+                "version": 1,
+                "name": "Daily market",
+                "members": [
+                    {
+                        "instrument_id": "XNAS:NVDA:equity",
+                        "exchange": "XNAS",
+                        "instrument_type": "equity",
+                    },
+                    {"instrument_id": "ARCX:QLD:etf", "exchange": "ARCX", "instrument_type": "etf"},
+                ],
+            }
+        )
+        daily_url = ROOT + "/groups/daily-market"
+        assert (
+            owner.put(
+                daily_url,
+                json={
+                    "expected_version": 0,
+                    "definition": daily_group.model_dump(mode="json"),
+                },
+            ).status_code
+            == 200
+        )
+        daily_path = daily_url + "/daily-market-preview"
+        params = {"version": 1, "current_session": "2026-11-25", "baseline_session": "2026-11-24"}
+        assert other.get(daily_path, params=params).status_code == 401
+        denied = owner.get(daily_path, params=params)
+        assert denied.status_code == 200, denied.text
+        assert denied.json()["quality"] == "UNKNOWN" and not denied.json()["pairs"]
         with psycopg.connect(admin, dbname="autoaxe_market") as c:
             set_permission(
                 c,
@@ -747,6 +781,63 @@ def test_phase3_versioned_registry_and_durable_dry_run(monkeypatch):
                 storage=True,
                 trading=True,
             )
+        from dataclasses import replace
+
+        with psycopg.connect(dsn("autoaxe_market", "runtime")) as c:
+            stamp = datetime.now(UTC) - timedelta(seconds=1)
+            bars = {}
+            for symbol, values in (("NVDA", ("100", "102")), ("QLD", ("50", "49"))):
+                rows = [
+                    {
+                        "session_at": datetime(2026, 11, day, 15, tzinfo=UTC),
+                        "open": v,
+                        "high": v,
+                        "low": v,
+                        "close": v,
+                        "volume": "1000",
+                        "provider_final": True,
+                        "adjustment_generation": "fixture-generation",
+                        "provider_final_evidence": "fixture-reviewed",
+                    }
+                    for day, v in zip((24, 25), values, strict=True)
+                ]
+                for bar in history_candidates(symbol, rows, stamp):
+                    from autoaxe.infrastructure.market_store import gate
+
+                    bar = replace(
+                        bar,
+                        metadata={
+                            **bar.metadata,
+                            "capture_permission_version": gate(c, bar.series_id)[
+                                "permission_version"
+                            ],
+                        },
+                    )
+                    bars[(symbol, bar.key)] = bar
+                    ingest(c, bar)
+        daily_response = owner.get(daily_path, params=params)
+        assert daily_response.status_code == 200, daily_response.text
+        daily = daily_response.json()
+        assert daily["quality"] == "historical_closed_bars" and daily["execution_allowed"] is False
+        assert daily["metrics"]["GROUP_AVG_RETURN"] == "0"
+        assert daily["metrics"]["GROUP_UP_PCT"] == "50"
+        assert daily["pairs"]["XNAS:NVDA:equity"]["return_pct"] == "2"
+        assert daily["pairs"]["ARCX:QLD:etf"]["return_pct"] == "-2"
+        assert (
+            canonical_sha256({k: v for k, v in daily.items() if k != "snapshot_hash"})
+            == daily["snapshot_hash"]
+        )
+        with psycopg.connect(dsn("autoaxe_market", "runtime")) as c:
+            bar = bars[("NVDA", "2026-11-25")]
+            ingest(c, replace(bar, metadata={**bar.metadata, "invalidated": True}))
+        incomplete = owner.get(daily_path, params=params).json()
+        assert (
+            incomplete["quality"] == "UNKNOWN" and incomplete["metrics"]["GROUP_AVG_RETURN"] is None
+        )
+        assert incomplete["valid_count"] == 1
+        assert incomplete["excluded"]["XNAS:NVDA:equity"] == "missing_or_unverified_closed_bar"
+        holiday = owner.get(daily_path, params={**params, "current_session": "2026-11-26"}).json()
+        assert holiday["valid_count"] == 0 and holiday["quality"] == "UNKNOWN"
         with psycopg.connect(dsn("autoaxe_market", "runtime")) as c:
             now = datetime.now(UTC) - timedelta(seconds=1)
             oid, _, _ = ingest(c, Candidate("UST_10Y", "preview-1", "4.2", now, now, now))
@@ -1121,6 +1212,7 @@ def test_phase3_versioned_registry_and_durable_dry_run(monkeypatch):
         blocked = owner.get(preview_url).json()["points"][0]
         assert blocked["reason"] == "observation_authority_changed" and blocked["value"] is None
         assert owner.get(capture_url + "first/check").status_code == 403
+        assert owner.get(daily_path, params=params).json()["valid_count"] == 0
         assert owner.get(sequence_url).status_code == 403
         assert owner.get(capture_url + "second/sequence").status_code == 403
         with psycopg.connect(market_runtime) as c:

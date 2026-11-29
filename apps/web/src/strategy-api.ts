@@ -28,6 +28,9 @@ export type EvaluationPage = Schema["EvaluationPage"];
 export type MarketCaptureReceipt = Schema["Receipt"];
 export type CommittedCheck = Schema["CommittedCheck"];
 export type CommittedSequence = Schema["SequenceResult"];
+export type DailyGroupPreview = Schema["DailyGroupPreview"];
+export type DraftRecord = Schema["DraftRecord"];
+export type DraftPage = Schema["DraftPage"];
 
 export class StrategyError extends Error {
   constructor(public readonly status: number) {

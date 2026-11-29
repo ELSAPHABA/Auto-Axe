@@ -182,6 +182,12 @@ def test_real_browser_https_roundtrip(monkeypatch, tmp_path):
                         "SELECT count(*) FROM control.workflow_version_archives"
                     ).fetchone() == (1,)
                     assert conn.execute("SELECT count(*) FROM control.workflows").fetchone() == (2,)
+                    assert conn.execute(
+                        "SELECT count(*) FROM control.workflow_drafts WHERE closed_at IS NOT NULL"
+                    ).fetchone() == (1,)
+                    assert conn.execute(
+                        "SELECT count(*) FROM control.workflow_draft_revisions"
+                    ).fetchone() == (1,)
                 with psycopg.connect(dry_dsn) as conn:
                     assert conn.execute(
                         "SELECT count(*) FROM workflow.runs WHERE stopped"

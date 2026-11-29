@@ -4,6 +4,7 @@ import hmac
 import os
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import date
 from typing import Annotated, Any, Literal, cast
 
 import psycopg
@@ -51,6 +52,8 @@ from autoaxe.entrypoints.auth import CSRF_COOKIE, SESSION_COOKIE, _dsn, _trusted
 from autoaxe.infrastructure import workflow_capture as capture
 from autoaxe.infrastructure import workflow_committed_check as committed
 from autoaxe.infrastructure import workflow_committed_sequence as sequence
+from autoaxe.infrastructure import workflow_drafts as drafts
+from autoaxe.infrastructure import workflow_group_market as group_market
 from autoaxe.infrastructure import workflow_inbox as inbox
 from autoaxe.infrastructure import workflow_lifecycle as lifecycle
 from autoaxe.infrastructure import workflow_market as workflow_market
@@ -75,6 +78,12 @@ class GroupSave(Model):
 
 class GraphSave(Model):
     expected_version: Expected
+    definition: Graph
+
+
+class DraftSave(Model):
+    expected_revision: Annotated[int, Field(strict=True, ge=0, lt=1000)]
+    base_version: Expected
     definition: Graph
 
 
@@ -302,6 +311,31 @@ def retire_group(
     return Response(status_code=204)
 
 
+@router.get("/groups/{group_id}/daily-market-preview", operation_id="previewCommittedDailyGroup")
+def daily_group_preview(
+    group_id: Id,
+    current_session: date,
+    baseline_session: date,
+    sid: Sid = None,
+    version: int = Query(..., ge=1, le=9007199254740991),
+) -> group_market.DailyGroupPreview:
+    with authority(sid, "groups:read", touch=False) as (conn, grant):
+        if not is_configured_owner(grant.subject_ref) or "indicators:read" not in grant.scopes:
+            raise PermissionError("private group market data denied")
+        definition = cast(
+            StockGroup,
+            store.get_definition(conn, grant.subject_ref, "group", group_id, version),
+        )
+        dsn = os.getenv("AUTOAXE_MARKET_READ_DSN")
+        if not dsn:
+            raise HTTPException(503, "market read not configured")
+        try:
+            with psycopg.connect(dsn, connect_timeout=3) as market:
+                return group_market.preview(market, definition, current_session, baseline_session)
+        except PermissionDenied as exc:
+            raise HTTPException(403, "market read denied") from exc
+
+
 @router.post(
     "/groups/{group_id}/aggregate",
     operation_id="aggregateFixtureStockGroup",
@@ -415,6 +449,62 @@ def migrate_workflow_draft(
 ) -> MigratedDraft:
     with authority(sid, "workflows:write", csrf(request, cookie, header), {"strategy_editor"}):
         return migrate_draft(body)
+
+
+@router.get("/workflow-drafts", operation_id="listWorkflowDrafts")
+def list_workflow_drafts(
+    sid: Sid = None, after: str = Query("", max_length=128), limit: int = Query(20, ge=1, le=50)
+) -> drafts.DraftPage:
+    with authority(sid, "workflows:read", touch=False) as (conn, grant):
+        return drafts.list_drafts(conn, grant.subject_ref, after, limit)
+
+
+@router.get("/workflow-drafts/{draft_id}", operation_id="getWorkflowDraft")
+def get_workflow_draft(draft_id: Id, sid: Sid = None) -> drafts.DraftRecord:
+    with authority(sid, "workflows:read", touch=False) as (conn, grant):
+        return drafts.get(conn, grant.subject_ref, draft_id)
+
+
+@router.put(
+    "/workflow-drafts/{draft_id}", operation_id="registerWorkflowDraft", dependencies=[BodyCheck]
+)
+def register_workflow_draft(
+    draft_id: Id,
+    body: DraftSave,
+    request: Request,
+    sid: Sid = None,
+    cookie: CsrfCookie = None,
+    header: CsrfHeader = None,
+) -> drafts.DraftRecord:
+    with authority(sid, "workflows:write", csrf(request, cookie, header), {"strategy_editor"}) as (
+        conn,
+        grant,
+    ):
+        return drafts.save(
+            conn,
+            grant.subject_ref,
+            draft_id,
+            body.expected_revision,
+            body.base_version,
+            body.definition,
+        )
+
+
+@router.delete("/workflow-drafts/{draft_id}", operation_id="closeWorkflowDraft", status_code=204)
+def close_workflow_draft(
+    draft_id: Id,
+    request: Request,
+    expected_revision: int = Query(..., ge=1, le=1000),
+    sid: Sid = None,
+    cookie: CsrfCookie = None,
+    header: CsrfHeader = None,
+) -> Response:
+    with authority(sid, "workflows:write", csrf(request, cookie, header), {"strategy_editor"}) as (
+        conn,
+        grant,
+    ):
+        drafts.close(conn, grant.subject_ref, draft_id, expected_revision)
+    return Response(status_code=204)
 
 
 @router.get("/workflows/{workflow_id}", operation_id="getWorkflow")

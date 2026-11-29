@@ -12,7 +12,8 @@
         "exchange": {
           "enum": [
             "XNYS",
-            "XNAS"
+            "XNAS",
+            "ARCX"
           ],
           "title": "Exchange",
           "type": "string"

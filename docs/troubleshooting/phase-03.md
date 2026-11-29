@@ -1,5 +1,12 @@
 # Phase 3 트러블슈팅
 
+## TS-03-08 — 그룹 일봉 조회 및 서버 초안 참조
+
+- 일봉 조회의 HTTP query `version`은 JSON strict 정수 모델과 구별하여 범위 제한 query 정수로 받는다. 비인가 owner 요청의 기존 인증 응답은 401이며 통합 시험의 잘못된 403 기대값을 수정했다. 권한 차단 자체를 완화하지 않았다.
+- 확정 일봉의 최신 revision이 무효화되거나 조정 세대가 다르면 과거 유효 revision으로 되돌아가거나 장중 값을 만들어내지 않는다. source_event_at 미확인 일봉은 명시 거래일 비교만 허용한다.
+- 초안 revision 저장과 대상 보관/삭제의 race는 동일 registry 및 group lock으로 직렬화한다. 이전 revision의 참조 원장은 보존하되 열린 초안의 최신 revision만 삭제를 막는다. 명시 닫기 후에는 실행 버전의 참조가 별도로 유지된다.
+- 신규 SQL/테스트 장문은 Ruff 규격으로 분할했다. PG17 일봉/초안/upgrade 및 실제 Chromium HTTPS BFF 경로를 재검증했다. [Session 11](../../.ai-context/phases/phase-03/2026-11-29-11.md).
+
 ## TS-03-07 — 버전 보관의 HTTP Path 타입
 
 - 신규 archive endpoint의 strict 정수 annotation은 문자열 HTTP path를 422로 거부했다. JSON body의 strict 버전 규격은 유지하고 path만 범위가 제한된 FastAPI Path 정수로 바꾸었다.

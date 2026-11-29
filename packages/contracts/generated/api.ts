@@ -606,6 +606,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/strategy/groups/{group_id}/daily-market-preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Daily Group Preview */
+        get: operations["previewCommittedDailyGroup"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/strategy/run-reservations": {
         parameters: {
             query?: never;
@@ -652,6 +669,42 @@ export interface paths {
         /** Release Run */
         post: operations["releaseRunReservation"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/strategy/workflow-drafts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Workflow Drafts */
+        get: operations["listWorkflowDrafts"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/strategy/workflow-drafts/{draft_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Workflow Draft */
+        get: operations["getWorkflowDraft"];
+        /** Register Workflow Draft */
+        put: operations["registerWorkflowDraft"];
+        post?: never;
+        /** Close Workflow Draft */
+        delete: operations["closeWorkflowDraft"];
         options?: never;
         head?: never;
         patch?: never;
@@ -1030,6 +1083,109 @@ export interface components {
             /** Volume */
             volume: string;
         };
+        /** DailyBarRef */
+        DailyBarRef: {
+            /** Adjustment Generation */
+            adjustment_generation: string;
+            /** Available At */
+            available_at: string;
+            /** Calendar Version */
+            calendar_version: string;
+            /** Ingested At */
+            ingested_at: string;
+            /** Mapping Version */
+            mapping_version: number;
+            /** Observation Id */
+            observation_id: string;
+            /** Permission Version */
+            permission_version: number;
+            /** Revision */
+            revision: number;
+            /** Scheduled Close At */
+            scheduled_close_at: string;
+            /** Series Id */
+            series_id: string;
+            /** Series Version */
+            series_version: number;
+            /**
+             * Session Date
+             * Format: date
+             */
+            session_date: string;
+        };
+        /** DailyGroupPreview */
+        DailyGroupPreview: {
+            /** As Of */
+            as_of: string;
+            /**
+             * Baseline Session
+             * Format: date
+             */
+            baseline_session: string;
+            /**
+             * Current Session
+             * Format: date
+             */
+            current_session: string;
+            /** Excluded */
+            excluded: {
+                [key: string]: string;
+            };
+            /**
+             * Execution Allowed
+             * @default false
+             * @constant
+             */
+            execution_allowed: false;
+            /** Group Checksum */
+            group_checksum: string;
+            /** Group Id */
+            group_id: string;
+            /** Metrics */
+            metrics: {
+                [key: string]: string | null;
+            };
+            /**
+             * Mode
+             * @default committed_daily_group_preview
+             * @constant
+             */
+            mode: "committed_daily_group_preview";
+            /** Pairs */
+            pairs: {
+                [key: string]: components["schemas"]["DailyPair"];
+            };
+            /**
+             * Price Basis
+             * @default provider_adjusted
+             * @constant
+             */
+            price_basis: "provider_adjusted";
+            /**
+             * Quality
+             * @enum {string}
+             */
+            quality: "historical_closed_bars" | "UNKNOWN";
+            /** Snapshot Hash */
+            snapshot_hash: string;
+            /** Total Count */
+            total_count: number;
+            /** Valid Count */
+            valid_count: number;
+            /** Version */
+            version: number;
+        };
+        /** DailyPair */
+        DailyPair: {
+            baseline: components["schemas"]["DailyBarRef"];
+            /** Baseline Close */
+            baseline_close: string;
+            current: components["schemas"]["DailyBarRef"];
+            /** Current Close */
+            current_close: string;
+            /** Return Pct */
+            return_pct: string;
+        };
         /** DashboardMeta */
         DashboardMeta: {
             /**
@@ -1103,6 +1259,63 @@ export interface components {
             new_workflow_id: string;
             /** Source Json */
             source_json: string;
+        };
+        /** DraftPage */
+        DraftPage: {
+            /** Data */
+            data: components["schemas"]["DraftRecord"][];
+            /** Next Cursor */
+            next_cursor: string | null;
+        };
+        /** DraftRecord */
+        DraftRecord: {
+            /** Approval Hash */
+            approval_hash: string;
+            /** Base Version */
+            base_version: number;
+            /** Content Hash */
+            content_hash: string;
+            /** Created At */
+            created_at: string;
+            definition: components["schemas"]["Graph"];
+            /** Draft Id */
+            draft_id: string;
+            /**
+             * Execution Allowed
+             * @default false
+             * @constant
+             */
+            execution_allowed: false;
+            /** Revision */
+            revision: number;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "draft" | "closed";
+        };
+        /** DraftReference */
+        DraftReference: {
+            /** Draft Id */
+            draft_id: string;
+            /** Node Id */
+            node_id: string | null;
+            /** Revision */
+            revision: number;
+            /** Target Version */
+            target_version: number;
+            /** Workflow Id */
+            workflow_id: string;
+            /** Workflow Name */
+            workflow_name: string;
+        };
+        /** DraftSave */
+        DraftSave: {
+            /** Base Version */
+            base_version: number;
+            definition: components["schemas"]["Graph"];
+            /** Expected Revision */
+            expected_revision: number;
         };
         /** Edge */
         Edge: {
@@ -2405,7 +2618,7 @@ export interface components {
              * Exchange
              * @enum {string}
              */
-            exchange: "XNYS" | "XNAS";
+            exchange: "XNYS" | "XNAS" | "ARCX";
             /** Instrument Id */
             instrument_id: string;
             /**
@@ -2922,6 +3135,11 @@ export interface components {
         };
         /** ReferenceView */
         ReferenceView: {
+            /**
+             * Draft Incoming
+             * @default []
+             */
+            draft_incoming: components["schemas"]["DraftReference"][];
             /** Incoming */
             incoming: components["schemas"]["Reference"][];
             /** Outgoing */
@@ -5238,6 +5456,43 @@ export interface operations {
             };
         };
     };
+    previewCommittedDailyGroup: {
+        parameters: {
+            query: {
+                current_session: string;
+                baseline_session: string;
+                version: number;
+            };
+            header?: never;
+            path: {
+                group_id: string;
+            };
+            cookie?: {
+                "__Host-autoaxe-sid"?: string | null;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DailyGroupPreview"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     listRunReservations: {
         parameters: {
             query?: {
@@ -5332,6 +5587,149 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["Reservation"];
                 };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    listWorkflowDrafts: {
+        parameters: {
+            query?: {
+                after?: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: {
+                "__Host-autoaxe-sid"?: string | null;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DraftPage"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    getWorkflowDraft: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                draft_id: string;
+            };
+            cookie?: {
+                "__Host-autoaxe-sid"?: string | null;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DraftRecord"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    registerWorkflowDraft: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-CSRF-Token"?: string | null;
+            };
+            path: {
+                draft_id: string;
+            };
+            cookie?: {
+                "__Host-autoaxe-sid"?: string | null;
+                "__Host-autoaxe-csrf"?: string | null;
+            };
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DraftSave"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DraftRecord"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    closeWorkflowDraft: {
+        parameters: {
+            query: {
+                expected_revision: number;
+            };
+            header?: {
+                "X-CSRF-Token"?: string | null;
+            };
+            path: {
+                draft_id: string;
+            };
+            cookie?: {
+                "__Host-autoaxe-sid"?: string | null;
+                "__Host-autoaxe-csrf"?: string | null;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {

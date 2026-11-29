@@ -40,6 +40,13 @@ try {
   await page.getByText("GROUP_AVG_RETURN", { exact: true }).waitFor();
   await page.getByText("GROUP_RETURN_SPEED", { exact: true }).waitFor();
   await page.getByLabel("상승·하락·보합 구성").waitFor();
+  await page.getByLabel("기준 거래일").fill("2026-11-24");
+  await page.getByLabel("비교 거래일").fill("2026-11-25");
+  await page
+    .getByRole("button", { name: "확정 일봉 조회", exact: true })
+    .click();
+  await page.getByText(/일봉 품질: UNKNOWN/).waitFor();
+  await page.getByText(/unsupported_instrument_mapping/).waitFor();
   await page.goto(origin + "/workflows");
   await page.getByLabel("Workflow 이름").fill("Browser workflow");
   await page.getByRole("button", { name: "버전 저장", exact: true }).click();
@@ -154,6 +161,23 @@ try {
     throw Error("unsaved migration was runnable");
   if ((await page.getByLabel("Workflow 이름").inputValue()) !== "Fixture only")
     throw Error("migration draft not loaded");
+  await page
+    .getByRole("button", { name: "서버 초안 등록", exact: true })
+    .click();
+  await page.getByText(/등록 초안 .*r1 · 실행 불허/).waitFor();
+  await page.getByRole("button", { name: "초안 열기", exact: true }).click();
+  await expect(
+    page.getByRole("button", { name: "합성 실행 시작", exact: true }),
+  ).toBeDisabled();
+  await page
+    .getByRole("button", { name: "서버 초안 갱신", exact: true })
+    .waitFor();
+  page.once("dialog", (dialog) => dialog.accept());
+  await page.getByRole("button", { name: "초안 닫기", exact: true }).click();
+  await page.getByText("등록된 초안 없음", { exact: true }).waitFor();
+  await expect(
+    page.getByRole("button", { name: "합성 실행 시작", exact: true }),
+  ).toBeDisabled();
   // Persist the condition-only draft. The mapped series is deliberately
   // unavailable: committed sequence must report unknown, not fabricate data.
   await page.getByRole("button", { name: "버전 저장", exact: true }).click();

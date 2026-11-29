@@ -18,7 +18,7 @@ apps/backend/.venv/Scripts/python.exe -m pytest apps/backend/tests/test_workflow
 
 아래는 운영 환경 변경 명령이 아니라 별도로 승인된 격리 fixture 환경에 적용하는 절차이다. Phase 2 배포에는 자동 포함되지 않는다.
 
-- PostgreSQL 17의 app/dry-run/market DB가 최신 0035까지 별도 migration 역할로 갱신되어 있어야 한다. 기존 DB에 disposable bootstrap을 실행하지 않는다. 실제 적용 전에 백업 및 migration review가 필요하다. 기존 API/Worker를 종료한 뒤 migration과 새 버전 배포를 수행하며 이전 writer와 혼용하지 않는다.
+- PostgreSQL 17의 app/dry-run/market DB가 최신 0036까지 별도 migration 역할로 갱신되어 있어야 한다. 기존 DB에 disposable bootstrap을 실행하지 않는다. 실제 적용 전에 백업 및 migration review가 필요하다. 기존 API/Worker를 종료한 뒤 migration과 새 버전 배포를 수행하며 이전 writer와 혼용하지 않는다.
 - 기존 BFF OIDC/HTTPS 및 role/scope 구성을 유지한다. app runtime과 dry-run runtime의 서로 다른 DSN을 사용하며 admin, 시장 writer, 증권사 자격증명을 Worker에 전달하지 않는다. 두 DB의 private network 및 외부 egress 차단은 운영자가 독립적으로 검증해야 한다. Compose overlay 자체는 외부 네트워크의 방화벽이나 ACL을 생성하지 않는다.
 - `docs/examples/phase3.env.example`을 별도 승인된 fixture 전용 설정의 참고로 사용한다. 값이 비어 있는 예제는 의도적으로 실행되지 않는다. `.env.phase3`는 Git에서 제외한다.
 
@@ -50,7 +50,7 @@ docker compose --env-file .env.phase3 -f infra/compose/authorized-bff.yaml -f in
 
 - Workflow JSON에 기존 v1 원본을 넣고 "v1 → v2 신규 초안 변환"의 지표 매핑에 `[{"indicator_id":"VIX","series_id":"fixture-vix","unit":"index"}]`와 같이 모든 지표를 명시한다. 이는 합성 입력의 ID/단위 지정이지 실제 시장 공급자 권한이 아니다. 변환 검토에서 기존 및 신규 해시를 확인하고 초안을 열어 별도 저장한다. 기존 정의나 실행은 수정되지 않는다.
 - "실행 예약 조회"의 reserved는 import/ack 미완료 상태다. 예약 복구는 동일한 고정 payload만 사용한다. 참조 해제는 mode 행이 없는 예약 또는 Stop 감사와 모든 열린 작업 부재를 검증한 imported run에만 허용한다. abandoned/released ID는 재사용하지 않는다. released 실행은 이력 조회만 가능하다.
-- "참조 및 버전 조회"에서 최신/과거/보관된 버전과 노드별 incoming/outgoing 참조를 확인한다. 과거 버전을 보관하려면 해당 버전의 예약 해제 및 참조하는 부모 버전 정리가 먼저 필요하다. 보관 시 새 실행·참조는 차단되고 역사 원장과 고정 해시는 보존된다. 전체 Workflow/그룹 보관에도 현재 참조의 서버 검사가 적용된다. 미저장 로컬 초안은 참조 registry에 포함되지 않는다.
+- "참조 및 버전 조회"에서 최신/과거/보관된 버전과 노드별 incoming/outgoing 및 등록 초안 참조를 확인한다. 과거 버전을 보관하려면 해당 버전의 예약 해제 및 참조하는 부모 버전/열린 서버 초안 정리가 먼저 필요하다. 보관 시 새 실행·참조는 차단되고 역사 원장과 고정 해시는 보존된다. 전체 Workflow/그룹 보관에도 현재 참조의 서버 검사가 적용된다. 등록되지 않은 로컬 초안은 참조 registry에 포함되지 않는다.
 
 ```powershell
 apps/backend/.venv/Scripts/python.exe -m pytest apps/backend/tests/test_workflow_migration.py apps/backend/tests/test_workflow_db.py apps/backend/tests/test_workflow_upgrade.py -q
@@ -86,3 +86,10 @@ apps/backend/.venv/Scripts/python.exe -m pytest apps/backend/tests/test_workflow
 - "조건 달성 시 1회 자동 갱신" 또는 POST `?auto_refresh=true`는 최신 15초 이내 capture의 새 유효 root graph indicator 달성에서 나머지 series의 generation을 만든다. 별도 승인된 polling worker 설정이 필요하고 기존 source 권한/cadence/circuit을 그대로 준수한다. 재평가의 결과는 추가 generation을 생성하지 않는다. 후속 ID는 조회 전용이며 별도 POST로 생성하거나 평가할 수 없다.
 - generation의 queued/leased/applied/rejected/canceled를 조회하고 "후속 스냅샷 ID 선택" 후 상태형 평가를 조회한다. applied는 후속 평가가 완료됐다는 뜻이며 TRUE 또는 주문 성공이 아니다. 실패/미설정/차단은 주문 및 후속 평가를 허용하지 않는다. 실제 실행 원장의 평가 순번/Intent와 별개이며 자동 거래·실시간 운용 신호가 아니다.
 - 재현: `apps/backend/.venv/Scripts/python.exe -m pytest apps/backend/tests/test_workflow_db.py apps/backend/tests/test_workflow_committed_sequence.py apps/backend/tests/test_workflow_committed_check.py apps/backend/tests/test_workflow_upgrade.py -q`.
+
+## 확정 일봉 그룹 비교 및 서버 초안 (Session 11)
+
+- 그룹 화면의 시장 원장 일봉 그룹 비교에서 저장된 그룹과 기준/비교 거래일을 선택한다. XNAS:NVDA:equity, ARCX:QLD:etf만 명시적으로 지원한다. 기존 XNYS에 QLD를 잘못 매핑하지 않는다. GET /api/v1/strategy/groups/{group_id}/daily-market-preview?version=1&current_session=2026-11-25&baseline_session=2026-11-24. configured owner, groups:read/indicators:read 및 source storage/trading grant가 필요하다. 실제 수집을 요청하지 않는다.
+- 공급자 조정 종가와 확인된 session close를 사용한다. source_event_at을 추정하지 않으며, 현재 조회 시점에 이미 수신/저장된 최신 revision을 확인한다. 누락, 휴장, 불명 조정 세대, 최신 invalidation 및 권한 변경은 UNKNOWN. 전체 coverage 미충족 시 평균 등 그룹 집계는 null이다. 일봉 비교 기간은 최대 366일이며 자동 기준일 선택 및 실제 장중 가격은 미지원. 시장 가격을 원장에 복제하거나 fixture input으로 변환하지 않는다.
+- Workflow 편집기의 "서버 초안 등록"으로 유효한 그래프를 실행 버전과 별도로 저장하고, "서버 초안 조회"로 다른 브라우저에서도 같은 owner의 초안을 열 수 있다. 초안 등록/갱신은 workflows:write 및 CSRF, 조회는 workflows:read를 요구한다. 등록된 초안은 실행 불허이며 실제 버전 저장은 별도 작업이다.
+- GET /api/v1/strategy/workflow-drafts 및 GET/PUT/DELETE /workflow-drafts/{draft_id}. PUT에는 expected_revision, base_version, definition(workflow_version=base_version+1)을 지정한다. DELETE에는 expected_revision query와 명시 확인이 필요하다. 열린 초안의 현재 revision은 group/child/base 참조를 보호한다. revision 변경·닫기는 이전 기록을 삭제하지 않는다. 등록되지 않은 브라우저 변경은 보호하지 않는다.

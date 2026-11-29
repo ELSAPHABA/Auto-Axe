@@ -57,6 +57,16 @@ class ReferenceView(Model):
     incoming: list[Reference]
     outgoing: list[Reference]
     truncated: bool
+    draft_incoming: list["DraftReference"] = []
+
+
+class DraftReference(Model):
+    draft_id: Id
+    revision: int
+    workflow_id: Id
+    workflow_name: str
+    node_id: Id | None
+    target_version: int
 
 
 def _reservation(row: Any) -> Reservation:
@@ -263,12 +273,40 @@ def reference_view(conn: Connection[Any], owner: str, workflow_id: str) -> Refer
                             target_version=pin.group_version,
                         )
                     )
+    drafts = conn.execute(
+        """SELECT d.draft_id,r.revision,r.workflow_id,r.definition->>'name',
+                  c.node_id,c.child_version
+           FROM control.workflow_drafts d JOIN control.workflow_draft_revisions r
+             ON (r.owner_ref,r.draft_id,r.revision)=(d.owner_ref,d.draft_id,d.latest_revision)
+           JOIN control.workflow_draft_child_refs c
+             ON (c.owner_ref,c.draft_id,c.revision)=(r.owner_ref,r.draft_id,r.revision)
+           WHERE d.owner_ref=%s AND d.closed_at IS NULL AND c.child_id=%s
+           UNION ALL
+           SELECT d.draft_id,r.revision,r.workflow_id,r.definition->>'name',NULL,r.base_version
+           FROM control.workflow_drafts d JOIN control.workflow_draft_revisions r
+             ON (r.owner_ref,r.draft_id,r.revision)=(d.owner_ref,d.draft_id,d.latest_revision)
+           WHERE d.owner_ref=%s AND d.closed_at IS NULL AND r.workflow_id=%s AND r.base_version>0
+           ORDER BY 1,2,5 LIMIT 501""",
+        (owner, workflow_id, owner, workflow_id),
+    ).fetchall()
     return ReferenceView(
         versions=versions,
         incoming=incoming[:500],
         outgoing=outgoing[:500],
+        draft_incoming=[
+            DraftReference(
+                draft_id=r[0],
+                revision=r[1],
+                workflow_id=r[2],
+                workflow_name=r[3],
+                node_id=r[4],
+                target_version=r[5],
+            )
+            for r in drafts[:500]
+        ],
         truncated=len(rows) > 100
         or len(definitions) > 200
         or len(incoming) > 500
-        or len(outgoing) > 500,
+        or len(outgoing) > 500
+        or len(drafts) > 500,
     )

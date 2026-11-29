@@ -32,12 +32,15 @@ import {
   type RunSummary,
   type RunDetail,
   type MigratedDraft,
+  type DraftRecord,
   type InboxReceipt,
   type StockGroup,
 } from "./strategy-api";
 import { RunLiveMonitor, RunMonitor } from "./strategy-monitor";
 import { RunReservations, WorkflowReferences } from "./strategy-lifecycle";
 import { MarketCapture } from "./strategy-capture";
+import { GroupMarketPreview } from "./strategy-group-market";
+import { ServerDrafts } from "./strategy-drafts";
 
 function message(error: unknown): string {
   return error instanceof Error ? error.message : "요청 실패";
@@ -328,12 +331,18 @@ export function GroupsPage() {
                 value={member.exchange}
                 onChange={(e) =>
                   updateMember(i, {
-                    exchange: e.target.value === "XNAS" ? "XNAS" : "XNYS",
+                    exchange:
+                      e.target.value === "XNAS"
+                        ? "XNAS"
+                        : e.target.value === "ARCX"
+                          ? "ARCX"
+                          : "XNYS",
                   })
                 }
               >
                 <option>XNYS</option>
                 <option>XNAS</option>
+                <option>ARCX</option>
               </select>
               <select
                 aria-label={"상품 유형 " + (i + 1)}
@@ -592,6 +601,13 @@ export function GroupsPage() {
           </>
         )}
       </section>
+      {saved && (
+        <GroupMarketPreview
+          key={saved.checksum}
+          group={saved}
+          disabled={busy}
+        />
+      )}
     </div>
   );
 }
@@ -830,6 +846,10 @@ function initialGraph(): Graph {
 export function WorkflowsPage() {
   const [draft, setDraft] = useState<Graph>(initialGraph);
   const [saved, setSaved] = useState<GraphRecord | null>(null);
+  const [registeredDraft, setRegisteredDraft] = useState<DraftRecord | null>(
+    null,
+  );
+  const [draftBase, setDraftBase] = useState(0);
   const [items, setItems] = useState<GraphRecord[]>([]);
   const [cursor, setCursor] = useState<string | null>(null);
   const [search, setSearch] = useState("");
@@ -924,6 +944,8 @@ export function WorkflowsPage() {
   function load(next: Graph, record: GraphRecord | null) {
     setDraft(next);
     setSaved(record);
+    setRegisteredDraft(null);
+    setDraftBase(record?.data.workflow_version ?? 0);
     setSelected(null);
     setConfig("");
     setRisk(pretty(next.risk ?? {}));
@@ -1358,7 +1380,7 @@ export function WorkflowsPage() {
             disabled={busy}
             onClick={() =>
               void act(async () => {
-                const expected = saved?.data.workflow_version ?? 0;
+                const expected = saved?.data.workflow_version ?? draftBase;
                 const record = await strategyRequest<GraphRecord>(
                   "/workflows/" + enc(draft.workflow_id),
                   "PUT",
@@ -1413,6 +1435,27 @@ export function WorkflowsPage() {
             onChange={() => {}}
           />
         )}
+        <ServerDrafts
+          key={draft.workflow_id + ":" + draftBase}
+          graph={draft}
+          baseVersion={saved?.data.workflow_version ?? draftBase}
+          registered={registeredDraft}
+          disabled={busy}
+          onOpen={(record) => {
+            load(record.definition, null);
+            setDraftBase(record.base_version);
+            setRegisteredDraft(record);
+            setReferenceRevision((r) => r + 1);
+          }}
+          onRegister={(record) => {
+            setRegisteredDraft(record);
+            setReferenceRevision((r) => r + 1);
+          }}
+          onClose={(id) => {
+            setRegisteredDraft((r) => (r?.draft_id === id ? null : r));
+            setReferenceRevision((r) => r + 1);
+          }}
+        />
         <div className="workflow-editor">
           <div className="workflow-canvas">
             <ReactFlow<CanvasNode>
@@ -1624,10 +1667,10 @@ export function WorkflowsPage() {
         )}
         <div className="strategy-toolbar">
           <button
-            disabled={!saved || busy}
+            disabled={!saved || busy || registeredDraft !== null}
             onClick={() =>
               void act(async () => {
-                if (!saved) return;
+                if (!saved || registeredDraft) return;
                 const id = newId("run");
                 setRunId(id);
                 const value = await strategyRequest<RunState>(

@@ -331,8 +331,12 @@ def retire_definition(
             JOIN control.workflows w ON w.workflow_id=r.workflow_id
             LEFT JOIN control.workflow_version_archives a
               ON (a.workflow_id,a.workflow_version)=(r.workflow_id,r.workflow_version)
-            WHERE r.group_id=%s AND w.retired_at IS NULL AND a.workflow_id IS NULL LIMIT 1""",
-            (id_,),
+            WHERE r.group_id=%s AND w.retired_at IS NULL AND a.workflow_id IS NULL
+            UNION ALL
+            SELECT 1 FROM control.workflow_draft_group_refs r JOIN control.workflow_drafts d
+              ON (r.owner_ref,r.draft_id,r.revision)=(d.owner_ref,d.draft_id,d.latest_revision)
+            WHERE r.group_id=%s AND d.closed_at IS NULL LIMIT 1""",
+            (id_, id_),
         ).fetchone()
     else:
         referenced = workflow_blocked(conn, id_)
@@ -356,8 +360,31 @@ def workflow_blocked(conn: Connection[Any], id_: str, version: int | None = None
           LEFT JOIN control.workflow_version_archives a
             ON (a.workflow_id,a.workflow_version)=(r.workflow_id,r.workflow_version)
           WHERE r.child_id=%s AND (%s::bigint IS NULL OR r.child_version=%s)
-            AND w.retired_at IS NULL AND a.workflow_id IS NULL LIMIT 1""",
-            (id_, version, version, id_, version, version),
+            AND w.retired_at IS NULL AND a.workflow_id IS NULL
+        UNION ALL
+        SELECT 1 FROM control.workflow_draft_child_refs r JOIN control.workflow_drafts d
+          ON (r.owner_ref,r.draft_id,r.revision)=(d.owner_ref,d.draft_id,d.latest_revision)
+        WHERE r.child_id=%s AND (%s::bigint IS NULL OR r.child_version=%s)
+          AND d.closed_at IS NULL
+        UNION ALL
+        SELECT 1 FROM control.workflow_draft_revisions r JOIN control.workflow_drafts d
+          ON (r.owner_ref,r.draft_id,r.revision)=(d.owner_ref,d.draft_id,d.latest_revision)
+        WHERE r.workflow_id=%s AND r.base_version>0 AND (%s::bigint IS NULL OR r.base_version=%s)
+          AND d.closed_at IS NULL LIMIT 1""",
+            (
+                id_,
+                version,
+                version,
+                id_,
+                version,
+                version,
+                id_,
+                version,
+                version,
+                id_,
+                version,
+                version,
+            ),
         ).fetchone()
     )
 

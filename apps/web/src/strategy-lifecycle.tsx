@@ -108,6 +108,23 @@ export function WorkflowReferences({
               {r.active_pin ? "참조 잠금" : "보관된 기록"}
             </p>
           ))}
+          <h4>등록 초안 참조</h4>
+          {(view.draft_incoming ?? []).map((r) => (
+            <p
+              key={
+                r.draft_id +
+                ":" +
+                r.revision +
+                ":" +
+                r.node_id +
+                ":" +
+                r.target_version
+              }
+            >
+              {r.workflow_name} · {r.draft_id} r{r.revision} ·{" "}
+              {r.node_id ?? "기준 버전"} → v{r.target_version} · 참조 잠금
+            </p>
+          ))}
           <h4>사용 중인 Workflow 및 그룹</h4>
           {view.outgoing.length === 0 && <small>표시할 참조 없음</small>}
           {view.outgoing.map((r, i) => (

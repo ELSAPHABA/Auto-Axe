@@ -43,7 +43,7 @@ class Model(BaseModel):
 
 class Member(Model):
     instrument_id: Id
-    exchange: Literal["XNYS", "XNAS"]
+    exchange: Literal["XNYS", "XNAS", "ARCX"]
     currency: Literal["USD"] = "USD"
     instrument_type: Literal["equity", "etf"] = "equity"
     weight: Number = "1"
@@ -264,6 +264,53 @@ METRICS = (
 )
 
 
+def calculate_metrics(
+    values: dict[str, Decimal],
+    weights: dict[str, Decimal],
+    epsilon: str,
+    threshold_value: str,
+    threshold_operator: str,
+) -> dict[str, str | None]:
+    """Shared decimal math; adapters must establish comparability before calling."""
+    with localcontext() as ctx:
+        ctx.prec = 28
+        r = list(values.values())
+        n = len(r)
+        weight = sum((weights[i] for i in values), Decimal(0))
+        if not n or weight <= 0:
+            raise ValueError("valid weighted observations required")
+        avg = sum(r, Decimal(0)) / n
+        eps = Decimal(epsilon)
+        up = [v for v in r if v > eps]
+        down = [v for v in r if v < -eps]
+        flat = n - len(up) - len(down)
+        threshold = Decimal(threshold_value)
+        hits = sum(v >= threshold if threshold_operator == "GTE" else v <= threshold for v in r)
+        calculated: dict[str, Decimal | int | None] = {
+            "GROUP_AVG_RETURN": avg,
+            "GROUP_WEIGHTED_RETURN": sum(weights[i] * v for i, v in values.items()) / weight,
+            "GROUP_MEDIAN_RETURN": median(r),
+            "GROUP_UP_COUNT": len(up),
+            "GROUP_DOWN_COUNT": len(down),
+            "GROUP_FLAT_COUNT": flat,
+            "GROUP_UP_PCT": Decimal(len(up)) * 100 / n,
+            "GROUP_DOWN_PCT": Decimal(len(down)) * 100 / n,
+            "GROUP_FLAT_PCT": Decimal(flat) * 100 / n,
+            "GROUP_AVG_UP_RETURN": sum(up, Decimal(0)) / len(up) if up else None,
+            "GROUP_AVG_DOWN_RETURN": sum(down, Decimal(0)) / len(down) if down else None,
+            "GROUP_UP_DOWN_RATIO": Decimal(len(up)) / len(down) if down else None,
+            "GROUP_NET_BREADTH": Decimal(len(up) - len(down)) * 100 / n,
+            "GROUP_MAX_RETURN": max(r),
+            "GROUP_MIN_RETURN": min(r),
+            "GROUP_RETURN_DISPERSION": (sum(((v - avg) ** 2 for v in r), Decimal(0)) / n).sqrt(),
+            "GROUP_THRESHOLD_COUNT": hits,
+            "GROUP_THRESHOLD_PCT": Decimal(hits) * 100 / n,
+        }
+        return {
+            k: decimal_string(Decimal(v)) if v is not None else None for k, v in calculated.items()
+        }
+
+
 def aggregate(
     group: StockGroup,
     policy: GroupPolicy,
@@ -324,43 +371,10 @@ def aggregate(
         ).total_seconds() > policy.max_skew_seconds:
             reason = "observation_skew"
         if reason is None:
-            r = list(values.values())
-            avg = sum(r, Decimal(0)) / n
-            eps = Decimal(policy.epsilon)
-            up = [v for v in r if v > eps]
-            down = [v for v in r if v < -eps]
-            flat = n - len(up) - len(down)
-            threshold = Decimal(policy.threshold)
-            hits = sum(
-                v >= threshold if policy.threshold_operator == "GTE" else v <= threshold for v in r
-            )
-            calculated: dict[str, Decimal | int | None] = {
-                "GROUP_AVG_RETURN": avg,
-                "GROUP_WEIGHTED_RETURN": sum(weights[i] * v for i, v in values.items()) / weight,
-                "GROUP_MEDIAN_RETURN": median(r),
-                "GROUP_UP_COUNT": len(up),
-                "GROUP_DOWN_COUNT": len(down),
-                "GROUP_FLAT_COUNT": flat,
-                "GROUP_UP_PCT": Decimal(len(up)) * 100 / n,
-                "GROUP_DOWN_PCT": Decimal(len(down)) * 100 / n,
-                "GROUP_FLAT_PCT": Decimal(flat) * 100 / n,
-                "GROUP_AVG_UP_RETURN": sum(up, Decimal(0)) / len(up) if up else None,
-                "GROUP_AVG_DOWN_RETURN": sum(down, Decimal(0)) / len(down) if down else None,
-                "GROUP_UP_DOWN_RATIO": Decimal(len(up)) / len(down) if down else None,
-                "GROUP_NET_BREADTH": Decimal(len(up) - len(down)) * 100 / n,
-                "GROUP_MAX_RETURN": max(r),
-                "GROUP_MIN_RETURN": min(r),
-                "GROUP_RETURN_DISPERSION": (
-                    sum(((v - avg) ** 2 for v in r), Decimal(0)) / n
-                ).sqrt(),
-                "GROUP_THRESHOLD_COUNT": hits,
-                "GROUP_THRESHOLD_PCT": Decimal(hits) * 100 / n,
-            }
             metrics.update(
-                {
-                    k: decimal_string(Decimal(v)) if v is not None else None
-                    for k, v in calculated.items()
-                }
+                calculate_metrics(
+                    values, weights, policy.epsilon, policy.threshold, policy.threshold_operator
+                )
             )
         snapshot = GroupSnapshot(
             group_id=group.group_id,
