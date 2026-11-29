@@ -295,6 +295,8 @@ Session 35: 합성 302 route.fulfill 후 다음 URL route callback을 받지 못
 
 ## TS-02-57 — 회의별 FedWatch 수집 및 archive provenance
 
+Session 46: 마지막 primary 결과가 succeeded인 채 scheduler 중단으로 새 job이 생성되지 않으면 fallback이 억제되는 경계 수정. 기존 next_due_at 5분 초과 및 유효 활성 job 없음 시 장애로 판정하고 primary lock 하 unknown/scrape_scheduler_overdue 기록. 재시작/검수 대기 동안 유지, checked promotion 후 해제. 실제 임시 PG17 regression 통과. 실제 운영 설정 요청은 여전히 미완료. [Session 46](../../.ai-context/phases/phase-02/2026-11-29-46.md).
+
 Session 45: no-shadow 표가 두 개여서 날짜 selector가 모호했던 문제는 Meeting Information의 6-column header 및 첫 날짜 셀 조건으로 유일하게 확인. 실제 8개 target과 함께 비활성 v6 예제에 반영. 사용자 관련 URL 값은 저장하지 않았다. 운영 preflight가 digest 형식만 검사하던 부분은 실제 manifest SHA-256, worker certificate DER pin, TLS 파일, 만료/미완성 계약 검사로 강화. 신규 읽기 전용 DB status는 checked 표기만 신뢰하지 않고 exact receipt와 실제 observation을 대조한다. 운영 설정은 여전히 없음; 실제 HTTPS mTLS 신뢰/egress/provider 권한 확인 별도. Git push dry-run은 비대화식 인증 불가로 실패. [Session 45](../../.ai-context/phases/phase-02/2026-11-29-45.md).
 
 Session 44: 이전 root-only CDP/OOPIF 누락을 별도 browser-level flattened CDP 및 새 target 재귀 autoattach/pause로 해결한 v6 후보 구현. 첫 로컬 HTTPS 시험의 ConnectionReset은 TLS handshake를 accept loop에서 수행하던 fixture의 동시 연결 문제로 추정, handshake를 각 요청 thread로 이동 후 재검증; DOMContentLoaded 중복/누락 timeout은 commit 및 visible DOM wait로 변경. 실제 Chromium 합성 TLS chain/POST 및 잘못된 redirect/login/POST/429/숨은 API 차단 검증. 실제 live manifest, provider 권한, 독립 egress는 미검증. Loopback CDP endpoint 외부 공개 금지, CDP 자체를 네트워크 방화벽 대용으로 사용하지 않는다. [Session 44](../../.ai-context/phases/phase-02/2026-11-29-44.md).

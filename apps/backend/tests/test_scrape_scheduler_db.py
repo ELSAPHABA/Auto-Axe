@@ -364,6 +364,39 @@ def test_generic_scheduler_and_review_fences(monkeypatch, cnn_details):
             )
         reset_due("cme_fedwatch_archive")
         assert tick("cme_fedwatch_archive") == "not_due"
+        # A missed scheduling window is an outage even with a previously
+        # successful job. The normal scheduler cadence alone is not a failure.
+        reset_due("cme_fedwatch")
+        with psycopg.connect(market) as conn:
+            assert not archive_needed(conn)
+        with psycopg.connect(admin, dbname="autoaxe_market") as conn:
+            conn.execute(
+                "UPDATE ops.scrape_schedule SET next_due_at=clock_timestamp()-interval '6 minutes'"
+                " WHERE source_id='cme_fedwatch'"
+            )
+        assert report()["fallback_needed_by_primary"]
+        assert tick("cme_fedwatch_archive") == "scheduled"
+        stalled_archive = lease("cme_fedwatch_archive")
+        assert tick("cme_fedwatch") == "scheduled"
+        with psycopg.connect(market) as conn:
+            assert archive_needed(conn)
+            assert conn.execute(
+                "SELECT status,reason FROM ops.collector_health WHERE series_id=%s",
+                (candidate["series_id"],),
+            ).fetchone() == ("unknown", "scrape_scheduler_overdue")
+        resumed = lease("cme_fedwatch")
+        quarantine(resumed, [candidate])
+        assert report()["fallback_needed_by_primary"]
+        review(resumed, {candidate["series_id"]: "percent"})
+        with psycopg.connect(market) as conn:
+            assert promote_reviewed(conn, resumed.job_id) == "promoted"
+        assert not report()["fallback_needed_by_primary"]
+        with psycopg.connect(market) as conn:
+            assert not heartbeat(
+                conn, stalled_archive.job_id, stalled_archive.lease_token, stalled_archive.nonce
+            )
+        reset_due("cme_fedwatch_archive")
+        assert tick("cme_fedwatch_archive") == "not_due"
         # Simulate a primary worker outage. The archive must detect an expired
         # lease even if the primary scheduler has not yet called reap().
         reset_due("cme_fedwatch")

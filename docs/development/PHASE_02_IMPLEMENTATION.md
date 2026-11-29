@@ -2,7 +2,11 @@
 
 2026-11-27 KST. 원본 [Phase 계획](PHASE_PLAN.md) §5의 P2.1~P2.8을 변경하지 않는다. [상세 세션 기록](../../.ai-context/phases/phase-02/2026-11-27-01.md) · [별도 트러블슈팅](../troubleshooting/phase-02.md) · [전체 운영 맥락](../../.ai-context/CONTEXT.md).
 
-## 최신 사용자 변경 — Session 45
+## 최신 사용자 변경 — Session 46
+
+[Session 46](../../.ai-context/phases/phase-02/2026-11-29-46.md): 마지막 CME 성공 이후 스케줄러 중단으로 다음 작업 자체가 생기지 않는 장애를 감지한다. 5분 grace 초과 및 활성 작업 없음 시 unknown 상태와 fallback을 유지하고, primary 재시작/검수 대기 이후 승격 시 해제한다. PG17/Ruff/mypy 검증 완료. 실제 환경 설정 및 승인 요청 미완료로 운영 검증 BLOCKED.
+
+## 이전 사용자 변경 — Session 45
 
 [Session 45](../../.ai-context/phases/phase-02/2026-11-29-45.md): 열린 CME 화면에서 실제 8개 target 및 유일한 날짜 selector 확인, 비활성 v6 예제 제공. 실제 mount digest/worker fingerprint/manifest 선행 검증, 읽기 전용 DB 상태 및 검수/승격/저장 integrity 검사 추가. 운영 설정 입력 요청 대기, 실제 권한/egress/수집 미검증, Phase2 VALIDATION_PENDING.
 

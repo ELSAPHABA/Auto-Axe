@@ -97,6 +97,30 @@ def reap(conn: Connection[Any], source: str) -> int:
     return len(rows)
 
 
+def primary_schedule_overdue(conn: Connection[Any]) -> bool:
+    """Detect a stopped scheduler after the normal five-minute job window."""
+    return (
+        conn.execute(
+            """SELECT 1 FROM ops.scrape_schedule s
+           WHERE s.source_id='cme_fedwatch'
+           AND s.next_due_at<=clock_timestamp()-interval '5 minutes'
+           AND NOT EXISTS (
+               SELECT 1 FROM ops.scrape_jobs j WHERE j.source_id=s.source_id
+               AND j.schedule_interval_seconds IS NOT NULL AND j.status IN ('queued','leased')
+               AND j.deadline_at>clock_timestamp()
+               AND (j.status='queued' OR j.lease_expires_at>clock_timestamp())
+           )"""
+        ).fetchone()
+        is not None
+    )
+
+
+def note_primary_schedule_overdue(conn: Connection[Any]) -> None:
+    """Caller holds the primary lock; preserve the outage until checked recovery."""
+    if primary_schedule_overdue(conn):
+        health(conn, "cme_fedwatch", "unknown", "scrape_scheduler_overdue")
+
+
 def archive_needed(conn: Connection[Any]) -> bool:
     """A separate grant permits archive polling only when primary is unavailable.
 
@@ -106,6 +130,14 @@ def archive_needed(conn: Connection[Any]) -> bool:
     try:
         adapter_grant(conn, "cme_fedwatch", permission(conn, "cme_fedwatch"))
     except PermissionDenied:
+        return True
+    if primary_schedule_overdue(conn):
+        return True
+    if conn.execute(
+        """SELECT 1 FROM ops.collector_health WHERE series_id=%s
+           AND reason IN ('scrape_scheduler_overdue','scrape_recovery_review_pending')""",
+        (FEDWATCH_SID,),
+    ).fetchone():
         return True
     # A queued, leased or quarantined retry is not a recovered observation.
     # Keep the last completed outcome until a newer reviewed result succeeds.
@@ -143,8 +175,20 @@ def schedule_due(conn: Connection[Any], source: str) -> str:
         )
         health(conn, source, "blocked", "scrape_permission_or_adapter_required")
         return "blocked"
-    if source == ARCHIVE_SOURCE and not archive_needed(conn):
-        return "not_due"
+    if source == ARCHIVE_SOURCE:
+        # The archive and primary scheduler may run independently. Serialize
+        # the overdue marker with primary promotion, without starting a CME job.
+        source_lock(conn, "cme_fedwatch")
+        try:
+            adapter_grant(conn, "cme_fedwatch", permission(conn, "cme_fedwatch"))
+        except PermissionDenied:
+            pass
+        else:
+            note_primary_schedule_overdue(conn)
+        if not archive_needed(conn):
+            return "not_due"
+    elif source == "cme_fedwatch":
+        note_primary_schedule_overdue(conn)
     if conn.execute(
         "SELECT 1 FROM ops.scrape_schedule WHERE source_id=%s AND next_due_at>clock_timestamp()",
         (source,),

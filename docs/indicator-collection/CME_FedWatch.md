@@ -4,6 +4,10 @@ Session 29, 2026-11-28. User-selected source: [CME FedWatch Korean page](https:/
 
 ## Implementation
 
+### Session 46 — stopped scheduler detection
+
+An existing CME schedule more than five minutes overdue with no active unexpired scheduled job is treated as unavailable, even if its last completed job succeeded. The scheduler records unknown/scrape_scheduler_overdue under the primary lock, and archive eligibility continues through rescheduling and review pending until successful checked promotion. This uses the existing dashboard unknown-state selection and preserves the archive interval, separate permission and provenance. A missing first-ever schedule alone is not treated as a failed scrape. Disposable PG17 regression covers the missed deadline, recovery and lease revocation; actual production availability remains unverified. [Session 46](../../.ai-context/phases/phase-02/2026-11-29-46.md).
+
 ### Session 45 — observed selector draft and operational acceptance
 
 The previously open public Current view was inspected without a new provider request. All five selectors and the ordered eight visible meeting targets were identified; the Meeting Information date cell is unique under the six-column header. See [disabled v6 example](../examples/fedwatch-v6.contract.example.json). The public iframe query includes user-related fields, so its actual values are not saved. The example intentionally has no permission, evidence or frame URL and is expired. Only after independent review should a private operational copy be prepared. Preflight now checks the actual manifest digest and worker certificate fingerprint and refuses incomplete/expired entries. A read-only operational status command checks the current grant, circuit, latest job, reviewed promotion hash and persisted observation consistency; it is not itself evidence of actual source collection. See [Session 45](../../.ai-context/phases/phase-02/2026-11-29-45.md).
