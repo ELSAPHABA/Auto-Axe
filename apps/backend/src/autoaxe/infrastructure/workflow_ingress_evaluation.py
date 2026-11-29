@@ -23,6 +23,7 @@ from autoaxe.domain.workflow_core import (
     Truth,
     evaluate,
 )
+from autoaxe.infrastructure import workflow_ingress_readiness as readiness
 from autoaxe.infrastructure import workflow_market_ingress as ingress
 from autoaxe.infrastructure import workflow_store as store
 from autoaxe.infrastructure.market_store import PermissionDenied
@@ -810,6 +811,13 @@ def consume(
             return "waiting_ingress"
         if clock_only and not prior_points:
             return "idle"
+        poll_evidence = readiness.polls(mode, run_id)
+        poll_now = store.db_now(mode)
+        gap = readiness.continuity_lost(poll_evidence, poll_now)
+        if not clock_only:
+            wait = readiness.barrier(poll_evidence, poll_now, latest)
+            if wait is not None:
+                return wait
         if not clock_only and cursor == latest:
             return "idle"
         resetting = bool(prior_points and clock.boundary(payload.graph, state, now)[0])
@@ -856,7 +864,11 @@ def consume(
                 "ready", "coalesced_gap", "unknown", "no_longer_ready", "await_new_event"
             ]
             if clock_only and (
-                crossed or not active or heads[sid] > version or prior_points[sid].reason != "ready"
+                gap
+                or crossed
+                or not active
+                or heads[sid] > version
+                or prior_points[sid].reason != "ready"
             ):
                 reason = "await_new_event"
             elif version - previous > 1:

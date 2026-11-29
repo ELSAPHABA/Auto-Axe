@@ -103,6 +103,7 @@ def test_committed_reset_anchor_rotation_and_original_audit(monkeypatch):
             assert run_once(*args) == "received"
 
         write("initial")
+        assert run_once(*args, clock=True) == "idle"
         assert run_once(*args, evaluate=True) == "evaluated"
         write("pending-before-reset")
         assert run_once(*args, evaluate=True) == "waiting_checkpoint"
@@ -215,6 +216,8 @@ def test_committed_reset_anchor_rotation_and_original_audit(monkeypatch):
             store.acknowledge_run(c, OWNER, state_run, payload)
         state_args = (app, dry, reader, OWNER, state_run)
         assert run_once(*state_args, enroll=True) == "active"
+        assert run_once(*state_args) == "idle"
+        assert run_once(*state_args, clock=True) == "idle"
         for i in range(34):
             simulated += timedelta(seconds=1)
             with psycopg.connect(writer) as c:

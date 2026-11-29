@@ -4,17 +4,17 @@ from datetime import datetime
 from typing import Any, Literal
 
 from psycopg import Connection
-from psycopg.types.json import Jsonb
 from pydantic import Field
 
 from autoaxe.domain.canonical import canonical_sha256
 from autoaxe.domain.stock_groups import Id, Model, Time
 from autoaxe.domain.workflow_core import NodeResult
+from autoaxe.infrastructure import workflow_ingress_readiness as readiness
 from autoaxe.infrastructure import workflow_store as store
 from autoaxe.infrastructure.workflow_ingress_evaluation import Frame
 
-PollKind = Literal["ingress", "event", "clock"]
-RECENT_SECONDS = 120
+PollKind = readiness.PollKind
+RECENT_SECONDS = readiness.RECENT_SECONDS
 
 
 class PollView(Model):
@@ -59,15 +59,19 @@ def record_poll(
     mode: Connection[Any], market: Connection[Any], run_id: str, kind: PollKind, result: str
 ) -> None:
     """Called under the same run lock and mode transaction as the successful poll."""
-    if result not in {
-        "idle",
-        "received",
-        "evaluated",
-        "waiting_ingress",
-        "clocked",
-        "waiting_checkpoint",
-        "checkpointed",
-    }:
+    if (
+        result
+        not in {
+            "idle",
+            "received",
+            "evaluated",
+            "waiting_ingress",
+            "clocked",
+            "waiting_checkpoint",
+            "checkpointed",
+        }
+        | readiness.WAITING
+    ):
         return
     heads = {}
     if kind == "ingress":
@@ -78,13 +82,7 @@ def record_poll(
                 "SELECT version FROM market.series_versions WHERE series_id=%s", (sid,)
             ).fetchone()
             heads[sid] = row[0] if row else 0
-    mode.execute(
-        """INSERT INTO workflow.market_ingress_polls(run_id,kind,checked_at,result,source_heads)
-           VALUES (%s,%s,clock_timestamp(),%s,%s)
-           ON CONFLICT(run_id,kind) DO UPDATE SET
-             checked_at=excluded.checked_at,result=excluded.result,source_heads=excluded.source_heads""",
-        (run_id, kind, result, Jsonb(heads)),
-    )
+    readiness.record(mode, run_id, kind, result, heads)
 
 
 def read(

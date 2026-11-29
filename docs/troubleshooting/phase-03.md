@@ -1,5 +1,10 @@
 # Phase 3 트러블슈팅
 
+## TS-03-17 — Worker poll 복구와 시장 평가 보류
+
+- 0044 이후 기존 poll은 continuity_since가 없어 신규 정상 poll 필요. ingress -> clock -> event 순서로 실행. waiting_ingress_poll / waiting_clock_poll은 누락·만료·비정상 poll, waiting_clock_recovery는 ingress 재시작 뒤 clock 처리 미확인, waiting_ingress_snapshot은 현재 수신 cursor와 마지막 ingress snapshot 불일치. 기존 waiting_ingress는 시장 head 미수신. 수동 poll 시각/cursor 수정 금지.
+- 복구 clock은 stale evidence를 검사하고 이전 ready 입력을 await_new_event로 무효화, 기존 만료/reset 규칙 유지. 동일 mode transaction에서 clock frame/poll commit, rollback 시 복구 인정 안 함. 실제 PG17 동시성/rollback 및 새 평가 보류 확인. 최근 poll 자체는 프로세스 uptime/실행 가능 신호가 아님. [Session 20](../../.ai-context/phases/phase-03/2026-11-30-20.md).
+
 ## TS-03-16 — intra-epoch 수치 상태 복원
 
 - 이전 32+32 per-cycle cap은 동일 epoch 중 32 frame마다 reference-only state anchor로 회전하도록 확장. numeric memory를 직접 저장하거나 강제 reset하지 않는다. 원본 ready frame/receipt binding, current permission/mapping, 복원 state hash 대조. 기존 reset hash와 record 보존.

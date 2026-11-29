@@ -132,3 +132,9 @@ apps/backend/.venv/Scripts/python.exe -m pytest apps/backend/tests/test_workflow
 - 0043 이후 동일 버전 worker/API 사용. 기존 0042 reset anchor를 유지하며 32 frame마다 state anchor 자동 생성, 실제 epoch reset 우선. 동일 거래주기에서도 reset 없이 계속 평가 가능. 기존 긴 suffix는 verified replay 후 checkpointed(새 frame 없음), 다음 poll 재개. waiting_checkpoint는 실제 clock reset 필요 등의 경우 남는다.
 - scalar condition-only state의 제어 정보/child invocation 및 원본 참조만 저장. 원본 수치 직접 복제 없음. 복구 시 원본 누락/권한 변경/해시 불일치 또는 지원 한도 초과는 blocked. 최신 anchor의 참조는 과거 frame이어도 유지 필요. 최대 128 distinct refs, 900 value links, 전체 ordinal65536/refs10000 및 calendar 한도 유지. 강제 reset/수동 anchor 수정 금지.
 - --audit-through는 reset 및 state anchor 모두 지원. 과거 전체 원본 감사와 최신 suffix 복구를 구분. 실제 장기 운영/부하/retention 및 health barrier 미검증.
+
+## Worker Health & Readiness (Session 20)
+
+- 0044 migration 이후 명시 ingress worker, --clock worker, --evaluate worker 순서로 시작. 정상 ingress/clock poll이 각각 120초 이내여야 하고 ingress recovery 이후 clock poll이 정상 완료되어야 한다. 과거 migration poll은 최초 새 poll 필요. 정상 재시작 외 수동 상태 수정 금지.
+- waiting_ingress_poll / waiting_clock_poll / waiting_clock_recovery / waiting_ingress_snapshot은 새로운 시장 평가 보류, 기존 waiting_ingress는 시장 head 미수신. 모니터의 event poll result로 구분한다. 최근 poll은 process uptime/현재 source/주문 가능성의 보장이 아니다.
+- clock은 이 admission과 별개로 만료/reset/ready invalidation을 처리하며, 기존 ready 값은 새로운 관측 없이 승격하지 않는다. 기존 원본 권한/TTL/health/Stop 및 checkpoint 검증 유지. 운영 자동 기동 및 실제 order barrier는 후속.

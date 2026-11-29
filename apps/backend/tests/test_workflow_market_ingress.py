@@ -57,6 +57,147 @@ def test_market_ingress_dependency_scope():
 
 
 @pytest.mark.integration
+def test_worker_readiness_gap_requires_clock_recovery(monkeypatch):
+    monkeypatch.setenv("AUTOAXE_DISPOSABLE_DB", "true")
+    monkeypatch.setenv("AUTOAXE_OWNER_SUBJECT_REF", OWNER)
+    with PostgresContainer(
+        IMAGE, username="fixture_admin", password=secrets.token_urlsafe(32), dbname="postgres"
+    ) as pg:
+        opts = dict(host=pg.get_container_host_ip(), port=pg.get_exposed_port(5432))
+        admin = psycopg.conninfo.make_conninfo(
+            **opts, dbname="postgres", user="fixture_admin", password=pg.password
+        )
+        passwords = provision(admin, Path(__file__).resolve().parents[1] / "alembic.ini")
+
+        def dsn(db, role="runtime"):
+            user = db + "_" + role
+            return psycopg.conninfo.make_conninfo(
+                **opts, dbname=db, user=user, password=passwords[user]
+            )
+
+        app, dry = dsn("autoaxe_app"), dsn("autoaxe_dry_run")
+        writer, reader = dsn("autoaxe_market"), dsn("autoaxe_market", "read")
+        run_id = "readiness-run"
+        args = (app, dry, reader, OWNER, run_id)
+        with psycopg.connect(admin, dbname="autoaxe_app") as c:
+            c.execute(
+                "INSERT INTO identity.user_grants(subject_ref,role,scopes) "
+                "VALUES (%s,'strategy_editor',%s::jsonb)",
+                (OWNER, SCOPES.replace("]", ',"indicators:read"]')),
+            )
+        with psycopg.connect(admin, dbname="autoaxe_market") as c:
+            set_permission(
+                c,
+                "yfinance",
+                approved=True,
+                evidence="disposable-readiness-fixture",
+                fetch=True,
+                storage=True,
+                trading=True,
+            )
+        graph = market_graph()
+        with psycopg.connect(app) as c:
+            store.save_definition(c, OWNER, graph, 0)
+            payload = store.reserve_run(
+                c, OWNER, run_id, graph.workflow_id, 1, graph.approval_hash()
+            )
+        with psycopg.connect(dry) as c:
+            store.import_run(c, OWNER, run_id, payload)
+        with psycopg.connect(app) as c:
+            store.acknowledge_run(c, OWNER, run_id, payload)
+        assert run_once(*args, enroll=True) == "active"
+
+        def write(key):
+            at = datetime.now(UTC) - timedelta(seconds=1)
+            with psycopg.connect(writer) as c:
+                ingest(c, Candidate("UST_10Y", key, "4.2", at, at, at))
+                c.execute(
+                    "INSERT INTO ops.collector_health(series_id,status,reason) "
+                    "VALUES ('UST_10Y','healthy','fixture') ON CONFLICT(series_id) "
+                    "DO UPDATE SET checked_at=clock_timestamp()"
+                )
+
+        def expire(kind):
+            with psycopg.connect(admin, dbname="autoaxe_dry_run") as c:
+                c.execute(
+                    "UPDATE workflow.market_ingress_polls SET "
+                    "checked_at=clock_timestamp()-interval '121 seconds', "
+                    "continuity_since=clock_timestamp()-interval '122 seconds' "
+                    "WHERE run_id=%s AND kind=%s",
+                    (run_id, kind),
+                )
+
+        def history():
+            with psycopg.connect(dry) as c:
+                return c.execute(
+                    "SELECT ordinal,frame,projection FROM workflow.market_ingress_evaluations "
+                    "WHERE run_id=%s ORDER BY ordinal",
+                    (run_id,),
+                ).fetchall()
+
+        write("first")
+        assert run_once(*args, evaluate=True) == "waiting_ingress"
+        assert run_once(*args) == "received"
+        assert run_once(*args, evaluate=True) == "waiting_clock_poll"
+        assert history() == []
+        assert run_once(*args, clock=True) == "idle"
+        assert run_once(*args, evaluate=True) == "evaluated"
+        assert history()[-1][1]["points"]["UST_10Y"]["reason"] == "ready"
+        expire("ingress")
+        assert run_once(*args, evaluate=True) == "waiting_ingress_poll"
+        # An ingress restart alone must not mask the outage.
+        assert run_once(*args) == "idle"
+        assert run_once(*args, evaluate=True) == "waiting_clock_recovery"
+        assert len(history()) == 1
+        # The recovery clock and its successful poll must commit together.
+        from autoaxe.infrastructure.workflow_ingress_monitor import record_poll
+
+        with (
+            psycopg.connect(app) as a,
+            psycopg.connect(dry) as m,
+            psycopg.connect(reader) as r,
+        ):
+            digest = store.check_import(a, OWNER, run_id)
+            result = evaluation.consume(a, m, r, OWNER, run_id, digest, clock_only=True)
+            assert result == "clocked"
+            record_poll(m, r, run_id, "clock", result)
+            m.rollback()
+        assert run_once(*args, evaluate=True) == "waiting_clock_recovery"
+        assert len(history()) == 1
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(lambda _: run_once(*args, clock=True), range(2)))
+        assert sorted(results) == ["clocked", "idle"]
+        clock_frame = history()[-1][1]
+        assert clock_frame["kind"] == "clock"
+        assert clock_frame["points"]["UST_10Y"]["version"] == 1
+        assert clock_frame["points"]["UST_10Y"]["reason"] == "await_new_event"
+        assert clock_frame["points"]["UST_10Y"]["advanced_hashes"] == []
+        assert not history()[-1][2]["source_quality_ok"]
+        assert run_once(*args, evaluate=True) == "idle"
+        write("second")
+        assert run_once(*args) == "received"
+        expire("clock")
+        assert run_once(*args, evaluate=True) == "waiting_clock_poll"
+        assert len(history()) == 2
+        assert run_once(*args, clock=True) == "idle"
+        # An inconsistent ingress snapshot cannot admit a new market frame.
+        with psycopg.connect(admin, dbname="autoaxe_dry_run") as c:
+            c.execute(
+                "UPDATE workflow.market_ingress_polls SET source_heads='{}'::jsonb "
+                "WHERE run_id=%s AND kind='ingress'",
+                (run_id,),
+            )
+        assert run_once(*args, evaluate=True) == "waiting_ingress_snapshot"
+        assert len(history()) == 2
+        assert run_once(*args) == "idle"
+        assert run_once(*args, evaluate=True) == "evaluated"
+        assert history()[-1][1]["points"]["UST_10Y"]["version"] == 2
+        with psycopg.connect(dry) as c:
+            assert c.execute("SELECT count(*) FROM workflow.intents").fetchone() == (0,)
+            assert c.execute("SELECT evaluation_seq FROM workflow.runs").fetchone() == (0,)
+
+
+@pytest.mark.integration
 def test_committed_market_ingress_reference_checkpoint(monkeypatch):
     monkeypatch.setenv("AUTOAXE_DISPOSABLE_DB", "true")
     monkeypatch.setenv("AUTOAXE_OWNER_SUBJECT_REF", OWNER)
@@ -162,9 +303,11 @@ def test_committed_market_ingress_reference_checkpoint(monkeypatch):
         assert all(not p["recent"] for p in view()["polls"])
         assert other_client.get(path).status_code == 404
         assert tick("ingress-run", enroll=True) == "active"
+        assert tick("ingress-run", evaluate=True) == "waiting_ingress_poll"
         assert tick("ingress-run") == "idle"
-        assert tick("ingress-run", evaluate=True) == "idle"
+        assert tick("ingress-run", evaluate=True) == "waiting_clock_poll"
         assert tick("ingress-run", clock=True) == "idle"
+        assert tick("ingress-run", evaluate=True) == "idle"
         # A market-enrolled run must never accept the public synthetic lane.
         with psycopg.connect(app) as c:
             digest = store.check_import(c, OWNER, "ingress-run")
@@ -258,12 +401,16 @@ def test_committed_market_ingress_reference_checkpoint(monkeypatch):
         assert not snapshot["historical"]["source_quality_ok"]
         with psycopg.connect(admin, dbname="autoaxe_dry_run") as c:
             c.execute(
-                "UPDATE workflow.market_ingress_polls SET checked_at=clock_timestamp()"
-                "-interval '121 seconds' WHERE run_id='ingress-run' AND kind='clock'"
+                "UPDATE workflow.market_ingress_polls SET "
+                "checked_at=clock_timestamp()-interval '121 seconds', "
+                "continuity_since=clock_timestamp()-interval '122 seconds' "
+                "WHERE run_id='ingress-run' AND kind='clock'"
             )
         assert not next(p for p in view()["polls"] if p["kind"] == "clock")["recent"]
         assert tick("ingress-run", evaluate=True) == "waiting_ingress"
         assert tick("ingress-run") == "received"
+        assert tick("ingress-run", evaluate=True) == "waiting_clock_poll"
+        assert tick("ingress-run", clock=True) == "idle"
         assert tick("ingress-run", evaluate=True) == "evaluated"
         assert tick("ingress-run", evaluate=True) == "idle"
         with psycopg.connect(dry) as c:

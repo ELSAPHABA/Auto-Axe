@@ -257,6 +257,7 @@ def test_real_browser_https_roundtrip(monkeypatch, tmp_path):
                         "VALUES ('UST_10Y','healthy','fixture')"
                     )
                 assert run_once(*args) == "received"
+                assert run_once(*args, clock=True) == "idle"
                 assert run_once(*args, evaluate=True) == "evaluated"
                 assert run_once(*args, clock=True) in {"idle", "clocked"}
                 result = subprocess.run(
