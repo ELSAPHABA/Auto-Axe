@@ -94,8 +94,10 @@ def test_committed_market_ingress_reference_checkpoint(monkeypatch):
             with psycopg.connect(app) as c:
                 store.acknowledge_run(c, OWNER, run_id, payload)
 
-        def tick(run_id, *, enroll=False, evaluate=False):
-            return run_once(app, dry, reader, OWNER, run_id, enroll=enroll, evaluate=evaluate)
+        def tick(run_id, *, enroll=False, evaluate=False, clock=False):
+            return run_once(
+                app, dry, reader, OWNER, run_id, enroll=enroll, evaluate=evaluate, clock=clock
+            )
 
         def write(key, value, *, age=1):
             stamp = datetime.now(UTC) - timedelta(seconds=age)
@@ -129,6 +131,7 @@ def test_committed_market_ingress_reference_checkpoint(monkeypatch):
         assert tick("ingress-run", enroll=True) == "active"
         assert tick("ingress-run") == "idle"
         assert tick("ingress-run", evaluate=True) == "idle"
+        assert tick("ingress-run", clock=True) == "idle"
         # A market-enrolled run must never accept the public synthetic lane.
         with psycopg.connect(app) as c:
             digest = store.check_import(c, OWNER, "ingress-run")
@@ -191,6 +194,23 @@ def test_committed_market_ingress_reference_checkpoint(monkeypatch):
             replies = list(pool.map(lambda _: tick("ingress-run", evaluate=True), range(2)))
         assert sorted(replies) == ["evaluated", "idle"]
         late, _, _ = write("late", "4.4", age=400)
+        assert tick("ingress-run", evaluate=True) == "waiting_ingress"
+        # A separate clock worker can invalidate the old reference while ingress lags.
+        with (
+            psycopg.connect(app) as a,
+            psycopg.connect(dry) as m,
+            psycopg.connect(reader) as r,
+        ):
+            digest = store.check_import(a, OWNER, "ingress-run")
+            assert (
+                evaluation.consume(a, m, r, OWNER, "ingress-run", digest, clock_only=True)
+                == "clocked"
+            )
+            m.rollback()
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            replies = list(pool.map(lambda _: tick("ingress-run", clock=True), range(2)))
+        assert sorted(replies) == ["clocked", "idle"]
+        assert tick("ingress-run", evaluate=True) == "waiting_ingress"
         assert tick("ingress-run") == "received"
         assert tick("ingress-run", evaluate=True) == "evaluated"
         assert tick("ingress-run", evaluate=True) == "idle"
@@ -212,9 +232,16 @@ def test_committed_market_ingress_reference_checkpoint(monkeypatch):
                 "SELECT ordinal,frame,projection FROM workflow.market_ingress_evaluations "
                 "ORDER BY ordinal"
             ).fetchall()
-            assert [f[0] for f in frames] == [1, 2]
+            assert [f[0] for f in frames] == [1, 2, 3]
             assert frames[0][1]["points"]["UST_10Y"]["reason"] == "ready"
-            assert frames[1][1]["points"]["UST_10Y"]["reason"] == "unknown"
+            assert "kind" not in frames[0][1]  # Legacy canonical event frame.
+            clock_frame = frames[1][1]
+            assert clock_frame["kind"] == "clock"
+            assert clock_frame["points"]["UST_10Y"]["version"] == 2
+            assert clock_frame["points"]["UST_10Y"]["advanced_hashes"] == []
+            assert clock_frame["points"]["UST_10Y"]["reason"] == "await_new_event"
+            assert frames[2][1]["points"]["UST_10Y"]["reason"] == "unknown"
+            assert not frames[1][2]["source_quality_ok"]
             assert all(not f[2]["execution_allowed"] for f in frames)
             assert all(n["value"] is None for f in frames for n in f[2]["nodes"].values())
             with pytest.raises(InsufficientPrivilege), c.transaction():
@@ -232,7 +259,7 @@ def test_committed_market_ingress_reference_checkpoint(monkeypatch):
         assert tick("ingress-run", evaluate=True) == "evaluated"
         with psycopg.connect(dry) as c:
             frame = c.execute(
-                "SELECT frame FROM workflow.market_ingress_evaluations WHERE ordinal=3"
+                "SELECT frame FROM workflow.market_ingress_evaluations WHERE ordinal=4"
             ).fetchone()[0]
             point = frame["points"]["UST_10Y"]
             assert point["reason"] == "coalesced_gap" and len(point["advanced_hashes"]) == 2
@@ -261,6 +288,7 @@ def test_committed_market_ingress_reference_checkpoint(monkeypatch):
         write("after-stop", "4.7")
         assert tick("stop-ingress") == "stopped"
         assert tick("stop-ingress", evaluate=True) == "stopped"
+        assert tick("stop-ingress", clock=True) == "stopped"
         # A modified checkpoint cannot silently skip a committed reference.
         new_run("cursor-tamper")
         assert tick("cursor-tamper", enroll=True) == "active"
@@ -304,4 +332,4 @@ def test_committed_market_ingress_reference_checkpoint(monkeypatch):
             assert c.execute("SELECT count(*) FROM workflow.market_ingress_refs").fetchone() == (4,)
             assert c.execute(
                 "SELECT count(*) FROM workflow.market_ingress_evaluations"
-            ).fetchone() == (3,)
+            ).fetchone() == (4,)

@@ -362,7 +362,7 @@ def main():
                     "SELECT version_num FROM ops.alembic_version",
                 ]
             ).stdout.strip()
-            if revision != "0039_market_ingress_evaluation":
+            if revision != "0040_market_ingress_clock":
                 raise RuntimeError("unexpected migration head")
             run(
                 [

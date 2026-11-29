@@ -8,6 +8,7 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from pydantic import Field
 
+from autoaxe.domain import workflow_committed_clock as clock
 from autoaxe.domain.canonical import canonical_sha256
 from autoaxe.domain.stock_groups import Id, Model, Time
 from autoaxe.domain.workflow_core import (
@@ -22,6 +23,7 @@ from autoaxe.infrastructure import workflow_store as store
 from autoaxe.infrastructure.market_store import PermissionDenied
 
 MAX_FRAMES = 32
+MAX_CLOCK_FRAMES = 32
 MAX_ADVANCE = 32
 
 
@@ -41,6 +43,7 @@ class Frame(Model):
     as_of: Time
     approval_hash: Hash
     points: dict[str, FramePoint]
+    kind: Literal["clock"] | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 def receipt(mode: Connection[Any], run_id: str, sid: str, version: int) -> dict[str, Any]:
@@ -154,16 +157,27 @@ def step(
 ) -> tuple[RunState, str, dict[str, Any]]:
     if frame.run_id != state.run_id or frame.approval_hash != payload.graph.approval_hash():
         raise store.Conflict("ingress frame binding mismatch")
-    result = evaluate(
-        payload.graph,
-        state,
-        CommittedSequenceEvaluation(
-            event_id=canonical_sha256(frame.model_dump(mode="json")),
-            evaluation_at=frame.as_of,
-            observations=observations,
-        ),
-        workflows={(g.workflow_id, g.workflow_version): g for g in payload.children},
-    )
+    workflows = {(g.workflow_id, g.workflow_version): g for g in payload.children}
+    if frame.kind == "clock":
+        result = clock.transition(
+            payload.graph,
+            state,
+            frame.as_of,
+            {o.series_id for o in observations},
+            workflows,
+            all_ready=len(observations) == len(frame.points),
+        )
+    else:
+        result = evaluate(
+            payload.graph,
+            state,
+            CommittedSequenceEvaluation(
+                event_id=canonical_sha256(frame.model_dump(mode="json")),
+                evaluation_at=frame.as_of,
+                observations=observations,
+            ),
+            workflows=workflows,
+        )
     if (
         result.new_intents
         or result.refresh_requests
@@ -190,6 +204,8 @@ def consume(
     owner: str,
     run_id: str,
     digest: str,
+    *,
+    clock_only: bool = False,
 ) -> str:
     config = mode.execute(
         "SELECT auth_version FROM workflow.market_ingress_runs WHERE run_id=%s", (run_id,)
@@ -231,6 +247,9 @@ def consume(
     state = RunState(run_id=run_id)
     cursor = dict(baseline)
     prior_points: dict[str, FramePoint] = {}
+    heads: dict[str, int] = {}
+    workflows = {(g.workflow_id, g.workflow_version): g for g in payload.children}
+    market_frames = clock_frames = 0
     ahead = False
     try:
         for sid, (unit, _) in deps.items():
@@ -256,6 +275,7 @@ def consume(
             if version < latest[sid]:
                 raise store.Conflict("consumer source version regressed")
             ahead |= version > latest[sid]
+            heads[sid] = version
         for ordinal, at, raw, frame_hash, result_hash, projection in history:
             frame = Frame.model_validate(raw)
             if (
@@ -305,29 +325,60 @@ def consume(
                             raise store.Conflict("consumer ready reference invalid")
                         observations.append(resolved)
                 cursor[sid] = point.version
-            if not 1 <= advanced <= MAX_ADVANCE:
+            if frame.kind == "clock":
+                clock_frames += 1
+                lost_ready = (
+                    any(
+                        prior_points[sid].reason == "ready" and point.reason != "ready"
+                        for sid, point in frame.points.items()
+                    )
+                    if prior_points
+                    else False
+                )
+                if (
+                    advanced != 0
+                    or not prior_points
+                    or not (lost_ready or clock.due(payload.graph, state, at, workflows))
+                    or clock_frames > MAX_CLOCK_FRAMES
+                ):
+                    raise store.Conflict("consumer clock frame invalid")
+                _, active, crossed = clock.boundary(payload.graph, state, at)
+                if (crossed or not active) and observations:
+                    raise store.Conflict("clock frame retains input across session boundary")
+            elif not 1 <= advanced <= MAX_ADVANCE:
                 raise store.Conflict("consumer frame advance invalid")
+            else:
+                market_frames += 1
+                if market_frames > MAX_FRAMES:
+                    raise store.Conflict("consumer event frame capacity")
             state, computed, view = step(payload, state, frame, tuple(observations))
             if (computed, view) != (result_hash, projection):
                 raise store.Conflict("consumer replay mismatch")
             prior_points = frame.points
-        if ahead:
+        if ahead and not clock_only:
             return "waiting_ingress"
-        if cursor == latest:
+        if clock_only and not prior_points:
             return "idle"
-        if len(history) >= MAX_FRAMES:
+        if not clock_only and cursor == latest:
+            return "idle"
+        if not clock_only and market_frames >= MAX_FRAMES:
             return ingress.block(mode, run_id, "consumer_frame_capacity")
         # Process at most one bounded batch. If a series backlog exceeds the
         # budget, block instead of pretending that missing intermediates were
         # seen. A coalesced series is explicitly UNKNOWN for this frame.
-        if sum(latest[s] - cursor[s] for s in deps) > MAX_ADVANCE:
+        if not clock_only and sum(latest[s] - cursor[s] for s in deps) > MAX_ADVANCE:
             return ingress.block(mode, run_id, "consumer_backlog_capacity")
         if state.evaluation_at is not None and now <= state.evaluation_at:
             raise store.Conflict("consumer clock regression")
         points = {}
         current_observations = []
+        crossed = False
+        active = True
+        if clock_only:
+            _, active, crossed = clock.boundary(payload.graph, state, now)
         for sid in sorted(deps):
-            version, previous = latest[sid], cursor[sid]
+            previous = cursor[sid]
+            version = previous if clock_only else latest[sid]
             if version == baseline[sid]:
                 points[sid] = FramePoint(version=version, reason="no_event")
                 continue
@@ -350,7 +401,11 @@ def consume(
             reason: Literal[
                 "ready", "coalesced_gap", "unknown", "no_longer_ready", "await_new_event"
             ]
-            if version - previous > 1:
+            if clock_only and (
+                crossed or not active or heads[sid] > version or prior_points[sid].reason != "ready"
+            ):
+                reason = "await_new_event"
+            elif version - previous > 1:
                 reason = "coalesced_gap"
             elif version == previous and prior_points[sid].reason != "ready":
                 reason = "await_new_event"
@@ -374,7 +429,17 @@ def consume(
             as_of=now,
             approval_hash=payload.graph.approval_hash(),
             points=points,
+            kind="clock" if clock_only else None,
         )
+        if clock_only:
+            lost_ready = any(
+                prior_points[sid].reason == "ready" and point.reason != "ready"
+                for sid, point in points.items()
+            )
+            if not lost_ready and not clock.due(payload.graph, state, now, workflows):
+                return "idle"
+            if clock_frames >= MAX_CLOCK_FRAMES:
+                return ingress.block(mode, run_id, "consumer_clock_capacity")
         _, result_hash, projection = step(payload, state, frame, tuple(current_observations))
     except PermissionDenied:
         return ingress.block(mode, run_id, "consumer_source_authority_changed")
@@ -395,4 +460,4 @@ def consume(
             Jsonb(projection),
         ),
     )
-    return "evaluated"
+    return "clocked" if clock_only else "evaluated"

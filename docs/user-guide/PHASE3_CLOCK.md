@@ -108,3 +108,9 @@ apps/backend/.venv/Scripts/python.exe -m pytest apps/backend/tests/test_workflow
 - 0039 migration 적용 후 동일 버전의 API/worker 사용. 새 condition-only run에서 --enroll 후 기존 ingress CLI 수신을 실행하고 별도 명시 `python -m autoaxe.entrypoints.workflow_market_ingress_cli <run_id> --evaluate --once`로 수신 참조를 평가한다. 반복 소비는 --evaluate --interval 5. 등록 및 평가 옵션은 동시에 사용하지 않는다. 운영 자동 기동 없음.
 - 기존 fixture eval_seq와 독립적인 workflow.market_ingress_evaluations의 ordinal/as_of/frame/projection/result_hash를 권한 있는 read role로 확인한다. 수치나 상태 메모리를 저장하지 않으며 재시작 시 immutable original refs를 통해 이전 상태를 복원한다. ready는 평가 당시 증거이며 현재 주문 신호가 아니다. waiting_ingress면 먼저 수신을 완료하고 다시 평가. 새 event 없이 idle이면 새 frame/clock 평가 없음. 복수 미처리 event가 동일 series에 있으면 해당 series UNKNOWN, 새 같은 series event 이전까지 임의 승격하지 않음.
 - 하나의 run에 기존 fixture/clock/inbox/capture/sequence append를 섞지 않는다. 최대 32 frames/32 신규 refs per frame, 초과 및 권한/무결성 오류 blocked. 독립 clock/expiry, 장기 checkpoint rotation, BFF/SSE와 주문 의도·group/price/refresh 연동은 후속. provider/외부 주문 없음.
+
+## 시장 조건 독립 Clock (Session 16)
+
+- 0040 적용 후 기존 ingress 수신 및 --evaluate worker와 별개로 `python -m autoaxe.entrypoints.workflow_market_ingress_cli <run_id> --clock --once` (반복은 --clock --interval 5). 같은 run 및 권한/DB DSN 필요, 명시 구동만 가능. --enroll/--evaluate/--clock 동시 옵션 불가. 기존 fixture clock과 혼용하지 않는다.
+- 첫 committed event frame 이후 clock은 실제 DB 시각에서 due deadline/거래일 경계/ready 손실만 기록한다. ingress lag 중에도 clock 전이 가능하며 cursor를 전진시키지 않는다. 시장 수신/평가는 기존 worker가 별도 처리한다. clock의 projection은 UNKNOWN/UNEVALUATED 및 source_quality_ok=false, 현재 거래 신호가 아님. wait/timeout/cooldown 기한은 다음 유효 event에서 조건 재평가 필요. session/epoch 경계 또는 연속성 단절에서 이전 ready 입력과 wait를 무효화한다.
+- event frame 32개 + clock frame 32개 (총 최대 64), 새 event refs 32개/frame, 초과 blocked. 불변 record와 replay hash 보존, 기존 frame에는 kind가 없다. 독립 worker health/장기 checkpoint rotation 및 BFF/SSE monitor는 후속. 독립 만료 효과를 위해 clock worker를 별도로 실행해야 하며 운영 자동 배포/공급자 호출/주문 생성 없음.

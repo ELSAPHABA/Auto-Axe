@@ -1,5 +1,11 @@
 # Phase 3 트러블슈팅
 
+## TS-03-13 — 독립 clock 및 continuous wait 단절
+
+- 시장 source head가 ingress cursor보다 앞서면 일반 소비는 waiting_ingress. 별도 clock worker는 소비 cursor를 전진시키지 않고 기존 ready 입력 무효화 및 due 시간 전이를 기록한다. clock frame에 새 consumed hash나 TRUE 달성/Intent를 넣지 않는다. session 경계에서 old ready 재사용 불허, 동일 run lock/rollback 및 replay hash 검사.
+- 코드 검토에서 latch/timeout expiry 및 child 경계가 downstream wait의 기존 since를 보존할 위험 확인. 전체 의존 연속성을 보수적으로 재검증해 wait 초기화; latch expiry는 hits/expires 제거, armed 보존. 검증된 fixed regular session 회귀 및 실제 PG17 혼합 frame/동시성/rollback 시험 통과. 새 이벤트 없이 wait 완료를 TRUE로 만들지 않는다.
+- 최초 clock은 prior market frame 이후, polling worker 명시 기동 필요. event32+clock32 bounded cap이며 장기 rotation/worker health/monitor 미완료. 상세 [Session 16](../../.ai-context/phases/phase-03/2026-11-30-16.md).
+
 ## TS-03-12 — committed condition replay 및 혼용 차단
 
 - mode-local frame/ordinal/consumed hashes/result hash를 동일 row로 저장. commit 전 rollback은 이전 cursor 유지, 동시 소비자는 run lock 아래 하나만 새 ordinal 생성. 이전 평가의 모든 consumed refs(중간 coalesced 포함) 또는 원본 outbox가 누락되면 blocked. source head가 아직 수신되지 않았으면 waiting_ingress. 한 series의 복수 신규 참조는 중간 달성 추정 대신 UNKNOWN.
