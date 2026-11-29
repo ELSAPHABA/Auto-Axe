@@ -348,8 +348,16 @@ def read_meeting_tabs(frame: Frame, contract: DOMContract, fence: Fence) -> dict
         if before != meeting:
             fence.arm_postback(frame.url, target)
             link = visible_one(frame.locator(selectors["meeting_tabs"]).nth(index))
-            with frame.expect_navigation(timeout=4000, wait_until="domcontentloaded"):
+            with frame.expect_navigation(
+                timeout=8000 if contract.native_redirect_flow else 4000,
+                wait_until="commit" if contract.native_redirect_flow else "domcontentloaded",
+            ):
                 link.click(timeout=3000)
+            if contract.native_redirect_flow:
+                # Separate CDP interception can delay lifecycle events. The
+                # reviewed document commit and visible DOM are the acceptance
+                # criteria, not a duplicate renderer lifecycle notification.
+                frame.locator(selectors["root"]).wait_for(state="visible", timeout=4000)
             if not fence.postback_complete or fence.error or frame.url != fence.session_url:
                 raise SourceBlocked("FedWatch meeting postback did not complete")
         if displayed_date() != meeting:
@@ -404,7 +412,7 @@ def read_visible(page: Page, contract: DOMContract, fence: Fence | None = None) 
         frame.wait_for_url(
             lambda url: session_url_matches(contract.frame_url or "", url, contract.session_path),
             timeout=4000,
-            wait_until="domcontentloaded",
+            wait_until="commit" if contract.native_redirect_flow else "domcontentloaded",
         )
         if frame.url != fence.session_url or frame != fence.entry_frame:
             raise SchemaChanged("FedWatch session transition not observed")
@@ -472,6 +480,10 @@ def fetch_rendered(contract: DOMContract, *, permit: Callable[[], None]) -> dict
     for host in sorted(HOSTS):
         public_addresses(host)
     permit()
+    if contract.native_redirect_flow:
+        from autoaxe_scraper.fedwatch_native import fetch_native
+
+        return fetch_native(contract, permit=permit)
     results: list[dict[str, Any]] = []
     errors: list[Exception] = []
     try:

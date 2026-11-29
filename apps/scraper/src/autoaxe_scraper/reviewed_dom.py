@@ -37,6 +37,7 @@ class DOMContract:
     meeting_targets: tuple[str, ...] = ()
     current_probability_header: str | None = None
     grouped_current_view: bool = False
+    native_redirect_flow: bool = False
 
     def check(self, source: str, version: int | None = None) -> None:
         if (
@@ -67,9 +68,10 @@ def load_contract(source: str) -> DOMContract:
         source == "cme_fedwatch"
         and isinstance(data, dict)
         and type(data.get("version")) is int
-        and data["version"] in (4, 5)
+        and data["version"] in (4, 5, 6)
     )
-    grouped_flow = meeting_flow and data["version"] == 5
+    grouped_flow = meeting_flow and data["version"] in (5, 6)
+    native_flow = grouped_flow and data["version"] == 6
     changed_path_flow = (session_flow and data["version"] == 3) or meeting_flow
     if (
         not isinstance(data, dict)
@@ -96,7 +98,9 @@ def load_contract(source: str) -> DOMContract:
         or type(data["version"]) is not int
         or data["version"]
         != (
-            5
+            6
+            if native_flow
+            else 5
             if grouped_flow
             else 4
             if meeting_flow
@@ -192,6 +196,7 @@ def load_contract(source: str) -> DOMContract:
         tuple(data.get("meeting_targets", ())),
         data.get("current_probability_header"),
         grouped_flow,
+        native_flow,
     )
     contract.check(source)
     return contract

@@ -4,6 +4,8 @@
 
 ## METADATA (메타데이터)
 
+- **최신 Session 44 (2026-11-29):** [FedWatch v6 native redirect 후보](phases/phase-02/2026-11-29-44.md). 시작 c842ba5 clean, origin/main 513b5a0. Browser-level flattened CDP/OOPIF 사전 연결 및 정확한 3-hop redirect/동일 session/frame/POST 검증 신규 v6 구현, v1–v5 유지. 실제 Chromium 로컬 HTTPS 합성 검증 및 악성/오류 경로 차단. 실제 provider 자동 수집/manifest/권한/운영 환경 미검증, Phase2 VALIDATION_PENDING.
+
 - **최신 Session 43 (2026-11-29):** [FedWatch fallback 복구/mTLS/CI](phases/phase-02/2026-11-29-43.md). 시작 main 847af22 clean, origin/main 513b5a0. CME 마지막 완료 결과/만료 lease 기준 fallback 유지 및 정상 승격 후 실행 중 archive 후속 요청/결과 차단, PG17/mTLS/worker 검증, CI sandbox Docker 전환, 운영 preflight 추가. CDP 로컬 실험은 초기 302 관측 성공이나 OOPIF 전체 요청 경계 미확립, 기존 redirect 금지 유지. 실제 .env.phase2/권한/운영 수집 미검증, Phase2 VALIDATION_PENDING.
 
 - **최신 Session 42 (2026-11-29):** [CME Current 실제 화면 검수](phases/phase-02/2026-11-29-42.md). 실제 공개 화면 8개 탭, 두 번째 회의 정상 UI POST 200 및 화면 전환 확인. 실제 2단 header/NOW */숫자 날짜/hidden rows/footer 구조에 맞춘 v5 manifest 후보 및 합성 Chromium 회귀 통과. 초기 Tools/Account/Login 302 실제 관측: 기존 redirect 차단 유지, 자동 수집 경로 미검증. .env.phase2 및 운영 환경/권한 없음, Phase2 VALIDATION_PENDING.

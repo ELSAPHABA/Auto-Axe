@@ -281,7 +281,7 @@ def equivalent(left: dict[str, Any], right: dict[str, Any]) -> bool:
             ],
         )
 
-    return signature(left) == signature(right)
+    return bool(signature(left) == signature(right))
 
 
 def fetch_archive(*, permit: Callable[[], None]) -> dict[str, Any]:
