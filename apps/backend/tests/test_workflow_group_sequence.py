@@ -413,6 +413,93 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
         after_clock = append(36)
         assert after_clock["nodes"]["cross"]["effective"] == "UNKNOWN"
         assert after_clock["nodes"]["latch"]["hits"] == 0
+        # Explicitly opt the existing manual sequence into managed operation.
+        args = (app, dry, reader, OWNER, run_id)
+        assert clock_once(*args, enroll=True) == "active"
+        assert clock_once(*args, enroll=True) == "active"
+        assert clock_once(*args, evaluate=True) == "waiting_clock_poll"
+        assert clock_once(*args) == "waiting_clock_recovery"
+        assert owner.post(path + "manual-after-enroll", json=body).status_code == 409
+        simulated += timedelta(seconds=1)
+        assert clock_once(*args) == "clocked"  # initial continuity fence
+        assert clock_once(*args, evaluate=True) == "idle"
+
+        def latest():
+            with psycopg.connect(dry) as c:
+                request, raw = c.execute(
+                    "SELECT request_id,frame FROM workflow.committed_group_history "
+                    "WHERE run_id=%s ORDER BY ordinal DESC LIMIT 1",
+                    (run_id,),
+                ).fetchone()
+            response = owner.get(path + request)
+            assert response.status_code == 200, response.text
+            return raw, response.json()
+
+        def quotes(nvda, qld):
+            write(price("NVDA", nvda, simulated - timedelta(milliseconds=100)))
+            write(price("QLD", qld, simulated - timedelta(milliseconds=100)))
+
+        simulated += timedelta(seconds=1)
+        quotes("100", "50")
+        assert clock_once(*args, evaluate=True) == "evaluated"
+        assert latest()[1]["ordinal"] == 38
+        simulated += timedelta(seconds=1)
+        quotes("102", "51")
+        assert clock_once(*args) == "idle"  # contiguous fresh quotes aren't a gap
+        assert clock_once(*args, evaluate=True) == "evaluated"
+        raw, crossing = latest()
+        assert crossing["ordinal"] == 39
+        assert crossing["nodes"]["cross"]["effective"] == "TRUE"
+        assert crossing["nodes"]["latch"]["hits"] == 1
+        assert "discontinuity" not in raw
+        simulated += timedelta(milliseconds=10)
+        assert clock_once(*args, evaluate=True) == "idle"
+        # The latest snapshot may skip observations; never count the missing
+        # intermediate downward/upward crossing as a new latch achievement.
+        simulated += timedelta(seconds=1)
+        quotes("100", "50")
+        simulated += timedelta(seconds=1)
+        quotes("103", "51.5")
+        assert clock_once(*args, evaluate=True) == "evaluated"
+        raw, gap = latest()
+        assert raw["discontinuity"] is True and gap["ordinal"] == 40
+        assert gap["nodes"]["cross"]["effective"] == "UNKNOWN"
+        assert gap["nodes"]["latch"]["hits"] == 0
+        with psycopg.connect(admin, dbname="autoaxe_dry_run") as c:
+            c.execute(
+                "UPDATE workflow.committed_group_polls SET "
+                "checked_at=clock_timestamp()-interval '121 seconds', "
+                "continuity_since=clock_timestamp()-interval '122 seconds' "
+                "WHERE run_id=%s AND kind='clock'",
+                (run_id,),
+            )
+        simulated += timedelta(seconds=1)
+        quotes("104", "52")
+        assert clock_once(*args, evaluate=True) == "waiting_clock_poll"
+        assert latest()[1]["ordinal"] == 40
+        from autoaxe.infrastructure import workflow_group_readiness as readiness
+
+        with psycopg.connect(dry) as c, psycopg.connect(reader) as market:
+            recovery = sequence.replay(
+                c,
+                market,
+                OWNER,
+                run_id,
+                digest,
+                auth_version,
+                "rollback-recovery",
+                clock_only=True,
+            )
+            assert recovery and recovery.ordinal == 41
+            readiness.record(c, run_id, "clock", "clocked")
+            c.rollback()
+        assert clock_once(*args, evaluate=True) == "waiting_clock_poll"
+        assert latest()[1]["ordinal"] == 40
+        assert clock_once(*args) == "clocked"
+        simulated += timedelta(milliseconds=10)
+        assert clock_once(*args, evaluate=True) == "evaluated"
+        assert latest()[1]["ordinal"] == 42
+        assert latest()[1]["nodes"]["cross"]["effective"] == "UNKNOWN"
         # Session close is processed without requiring a current price pair.
         simulated = datetime(2026, 11, 25, 21, tzinfo=UTC)
         assert clock_once(app, dry, reader, OWNER, run_id) == "clocked"
@@ -420,7 +507,7 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
         assert clock_once(app, dry, reader, OWNER, run_id) == "idle"
         with psycopg.connect(dry) as c:
             reset_id = c.execute(
-                "SELECT request_id FROM workflow.committed_group_history WHERE ordinal=37"
+                "SELECT request_id FROM workflow.committed_group_history WHERE ordinal=43"
             ).fetchone()[0]
         reset = owner.get(path + reset_id).json()
         assert all(n["reason"] == "clock_reset" for n in reset["nodes"].values())

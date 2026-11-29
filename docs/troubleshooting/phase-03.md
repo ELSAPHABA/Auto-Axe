@@ -1,5 +1,10 @@
 # Phase 3 트러블슈팅
 
+## TS-03-22 — 관리형 그룹 Worker readiness
+
+- 0048 이후 seed group sequence를 --enroll로 명시 등록. clock 120초 성공 poll 누락/만료 시 --evaluate waiting_clock_poll. clock recovery는 memory invalidation 후 같은 transaction에서 poll 기록; 시각 증가 불가 시 waiting_clock_recovery. rollback은 복구로 인정하지 않는다. 등록 후 신규 manual append 금지.
+- latest pair 및 series head 불일치, TTL/health/skew/coverage는 UNKNOWN; skipped version/동일 source time revision은 continuity reset, 중간 crossing/hit 추정 금지. 동일 pair/반복 UNKNOWN idle. source authority 실패는 fail closed. 실제 장기 운영 및 monitor UI는 후속. [Session 25](../../.ai-context/phases/phase-03/2026-11-30-25.md).
+
 ## TS-03-21 — 그룹 독립 Clock
 
 - 명시 group clock worker는 새 시장 입력 없이 이전 ready pair의 현재 품질/identity, TTL/health/session 및 latch deadline을 확인한다. source gap/미평가 새 pair는 기존 memory 보수적 무효화; 정상 latch expiry는 기존 그룹 memory를 유지하며 hit/expiry만 지운다. clock frame은 zero refs/no achievement, 기존 hash 호환, rollback/동시성/close 검증.

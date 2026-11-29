@@ -161,3 +161,9 @@ apps/backend/.venv/Scripts/python.exe -m pytest apps/backend/tests/test_workflow
 - 기존 0047 worker/API 버전 일치 필요. group-sequence 최초 평가 이후 `python -m autoaxe.entrypoints.workflow_group_clock_cli <run_id> --once` 또는 `--interval 5`로 명시 실행. 기존 APP_RUNTIME/DRY_RUN_RUNTIME/MARKET_READ DSN 및 configured owner 환경변수 사용. clocked/idle/stopped 결과.
 - Clock은 새 관측을 평가하지 않는다. 마지막 pair의 현재 유효성/identity 상실 시 group/member/latch continuity를 무효화하고, latch deadline 및 정규장 reset을 처리한다. history의 clock frame은 pairs={}이고 execution_allowed=false. 기존 GroupPolicy reference_at은 변경하지 않는다. source 권한/원본 검증 실패 시 중단; 수동 원장 변경 금지.
 - 자동 기동/heartbeat/readiness 및 market evaluation worker/UI는 아직 미지원. 실제 provider 호출/주문 실행 없음.
+
+## 관리형 그룹 자동 평가 (Session 25)
+
+- 0048 이후 먼저 기존 owner POST로 group sequence seed를 작성하고 `python -m autoaxe.entrypoints.workflow_group_clock_cli <run_id> --enroll` 명시 등록. 등록된 run의 auth_version 및 policy hash 고정, 신규 manual append 불가. 기존 GET audit 지원.
+- 별도 process로 동일 CLI `--interval 5` (clock) 및 `--evaluate --interval 5` (event) 실행. --once 가능. clock poll 120초 이내 정상이고 recovery 완료 후 자동 평가 가능. waiting_clock_poll 또는 waiting_clock_recovery는 진행 보류. 정상 복구 frame/poll은 동일 transaction. DB-only, source fetch/transport 및 order 실행 없음.
+- 최신 pair 비교, series head, TTL/health/skew/coverage 및 current permission 검증. 중간 version gap이면 기존 memory reset, 누락된 crossing 추정하지 않음. 동일 pair/반복 UNKNOWN은 idle. 다음 거래일 기준가 자동 변경 없음. UI/자동 기동 및 운영 부하 검증은 후속.

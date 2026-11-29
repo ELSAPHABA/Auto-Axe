@@ -30,6 +30,7 @@ from autoaxe.domain.workflow_core import (
     group_pins,
     supports_committed_group,
 )
+from autoaxe.infrastructure import workflow_group_readiness as readiness
 from autoaxe.infrastructure import workflow_intraday_market as price
 from autoaxe.infrastructure import workflow_store as store
 from autoaxe.infrastructure.market_store import PermissionDenied, gate
@@ -56,6 +57,9 @@ class Frame(Model):
     pairs: dict[Id, PairRef]
     reason: Literal["ready", "unknown", "clock"]
     invalidate: Literal[True] | None = Field(default=None, exclude_if=lambda value: value is None)
+    discontinuity: Literal[True] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class Anchor(Model):
@@ -239,6 +243,10 @@ def step(
     if frame.approval_hash != payload.graph.approval_hash() or frame.run_id != state.run_id:
         raise store.Conflict("group frame graph binding mismatch")
     digest = canonical_sha256(frame.model_dump(mode="json"))
+    if frame.discontinuity is not None:
+        if frame.reason != "ready" or snapshot is None:
+            raise store.Conflict("discontinuity requires a ready market frame")
+        state = state.model_copy(update={"memory": {}})
     if frame.reason == "clock":
         if snapshot is not None or frame.pairs:
             raise store.Conflict("clock cannot contain new observations")
@@ -454,12 +462,13 @@ def replay(
     *,
     policy: GroupPolicy | None = None,
     clock_only: bool = False,
+    automatic: bool = False,
 ) -> GroupSequenceResult | None:
-    if clock_only and policy is not None:
-        raise ValueError("clock derives its policy from committed history")
+    if (clock_only and automatic) or ((clock_only or automatic) and policy is not None):
+        raise ValueError("worker derives its policy from committed history")
     payload, fixture = store._run(mode, owner, run_id, digest)
     group = definition(payload)
-    append = policy is not None or clock_only
+    append = policy is not None or clock_only or automatic
     if append and (fixture.stopped or fixture.evaluation_seq):
         raise store.Conflict("group sequence requires fresh active run")
     if mode.execute(
@@ -472,6 +481,17 @@ def replay(
         raise store.Conflict("mixed group evaluation lane")
     if policy is not None:
         check_policy(payload, group, policy)
+    managed = mode.execute(
+        "SELECT auth_version,policy_hash FROM workflow.committed_group_workers WHERE run_id=%s",
+        (run_id,),
+    ).fetchone()
+    if automatic and managed is None:
+        raise store.Conflict("group worker not enrolled")
+    if managed is not None and append:
+        if managed[0] != auth_version:
+            raise PermissionDenied("group worker authority changed")
+        if policy is not None:
+            raise store.Conflict("managed group requires worker evaluation")
     now = market_snapshot(market)
     info = bindings(market, group)
     totals = mode.execute(
@@ -543,36 +563,83 @@ def replay(
             pool = {i: pool[i] for i in {link.ordinal for link in anchor.state.links}}
         if frame.request_id == request_id:
             return result
-    if clock_only:
+    if clock_only or automatic:
         if previous is None:
             return None
         policy = previous.policy
+        if managed is not None and managed[1] != policy.checksum():
+            raise store.Conflict("group worker policy changed")
     assert policy is not None
+    clock_recent = readiness.clock_recent(mode, run_id, store.db_now(mode)) if managed else False
     if previous and now <= previous.policy.as_of:
-        if clock_only:
+        if clock_only and managed and not clock_recent:
+            raise readiness.ClockRecoveryPending("clock recovery requires increasing market time")
+        if clock_only or automatic:
             return None
         raise store.Conflict("group evaluation time must increase")
     policy = policy.model_copy(update={"as_of": now})
     pairs: dict[str, PairRef] = {}
-    if not clock_only or now - timedelta(days=1) <= policy.reference_at < now:
+    if not (clock_only or automatic) or now - timedelta(days=1) <= policy.reference_at < now:
         view = price.preview_at(market, group, policy.reference_at, now)
         if view.quality == "committed_regular_prices":
             pairs = {
                 i: PairRef(current=p.current, baseline=p.baseline) for i, p in view.pairs.items()
             }
+    if managed and any(
+        market.execute(
+            "SELECT version FROM market.series_versions WHERE series_id=%s",
+            (pair.current.series_id,),
+        ).fetchone()
+        != (pair.current.series_version,)
+        for pair in pairs.values()
+    ):
+        # A committed late revision can advance the series ledger without
+        # advancing the latest pointer. Do not admit that older current pair.
+        pairs = {}
     invalidate = False
+    discontinuity = False
+    if last_ready and pairs:
+        discontinuity = any(
+            new.baseline != last_ready.pairs[i].baseline
+            or not 0 <= new.current.series_version - last_ready.pairs[i].current.series_version <= 1
+            or (
+                new.current != last_ready.pairs[i].current
+                and new.current.source_event_at <= last_ready.pairs[i].current.source_event_at
+            )
+            for i, new in pairs.items()
+        )
     if clock_only:
         # Clock must not adopt a newer price; require the last evaluated pair
         # to still be current and usable, otherwise invalidate continuity.
         invalidate = not last_ready or not pairs or pairs != last_ready.pairs
+        if managed and last_ready and pairs and not discontinuity and clock_recent:
+            # A new contiguous quote is not a gap while every old input is fresh.
+            invalidate = any(
+                not 0 <= (now - p.current.source_event_at).total_seconds() <= price.TTL
+                for p in last_ready.pairs.values()
+            )
+        if managed and not clock_recent:
+            invalidate = True
         if not clock.needed(payload.graph, state, now, invalidate=invalidate):
             return None
         pairs = {}
+    elif automatic and not clock_recent:
+        return None
     elif last_ready and pairs and last_ready.pairs == pairs:
+        if automatic:
+            return None
         if previous == last_ready:
             raise store.Conflict("no new group observation")
         # After a gap, the identical old pair cannot restore readiness.
         pairs = {}
+    if (
+        automatic
+        and not clock_only
+        and not pairs
+        and previous
+        and (previous.reason == "unknown" or previous.invalidate is True)
+    ):
+        return None
     if maximum >= MAX_FRAMES:
         raise store.Conflict("group sequence capacity")
     frame = Frame(
@@ -586,6 +653,7 @@ def replay(
         pairs=pairs,
         reason="clock" if clock_only else "ready" if pairs else "unknown",
         invalidate=True if clock_only and invalidate else None,
+        discontinuity=True if automatic and not clock_only and pairs and discontinuity else None,
     )
     snapshot = resolve(market, group, frame, info, now)
     state, result = step(payload, group, state, frame, snapshot)

@@ -362,7 +362,7 @@ def main():
                     "SELECT version_num FROM ops.alembic_version",
                 ]
             ).stdout.strip()
-            if revision != "0047_committed_group_anchors":
+            if revision != "0048_group_worker_readiness":
                 raise RuntimeError("unexpected migration head")
             run(
                 [
