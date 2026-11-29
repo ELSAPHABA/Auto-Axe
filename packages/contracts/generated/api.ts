@@ -1049,6 +1049,38 @@ export interface components {
             /** Source Quality Ok */
             source_quality_ok: boolean;
         };
+        /** CommittedMonitor */
+        CommittedMonitor: {
+            /** Evaluated At */
+            evaluated_at: string | null;
+            /**
+             * Execution Allowed
+             * @default false
+             * @constant
+             */
+            execution_allowed: false;
+            /** Frame Kind */
+            frame_kind: ("market" | "clock") | null;
+            historical: components["schemas"]["HistoricalProjection"] | null;
+            /** Ordinal */
+            ordinal: number;
+            /**
+             * Poll Recent Seconds
+             * @default 120
+             */
+            poll_recent_seconds: number;
+            /** Polls */
+            polls: components["schemas"]["PollView"][];
+            /** Reason */
+            reason: string | null;
+            /** Series */
+            series: components["schemas"]["SeriesProgress"][];
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "active" | "blocked" | "stopped" | "authority_changed";
+        };
         /** ConditionSummary */
         ConditionSummary: {
             /**
@@ -2249,6 +2281,22 @@ export interface components {
             data: components["schemas"]["Health"];
             meta: components["schemas"]["Meta"];
         };
+        /** HistoricalProjection */
+        HistoricalProjection: {
+            /**
+             * Execution Allowed
+             * @constant
+             */
+            execution_allowed: false;
+            /** Nodes */
+            nodes: {
+                [key: string]: components["schemas"]["NodeResult"];
+            };
+            /** Reset Epoch */
+            reset_epoch: number;
+            /** Source Quality Ok */
+            source_quality_ok: boolean;
+        };
         /** InboxPage */
         InboxPage: {
             /** Data */
@@ -3020,6 +3068,20 @@ export interface components {
             /** Unit */
             unit: string | null;
         };
+        /** PollView */
+        PollView: {
+            /** Checked At */
+            checked_at: string | null;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "ingress" | "event" | "clock";
+            /** Recent */
+            recent: boolean;
+            /** Result */
+            result: string | null;
+        };
         /** Position */
         Position: {
             /** X */
@@ -3316,6 +3378,11 @@ export interface components {
         /** RunDetail */
         RunDetail: {
             clock: components["schemas"]["ClockStatus"];
+            /**
+             * Committed Enrolled
+             * @default false
+             */
+            committed_enrolled: boolean;
             definition: components["schemas"]["GraphRecord"];
             latest: components["schemas"]["EvaluationResult"] | null;
             state: components["schemas"]["RunState"];
@@ -3327,6 +3394,7 @@ export interface components {
             /** As Of */
             as_of: string;
             clock: components["schemas"]["ClockStatus"];
+            committed?: components["schemas"]["CommittedMonitor"] | null;
             /** Condition Summary */
             condition_summary: components["schemas"]["ConditionSummary"][];
             /** Evaluation At */
@@ -3474,7 +3542,7 @@ export interface components {
              * Status
              * @enum {string}
              */
-            status: "RUNNING" | "MONITORING" | "WAITING" | "CLOCK_PENDING" | "QUEUED" | "MANUAL" | "STOPPED" | "ERROR";
+            status: "RUNNING" | "MONITORING" | "WAITING" | "CLOCK_PENDING" | "QUEUED" | "MANUAL" | "STOPPED" | "ERROR" | "COMMITTED" | "COMMITTED_BLOCKED";
             /** Workflow Id */
             workflow_id: string;
             /** Workflow Version */
@@ -3701,6 +3769,25 @@ export interface components {
             series_id: string;
             /** Unit */
             unit: string;
+        };
+        /** SeriesProgress */
+        SeriesProgress: {
+            /** Baseline Version */
+            baseline_version: number;
+            /** Evaluated Version */
+            evaluated_version: number;
+            /** Last Frame Reason */
+            last_frame_reason: string | null;
+            /** Pending Evaluation */
+            pending_evaluation: number;
+            /** Pending Ingress At Poll */
+            pending_ingress_at_poll: number | null;
+            /** Received Version */
+            received_version: number;
+            /** Series Id */
+            series_id: string;
+            /** Source Head At Poll */
+            source_head_at_poll: number | null;
         };
         /** SnapshotMeta */
         SnapshotMeta: {

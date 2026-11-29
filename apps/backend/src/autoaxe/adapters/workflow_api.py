@@ -57,6 +57,7 @@ from autoaxe.infrastructure import workflow_committed_sequence as sequence
 from autoaxe.infrastructure import workflow_drafts as drafts
 from autoaxe.infrastructure import workflow_group_market as group_market
 from autoaxe.infrastructure import workflow_inbox as inbox
+from autoaxe.infrastructure import workflow_ingress_monitor as ingress_monitor
 from autoaxe.infrastructure import workflow_lifecycle as lifecycle
 from autoaxe.infrastructure import workflow_market as workflow_market
 from autoaxe.infrastructure import workflow_monitor as monitor
@@ -135,6 +136,7 @@ class RunDetail(Model):
     state: RunState
     clock: store.ClockStatus
     latest: EvaluationResult | None
+    committed_enrolled: bool = False
 
 
 class NodeView(Model):
@@ -164,6 +166,7 @@ class RunLiveView(Model):
     clock: store.ClockStatus
     nodes: list[NodeView]
     condition_summary: tuple[ConditionSummary, ...]
+    committed: ingress_monitor.CommittedMonitor | None = None
 
 
 class FixtureRefreshInput(Model):
@@ -722,7 +725,14 @@ def run_detail(run_id: Id, sid: Sid = None) -> RunDetail:
             ):
                 raise store.Conflict("latest evaluation integrity mismatch")
             return RunDetail(
-                definition=graph_record(payload.graph), state=state, clock=status, latest=latest
+                definition=graph_record(payload.graph),
+                state=state,
+                clock=status,
+                latest=latest,
+                committed_enrolled=mode.execute(
+                    "SELECT 1 FROM workflow.market_ingress_runs WHERE run_id=%s", (run_id,)
+                ).fetchone()
+                is not None,
             )
 
 
@@ -761,8 +771,14 @@ def read_run_view(sid: str | None, run_id: str) -> stream.View:
                         expires_at=memory.expires if memory and not state.stopped else None,
                     )
                 )
+            now = store.db_now(mode)
+            committed_view = (
+                ingress_monitor.read(mode, payload, run_id, grant.auth_version, now)
+                if "indicators:read" in grant.scopes and is_configured_owner(grant.subject_ref)
+                else None
+            )
             view = RunLiveView(
-                as_of=store.db_now(mode),
+                as_of=now,
                 run_id=run_id,
                 workflow_id=payload.graph.workflow_id,
                 workflow_version=payload.graph.workflow_version,
@@ -778,6 +794,7 @@ def read_run_view(sid: str | None, run_id: str) -> stream.View:
                 clock=status,
                 nodes=nodes,
                 condition_summary=condition_summary(payload.graph),
+                committed=committed_view,
             )
         data = view.model_dump(mode="json")
         as_of = data.pop("as_of")

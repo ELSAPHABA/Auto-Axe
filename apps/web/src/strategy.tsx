@@ -864,6 +864,7 @@ export function WorkflowsPage() {
   const [past, setPast] = useState<Graph[]>([]);
   const [future, setFuture] = useState<Graph[]>([]);
   const [run, setRun] = useState<RunState | null>(null);
+  const [committedEnrolled, setCommittedEnrolled] = useState(false);
   const [runId, setRunId] = useState("");
   const [clock, setClock] = useState<ClockStatus | null>(null);
   const [receipt, setReceipt] = useState<InboxReceipt | null>(null);
@@ -953,6 +954,7 @@ export function WorkflowsPage() {
     setFuture([]);
     setResult(null);
     setRun(null);
+    setCommittedEnrolled(false);
     setClock(null);
     setReceipt(null);
     setRunId("");
@@ -1158,6 +1160,7 @@ export function WorkflowsPage() {
       setEvaluation("");
     }
     setRun(detail.state);
+    setCommittedEnrolled(detail.committed_enrolled === true);
     setClock(detail.clock);
     setResult(detail.state.stopped ? null : detail.latest);
     if (detail.latest) {
@@ -1689,6 +1692,7 @@ export function WorkflowsPage() {
                   },
                 );
                 setRun(value);
+                setCommittedEnrolled(false);
                 setClock(null);
                 setReceipt(null);
                 setResult(null);
@@ -1741,13 +1745,15 @@ export function WorkflowsPage() {
             실행 {run.run_id} ·{" "}
             {run.stopped
               ? "STOPPED"
-              : clock?.status === "active"
-                ? "WALL CLOCK FIXTURE"
-                : clock?.status === "failed"
-                  ? "CLOCK BLOCKED"
-                  : "MANUAL FIXTURE"}{" "}
-            · 평가 #{run.evaluation_seq} · 의도 {run.emitted.length}개 · 주기{" "}
-            {run.reset_epoch}
+              : committedEnrolled
+                ? "COMMITTED CONDITION"
+                : clock?.status === "active"
+                  ? "WALL CLOCK FIXTURE"
+                  : clock?.status === "failed"
+                    ? "CLOCK BLOCKED"
+                    : "MANUAL FIXTURE"}{" "}
+            · {committedEnrolled ? "합성 원장" : "평가"} #{run.evaluation_seq} ·
+            의도 {run.emitted.length}개 · 주기 {run.reset_epoch}
           </p>
         )}
         {run?.cycle && (
@@ -1758,7 +1764,7 @@ export function WorkflowsPage() {
         {run && (
           <RunLiveMonitor key={"live:" + run.run_id} runId={run.run_id} />
         )}
-        {run && (
+        {run && !committedEnrolled && (
           <MarketCapture
             key={"capture:" + run.run_id}
             runId={run.run_id}
@@ -1766,7 +1772,7 @@ export function WorkflowsPage() {
             disabled={busy}
           />
         )}
-        {run && (
+        {run && !committedEnrolled && (
           <div className="strategy-stack">
             <div className="strategy-toolbar">
               <button
@@ -1820,124 +1826,133 @@ export function WorkflowsPage() {
             </small>
           </div>
         )}
-        {Object.values(run?.pending ?? {}).map((req) => (
-          <div key={req.generation} className="strategy-toolbar">
-            <small>
-              대기 중인 갱신 {req.node_id} · {req.deadline_at}
-            </small>
-            <button
-              disabled={busy || !evaluation || run?.stopped}
-              onClick={() => void act(() => evaluateEvent(req.generation))}
-            >
-              합성 갱신 완료
-            </button>
-            <button
-              disabled={busy || !evaluation || run?.stopped}
-              onClick={() =>
-                void act(() => evaluateEvent(req.generation, "failed"))
-              }
-            >
-              합성 갱신 실패
-            </button>
-            <button
-              disabled={
-                busy ||
-                !evaluation ||
-                run?.stopped ||
-                clock?.status === "active" ||
-                receiptPending
-              }
-              onClick={() => void act(() => enqueueEvent(req.generation))}
-            >
-              갱신 대기열 완료
-            </button>
-          </div>
-        ))}
-        <div className="strategy-toolbar">
-          <button
-            disabled={!run || !saved || run.stopped}
-            onClick={exampleEvaluation}
-          >
-            합성 이벤트 예제
-          </button>
-          <button
-            disabled={!run || run.stopped || !evaluation || busy}
-            onClick={() => void act(() => evaluateEvent())}
-          >
-            평가
-          </button>
-          <button
-            disabled={
-              !run ||
-              run.stopped ||
-              !evaluation ||
-              busy ||
-              clock?.status === "active" ||
-              receiptPending
-            }
-            onClick={() => void act(() => enqueueEvent())}
-          >
-            합성 평가 대기열 등록
-          </button>
-          <button
-            disabled={!run || busy}
-            onClick={() =>
-              void act(async () => {
-                if (!run) return;
-                const p = await strategyRequest<EvaluationPage>(
-                  "/dry-runs/" + enc(run.run_id) + "/evaluations",
-                );
-                setHistory(p.data);
-              })
-            }
-          >
-            이력 조회
-          </button>
-        </div>
-        <textarea
-          aria-label="합성 평가 입력 JSON"
-          rows={7}
-          value={evaluation}
-          onChange={(e) => setEvaluation(e.target.value)}
-        />
-        {receipt && (
-          <p>
-            대기열 #{receipt.ordinal} · {receipt.event_id} · {receipt.status}
-            {receipt.evaluation_seq != null
-              ? " · 평가 #" + receipt.evaluation_seq
-              : ""}
-            {receipt.reason ? " · " + receipt.reason : ""} · 실행 상태 조회로
-            결과 확인
-          </p>
-        )}
-        {result && (
+        {committedEnrolled ? (
+          <small>
+            확정 시장 조건 전용 실행 · 합성 평가 및 별도 스냅샷 입력 불가
+          </small>
+        ) : (
           <>
-            <div className="strategy-metrics">
-              {Object.entries(result.nodes ?? {}).map(([id, n]) => (
-                <div key={id}>
-                  <small>{id}</small>
-                  <strong>
-                    {n.raw} / {n.effective}
-                  </strong>
-                  <span>
-                    {n.reason} · hit {n.hits}
-                  </span>
-                </div>
-              ))}
-            </div>
-            {result.refresh_requests.map((r) => (
-              <p key={r.generation}>
-                갱신 요청 {r.generation} · 만료 {r.deadline_at}
-              </p>
+            {Object.values(run?.pending ?? {}).map((req) => (
+              <div key={req.generation} className="strategy-toolbar">
+                <small>
+                  대기 중인 갱신 {req.node_id} · {req.deadline_at}
+                </small>
+                <button
+                  disabled={busy || !evaluation || run?.stopped}
+                  onClick={() => void act(() => evaluateEvent(req.generation))}
+                >
+                  합성 갱신 완료
+                </button>
+                <button
+                  disabled={busy || !evaluation || run?.stopped}
+                  onClick={() =>
+                    void act(() => evaluateEvent(req.generation, "failed"))
+                  }
+                >
+                  합성 갱신 실패
+                </button>
+                <button
+                  disabled={
+                    busy ||
+                    !evaluation ||
+                    run?.stopped ||
+                    clock?.status === "active" ||
+                    receiptPending
+                  }
+                  onClick={() => void act(() => enqueueEvent(req.generation))}
+                >
+                  갱신 대기열 완료
+                </button>
+              </div>
             ))}
-            <pre>{pretty(result.new_intents)}</pre>
+            <div className="strategy-toolbar">
+              <button
+                disabled={!run || !saved || run.stopped}
+                onClick={exampleEvaluation}
+              >
+                합성 이벤트 예제
+              </button>
+              <button
+                disabled={!run || run.stopped || !evaluation || busy}
+                onClick={() => void act(() => evaluateEvent())}
+              >
+                평가
+              </button>
+              <button
+                disabled={
+                  !run ||
+                  run.stopped ||
+                  !evaluation ||
+                  busy ||
+                  clock?.status === "active" ||
+                  receiptPending
+                }
+                onClick={() => void act(() => enqueueEvent())}
+              >
+                합성 평가 대기열 등록
+              </button>
+              <button
+                disabled={!run || busy}
+                onClick={() =>
+                  void act(async () => {
+                    if (!run) return;
+                    const p = await strategyRequest<EvaluationPage>(
+                      "/dry-runs/" + enc(run.run_id) + "/evaluations",
+                    );
+                    setHistory(p.data);
+                  })
+                }
+              >
+                이력 조회
+              </button>
+            </div>
+            <textarea
+              aria-label="합성 평가 입력 JSON"
+              rows={7}
+              value={evaluation}
+              onChange={(e) => setEvaluation(e.target.value)}
+            />
+            {receipt && (
+              <p>
+                대기열 #{receipt.ordinal} · {receipt.event_id} ·{" "}
+                {receipt.status}
+                {receipt.evaluation_seq != null
+                  ? " · 평가 #" + receipt.evaluation_seq
+                  : ""}
+                {receipt.reason ? " · " + receipt.reason : ""} · 실행 상태
+                조회로 결과 확인
+              </p>
+            )}
+            {result && (
+              <>
+                <div className="strategy-metrics">
+                  {Object.entries(result.nodes ?? {}).map(([id, n]) => (
+                    <div key={id}>
+                      <small>{id}</small>
+                      <strong>
+                        {n.raw} / {n.effective}
+                      </strong>
+                      <span>
+                        {n.reason} · hit {n.hits}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+                {result.refresh_requests.map((r) => (
+                  <p key={r.generation}>
+                    갱신 요청 {r.generation} · 만료 {r.deadline_at}
+                  </p>
+                ))}
+                <pre>{pretty(result.new_intents)}</pre>
+              </>
+            )}
+            {history.length > 0 && (
+              <details>
+                <summary>실행 이력 ({history.length})</summary>
+                <pre>{pretty(history)}</pre>
+              </details>
+            )}
           </>
-        )}
-        {history.length > 0 && (
-          <details>
-            <summary>실행 이력 ({history.length})</summary>
-            <pre>{pretty(history)}</pre>
-          </details>
         )}
       </section>
     </div>

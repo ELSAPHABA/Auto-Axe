@@ -14,7 +14,16 @@ class RunSummary(Model):
     workflow_version: int
     name: str
     status: Literal[
-        "RUNNING", "MONITORING", "WAITING", "CLOCK_PENDING", "QUEUED", "MANUAL", "STOPPED", "ERROR"
+        "RUNNING",
+        "MONITORING",
+        "WAITING",
+        "CLOCK_PENDING",
+        "QUEUED",
+        "MANUAL",
+        "STOPPED",
+        "ERROR",
+        "COMMITTED",
+        "COMMITTED_BLOCKED",
     ]
     evaluation_seq: int
     evaluation_at: Time | None
@@ -70,6 +79,8 @@ def overview(
            COALESCE(jsonb_array_length(r.state->'emitted'),0) AS intent_count,c.next_due,
            CASE
              WHEN r.stopped THEN 'STOPPED'
+             WHEN m.status='blocked' OR m.auth_version<>%s THEN 'COMMITTED_BLOCKED'
+             WHEN m.status='active' THEN 'COMMITTED'
              WHEN c.status='failed' OR c.auth_version<>%s THEN 'ERROR'
              WHEN EXISTS (SELECT 1 FROM workflow.event_inbox i WHERE i.run_id=r.run_id
                           AND i.status='leased' AND i.auth_version=%s
@@ -88,6 +99,7 @@ def overview(
           JOIN unnest(%s::text[],%s::text[]) AS a(run_id,payload_hash)
             ON r.run_id=a.run_id AND r.payload_hash=a.payload_hash
           CROSS JOIN pool LEFT JOIN workflow.clock_schedules c ON c.run_id=r.run_id
+          LEFT JOIN workflow.market_ingress_runs m ON m.run_id=r.run_id
           WHERE r.owner_ref=%s
         ), page AS (
           SELECT * FROM eligible WHERE run_id>%s ORDER BY run_id LIMIT %s
@@ -100,6 +112,7 @@ def overview(
           COALESCE((SELECT jsonb_agg(to_jsonb(page) ORDER BY run_id) FROM page),'[]'::jsonb)
         FROM pool""",
         (
+            auth_version,
             auth_version,
             auth_version,
             auth_version,

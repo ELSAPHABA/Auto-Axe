@@ -74,13 +74,13 @@ export function RunMonitor({
   const { data, status, asOf } = useRunOverview(after);
   return (
     <section className="panel strategy-stack" id="run-monitor">
-      <h2>합성 실행 모니터링</h2>
+      <h2>DRY_RUN 실행 모니터링</h2>
       <p>
         활성 정의 {data?.active_definitions ?? "—"}개 · 활성 실행{" "}
         {data?.active_runs ?? "—"}개
       </p>
       <small>
-        DRY_RUN 전용 · 수동 및 미처리 대기, 중단, 하위 호출 제외 ·{" "}
+        활성 집계는 합성 실행만 포함 · 확정 시장 등록은 별도 표시 ·{" "}
         {status === "live"
           ? "SSE 연결"
           : status === "polling"
@@ -195,6 +195,75 @@ export function ConditionOverview({
   );
 }
 
+export function CommittedMonitor({
+  view,
+}: {
+  view: NonNullable<RunLiveView["committed"]>;
+}) {
+  return (
+    <section aria-label="확정 시장 조건 모니터링" className="strategy-stack">
+      <h4>확정 시장 조건 모니터링</h4>
+      <p>
+        등록 상태 {view.status} · 별도 평가 #{view.ordinal} ·{" "}
+        {view.frame_kind === "clock"
+          ? "Clock 전이"
+          : view.frame_kind === "market"
+            ? "시장 이벤트"
+            : "미평가"}
+        {view.reason && " · " + view.reason}
+      </p>
+      <small>
+        실행 불허 · 마지막 기록 기준 {view.evaluated_at ?? "—"} · 현재 시장
+        권한/신호 재검증 결과가 아님
+      </small>
+      {view.polls.map((p) => (
+        <small key={p.kind}>
+          {p.kind} Worker · {p.recent ? "최근 poll 확인" : "최근 poll 미확인"} ·{" "}
+          {p.checked_at ?? "—"} · {p.result ?? "—"}
+        </small>
+      ))}
+      <small>
+        최근 poll 기준 {view.poll_recent_seconds}초 · 실행 중인 프로세스를
+        보장하지 않음
+      </small>
+      {view.series.map((s) => (
+        <div key={s.series_id}>
+          <strong>{s.series_id}</strong> · 기준 {s.baseline_version} · 수신{" "}
+          {s.received_version} · 평가 {s.evaluated_version}
+          <div>
+            평가 대기 {s.pending_evaluation} · 마지막 수신 poll 원장 head{" "}
+            {s.source_head_at_poll ?? "미확인"} · 당시 수신 대기{" "}
+            {s.pending_ingress_at_poll ?? "미확인"} ·{" "}
+            {s.last_frame_reason ?? "미평가"}
+          </div>
+        </div>
+      ))}
+      {view.historical && (
+        <>
+          <h4>마지막 확정 평가 기록 (과거)</h4>
+          <small>
+            리셋 주기 {view.historical.reset_epoch} · 당시 입력 품질{" "}
+            {view.historical.source_quality_ok ? "확인" : "불완전"} · 실행 불허
+          </small>
+          <div className="strategy-metrics">
+            {Object.entries(view.historical.nodes).map(([id, n]) => (
+              <div key={id}>
+                <small>{id}</small>
+                <strong>
+                  {n.raw} / {n.effective}
+                </strong>
+                <span>
+                  {n.reason} · hit {n.hits}
+                </span>
+              </div>
+            ))}
+          </div>
+        </>
+      )}
+    </section>
+  );
+}
+
 export function RunLiveMonitor({ runId }: { runId: string }) {
   const path = "/dry-runs/" + encodeURIComponent(runId);
   const { data, status, asOf } = useWorkflowStream(
@@ -219,37 +288,46 @@ export function RunLiveMonitor({ runId }: { runId: string }) {
       {v && (
         <>
           <p>
-            서버 평가 순번 {v.evaluation_seq} · v{v.workflow_version} · 리셋
-            주기 {v.reset_epoch} · {v.stopped ? "중단" : v.clock.status} · 대기{" "}
+            {v.committed ? "합성 원장 순번" : "서버 평가 순번"}{" "}
+            {v.evaluation_seq} · v{v.workflow_version} · 리셋 주기{" "}
+            {v.reset_epoch} · {v.stopped ? "중단" : v.clock.status} · 대기{" "}
             {v.pending_count} · Intent {v.intent_count}
           </p>
           <small>
             평가 시각 {v.evaluation_at ?? "—"} · 다음 리셋{" "}
             {v.next_reset_at ?? "—"} · {v.approval_hash}
           </small>
-          <ConditionOverview view={v} />
-          <div className="strategy-metrics">
-            {v.nodes.map((n) => (
-              <div key={n.node_id}>
-                <small>
-                  {n.node_id} · {n.kind}
-                </small>
-                <strong>
-                  {n.result ? n.result.raw + " / " + n.result.effective : "—"}
-                </strong>
-                {n.result && (
-                  <span>
-                    {n.result.reason} · hit {n.result.hits}
-                    {n.required_hits != null ? "/" + n.required_hits : ""}
-                    {n.result.selected_port
-                      ? " · " + n.result.selected_port
-                      : ""}
-                  </span>
-                )}
-                {n.expires_at && <small>만료 {n.expires_at}</small>}
+          {v.committed ? (
+            <CommittedMonitor view={v.committed} />
+          ) : (
+            <>
+              <ConditionOverview view={v} />
+              <div className="strategy-metrics">
+                {v.nodes.map((n) => (
+                  <div key={n.node_id}>
+                    <small>
+                      {n.node_id} · {n.kind}
+                    </small>
+                    <strong>
+                      {n.result
+                        ? n.result.raw + " / " + n.result.effective
+                        : "—"}
+                    </strong>
+                    {n.result && (
+                      <span>
+                        {n.result.reason} · hit {n.result.hits}
+                        {n.required_hits != null ? "/" + n.required_hits : ""}
+                        {n.result.selected_port
+                          ? " · " + n.result.selected_port
+                          : ""}
+                      </span>
+                    )}
+                    {n.expires_at && <small>만료 {n.expires_at}</small>}
+                  </div>
+                ))}
               </div>
-            ))}
-          </div>
+            </>
+          )}
         </>
       )}
       <small>

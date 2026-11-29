@@ -24,10 +24,15 @@ from cryptography.x509.oid import NameOID
 from starlette.responses import FileResponse
 from starlette.staticfiles import StaticFiles
 from test_workflow_db import IMAGE, ISSUER, OWNER, SCOPES
+from test_workflow_market_ingress import market_graph
 from testcontainers.postgres import PostgresContainer
 
+from autoaxe.domain.market import Candidate
 from autoaxe.entrypoints.api import create_app
+from autoaxe.entrypoints.workflow_market_ingress_cli import run_once
+from autoaxe.infrastructure import workflow_store as store
 from autoaxe.infrastructure.db_bootstrap import provision
+from autoaxe.infrastructure.market_store import ingest, set_permission
 from autoaxe.infrastructure.sessions import create_session
 
 
@@ -219,6 +224,61 @@ def test_real_browser_https_roundtrip(monkeypatch, tmp_path):
                     assert conn.execute(
                         "SELECT count(*) FROM workflow.committed_condition_generations"
                     ).fetchone() == (0,)
+                # Seed a separate committed run only after the existing fixture
+                # assertions; use actual ingestion and consumers, not mock JSON.
+                graph = market_graph()
+                run_id = "browser-committed"
+                with psycopg.connect(app_dsn) as c:
+                    store.save_definition(c, OWNER, graph, 0)
+                    payload = store.reserve_run(
+                        c, OWNER, run_id, graph.workflow_id, 1, graph.approval_hash()
+                    )
+                with psycopg.connect(dry_dsn) as c:
+                    store.import_run(c, OWNER, run_id, payload)
+                with psycopg.connect(app_dsn) as c:
+                    store.acknowledge_run(c, OWNER, run_id, payload)
+                with psycopg.connect(admin, dbname="autoaxe_market") as c:
+                    set_permission(
+                        c,
+                        "yfinance",
+                        approved=True,
+                        evidence="disposable-browser-fixture",
+                        fetch=True,
+                        storage=True,
+                        trading=True,
+                    )
+                args = (app_dsn, dry_dsn, dsn("autoaxe_market", "read"), OWNER, run_id)
+                assert run_once(*args, enroll=True) == "active"
+                stamp = datetime.now(UTC) - timedelta(seconds=1)
+                with psycopg.connect(dsn("autoaxe_market")) as c:
+                    ingest(c, Candidate("UST_10Y", "browser-event", "4.2", stamp, stamp, stamp))
+                    c.execute(
+                        "INSERT INTO ops.collector_health(series_id,status,reason) "
+                        "VALUES ('UST_10Y','healthy','fixture')"
+                    )
+                assert run_once(*args) == "received"
+                assert run_once(*args, evaluate=True) == "evaluated"
+                assert run_once(*args, clock=True) in {"idle", "clocked"}
+                result = subprocess.run(
+                    ["node", "tests/strategy-real.mjs"],
+                    cwd=web,
+                    input=json.dumps(
+                        {
+                            "origin": origin,
+                            "sid": sid,
+                            "csrf": csrf,
+                            "spki": spki,
+                            "committedRun": run_id,
+                        }
+                    ),
+                    capture_output=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=45,
+                    check=False,
+                )
+                assert result.returncode == 0, (result.stderr or "")[:3000]
+                assert "committed monitor passed" in result.stdout
             finally:
                 if capture_worker is not None:
                     capture_worker.terminate()

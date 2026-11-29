@@ -8,6 +8,7 @@ import psycopg
 
 from autoaxe.domain.owner_access import is_configured_owner
 from autoaxe.infrastructure import workflow_ingress_evaluation as evaluation
+from autoaxe.infrastructure import workflow_ingress_monitor as monitor
 from autoaxe.infrastructure import workflow_market_ingress as ingress
 from autoaxe.infrastructure import workflow_store as store
 
@@ -44,10 +45,14 @@ def run_once(
                         raise PermissionError("owner grant missing")
                     return ingress.enroll(app, mode, market, owner, run_id, digest, row[0])
                 if evaluate or clock:
-                    return evaluation.consume(
+                    result = evaluation.consume(
                         app, mode, market, owner, run_id, digest, clock_only=clock
                     )
-                return ingress.drain(app, mode, market, owner, run_id, digest)
+                    monitor.record_poll(mode, market, run_id, "clock" if clock else "event", result)
+                    return result
+                result = ingress.drain(app, mode, market, owner, run_id, digest)
+                monitor.record_poll(mode, market, run_id, "ingress", result)
+                return result
 
 
 def main() -> None:

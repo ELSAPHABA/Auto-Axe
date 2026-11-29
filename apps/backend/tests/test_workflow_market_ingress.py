@@ -7,13 +7,15 @@ from pathlib import Path
 
 import psycopg
 import pytest
+from fastapi.testclient import TestClient
 from psycopg.errors import InsufficientPrivilege
 from test_workflow_core import child_graph, edge, event, graph_data, node
-from test_workflow_db import IMAGE, OTHER, OWNER, SCOPES
+from test_workflow_db import IMAGE, ISSUER, ORIGIN, OTHER, OWNER, ROOT, SCOPES
 from testcontainers.postgres import PostgresContainer
 
 from autoaxe.domain.market import Candidate
 from autoaxe.domain.workflow_core import Graph
+from autoaxe.entrypoints.api import create_app
 from autoaxe.entrypoints.workflow_market_ingress_cli import run_once
 from autoaxe.infrastructure import workflow_capture, workflow_inbox
 from autoaxe.infrastructure import workflow_ingress_evaluation as evaluation
@@ -21,6 +23,7 @@ from autoaxe.infrastructure import workflow_market_ingress as ingress
 from autoaxe.infrastructure import workflow_store as store
 from autoaxe.infrastructure.db_bootstrap import provision
 from autoaxe.infrastructure.market_store import PermissionDenied, ingest, set_permission
+from autoaxe.infrastructure.sessions import create_session
 
 
 def market_graph() -> Graph:
@@ -74,12 +77,39 @@ def test_committed_market_ingress_reference_checkpoint(monkeypatch):
 
         app, dry = dsn("autoaxe_app"), dsn("autoaxe_dry_run")
         writer, reader = dsn("autoaxe_market"), dsn("autoaxe_market", "read")
+        monkeypatch.setenv("AUTOAXE_APP_RUNTIME_DSN", app)
+        monkeypatch.setenv("AUTOAXE_DRY_RUN_RUNTIME_DSN", dry)
+        monkeypatch.setenv("AUTOAXE_PUBLIC_ORIGIN", ORIGIN)
         with psycopg.connect(admin, dbname="autoaxe_app") as c:
             c.execute(
                 "INSERT INTO identity.user_grants(subject_ref,role,scopes) "
                 "VALUES (%s,'strategy_editor',%s::jsonb)",
                 (OWNER, SCOPES.replace("]", ',"indicators:read"]')),
             )
+            c.execute(
+                "INSERT INTO identity.user_grants(subject_ref,role,scopes) "
+                "VALUES (%s,'strategy_editor',%s::jsonb)",
+                (OTHER, SCOPES),
+            )
+        with psycopg.connect(app) as c:
+            sessions = {
+                who: create_session(c, who, ISSUER, datetime.now(UTC) + timedelta(hours=1))
+                for who in (OWNER, OTHER)
+            }
+
+        def client(who):
+            c = TestClient(create_app(), base_url=ORIGIN)
+            c.cookies.set("__Host-autoaxe-sid", sessions[who][0])
+            return c
+
+        owner_client, other_client = client(OWNER), client(OTHER)
+        path = ROOT + "/dry-runs/ingress-run/live-view"
+
+        def view():
+            reply = owner_client.get(path)
+            assert reply.status_code == 200, reply.text
+            return reply.json()["committed"]
+
         graph = market_graph()
         with psycopg.connect(app) as c:
             store.save_definition(c, OWNER, graph, 0)
@@ -128,6 +158,9 @@ def test_committed_market_ingress_reference_checkpoint(monkeypatch):
             )
         write("baseline", "4.1")
         assert tick("ingress-run", enroll=True) == "active"
+        assert view()["ordinal"] == 0
+        assert all(not p["recent"] for p in view()["polls"])
+        assert other_client.get(path).status_code == 404
         assert tick("ingress-run", enroll=True) == "active"
         assert tick("ingress-run") == "idle"
         assert tick("ingress-run", evaluate=True) == "idle"
@@ -181,6 +214,10 @@ def test_committed_market_ingress_reference_checkpoint(monkeypatch):
         with ThreadPoolExecutor(max_workers=2) as pool:
             replies = list(pool.map(lambda _: tick("ingress-run"), range(2)))
         assert sorted(replies) == ["idle", "received"]
+        snapshot = view()
+        assert snapshot["series"][0]["pending_evaluation"] == 1
+        assert snapshot["series"][0]["source_head_at_poll"] == 2
+        assert snapshot["ordinal"] == 0
         # A rolled-back condition evaluation must not consume the durable refs.
         with (
             psycopg.connect(app) as a,
@@ -193,6 +230,11 @@ def test_committed_market_ingress_reference_checkpoint(monkeypatch):
         with ThreadPoolExecutor(max_workers=2) as pool:
             replies = list(pool.map(lambda _: tick("ingress-run", evaluate=True), range(2)))
         assert sorted(replies) == ["evaluated", "idle"]
+        snapshot = view()
+        assert snapshot["frame_kind"] == "market" and snapshot["ordinal"] == 1
+        assert snapshot["historical"]["execution_allowed"] is False
+        assert snapshot["series"][0]["pending_evaluation"] == 0
+        assert all(n["value"] is None for n in snapshot["historical"]["nodes"].values())
         late, _, _ = write("late", "4.4", age=400)
         assert tick("ingress-run", evaluate=True) == "waiting_ingress"
         # A separate clock worker can invalidate the old reference while ingress lags.
@@ -210,6 +252,16 @@ def test_committed_market_ingress_reference_checkpoint(monkeypatch):
         with ThreadPoolExecutor(max_workers=2) as pool:
             replies = list(pool.map(lambda _: tick("ingress-run", clock=True), range(2)))
         assert sorted(replies) == ["clocked", "idle"]
+        snapshot = view()
+        assert snapshot["frame_kind"] == "clock" and snapshot["ordinal"] == 2
+        assert snapshot["series"][0]["evaluated_version"] == 2
+        assert not snapshot["historical"]["source_quality_ok"]
+        with psycopg.connect(admin, dbname="autoaxe_dry_run") as c:
+            c.execute(
+                "UPDATE workflow.market_ingress_polls SET checked_at=clock_timestamp()"
+                "-interval '121 seconds' WHERE run_id='ingress-run' AND kind='clock'"
+            )
+        assert not next(p for p in view()["polls"] if p["kind"] == "clock")["recent"]
         assert tick("ingress-run", evaluate=True) == "waiting_ingress"
         assert tick("ingress-run") == "received"
         assert tick("ingress-run", evaluate=True) == "evaluated"
@@ -268,6 +320,8 @@ def test_committed_market_ingress_reference_checkpoint(monkeypatch):
         assert tick("gap-run") == "blocked"
         # The coalesced intermediate event is part of the replay integrity chain.
         assert tick("ingress-run", evaluate=True) == "blocked"
+        assert view()["status"] == "blocked"
+        assert all(not p["recent"] for p in view()["polls"])
         with psycopg.connect(dry) as c:
             assert c.execute(
                 "SELECT last_version FROM workflow.market_ingress_series WHERE run_id='gap-run'"
@@ -333,3 +387,23 @@ def test_committed_market_ingress_reference_checkpoint(monkeypatch):
             assert c.execute(
                 "SELECT count(*) FROM workflow.market_ingress_evaluations"
             ).fetchone() == (4,)
+        # The old session cannot disclose history after a grant-version change.
+        assert owner_client.get(path).status_code == 401
+        with psycopg.connect(app) as c:
+            new_sid, _ = create_session(c, OWNER, ISSUER, datetime.now(UTC) + timedelta(hours=1))
+        owner_client.cookies.set("__Host-autoaxe-sid", new_sid)
+        redacted = view()
+        assert redacted["status"] == "authority_changed"
+        assert (
+            redacted["historical"] is None and redacted["series"] == [] and redacted["polls"] == []
+        )
+        with psycopg.connect(admin, dbname="autoaxe_app") as c:
+            c.execute(
+                "UPDATE identity.user_grants SET scopes=%s::jsonb,auth_version=auth_version+1 "
+                "WHERE subject_ref=%s",
+                (SCOPES, OWNER),
+            )
+        with psycopg.connect(app) as c:
+            new_sid, _ = create_session(c, OWNER, ISSUER, datetime.now(UTC) + timedelta(hours=1))
+        owner_client.cookies.set("__Host-autoaxe-sid", new_sid)
+        assert view() is None

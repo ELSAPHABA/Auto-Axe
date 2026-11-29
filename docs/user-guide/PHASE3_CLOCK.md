@@ -114,3 +114,9 @@ apps/backend/.venv/Scripts/python.exe -m pytest apps/backend/tests/test_workflow
 - 0040 적용 후 기존 ingress 수신 및 --evaluate worker와 별개로 `python -m autoaxe.entrypoints.workflow_market_ingress_cli <run_id> --clock --once` (반복은 --clock --interval 5). 같은 run 및 권한/DB DSN 필요, 명시 구동만 가능. --enroll/--evaluate/--clock 동시 옵션 불가. 기존 fixture clock과 혼용하지 않는다.
 - 첫 committed event frame 이후 clock은 실제 DB 시각에서 due deadline/거래일 경계/ready 손실만 기록한다. ingress lag 중에도 clock 전이 가능하며 cursor를 전진시키지 않는다. 시장 수신/평가는 기존 worker가 별도 처리한다. clock의 projection은 UNKNOWN/UNEVALUATED 및 source_quality_ok=false, 현재 거래 신호가 아님. wait/timeout/cooldown 기한은 다음 유효 event에서 조건 재평가 필요. session/epoch 경계 또는 연속성 단절에서 이전 ready 입력과 wait를 무효화한다.
 - event frame 32개 + clock frame 32개 (총 최대 64), 새 event refs 32개/frame, 초과 blocked. 불변 record와 replay hash 보존, 기존 frame에는 kind가 없다. 독립 worker health/장기 checkpoint rotation 및 BFF/SSE monitor는 후속. 독립 만료 효과를 위해 clock worker를 별도로 실행해야 하며 운영 자동 배포/공급자 호출/주문 생성 없음.
+
+## 확정 시장 모니터링 (Session 17)
+
+- 0041 migration 및 동일 버전 API/worker/web 사용. 기존 DRY_RUN 목록에서 committed run을 선택하거나 실행 ID로 조회한다. market 등록 실행은 COMMITTED/COMMITTED_BLOCKED 또는 STOPPED로 별도 표기하고 합성 활성 수 집계에는 포함하지 않는다. 기존 합성 입력/스냅샷은 committed run 상세에서 숨기며 Stop은 유지.
+- owner 및 workflows:read/indicators:read 세션의 REST live-view 및 SSE에서 마지막 market/clock 평가의 ordinal/as_of/조건 raw/effective/hit/reason, 각 series의 baseline/received/evaluated/last ingress poll head와 대기량을 읽을 수 있다. 입력 수치/market raw 복제 없음. 과거 평가 결과는 현재 신호/주문 가능성을 뜻하지 않는다.
+- 최근 성공 poll 확인은 active run 및 서버 기준 120초 이내다. 1회 실행도 해당하며 프로세스 생존 보장 아님. blocked/stopped/권한 변경 및 stale poll을 확인한다. head는 마지막 성공 ingress snapshot으로 현재 시장 원장과 다를 수 있다. 새 입력/Clock 처리에는 기존 명시 CLI가 필요하고 자동 기동/health barrier 없음.

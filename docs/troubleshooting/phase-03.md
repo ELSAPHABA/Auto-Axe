@@ -1,5 +1,11 @@
 # Phase 3 트러블슈팅
 
+## TS-03-14 — committed monitor와 poll evidence 구분
+
+- 최근 정상 poll만 기록하며 --once도 poll로 집계된다. 최근 120초 및 active 여부를 표시하는 것이지 프로세스 생존이나 거래 신호를 보증하지 않는다. 실패/rollback은 최근 성공 poll을 갱신하지 않는다. 마지막 ingress 당시 head와 현재 receipt/eval cursor의 차이를 별도 표시.
+- BFF/SSE는 시장 원본을 재조회하지 않는다. 과거 확정 조건과 현재 권한·품질 검증을 혼동하지 않는다. owner 및 indicators:read/workflows:read 제한, auth_version 변경 시 과거 projection/series/polls 비공개. 새 등록이 기존 화면에 표시되면 입력 UI 동기화를 위해 상세 재조회. server lane guard는 유지.
+- 초기 Ruff 문자열 길이/import 순서 수정, 기존 라이브러리 및 bundle 경고 유지. [Session 17](../../.ai-context/phases/phase-03/2026-11-30-17.md).
+
 ## TS-03-13 — 독립 clock 및 continuous wait 단절
 
 - 시장 source head가 ingress cursor보다 앞서면 일반 소비는 waiting_ingress. 별도 clock worker는 소비 cursor를 전진시키지 않고 기존 ready 입력 무효화 및 due 시간 전이를 기록한다. clock frame에 새 consumed hash나 TRUE 달성/Intent를 넣지 않는다. session 경계에서 old ready 재사용 불허, 동일 run lock/rollback 및 replay hash 검사.

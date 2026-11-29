@@ -662,6 +662,109 @@
         "title": "CommittedCheck",
         "type": "object"
       },
+      "CommittedMonitor": {
+        "additionalProperties": false,
+        "properties": {
+          "evaluated_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evaluated At"
+          },
+          "execution_allowed": {
+            "const": false,
+            "default": false,
+            "title": "Execution Allowed",
+            "type": "boolean"
+          },
+          "frame_kind": {
+            "anyOf": [
+              {
+                "enum": [
+                  "market",
+                  "clock"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Frame Kind"
+          },
+          "historical": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/HistoricalProjection"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ordinal": {
+            "title": "Ordinal",
+            "type": "integer"
+          },
+          "poll_recent_seconds": {
+            "default": 120,
+            "title": "Poll Recent Seconds",
+            "type": "integer"
+          },
+          "polls": {
+            "items": {
+              "$ref": "#/components/schemas/PollView"
+            },
+            "title": "Polls",
+            "type": "array"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "series": {
+            "items": {
+              "$ref": "#/components/schemas/SeriesProgress"
+            },
+            "title": "Series",
+            "type": "array"
+          },
+          "status": {
+            "enum": [
+              "active",
+              "blocked",
+              "stopped",
+              "authority_changed"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "reason",
+          "ordinal",
+          "frame_kind",
+          "evaluated_at",
+          "historical",
+          "polls",
+          "series"
+        ],
+        "title": "CommittedMonitor",
+        "type": "object"
+      },
       "ConditionSummary": {
         "additionalProperties": false,
         "properties": {
@@ -3858,6 +3961,39 @@
         "title": "HealthResponse",
         "type": "object"
       },
+      "HistoricalProjection": {
+        "additionalProperties": false,
+        "properties": {
+          "execution_allowed": {
+            "const": false,
+            "title": "Execution Allowed",
+            "type": "boolean"
+          },
+          "nodes": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/NodeResult"
+            },
+            "title": "Nodes",
+            "type": "object"
+          },
+          "reset_epoch": {
+            "title": "Reset Epoch",
+            "type": "integer"
+          },
+          "source_quality_ok": {
+            "title": "Source Quality Ok",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "execution_allowed",
+          "reset_epoch",
+          "source_quality_ok",
+          "nodes"
+        ],
+        "title": "HistoricalProjection",
+        "type": "object"
+      },
       "InboxPage": {
         "additionalProperties": false,
         "properties": {
@@ -6139,6 +6275,54 @@
         "title": "PointRef",
         "type": "object"
       },
+      "PollView": {
+        "additionalProperties": false,
+        "properties": {
+          "checked_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Checked At"
+          },
+          "kind": {
+            "enum": [
+              "ingress",
+              "event",
+              "clock"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "recent": {
+            "title": "Recent",
+            "type": "boolean"
+          },
+          "result": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Result"
+          }
+        },
+        "required": [
+          "kind",
+          "checked_at",
+          "result",
+          "recent"
+        ],
+        "title": "PollView",
+        "type": "object"
+      },
       "Position": {
         "additionalProperties": false,
         "properties": {
@@ -6934,6 +7118,11 @@
           "clock": {
             "$ref": "#/components/schemas/ClockStatus"
           },
+          "committed_enrolled": {
+            "default": false,
+            "title": "Committed Enrolled",
+            "type": "boolean"
+          },
           "definition": {
             "$ref": "#/components/schemas/GraphRecord"
           },
@@ -6974,6 +7163,16 @@
           },
           "clock": {
             "$ref": "#/components/schemas/ClockStatus"
+          },
+          "committed": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CommittedMonitor"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "condition_summary": {
             "items": {
@@ -7383,7 +7582,9 @@
               "QUEUED",
               "MANUAL",
               "STOPPED",
-              "ERROR"
+              "ERROR",
+              "COMMITTED",
+              "COMMITTED_BLOCKED"
             ],
             "title": "Status",
             "type": "string"
@@ -8017,6 +8218,79 @@
           "unit"
         ],
         "title": "SeriesMapping",
+        "type": "object"
+      },
+      "SeriesProgress": {
+        "additionalProperties": false,
+        "properties": {
+          "baseline_version": {
+            "title": "Baseline Version",
+            "type": "integer"
+          },
+          "evaluated_version": {
+            "title": "Evaluated Version",
+            "type": "integer"
+          },
+          "last_frame_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Frame Reason"
+          },
+          "pending_evaluation": {
+            "title": "Pending Evaluation",
+            "type": "integer"
+          },
+          "pending_ingress_at_poll": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pending Ingress At Poll"
+          },
+          "received_version": {
+            "title": "Received Version",
+            "type": "integer"
+          },
+          "series_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_.:-]+$",
+            "title": "Series Id",
+            "type": "string"
+          },
+          "source_head_at_poll": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Head At Poll"
+          }
+        },
+        "required": [
+          "series_id",
+          "baseline_version",
+          "received_version",
+          "evaluated_version",
+          "source_head_at_poll",
+          "pending_evaluation",
+          "pending_ingress_at_poll",
+          "last_frame_reason"
+        ],
+        "title": "SeriesProgress",
         "type": "object"
       },
       "SnapshotMeta": {
