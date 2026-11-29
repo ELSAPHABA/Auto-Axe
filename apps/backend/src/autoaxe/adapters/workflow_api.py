@@ -7,9 +7,20 @@ from contextlib import contextmanager
 from typing import Annotated, Any, Literal, cast
 
 import psycopg
-from fastapi import APIRouter, Cookie, Depends, Header, HTTPException, Query, Request, Response
+from fastapi import (
+    APIRouter,
+    Cookie,
+    Depends,
+    Header,
+    HTTPException,
+    Path,
+    Query,
+    Request,
+    Response,
+)
 from pydantic import Field
 
+from autoaxe.adapters.workflow_migration import DraftMigration, MigratedDraft, migrate_draft
 from autoaxe.domain.canonical import strict_json
 from autoaxe.domain.stock_groups import (
     GroupPolicy,
@@ -31,6 +42,7 @@ from autoaxe.domain.workflow_core import (
 )
 from autoaxe.entrypoints.auth import CSRF_COOKIE, SESSION_COOKIE, _dsn, _trusted_origin
 from autoaxe.infrastructure import workflow_inbox as inbox
+from autoaxe.infrastructure import workflow_lifecycle as lifecycle
 from autoaxe.infrastructure import workflow_monitor as monitor
 from autoaxe.infrastructure import workflow_store as store
 from autoaxe.infrastructure.sessions import SessionGrant, authorize
@@ -354,6 +366,18 @@ def workflows(
         )
 
 
+@router.post("/workflow-migration", operation_id="migrateWorkflowDraft", dependencies=[BodyCheck])
+def migrate_workflow_draft(
+    body: DraftMigration,
+    request: Request,
+    sid: Sid = None,
+    cookie: CsrfCookie = None,
+    header: CsrfHeader = None,
+) -> MigratedDraft:
+    with authority(sid, "workflows:write", csrf(request, cookie, header), {"strategy_editor"}):
+        return migrate_draft(body)
+
+
 @router.get("/workflows/{workflow_id}", operation_id="getWorkflow")
 def workflow(
     workflow_id: Id, sid: Sid = None, version: int | None = Query(None, ge=1)
@@ -365,6 +389,33 @@ def workflow(
                 store.get_definition(conn, grant.subject_ref, "workflow", workflow_id, version),
             )
         )
+
+
+@router.get("/workflows/{workflow_id}/references", operation_id="getWorkflowReferences")
+def workflow_references(workflow_id: Id, sid: Sid = None) -> lifecycle.ReferenceView:
+    with authority(sid, "workflows:read") as (app, grant):
+        return lifecycle.reference_view(app, grant.subject_ref, workflow_id)
+
+
+@router.delete(
+    "/workflows/{workflow_id}/versions/{version}",
+    operation_id="archiveWorkflowVersion",
+    status_code=204,
+)
+def archive_workflow_version(
+    workflow_id: Id,
+    version: Annotated[int, Path(ge=1, le=9007199254740991)],
+    request: Request,
+    sid: Sid = None,
+    cookie: CsrfCookie = None,
+    header: CsrfHeader = None,
+) -> Response:
+    with authority(sid, "workflows:write", csrf(request, cookie, header), {"strategy_editor"}) as (
+        app,
+        grant,
+    ):
+        store.archive_version(app, grant.subject_ref, workflow_id, version)
+    return Response(status_code=204)
 
 
 @router.put("/workflows/{workflow_id}", operation_id="saveWorkflow", dependencies=[BodyCheck])
@@ -434,10 +485,53 @@ def start_run(
         )
     # Reservation commits before import; same run_id safely retries a crash.
     with authority(sid, "workflows:run", token, RUN_ROLES) as (app, grant):
+        reservation, locked_payload = lifecycle.lock_reservation(
+            app, grant.subject_ref, body.run_id
+        )
+        if locked_payload != payload:
+            raise store.Conflict("reservation changed")
         with dry() as mode:
-            state = store.import_run(mode, grant.subject_ref, body.run_id, payload)
+            state = lifecycle.recover_locked(mode, grant.subject_ref, reservation, locked_payload)
         store.acknowledge_run(app, grant.subject_ref, body.run_id, payload)
     return state
+
+
+@router.get("/run-reservations", operation_id="listRunReservations")
+def reservations(
+    sid: Sid = None, after: str = Query("", max_length=128), limit: int = Query(20, ge=1, le=50)
+) -> lifecycle.ReservationPage:
+    with authority(sid, "workflows:read", touch=False) as (app, grant):
+        return lifecycle.list_reservations(app, grant.subject_ref, after, limit)
+
+
+@router.post("/run-reservations/{run_id}/recover", operation_id="recoverRunReservation")
+def recover_run(
+    run_id: Id,
+    request: Request,
+    sid: Sid = None,
+    cookie: CsrfCookie = None,
+    header: CsrfHeader = None,
+) -> lifecycle.Reservation:
+    with authority(sid, "workflows:run", csrf(request, cookie, header), RUN_ROLES) as (app, grant):
+        reservation, payload = lifecycle.lock_reservation(app, grant.subject_ref, run_id)
+        with dry() as mode:
+            lifecycle.recover_locked(mode, grant.subject_ref, reservation, payload)
+        store.acknowledge_run(app, grant.subject_ref, run_id, payload)
+        return lifecycle.get_reservation(app, grant.subject_ref, run_id)
+
+
+@router.post("/run-reservations/{run_id}/release", operation_id="releaseRunReservation")
+def release_run(
+    run_id: Id,
+    request: Request,
+    sid: Sid = None,
+    cookie: CsrfCookie = None,
+    header: CsrfHeader = None,
+) -> lifecycle.Reservation:
+    with authority(sid, "workflows:run", csrf(request, cookie, header), RUN_ROLES) as (app, grant):
+        reservation, payload = lifecycle.lock_reservation(app, grant.subject_ref, run_id)
+        with dry() as mode:
+            return lifecycle.release_locked(app, mode, grant.subject_ref, reservation, payload)
 
 
 @router.get("/dry-runs/{run_id}", operation_id="getFixtureDryRun")
@@ -487,7 +581,7 @@ def enable_clock(
     header: CsrfHeader = None,
 ) -> store.ClockStatus:
     with authority(sid, "workflows:run", csrf(request, cookie, header), RUN_ROLES) as (app, grant):
-        digest = store.check_import(app, grant.subject_ref, run_id)
+        digest = store.check_import(app, grant.subject_ref, run_id, writable=True)
         with dry() as mode:
             return store.enable_clock(mode, grant.subject_ref, run_id, digest, grant.auth_version)
 
@@ -504,7 +598,7 @@ def run_evaluate(
     header: CsrfHeader = None,
 ) -> EvaluationResult:
     with authority(sid, "workflows:run", csrf(request, cookie, header), RUN_ROLES) as (app, grant):
-        digest = store.check_import(app, grant.subject_ref, run_id)
+        digest = store.check_import(app, grant.subject_ref, run_id, writable=True)
         with dry() as mode:
             return store.commit_evaluation(
                 mode, grant.subject_ref, run_id, digest, body, auth_version=grant.auth_version
@@ -526,7 +620,7 @@ def run_refresh(
     header: CsrfHeader = None,
 ) -> EvaluationResult:
     with authority(sid, "workflows:run", csrf(request, cookie, header), RUN_ROLES) as (app, grant):
-        digest = store.check_import(app, grant.subject_ref, run_id)
+        digest = store.check_import(app, grant.subject_ref, run_id, writable=True)
         with dry() as mode:
             store.stage_fixture_refresh(
                 mode,
@@ -576,7 +670,7 @@ def enqueue_event(
     header: CsrfHeader = None,
 ) -> inbox.InboxReceipt:
     with authority(sid, "workflows:run", csrf(request, cookie, header), RUN_ROLES) as (app, grant):
-        digest = store.check_import(app, grant.subject_ref, run_id)
+        digest = store.check_import(app, grant.subject_ref, run_id, writable=True)
         with dry() as mode:
             return inbox.enqueue(mode, grant.subject_ref, run_id, digest, grant.auth_version, body)
 
@@ -596,7 +690,7 @@ def enqueue_refresh(
     header: CsrfHeader = None,
 ) -> inbox.InboxReceipt:
     with authority(sid, "workflows:run", csrf(request, cookie, header), RUN_ROLES) as (app, grant):
-        digest = store.check_import(app, grant.subject_ref, run_id)
+        digest = store.check_import(app, grant.subject_ref, run_id, writable=True)
         with dry() as mode:
             return inbox.enqueue(
                 mode,
@@ -619,7 +713,7 @@ def run_stop(
     header: CsrfHeader = None,
 ) -> RunState:
     with authority(sid, "workflows:run", csrf(request, cookie, header), RUN_ROLES) as (app, grant):
-        digest = store.check_import(app, grant.subject_ref, run_id)
+        digest = store.check_import(app, grant.subject_ref, run_id, writable=True)
         with dry() as mode:
             return store.stop_run(mode, grant.subject_ref, run_id, digest)
 

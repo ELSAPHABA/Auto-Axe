@@ -174,6 +174,16 @@ def get_definition(
     if row is None:
         raise KeyError("definition not found")
     definition = _parse(kind, row[0])
+    if (
+        isinstance(definition, Graph)
+        and not allow_retired
+        and conn.execute(
+            "SELECT 1 FROM control.workflow_version_archives "
+            "WHERE workflow_id=%s AND workflow_version=%s",
+            (id_, definition.workflow_version),
+        ).fetchone()
+    ):
+        raise KeyError("workflow version archived")
     digest = (
         definition.checksum() if isinstance(definition, StockGroup) else definition.approval_hash()
     )
@@ -317,22 +327,68 @@ def retire_definition(
         return
     if kind == "group":
         referenced = conn.execute(
-            "SELECT 1 FROM control.group_references WHERE group_id=%s LIMIT 1", (id_,)
+            """SELECT 1 FROM control.group_references r
+            JOIN control.workflows w ON w.workflow_id=r.workflow_id
+            LEFT JOIN control.workflow_version_archives a
+              ON (a.workflow_id,a.workflow_version)=(r.workflow_id,r.workflow_version)
+            WHERE r.group_id=%s AND w.retired_at IS NULL AND a.workflow_id IS NULL LIMIT 1""",
+            (id_,),
         ).fetchone()
     else:
-        referenced = conn.execute(
-            "SELECT 1 FROM control.run_imports WHERE workflow_id=%s LIMIT 1", (id_,)
-        ).fetchone()
-        referenced = (
-            referenced
-            or conn.execute(
-                "SELECT 1 FROM control.workflow_references WHERE child_id=%s LIMIT 1", (id_,)
-            ).fetchone()
-        )
+        referenced = workflow_blocked(conn, id_)
     if referenced:
         raise Conflict("definition has pinned references")
     conn.execute(
         sql.SQL("UPDATE {} SET retired_at=clock_timestamp() WHERE {}=%s").format(table, col), (id_,)
+    )
+
+
+def workflow_blocked(conn: Connection[Any], id_: str, version: int | None = None) -> bool:
+    return bool(
+        conn.execute(
+            """SELECT 1 FROM control.run_imports r
+          LEFT JOIN control.run_reference_releases x USING(run_id)
+          WHERE r.workflow_id=%s AND (%s::bigint IS NULL OR r.workflow_version=%s)
+            AND x.run_id IS NULL
+        UNION ALL
+        SELECT 1 FROM control.workflow_references r
+          JOIN control.workflows w ON w.workflow_id=r.workflow_id
+          LEFT JOIN control.workflow_version_archives a
+            ON (a.workflow_id,a.workflow_version)=(r.workflow_id,r.workflow_version)
+          WHERE r.child_id=%s AND (%s::bigint IS NULL OR r.child_version=%s)
+            AND w.retired_at IS NULL AND a.workflow_id IS NULL LIMIT 1""",
+            (id_, version, version, id_, version, version),
+        ).fetchone()
+    )
+
+
+def archive_version(conn: Connection[Any], owner: str, id_: str, version: int) -> None:
+    _app(conn)
+    _workflow_registry_lock(conn)
+    _lock(conn, "workflow", id_)
+    row = conn.execute(
+        "SELECT latest_version,retired_at FROM control.workflows "
+        "WHERE workflow_id=%s AND owner_ref=%s FOR UPDATE",
+        (id_, owner),
+    ).fetchone()
+    if row is None:
+        raise KeyError("workflow not found")
+    get_definition(conn, owner, "workflow", id_, version, allow_retired=True)
+    if (
+        row[1] is not None
+        or conn.execute(
+            "SELECT 1 FROM control.workflow_version_archives "
+            "WHERE workflow_id=%s AND workflow_version=%s",
+            (id_, version),
+        ).fetchone()
+    ):
+        return
+    if version == row[0] or workflow_blocked(conn, id_, version):
+        raise Conflict("latest or referenced workflow version cannot be archived")
+    conn.execute(
+        "INSERT INTO control.workflow_version_archives(workflow_id,workflow_version) "
+        "VALUES (%s,%s)",
+        (id_, version),
     )
 
 
@@ -363,6 +419,11 @@ def reserve_run(
     if old:
         if old[:3] != (owner, workflow_id, version):
             raise Conflict("run id already reserved")
+        if conn.execute(
+            "SELECT 1 FROM control.run_reference_releases WHERE run_id=%s",
+            (run_id,),
+        ).fetchone():
+            raise Conflict("run reservation terminal")
         payload = Imported.model_validate(old[3])
         if canonical_sha256(payload.model_dump(mode="json")) != old[4]:
             raise Conflict("reservation integrity mismatch")
@@ -412,13 +473,7 @@ def import_run(conn: Connection[Any], owner: str, run_id: str, payload: Imported
             Jsonb(state.model_dump(mode="json")),
         ),
     )
-    row = conn.execute(
-        "SELECT owner_ref,payload_hash,state FROM workflow.runs WHERE run_id=%s FOR UPDATE",
-        (run_id,),
-    ).fetchone()
-    if row is None or row[:2] != (owner, digest):
-        raise Conflict("mode run import mismatch")
-    return RunState.model_validate(row[2])
+    return _run(conn, owner, run_id, digest)[1]
 
 
 def acknowledge_run(conn: Connection[Any], owner: str, run_id: str, payload: Imported) -> None:
@@ -426,14 +481,16 @@ def acknowledge_run(conn: Connection[Any], owner: str, run_id: str, payload: Imp
     result = conn.execute(
         """UPDATE control.run_imports SET status='imported',
       imported_at=COALESCE(imported_at,clock_timestamp())
-      WHERE run_id=%s AND owner_ref=%s AND payload_hash=%s""",
+      WHERE run_id=%s AND owner_ref=%s AND payload_hash=%s
+        AND NOT EXISTS (SELECT 1 FROM control.run_reference_releases x
+                        WHERE x.run_id=control.run_imports.run_id)""",
         (run_id, owner, canonical_sha256(payload.model_dump(mode="json"))),
     )
     if result.rowcount != 1:
         raise Conflict("run acknowledgement mismatch")
 
 
-def check_import(conn: Connection[Any], owner: str, run_id: str) -> str:
+def check_import(conn: Connection[Any], owner: str, run_id: str, *, writable: bool = False) -> str:
     _app(conn)
     row = conn.execute(
         "SELECT payload_hash FROM control.run_imports "
@@ -442,6 +499,13 @@ def check_import(conn: Connection[Any], owner: str, run_id: str) -> str:
     ).fetchone()
     if row is None:
         raise KeyError("imported run not found")
+    if (
+        writable
+        and conn.execute(
+            "SELECT 1 FROM control.run_reference_releases WHERE run_id=%s", (run_id,)
+        ).fetchone()
+    ):
+        raise Conflict("run reference released")
     return str(row[0])
 
 
@@ -628,8 +692,8 @@ def check_worker_authority(
     ):
         return False
     try:
-        return check_import(conn, owner, run_id) == digest
-    except KeyError:
+        return check_import(conn, owner, run_id, writable=True) == digest
+    except (KeyError, Conflict):
         return False
 
 

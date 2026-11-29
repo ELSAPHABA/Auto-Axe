@@ -156,6 +156,15 @@ def test_real_browser_https_roundtrip(monkeypatch, tmp_path):
                 )
                 assert result.returncode == 0, "browser roundtrip failed: " + result.stderr[:3000]
                 assert "roundtrip passed" in result.stdout
+                with psycopg.connect(app_dsn) as conn:
+                    assert conn.execute(
+                        "SELECT count(*) FROM control.run_reference_releases "
+                        "WHERE disposition='released'"
+                    ).fetchone() == (3,)
+                    assert conn.execute(
+                        "SELECT count(*) FROM control.workflow_version_archives"
+                    ).fetchone() == (1,)
+                    assert conn.execute("SELECT count(*) FROM control.workflows").fetchone() == (1,)
                 with psycopg.connect(dry_dsn) as conn:
                     assert conn.execute(
                         "SELECT count(*) FROM workflow.runs WHERE stopped"

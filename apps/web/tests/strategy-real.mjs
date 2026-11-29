@@ -1,7 +1,7 @@
 // Explicit local HTTPS/PG acceptance helper; credentials arrive only via stdin.
 import { readFileSync } from "node:fs";
 import console from "node:console";
-import { chromium } from "@playwright/test";
+import { chromium, expect } from "@playwright/test";
 
 const { origin, sid, csrf, spki } = JSON.parse(readFileSync(0, "utf8"));
 if (!/^https:\/\/127\.0\.0\.1:\d+$/.test(origin))
@@ -76,6 +76,45 @@ try {
   await page.getByRole("button", { name: "Stop", exact: true }).click();
   await execution.getByText(/STOPPED/).waitFor();
   await page.getByRole("link", { name: /활성 Workflow 0개/ }).waitFor();
+  await page
+    .getByRole("button", { name: "실행 예약 조회", exact: true })
+    .click();
+  const releases = page.getByRole("button", { name: "참조 해제", exact: true });
+  await releases.first().waitFor();
+  for (let remaining = 3; remaining > 0; remaining--) {
+    if ((await releases.count()) !== remaining)
+      throw Error("unexpected reservation count");
+    page.once("dialog", (dialog) => dialog.accept());
+    await releases.first().click();
+    await expect(releases).toHaveCount(remaining - 1);
+  }
+  await page.getByLabel("Workflow 이름").fill("Browser workflow revised");
+  await page.getByRole("button", { name: "버전 저장", exact: true }).click();
+  await page
+    .getByRole("button", { name: "Browser workflow revised v2", exact: true })
+    .waitFor();
+  await page
+    .getByRole("button", { name: "참조 및 버전 조회", exact: true })
+    .click();
+  await page.getByRole("button", { name: "v1 보관", exact: true }).waitFor();
+  page.once("dialog", (dialog) => dialog.accept());
+  await page.getByRole("button", { name: "v1 보관", exact: true }).click();
+  await page.getByText(/v1 · ARCHIVED/).waitFor();
+  const legacy = readFileSync("../../tests/fixtures/workflow-v1.json", "utf8");
+  await page.getByLabel("Workflow JSON 가져오기 / 내보내기").fill(legacy);
+  await page.getByText("v1 → v2 신규 초안 변환", { exact: true }).click();
+  await page
+    .getByLabel("지표 매핑 JSON")
+    .fill('[{"indicator_id":"VIX","series_id":"fixture-vix","unit":"index"}]');
+  await page.getByRole("button", { name: "v1 변환 검토", exact: true }).click();
+  await page.getByText(/신규 초안 해시 .*미저장/).waitFor();
+  await page
+    .getByRole("button", { name: "변환 초안 열기", exact: true })
+    .click();
+  if (await page.getByRole("button", { name: "합성 실행 시작" }).isEnabled())
+    throw Error("unsaved migration was runnable");
+  if ((await page.getByLabel("Workflow 이름").inputValue()) !== "Fixture only")
+    throw Error("migration draft not loaded");
   console.log("Real browser HTTPS/BFF/PG group and workflow roundtrip passed");
 } finally {
   await browser.close();

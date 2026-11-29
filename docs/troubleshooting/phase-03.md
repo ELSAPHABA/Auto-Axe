@@ -1,5 +1,11 @@
 # Phase 3 트러블슈팅
 
+## TS-03-07 — 버전 보관의 HTTP Path 타입
+
+- 신규 archive endpoint의 strict 정수 annotation은 문자열 HTTP path를 422로 거부했다. JSON body의 strict 버전 규격은 유지하고 path만 범위가 제한된 FastAPI Path 정수로 바꾸었다.
+- 0032는 immutable archive/release marker만 추가하며 과거 기록을 삭제하지 않는다. 동일 registry/run lock으로 import/ack과 recovery/release를 직렬화하고 mode ledger/Stop audit/open work를 검증한다. 이전 API/worker와 혼용하지 않는다.
+- 신규 API/PG17 경쟁/기존 control0031 및 mode0028 upgrade/실제 브라우저 시험을 통과했다. [Session 06](../../.ai-context/phases/phase-03/2026-11-29-06.md).
+
 ## TS-03-01 — Decimal 집계 및 evaluator typing
 
 - 증상: 초기 그룹 집계의 `sum()` 시작값 타입 추론으로 정수/Decimal 혼합 typing, 평가 함수의 서로 다른 config 타입 재사용 및 sequence 타입 불일치로 mypy 실패.

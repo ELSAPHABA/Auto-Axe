@@ -519,6 +519,74 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/strategy/run-reservations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Reservations */
+        get: operations["listRunReservations"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/strategy/run-reservations/{run_id}/recover": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Recover Run */
+        post: operations["recoverRunReservation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/strategy/run-reservations/{run_id}/release": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Release Run */
+        post: operations["releaseRunReservation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/strategy/workflow-migration": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Migrate Workflow Draft */
+        post: operations["migrateWorkflowDraft"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/strategy/workflows": {
         parameters: {
             query?: never;
@@ -550,6 +618,40 @@ export interface paths {
         post?: never;
         /** Retire Workflow */
         delete: operations["retireWorkflow"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/strategy/workflows/{workflow_id}/references": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Workflow References */
+        get: operations["getWorkflowReferences"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/strategy/workflows/{workflow_id}/versions/{version}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Archive Workflow Version */
+        delete: operations["archiveWorkflowVersion"];
         options?: never;
         head?: never;
         patch?: never;
@@ -829,6 +931,15 @@ export interface components {
             /** Data */
             data: components["schemas"]["IndicatorView"][];
             meta: components["schemas"]["DashboardMeta"];
+        };
+        /** DraftMigration */
+        DraftMigration: {
+            /** Mappings */
+            mappings: components["schemas"]["SeriesMapping"][];
+            /** New Workflow Id */
+            new_workflow_id: string;
+            /** Source Json */
+            source_json: string;
         };
         /** Edge */
         Edge: {
@@ -2165,6 +2276,26 @@ export interface components {
             /** Version */
             version: number;
         };
+        /** MigratedDraft */
+        MigratedDraft: {
+            draft: components["schemas"]["Graph"];
+            /** Draft Approval Hash */
+            draft_approval_hash: string;
+            /** Source Approval Hash */
+            source_approval_hash: string;
+            /** Source Version */
+            source_version: number;
+            /** Source Workflow Id */
+            source_workflow_id: string;
+            /**
+             * Status
+             * @default unsaved_fixture_draft
+             * @constant
+             */
+            status: "unsaved_fixture_draft";
+            /** Warnings */
+            warnings: string[];
+        };
         /** MutationResponse */
         MutationResponse: {
             data: components["schemas"]["FixtureMutation"];
@@ -2441,6 +2572,39 @@ export interface components {
             data: components["schemas"]["Quote"];
             meta: components["schemas"]["Meta"];
         };
+        /** Reference */
+        Reference: {
+            /** Active Pin */
+            active_pin: boolean;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "workflow" | "group";
+            /** Node Id */
+            node_id: string;
+            /** Target Id */
+            target_id: string;
+            /** Target Version */
+            target_version: number;
+            /** Workflow Id */
+            workflow_id: string;
+            /** Workflow Name */
+            workflow_name: string;
+            /** Workflow Version */
+            workflow_version: number;
+        };
+        /** ReferenceView */
+        ReferenceView: {
+            /** Incoming */
+            incoming: components["schemas"]["Reference"][];
+            /** Outgoing */
+            outgoing: components["schemas"]["Reference"][];
+            /** Truncated */
+            truncated: boolean;
+            /** Versions */
+            versions: components["schemas"]["VersionStatus"][];
+        };
         /** RefreshAck */
         RefreshAck: {
             /** Generation */
@@ -2463,6 +2627,33 @@ export interface components {
             generation: string;
             /** Node Id */
             node_id: string;
+        };
+        /** Reservation */
+        Reservation: {
+            /** Created At */
+            created_at: string;
+            /** Imported At */
+            imported_at: string | null;
+            /** Released At */
+            released_at: string | null;
+            /** Run Id */
+            run_id: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "reserved" | "imported" | "abandoned" | "released";
+            /** Workflow Id */
+            workflow_id: string;
+            /** Workflow Version */
+            workflow_version: number;
+        };
+        /** ReservationPage */
+        ReservationPage: {
+            /** Data */
+            data: components["schemas"]["Reservation"][];
+            /** Next Cursor */
+            next_cursor: string | null;
         };
         /** ResetPolicy */
         ResetPolicy: {
@@ -2834,6 +3025,15 @@ export interface components {
             /** Unit */
             unit: string;
         };
+        /** SeriesMapping */
+        SeriesMapping: {
+            /** Indicator Id */
+            indicator_id: string;
+            /** Series Id */
+            series_id: string;
+            /** Unit */
+            unit: string;
+        };
         /** SnapshotMeta */
         SnapshotMeta: {
             /**
@@ -2984,6 +3184,21 @@ export interface components {
             msg: string;
             /** Error Type */
             type: string;
+        };
+        /** VersionStatus */
+        VersionStatus: {
+            /** Approval Hash */
+            approval_hash: string;
+            /** Archived */
+            archived: boolean;
+            /** Blocked */
+            blocked: boolean;
+            /** Created At */
+            created_at: string;
+            /** Latest */
+            latest: boolean;
+            /** Version */
+            version: number;
         };
         /**
          * Witching
@@ -4370,6 +4585,150 @@ export interface operations {
             };
         };
     };
+    listRunReservations: {
+        parameters: {
+            query?: {
+                after?: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: {
+                "__Host-autoaxe-sid"?: string | null;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReservationPage"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    recoverRunReservation: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-CSRF-Token"?: string | null;
+            };
+            path: {
+                run_id: string;
+            };
+            cookie?: {
+                "__Host-autoaxe-sid"?: string | null;
+                "__Host-autoaxe-csrf"?: string | null;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Reservation"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    releaseRunReservation: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-CSRF-Token"?: string | null;
+            };
+            path: {
+                run_id: string;
+            };
+            cookie?: {
+                "__Host-autoaxe-sid"?: string | null;
+                "__Host-autoaxe-csrf"?: string | null;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Reservation"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    migrateWorkflowDraft: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-CSRF-Token"?: string | null;
+            };
+            path?: never;
+            cookie?: {
+                "__Host-autoaxe-sid"?: string | null;
+                "__Host-autoaxe-csrf"?: string | null;
+            };
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DraftMigration"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MigratedDraft"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     listWorkflows: {
         parameters: {
             query?: {
@@ -4490,6 +4849,74 @@ export interface operations {
             };
             path: {
                 workflow_id: string;
+            };
+            cookie?: {
+                "__Host-autoaxe-sid"?: string | null;
+                "__Host-autoaxe-csrf"?: string | null;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    getWorkflowReferences: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workflow_id: string;
+            };
+            cookie?: {
+                "__Host-autoaxe-sid"?: string | null;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReferenceView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    archiveWorkflowVersion: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-CSRF-Token"?: string | null;
+            };
+            path: {
+                workflow_id: string;
+                version: number;
             };
             cookie?: {
                 "__Host-autoaxe-sid"?: string | null;

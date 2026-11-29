@@ -31,10 +31,12 @@ import {
   type RunState,
   type RunSummary,
   type RunDetail,
+  type MigratedDraft,
   type InboxReceipt,
   type StockGroup,
 } from "./strategy-api";
 import { RunMonitor } from "./strategy-monitor";
+import { RunReservations, WorkflowReferences } from "./strategy-lifecycle";
 
 function message(error: unknown): string {
   return error instanceof Error ? error.message : "요청 실패";
@@ -835,6 +837,9 @@ export function WorkflowsPage() {
   const [config, setConfig] = useState("");
   const [risk, setRisk] = useState("{}");
   const [json, setJson] = useState("");
+  const [mapping, setMapping] = useState("[]");
+  const [migration, setMigration] = useState<MigratedDraft | null>(null);
+  const [referenceRevision, setReferenceRevision] = useState(0);
   const [past, setPast] = useState<Graph[]>([]);
   const [future, setFuture] = useState<Graph[]>([]);
   const [run, setRun] = useState<RunState | null>(null);
@@ -929,6 +934,7 @@ export function WorkflowsPage() {
     setReceipt(null);
     setRunId("");
     setHistory([]);
+    setMigration(null);
   }
   function pick(id: string | null) {
     setSelected(id);
@@ -1177,6 +1183,10 @@ export function WorkflowsPage() {
         disabled={busy}
         onSelect={(row) => void act(() => selectRun(row))}
       />
+      <RunReservations
+        disabled={busy}
+        onChange={() => setReferenceRevision((n) => n + 1)}
+      />
       <section className="panel strategy-stack">
         <div className="strategy-toolbar">
           <input
@@ -1387,6 +1397,21 @@ export function WorkflowsPage() {
             보관
           </button>
         </div>
+        {saved && (
+          <WorkflowReferences
+            key={
+              saved.data.workflow_id +
+              ":" +
+              saved.data.workflow_version +
+              ":" +
+              referenceRevision
+            }
+            workflowId={saved.data.workflow_id}
+            version={saved.data.workflow_version}
+            disabled={busy}
+            onChange={() => {}}
+          />
+        )}
         <div className="workflow-editor">
           <div className="workflow-canvas">
             <ReactFlow<CanvasNode>
@@ -1478,7 +1503,10 @@ export function WorkflowsPage() {
           <textarea
             rows={5}
             value={json}
-            onChange={(e) => setJson(e.target.value)}
+            onChange={(e) => {
+              setJson(e.target.value);
+              setMigration(null);
+            }}
           />
         </label>
         <div className="strategy-toolbar">
@@ -1518,6 +1546,69 @@ export function WorkflowsPage() {
             새 Workflow로 가져오기
           </button>
         </div>
+        <details>
+          <summary>v1 → v2 신규 초안 변환</summary>
+          <p>
+            위 JSON에 v1 원본을 입력하고 각 indicator_id에 대한 합성 series_id와
+            unit을 지정합니다. 원본 및 승인된 실행은 변경하지 않습니다.
+          </p>
+          <label>
+            지표 매핑 JSON
+            <textarea
+              rows={4}
+              value={mapping}
+              onChange={(e) => {
+                setMapping(e.target.value);
+                setMigration(null);
+              }}
+              placeholder='[{"indicator_id":"VIX","series_id":"fixture-vix","unit":"index"}]'
+            />
+          </label>
+          <button
+            disabled={busy || !json}
+            onClick={() =>
+              void act(async () => {
+                setMigration(null);
+                const report = await strategyRequest<MigratedDraft>(
+                  "/workflow-migration",
+                  "POST",
+                  {
+                    source_json: json,
+                    new_workflow_id: newId("workflow"),
+                    mappings: JSON.parse(mapping),
+                  },
+                );
+                setMigration(report);
+              })
+            }
+          >
+            v1 변환 검토
+          </button>
+          {migration && (
+            <div className="strategy-stack">
+              <p>
+                원본 {migration.source_workflow_id} v{migration.source_version}{" "}
+                · {migration.source_approval_hash}
+              </p>
+              <p>
+                신규 초안 해시 {migration.draft_approval_hash} · 미저장 · 주문
+                한도 0
+              </p>
+              <small>
+                기존 숫자 threshold를 문자열로 변환합니다. 매핑은 실제 시장
+                데이터 권한이 아니며 새 버전의 명시 저장이 필요합니다.
+              </small>
+              <button
+                disabled={busy}
+                onClick={() => {
+                  load(migration.draft, null);
+                }}
+              >
+                변환 초안 열기
+              </button>
+            </div>
+          )}
+        </details>
       </section>
       <section className="panel strategy-stack">
         <h2>DRY_RUN 실행 및 이력</h2>

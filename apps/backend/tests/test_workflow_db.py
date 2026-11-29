@@ -529,6 +529,160 @@ def test_phase3_versioned_registry_and_durable_dry_run(monkeypatch):
             assert c.execute(
                 "SELECT child_id FROM control.workflow_references WHERE workflow_id='loop-wf'"
             ).fetchone() == (child.workflow_id,)
+
+        # Migration preview cannot write a definition or change the source.
+        from test_workflow_migration import fixture, request_for
+
+        migration = request_for(fixture()).model_dump(mode="json")
+        preview = owner.post(ROOT + "/workflow-migration", json=migration)
+        assert preview.status_code == 200, preview.text
+        assert preview.json()["status"] == "unsaved_fixture_draft"
+        assert owner.get(ROOT + "/workflows/migrated-fixture").status_code == 404
+        assert viewer.post(ROOT + "/workflow-migration", json=migration).status_code == 403
+
+        # A retired historical parent version may release its references,
+        # but never while a run reservation still pins it.
+        leaf = Graph.model_validate({**child.model_dump(mode="json"), "workflow_id": "life-leaf"})
+        parent = Graph.model_validate(
+            {
+                **child.model_dump(mode="json"),
+                "workflow_id": "life-parent",
+                "nodes": [
+                    node(
+                        "sub",
+                        "workflow_condition",
+                        workflow_id=leaf.workflow_id,
+                        workflow_version=1,
+                        approval_hash=leaf.approval_hash(),
+                    ),
+                    node("out", "condition_result"),
+                ],
+                "edges": [edge("sub", "out")],
+            }
+        )
+        leaf_url = ROOT + "/workflows/life-leaf"
+        parent_url = ROOT + "/workflows/life-parent"
+        for g, u in ((leaf, leaf_url), (parent, parent_url)):
+            assert (
+                owner.put(
+                    u, json={"expected_version": 0, "definition": g.model_dump(mode="json")}
+                ).status_code
+                == 200
+            )
+        references = owner.get(leaf_url + "/references").json()
+        assert references["incoming"][0]["node_id"] == "sub"
+        assert references["incoming"][0]["active_pin"] is True
+        assert other.get(leaf_url + "/references").status_code == 404
+        revised_parent = Graph.model_validate(
+            {
+                **leaf.model_dump(mode="json"),
+                "workflow_id": "life-parent",
+                "workflow_version": 2,
+            }
+        )
+        assert (
+            owner.put(
+                parent_url,
+                json={"expected_version": 1, "definition": revised_parent.model_dump(mode="json")},
+            ).status_code
+            == 200
+        )
+        assert owner.delete(parent_url + "/versions/2").status_code == 409
+        life_start = {
+            "run_id": "life-run",
+            "workflow_id": "life-parent",
+            "workflow_version": 1,
+            "approval_hash": parent.approval_hash(),
+        }
+        with psycopg.connect(app) as c:
+            pending = store.reserve_run(
+                c, OWNER, "life-run", "life-parent", 1, parent.approval_hash()
+            )
+        assert owner.delete(parent_url + "/versions/1").status_code == 409
+        # Crash after mode commit, before ack. Cannot release or recreate.
+        with psycopg.connect(dry) as c:
+            store.import_run(c, OWNER, "life-run", pending)
+        reservation_url = ROOT + "/run-reservations/life-run"
+        assert owner.post(reservation_url + "/release").status_code == 409
+        assert other.post(reservation_url + "/recover").status_code == 404
+        assert owner.post(reservation_url + "/recover").json()["status"] == "imported"
+        assert owner.post(reservation_url + "/release").status_code == 409
+        life_url = ROOT + "/dry-runs/life-run"
+        assert (
+            owner.post(life_url + "/evaluate", json=event(0).model_dump(mode="json")).status_code
+            == 200
+        )
+        assert owner.post(life_url + "/stop").status_code == 200
+        assert owner.post(reservation_url + "/release").json()["status"] == "released"
+        assert owner.post(reservation_url + "/release").json()["status"] == "released"
+        assert owner.post(ROOT + "/dry-runs", json=life_start).status_code == 409
+        assert (
+            owner.post(life_url + "/evaluate", json=event(1).model_dump(mode="json")).status_code
+            == 409
+        )
+        assert owner.delete(parent_url + "/versions/1").status_code == 204
+        assert owner.delete(parent_url + "/versions/1").status_code == 204
+        assert owner.delete(leaf_url + "?expected_version=1").status_code == 204
+        assert owner.get(leaf_url + "/references").json()["incoming"][0]["active_pin"] is False
+        assert (
+            owner.get(life_url + "/detail").json()["definition"]["approval_hash"]
+            == parent.approval_hash()
+        )
+        assert (
+            owner.get(life_url + "/evaluations").json()["data"][0]["state"]["evaluation_seq"] == 1
+        )
+        assert (
+            owner.post(
+                ROOT + "/dry-runs", json={**life_start, "run_id": "new-old-version"}
+            ).status_code
+            == 404
+        )
+        # A reservation without a mode row can be explicitly abandoned.
+        abandoned = {
+            **life_start,
+            "run_id": "abandoned-run",
+            "workflow_version": 2,
+            "approval_hash": revised_parent.approval_hash(),
+        }
+        with psycopg.connect(app) as c:
+            store.reserve_run(
+                c, OWNER, "abandoned-run", "life-parent", 2, revised_parent.approval_hash()
+            )
+        abandoned_url = ROOT + "/run-reservations/abandoned-run"
+        assert owner.post(abandoned_url + "/release").json()["status"] == "abandoned"
+        assert owner.post(abandoned_url + "/recover").status_code == 409
+        assert owner.post(ROOT + "/dry-runs", json=abandoned).status_code == 409
+        # Concurrent recovery vs release must choose exactly one outcome.
+        with psycopg.connect(app) as c:
+            store.reserve_run(
+                c, OWNER, "race-run", "life-parent", 2, revised_parent.approval_hash()
+            )
+        race_url = ROOT + "/run-reservations/race-run"
+
+        def race_action(action):
+            with client(OWNER) as session:
+                return session.post(race_url + "/" + action).status_code
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            outcomes = list(pool.map(race_action, ("recover", "release")))
+        assert sorted(outcomes) == [200, 409]
+        if outcomes[0] == 200:
+            assert owner.post(ROOT + "/dry-runs/race-run/stop").status_code == 200
+            assert owner.post(race_url + "/release").json()["status"] == "released"
+        else:
+            with psycopg.connect(dry) as c:
+                assert (
+                    c.execute("SELECT 1 FROM workflow.runs WHERE run_id='race-run'").fetchone()
+                    is None
+                )
+        assert owner.delete(parent_url + "?expected_version=2").status_code == 204
+        with psycopg.connect(dry) as c:
+            assert (
+                c.execute("SELECT 1 FROM workflow.runs WHERE run_id='abandoned-run'").fetchone()
+                is None
+            )
+        assert other.get(ROOT + "/run-reservations").json()["data"] == []
+        assert owner.get(ROOT + "/run-reservations?limit=1").json()["next_cursor"] is not None
         with psycopg.connect(app) as c:
             revoke(c, sessions[OWNER][0])
         assert owner.get(run_url).status_code == 401

@@ -4,6 +4,8 @@
 
 ## METADATA (메타데이터)
 
+- **최신 Phase 3 Session 06 (2026-11-29):** [v1 신규 초안 변환·참조 및 예약 수명주기](phases/phase-03/2026-11-29-06.md). 시작 967c376 clean, ahead3. 0032 append-only archive/release marker, 미사용 과거 버전 보관 및 reserved/terminal run 대사, 동일 control lock과 mode ledger 검증, 기존 해시/실행 기록 보존. v1 명시 indicator mapping·zero-intent 신규 미저장 초안, UI 참조/예약 대사. PG17 경쟁 및 populated app0031/dry0028 upgrade, 실제 Chromium HTTPS BFF/inbox worker 통합 시험 통과. Phase 3 IN_PROGRESS: 실제 승인 시장 adapter/RefreshCoordinator, 복수 activation/action ordinal, 미저장 공유 초안 registry, 잔여 monitoring/exit 기준 미완료. Phase 2 운영 exit 미검증, Phase 4~8 미착수.
+
 - **최신 Phase 3 Session 05 (2026-11-29):** [Switch·bounded loop·독립 이벤트 inbox·활성 모니터](phases/phase-03/2026-11-29-05.md). 이전 미커밋 clock 작업 복구 및 071535b 커밋. 0031 durable FIFO 합성 inbox와 독립 CLI, lease/fence/Stop/권한·immutable refresh snapshot 검증, 명시 CASE 우선순위, condition-only bounded loop, owner-scoped 활성 집계와 pinned 상세 및 REST polling. 실제 Chromium→HTTPS BFF→PG17→별도 inbox daemon 검증. Phase 3 IN_PROGRESS: 실제 승인 시장 adapter/RefreshCoordinator, v1 migration, 참조 수명주기 및 잔여 activation/monitoring/exit 기준 미완료. Phase 2 운영 exit 미검증, Phase 4~8 미착수. 실제 provider/주문/운영 배포 없음.
 
 - **최신 Phase 3 Session 04 (2026-11-29):** [독립 시계 Worker·fencing·기존 DB upgrade](phases/phase-03/2026-11-29-04.md). 시작 d269734 clean ahead1. 0030 명시 등록 wall-clock fixture, DB lease/fence, 실제 별도 CLI, clock-only reset/expiry/missed recovery, Stop/권한 변경, UI/API와 별도 Compose overlay. populated 0028→0030 업그레이드와 기존 이력 보존 검증. Phase 3 IN_PROGRESS: 일반 이벤트 inbox/worker, approved market adapter/RefreshCoordinator, Switch/controlled loop, 활성/실시간 monitoring, v1 migration/잔여 수용 기준 미완료. 실제 공급자/주문 활성화 및 운영 배포 없음; Phase2 운영 exit 미검증 유지, Phase4~8 미착수.

@@ -18,7 +18,7 @@ apps/backend/.venv/Scripts/python.exe -m pytest apps/backend/tests/test_workflow
 
 아래는 운영 환경 변경 명령이 아니라 별도로 승인된 격리 fixture 환경에 적용하는 절차이다. Phase 2 배포에는 자동 포함되지 않는다.
 
-- PostgreSQL 17의 app/dry-run DB가 최신 0031까지 별도 migration 역할로 갱신되어 있어야 한다. 기존 DB에 disposable bootstrap을 실행하지 않는다. 실제 적용 전에 백업 및 migration review가 필요하다.
+- PostgreSQL 17의 app/dry-run DB가 최신 0032까지 별도 migration 역할로 갱신되어 있어야 한다. 기존 DB에 disposable bootstrap을 실행하지 않는다. 실제 적용 전에 백업 및 migration review가 필요하다. 기존 API/Worker를 종료한 뒤 migration과 새 버전 배포를 수행하며 이전 writer와 혼용하지 않는다.
 - 기존 BFF OIDC/HTTPS 및 role/scope 구성을 유지한다. app runtime과 dry-run runtime의 서로 다른 DSN을 사용하며 admin, 시장 writer, 증권사 자격증명을 Worker에 전달하지 않는다. 두 DB의 private network 및 외부 egress 차단은 운영자가 독립적으로 검증해야 한다. Compose overlay 자체는 외부 네트워크의 방화벽이나 ACL을 생성하지 않는다.
 - `docs/examples/phase3.env.example`을 별도 승인된 fixture 전용 설정의 참고로 사용한다. 값이 비어 있는 예제는 의도적으로 실행되지 않는다. `.env.phase3`는 Git에서 제외한다.
 
@@ -45,3 +45,13 @@ docker compose --env-file .env.phase3 -f infra/compose/authorized-bff.yaml -f in
 ```
 
 마지막 두 명령은 별도 승인된 기존 fixture runtime DSN/네트워크에서만 사용한다. 테스트 자체는 임시 DB를 생성하므로 환경 파일이 필요 없다. 동일 overlay의 `workflow-inbox` 서비스는 명시 profile에서만 사용한다. daemon recent poll은 활성 수의 근거 중 하나이며 외부 시장 감시를 의미하지 않는다. 메인/Workflow 목록은 서버 집계 기반 5초 REST poll, 오류/철회 시 수치 표시를 제거한다. 수동/예약/완료된 개별 job 및 중단 run은 활성 수에 가산하지 않는다. 실제 시장 데이터 권한 및 provider 연동은 별도 단계다.
+
+## v1 초안 변환 및 참조 대사 (Session 06)
+
+- Workflow JSON에 기존 v1 원본을 넣고 "v1 → v2 신규 초안 변환"의 지표 매핑에 `[{"indicator_id":"VIX","series_id":"fixture-vix","unit":"index"}]`와 같이 모든 지표를 명시한다. 이는 합성 입력의 ID/단위 지정이지 실제 시장 공급자 권한이 아니다. 변환 검토에서 기존 및 신규 해시를 확인하고 초안을 열어 별도 저장한다. 기존 정의나 실행은 수정되지 않는다.
+- "실행 예약 조회"의 reserved는 import/ack 미완료 상태다. 예약 복구는 동일한 고정 payload만 사용한다. 참조 해제는 mode 행이 없는 예약 또는 Stop 감사와 모든 열린 작업 부재를 검증한 imported run에만 허용한다. abandoned/released ID는 재사용하지 않는다. released 실행은 이력 조회만 가능하다.
+- "참조 및 버전 조회"에서 최신/과거/보관된 버전과 노드별 incoming/outgoing 참조를 확인한다. 과거 버전을 보관하려면 해당 버전의 예약 해제 및 참조하는 부모 버전 정리가 먼저 필요하다. 보관 시 새 실행·참조는 차단되고 역사 원장과 고정 해시는 보존된다. 전체 Workflow/그룹 보관에도 현재 참조의 서버 검사가 적용된다. 미저장 로컬 초안은 참조 registry에 포함되지 않는다.
+
+```powershell
+apps/backend/.venv/Scripts/python.exe -m pytest apps/backend/tests/test_workflow_migration.py apps/backend/tests/test_workflow_db.py apps/backend/tests/test_workflow_upgrade.py -q
+```

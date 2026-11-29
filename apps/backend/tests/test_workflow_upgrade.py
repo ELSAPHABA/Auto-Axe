@@ -1,4 +1,4 @@
-"""Populated 0028 fixture ledger upgrade to 0030, not a fresh migration only."""
+"""Populated 0028 mode ledger and 0031 control registry upgrade to head."""
 
 import secrets
 from pathlib import Path
@@ -71,7 +71,8 @@ def test_populated_workflow_0028_upgrade(monkeypatch):
                 .exec_driver_sql("SELECT current_database()")
                 .scalar_one()
             )
-            real_upgrade(config, "0028_workflow_core" if db == "autoaxe_dry_run" else revision)
+            old = {"autoaxe_dry_run": "0028_workflow_core", "autoaxe_app": "0031_workflow_inbox"}
+            real_upgrade(config, old.get(db, revision))
 
         with monkeypatch.context() as m:
             m.setattr(command, "upgrade", older_dry_run)
@@ -95,11 +96,17 @@ def test_populated_workflow_0028_upgrade(monkeypatch):
         graph = Graph.model_validate(data)
         with psycopg.connect(app) as conn:
             store.save_definition(conn, OWNER, graph, 0)
+        payload = store.Imported(graph=graph, groups=())
+        payload_json = payload.model_dump(mode="json")
+        payload_hash = canonical_sha256(payload_json)
         old_results = {}
         for run_id, completed in (("legacy-pending", False), ("legacy-completed", True)):
             with psycopg.connect(app) as conn:
-                payload = store.reserve_run(
-                    conn, OWNER, run_id, graph.workflow_id, 1, graph.approval_hash()
+                conn.execute(
+                    "INSERT INTO control.run_imports "
+                    "(run_id,owner_ref,workflow_id,workflow_version,payload,payload_hash,status) "
+                    "VALUES (%s,%s,%s,1,%s,%s,'reserved')",
+                    (run_id, OWNER, graph.workflow_id, Jsonb(payload_json), payload_hash),
                 )
             with psycopg.connect(dry) as conn:
                 state = store.import_run(conn, OWNER, run_id, payload)
@@ -146,23 +153,44 @@ def test_populated_workflow_0028_upgrade(monkeypatch):
                     (Jsonb(legacy_state(last)), last.evaluation_seq, run_id),
                 )
             with psycopg.connect(app) as conn:
-                store.acknowledge_run(conn, OWNER, run_id, payload)
-        url = URL.create(
-            "postgresql+psycopg",
-            username="autoaxe_dry_run_migration",
-            password=passwords["autoaxe_dry_run_migration"],
-            database="autoaxe_dry_run",
-            host=opts["host"],
-            port=int(opts["port"]),
-        )
-        engine = create_engine(url, connect_args={"options": "-c role=autoaxe_dry_run_owner"})
-        try:
-            with engine.begin() as connection:
-                cfg = Config(str(migration))
-                cfg.attributes["connection"] = connection
-                real_upgrade(cfg, "head")
-        finally:
-            engine.dispose()
+                conn.execute(
+                    "UPDATE control.run_imports SET status='imported',"
+                    "imported_at=clock_timestamp() "
+                    "WHERE run_id=%s",
+                    (run_id,),
+                )
+        with psycopg.connect(app) as conn:
+            prior = conn.execute("SELECT * FROM control.run_imports ORDER BY run_id").fetchall()
+            prior_defs = conn.execute("SELECT * FROM control.workflow_versions").fetchall()
+        for db in ("autoaxe_app", "autoaxe_dry_run"):
+            url = URL.create(
+                "postgresql+psycopg",
+                username=db + "_migration",
+                password=passwords[db + "_migration"],
+                database=db,
+                host=opts["host"],
+                port=int(opts["port"]),
+            )
+            engine = create_engine(url, connect_args={"options": "-c role=" + db + "_owner"})
+            try:
+                with engine.begin() as connection:
+                    cfg = Config(str(migration))
+                    cfg.attributes["connection"] = connection
+                    real_upgrade(cfg, "head")
+            finally:
+                engine.dispose()
+        with psycopg.connect(app) as conn:
+            assert (
+                conn.execute("SELECT * FROM control.run_imports ORDER BY run_id").fetchall()
+                == prior
+            )
+            assert conn.execute("SELECT * FROM control.workflow_versions").fetchall() == prior_defs
+            assert conn.execute(
+                "SELECT count(*) FROM control.run_reference_releases"
+            ).fetchone() == (0,)
+            assert conn.execute(
+                "SELECT count(*) FROM control.workflow_version_archives"
+            ).fetchone() == (0,)
         with psycopg.connect(dry) as conn:
             rows = conn.execute(
                 "SELECT run_id,event_id,result FROM workflow.evaluations"

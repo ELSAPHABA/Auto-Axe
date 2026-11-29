@@ -7,17 +7,17 @@
 | 작업 | 현재 구현 | 남은 수용 조건 |
 |---|---|---|
 | P3.1 | 버전 고정 그룹, CRUD/search/clone/import/export, 동일·고정 가중치, Decimal 수익률/평균/중앙값/breadth/분산/coverage, 이전·벤치마크 합성 frame의 변화속도·상대수익률, PIT 및 결측 검사, 종목별 관측시각/비율 UI | 실데이터 adapter, 실제 시가총액 가중(권한 미확보 시 비활성), 기간/기준가 자동 정렬·집계 추이 등 명세 잔여 범위 |
-| P3.2 | v2 typed graph, 포트·arity·cycle 검사, approval hash, immutable version, control→mode 예약·import·ack, 삭제 차단 | v1→v2 draft migration, 참조 해제/예약 정리·복구 운영 정책, 완전한 노드 계약 |
+| P3.2 | v2 typed graph, 포트·arity·cycle 검사, approval hash, immutable version, control→mode 예약·import·ack, v1→v2 명시 매핑 신규 초안, version archive 및 terminal reservation release/recovery | 완전한 노드 계약, 미저장 초안 공유/참조 registry, 운영 대사 검증 |
 | P3.3 | 순수 평가, row lock 단일 writer, evaluation_seq, AND/OR/NOT/N-of-M, sequence/branch/fork/join/wait/timeout/cooldown, ordered Switch, bounded condition-only loop, 독립 clock 및 합성 event inbox worker의 DB lease/fencing | 실제 시장 이벤트 adapter, committed market snapshot, 전체 활성화/분기 의미·다중 activation 검증 |
 | P3.4 | threshold/cross/change/reversal, latch count/rearm/expiry, group aggregate·member ALL/ANY/N-of-M/비율·relative comparator·return speed 조건, 동일 주기 source watermark, 검수 XNYS 1/5/20/N 세션 및 경계/late-epoch 차단, 명시 repeat_per_cycle, opt-in 독립 clock tick 및 missed reset 복구 | 레거시 실행 watermark 복원, 가격 외 종목별 지표 및 실제 data adapter, 복수 activation/action ordinal |
-| P3.5 | 하위 workflow version/hash pin, condition-only 결과, 경로별 상태, 참조 삭제 차단, 깊이·확장량·cycle 제한, bounded loop의 iteration invocation 및 평가시각 timeout | 일반 하위 호출 activation/timeout 및 release/reconciliation 정책 전체 검증 |
+| P3.5 | 하위 workflow version/hash pin, condition-only 결과, 경로별 상태, 참조 삭제 차단, 깊이·확장량·cycle 제한, bounded loop의 iteration invocation 및 평가시각 timeout, 과거 버전 보관/예약 해제 | 일반 하위 호출 activation/timeout 및 전체 운영 대사 검증 |
 | P3.6 | 합성 refresh generation/timeout/ack, TTL·risk 재평가, 독립 Stop 우선, immutable snapshot 선행 commit 및 재평가/재시도/Stop race, 합성 refresh inbox·worker delivery | 실제 공급자 RefreshCoordinator, source rate limit/single-flight, committed market snapshot·권한/출처 검증, 운영 worker 경합 |
 | P3.7 | React Flow canvas/palette/inspector/minimap, undo/redo, node/edge 편집, 저장/가져오기/복제, 수동 fixture 결과·이력, reset/반복 설정 및 갱신 제어, clock 등록·상태/기한 조회, Switch 포트/선택 표시, owner-scoped top-level 합성 활성 집계/5초 poll 및 pinned run detail | connected AND/OR 요약, 전체 branch highlight, SSE/delta, 전체 상태·템플릿 UI |
 | P3.8 | 별도 DRY_RUN DB, 합성 event/intent ledger, 재시도·동시성·Stop, API 권한/CSRF, 실제 Chromium→HTTPS BFF→PG17 기본 UI roundtrip, clock/inbox lease/복구 및 populated 0028→head upgrade | 전체 명세의 property/경계 시험, 실제 provider/시장 이벤트 worker integration, Phase 3 exit 검토 |
 
 ## 현재 구조
 
-`0028_workflow_core` migration: `autoaxe_app.control`에 immutable group/workflow versions와 참조 및 reservation, `autoaxe_dry_run.workflow`에 실행/평가/관측 ID/의도/중단 원장을 둔다. 독립 DB 간 ACID를 주장하지 않는다. 예약을 먼저 commit하고 immutable payload를 DRY_RUN DB에 import한 뒤 ack한다. 같은 run ID와 hash로 재시도 가능하다. 현재 참조는 보수적으로 영구 보존하며 삭제/정리 기능은 미구현이다. Workflow registry mutation은 전역 advisory lock으로 직렬화하고 그룹 참조 등록은 정렬한 group lock으로 삭제와 경쟁을 제어한다.
+`0028_workflow_core` migration: `autoaxe_app.control`에 immutable group/workflow versions와 참조 및 reservation, `autoaxe_dry_run.workflow`에 실행/평가/관측 ID/의도/중단 원장을 둔다. 독립 DB 간 ACID를 주장하지 않는다. 예약을 먼저 commit하고 immutable payload를 DRY_RUN DB에 import한 뒤 ack한다. 같은 run ID와 hash로 재시도 가능하다. Session 06의 0032부터 명시적인 archive/release marker를 추가하되 원본 정의, 참조 및 예약 payload는 영구 보존한다. Workflow registry mutation은 전역 advisory lock으로 직렬화하고 그룹 참조 등록은 정렬한 group lock으로 삭제와 경쟁을 제어한다.
 
 `stock_groups.py`는 명시적 합성 가격과 일치하는 세션/기준가/조정 기준/시각/coverage로 계산한다. `workflow_core.py`는 외부 I/O 없는 순수 evaluator다. 하위 호출은 정확한 version/hash와 단일 condition_result를 요구하며 intent/stop 포함 그래프를 거부한다. 최대 깊이 8 및 확장 노드 300으로 제한한다. 실행별 자식 상태는 별도 경로로 유지한다. 기본은 한 run/node당 한 번, 명시적 repeat_per_cycle은 한 epoch/node당 한 번이다. 누적 intent/금액 한도 및 Stop은 reset과 독립이다.
 
@@ -41,6 +41,10 @@ Session 03: `group_member_condition`은 종목별 수익률에 level/cross/rever
 
 ## 운영 안전 및 후속 작업
 
-합성 DRY_RUN 전용이며 broker, 주문 credential, 실거래/외부 MCP, 실수집 권한은 추가하지 않았다. Phase 2 운영 검증 미완료(실제 provider 권한/수집, 운영 OIDC/DNS/egress 및 soak 등)는 그대로 보류한다. Phase 4~8 미착수. 승인형 market snapshot/coordinator 및 group adapter, v1 draft migration, 참조/activation lifecycle, 나머지 monitoring 및 전체 수용 기준을 보강한 뒤 exit를 다시 평가한다.
+Session 06: v1 원본은 기존 schema/model로 검증하고 원본 approval hash 및 명시적인 indicator→series/unit mapping을 바탕으로 새로운 미저장 v2 조건 전용 DRY_RUN 초안만 반환한다. LIVE 등 다른 모드, 불명 risk profile/dependency, 중복/누락 매핑, 미검수 달력, 동일 ID는 거부한다. 기존 float threshold의 문자열화와 zero-intent risk profile 전환을 고지한다. 별도 저장/새 해시가 필요하다.
 
-재현/시험 근거: [Phase 3 세션 01](../../.ai-context/phases/phase-03/2026-11-29-01.md), [세션 02](../../.ai-context/phases/phase-03/2026-11-29-02.md), [세션 03](../../.ai-context/phases/phase-03/2026-11-29-03.md), [세션 04](../../.ai-context/phases/phase-03/2026-11-29-04.md), [세션 05](../../.ai-context/phases/phase-03/2026-11-29-05.md), [트러블슈팅](../troubleshooting/phase-03.md).
+`0032_workflow_lifecycle`: append-only archive/release marker. 미사용 과거 Workflow 버전을 명시 보관하면 신규 실행/참조를 거부하며 해당 버전의 outgoing pin은 삭제 차단에서 제외된다. 최신 버전, 다른 retained 부모의 참조, 미해제 예약은 계속 차단한다. 예약/import/ack 및 복구·해제는 같은 control registry/run lock을 사용한다. 모드 DB에 행이 없는 reserved 예약만 abandoned, 이미 import된 실행은 정확한 digest/Stop 감사/열린 refresh·inbox·clock 부재를 확인한 뒤 released 처리한다. 미확인 DB 상태는 추정하지 않는다. terminal ID 재사용 금지, 원본 평가/Intent/정의/참조/예약 보존. UI에 incoming/outgoing node별 참조, 버전 잠금 및 예약 대사 표시. 미저장 로컬 초안은 registry에 등록되지 않는다. 새 migration 및 API/worker를 적용할 때 이전 버전 writer와 혼용하지 않는다.
+
+합성 DRY_RUN 전용이며 broker, 주문 credential, 실거래/외부 MCP, 실수집 권한은 추가하지 않았다. Phase 2 운영 검증 미완료(실제 provider 권한/수집, 운영 OIDC/DNS/egress 및 soak 등)는 그대로 보류한다. Phase 4~8 미착수. 승인형 market snapshot/coordinator 및 group adapter, activation lifecycle, 미저장 초안 registry, 나머지 monitoring 및 전체 수용 기준을 보강한 뒤 exit를 다시 평가한다.
+
+재현/시험 근거: [Phase 3 세션 01](../../.ai-context/phases/phase-03/2026-11-29-01.md), [세션 02](../../.ai-context/phases/phase-03/2026-11-29-02.md), [세션 03](../../.ai-context/phases/phase-03/2026-11-29-03.md), [세션 04](../../.ai-context/phases/phase-03/2026-11-29-04.md), [세션 05](../../.ai-context/phases/phase-03/2026-11-29-05.md), [세션 06](../../.ai-context/phases/phase-03/2026-11-29-06.md), [트러블슈팅](../troubleshooting/phase-03.md).
