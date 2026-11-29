@@ -51,9 +51,6 @@
 ## NEXT (후속 작업)
 - ordered executable next actions, exact command/path and preconditions, rollback if needed. No reasking already-known user data.
 
-## DO NOT (금지 사항)
-- global context prohibitions plus phase-specific rejected approaches/immutable artifacts/operational restrictions.
-
 ## SESSION HISTORY (세션 이력)
 - timestamped material event, user direction, evidence/decision, status transition, link prior records. Avoid raw tool calls/response dumps.
 

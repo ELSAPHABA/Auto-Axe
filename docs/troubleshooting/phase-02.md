@@ -286,3 +286,9 @@ Session 32: 이전 Windows CRLF 작업본 hash와 Git LF blob hash가 달라 새
 ## TS-02-55 — FedWatch reviewed browser session/postback 후보
 
 Session 35: 합성 302 route.fulfill 후 다음 URL route callback을 받지 못하고 timeout되는 것을 관측하여 HTTP redirect 계속 차단. CME v2 manifest에서 동일 iframe에 한정한 browser-initiated session GET 및 검수 링크 클릭에 따른 단일 form POST 지원. 합성 실 Chromium/Scrapling 전체 flow 통과;
+
+## TS-02-56 — FedWatch 참고 저장소와 인계 불일치
+
+2026-11-29: `CONTEXT.md`에 기록된 Session 38 로그와 CME 실검수 문서가 현재 체크아웃 및 추적 파일에 없다. `Get-Content` 파일 없음, `git ls-files` 마지막은 Session 37. 원인은 확인되지 않았으며 삭제 또는 복구를 추측하지 않는다. Session 37을 확인하고 현 상태를 [Session 39](../../.ai-context/phases/phase-02/2026-11-29-39.md)에 기록했다.
+
+참고 저장소 CSV는 중복 및 비금리 구간 요약 행이 존재하고 코드가 파싱 실패를 0으로 바꾸는 사례가 있다. 실제 CME/제3자 데이터 이용권, 일별 파일 및 실제 browser 계약은 미확인. 기존 검증을 완화하거나 출처를 바꾸어 저장하는 방안은 기각. 제품 수정 및 회귀 시험은 수행하지 않았다.
