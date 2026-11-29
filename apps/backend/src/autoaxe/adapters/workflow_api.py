@@ -724,6 +724,7 @@ def request_market_capture(
     sid: Sid = None,
     cookie: CsrfCookie = None,
     header: CsrfHeader = None,
+    refresh: bool = Query(False),
 ) -> capture.Receipt:
     with authority(sid, "workflows:run", csrf(request, cookie, header), RUN_ROLES) as (app, grant):
         if not {"workflows:read", "indicators:read"} <= grant.scopes or not is_configured_owner(
@@ -735,7 +736,13 @@ def request_market_capture(
         digest = store.check_import(app, grant.subject_ref, run_id, writable=True)
         with dry() as mode:
             return capture.enqueue(
-                mode, grant.subject_ref, run_id, digest, grant.auth_version, request_id
+                mode,
+                grant.subject_ref,
+                run_id,
+                digest,
+                grant.auth_version,
+                request_id,
+                refresh_requested=refresh,
             )
 
 

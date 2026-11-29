@@ -1,0 +1,14 @@
+# Explicit opt-in overlay, never include in default or read-only deployment.
+# The capture worker still has no provider transport or egress network.
+# An independently approved existing market polling worker processes shared jobs.
+services:
+  workflow-market-capture:
+    command:
+      - /app/.venv/bin/python
+      - -m
+      - autoaxe.entrypoints.workflow_capture_cli
+      - --dispatch-approved
+      - --poll-scope
+      - ${AUTOAXE_WORKFLOW_POLL_SCOPE:?existing approved polling scope required}
+    environment:
+      AUTOAXE_MARKET_RUNTIME_DSN: ${AUTOAXE_MARKET_RUNTIME_DSN:?existing market runtime DSN required}

@@ -840,6 +840,60 @@
         "title": "DashboardPage",
         "type": "object"
       },
+      "Dispatch": {
+        "additionalProperties": false,
+        "properties": {
+          "decision": {
+            "enum": [
+              "scheduled",
+              "coalesced",
+              "blocked",
+              "cadence"
+            ],
+            "title": "Decision",
+            "type": "string"
+          },
+          "job_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Job Id"
+          },
+          "mapping_version": {
+            "title": "Mapping Version",
+            "type": "integer"
+          },
+          "permission_version": {
+            "title": "Permission Version",
+            "type": "integer"
+          },
+          "series_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_.:-]+$",
+            "title": "Series Id",
+            "type": "string"
+          },
+          "source_id": {
+            "title": "Source Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "series_id",
+          "source_id",
+          "permission_version",
+          "mapping_version",
+          "decision"
+        ],
+        "title": "Dispatch",
+        "type": "object"
+      },
       "DraftMigration": {
         "additionalProperties": false,
         "properties": {
@@ -5735,6 +5789,14 @@
             "title": "Deadline At",
             "type": "string"
           },
+          "dispatches": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/Dispatch"
+            },
+            "title": "Dispatches",
+            "type": "array"
+          },
           "evaluation_seq": {
             "title": "Evaluation Seq",
             "type": "integer"
@@ -5782,6 +5844,11 @@
               }
             ],
             "title": "Reason"
+          },
+          "refresh_requested": {
+            "default": false,
+            "title": "Refresh Requested",
+            "type": "boolean"
           },
           "request_id": {
             "maxLength": 128,
@@ -10224,6 +10291,16 @@
               "pattern": "^[A-Za-z0-9_.:-]+$",
               "title": "Request Id",
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "refresh",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Refresh",
+              "type": "boolean"
             }
           },
           {

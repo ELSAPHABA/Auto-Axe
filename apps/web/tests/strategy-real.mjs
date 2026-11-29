@@ -54,10 +54,43 @@ try {
   const live = page.getByLabel("실시간 실행 상태");
   await live.getByText(/SSE 연결/).waitFor();
   await live.getByText(/서버 평가 순번 0/).waitFor();
+  await page.getByText("시장 스냅샷 및 갱신 요청", { exact: true }).click();
+  await page
+    .getByRole("button", { name: "읽기 전용 스냅샷", exact: true })
+    .click();
+  await page.getByText(/스냅샷: queued/).waitFor();
+  // Explicit GET polling only; no automatic second request.
+  await expect
+    .poll(
+      async () => {
+        await page
+          .getByRole("button", { name: "스냅샷 상태 조회", exact: true })
+          .click();
+        await page.getByText(/스냅샷: (queued|leased|captured)/).waitFor();
+        return page.getByText(/스냅샷: captured/).count();
+      },
+      { timeout: 15000 },
+    )
+    .toBe(1);
+  await page.getByText(/입력 불완전 .*실행 불허/).waitFor();
+  await expect(
+    page.getByRole("button", { name: "과거 조건 검증", exact: true }),
+  ).toBeDisabled();
+  await page.getByText("시장 스냅샷 및 갱신 요청", { exact: true }).click();
   await page.getByRole("button", { name: "합성 이벤트 예제" }).click();
   await page.getByRole("button", { name: "평가", exact: true }).click();
   await execution.getByText(/평가 #1/).waitFor();
   await live.getByText(/서버 평가 순번 1/).waitFor();
+  try {
+    await expect(
+      page.getByRole("button", { name: "Stop", exact: true }),
+    ).toBeEnabled({ timeout: 10000 });
+  } catch {
+    throw Error(
+      "Stop unavailable after evaluation: " +
+        (await execution.innerText()).slice(0, 1500),
+    );
+  }
   await page.getByRole("button", { name: "Stop", exact: true }).click();
   await execution.getByText(/STOPPED/).waitFor();
   await live.getByText(/서버 평가 순번 1.*중단/).waitFor();

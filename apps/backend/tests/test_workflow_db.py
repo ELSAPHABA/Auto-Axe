@@ -824,7 +824,7 @@ def test_phase3_versioned_registry_and_durable_dry_run(monkeypatch):
                 c.execute("UPDATE workflow.market_capture_refs SET manifest=manifest WHERE false")
 
         # Independent worker sees committed data and no raw scalar copy.
-        def start_capture_run(run_id):
+        def start_capture_run(run_id, *, refresh=False):
             assert (
                 owner.post(
                     ROOT + "/dry-runs",
@@ -838,7 +838,10 @@ def test_phase3_versioned_registry_and_durable_dry_run(monkeypatch):
                 == 200
             )
             path = ROOT + "/dry-runs/" + run_id
-            assert owner.post(path + "/market-captures/req").status_code == 200
+            assert (
+                owner.post(path + "/market-captures/req", params={"refresh": refresh}).status_code
+                == 200
+            )
             return path
 
         path = start_capture_run("capture-worker-run")
@@ -877,6 +880,84 @@ def test_phase3_versioned_registry_and_durable_dry_run(monkeypatch):
             )
         blocked = owner.get(preview_url).json()["points"][0]
         assert blocked["status"] == "unknown" and blocked["value"] is None
+        from autoaxe.application import workflow_refresh as refresh
+        from autoaxe.application.polling import schedule_due, tick
+        from autoaxe.infrastructure.workflow_market import MarketPoint
+
+        market_runtime = dsn("autoaxe_market", "runtime")
+        opts = {"dispatch_dsn": market_runtime, "poll_scope": "yahoo-treasury"}
+        disabled_path = start_capture_run("dispatch-disabled", refresh=True)
+        assert capture_once(app, dry, market_read, "worker") == "rejected"
+        assert (
+            owner.get(disabled_path + "/market-captures/req").json()["reason"]
+            == "dispatch_not_configured"
+        )
+        read_path = start_capture_run("dispatch-read-only")
+        assert owner.post(read_path + "/market-captures/req?refresh=true").status_code == 409
+        assert capture_once(app, dry, market_read, "dispatch", **opts) == "captured"
+        assert not owner.get(read_path + "/market-captures/req").json()["dispatches"]
+        first_path = start_capture_run("dispatch-one", refresh=True)
+        second_path = start_capture_run("dispatch-two", refresh=True)
+        point_model = MarketPoint.model_validate(blocked)
+        with psycopg.connect(app) as c:
+            digest = store.check_import(c, OWNER, "dispatch-one")
+        key = canonical_sha256(["workflow-refresh-v1", "dispatch-one", "req", digest, "UST_10Y"])
+        # Simulate crash after market admission commits but before the mode receipt.
+        with psycopg.connect(market_runtime) as c:
+            scheduled = refresh.admit(c, point_model, frozenset({"UST_10Y"}), key)
+            assert scheduled.decision == "scheduled"
+            assert schedule_due(c, ["UST_10Y"], datetime.now(UTC)) == []
+        assert capture_once(app, dry, market_read, "dispatch", **opts) == "waiting"
+        assert capture_once(app, dry, market_read, "dispatch", **opts) == "waiting"
+        first_receipt = owner.get(first_path + "/market-captures/req").json()
+        second_receipt = owner.get(second_path + "/market-captures/req").json()
+        assert first_receipt["dispatches"] == [scheduled.model_dump(mode="json")]
+        assert second_receipt["dispatches"][0]["decision"] == "coalesced"
+        assert second_receipt["dispatches"][0]["job_id"] == scheduled.job_id
+        assert first_receipt["status"] == second_receipt["status"] == "queued"
+        with psycopg.connect(market_runtime) as c:
+            assert c.execute(
+                "SELECT count(*) FROM ops.jobs WHERE owner_ref='poll:yfinance'"
+            ).fetchone() == (1,)
+        calls = []
+
+        def collect_fixture(sid):
+            calls.append(sid)
+            stamp = datetime.now(UTC) - timedelta(milliseconds=100)
+            return [Candidate(sid, "dispatch-fresh", "4.3", stamp, stamp, stamp)]
+
+        assert tick(market_runtime, ["UST_10Y"], collect_fixture) == {
+            "scheduled": 0,
+            "processed": 1,
+        }
+        assert calls == ["UST_10Y"]
+        # A polling job and two requests must result in one committed observation.
+        time.sleep(2.1)
+        assert capture_once(app, dry, market_read, "dispatch", **opts) == "captured"
+        assert capture_once(app, dry, market_read, "dispatch", **opts) == "captured"
+        one = owner.get(first_path + "/market-captures/req").json()
+        two = owner.get(second_path + "/market-captures/req").json()
+        assert one["manifest"]["complete"] and two["manifest"]["complete"]
+        assert (
+            one["manifest"]["points"][0]["observation_id"]
+            == two["manifest"]["points"][0]["observation_id"]
+        )
+        assert one["manifest"]["points"][0]["observation_id"] != oid
+        assert owner.get(first_path).json()["evaluation_seq"] == 0
+        # Repeat admission cannot launch a new provider job inside the shared cadence.
+        with psycopg.connect(market_runtime) as c:
+            assert refresh.admit(c, point_model, frozenset({"UST_10Y"}), key) == scheduled
+            limited = refresh.admit(c, point_model, frozenset({"UST_10Y"}), "a" * 64)
+            assert limited.decision == "cadence" and limited.job_id is None
+            c.execute(
+                "INSERT INTO ops.poll_circuits VALUES ('yfinance',%s,false,"
+                "clock_timestamp()+interval '90 seconds','http_429')",
+                (point_model.permission_version,),
+            )
+            assert (
+                refresh.admit(c, point_model, frozenset({"UST_10Y"}), "b" * 64).decision
+                == "blocked"
+            )
         with psycopg.connect(admin, dbname="autoaxe_market") as c:
             set_permission(
                 c,
@@ -890,6 +971,12 @@ def test_phase3_versioned_registry_and_durable_dry_run(monkeypatch):
         blocked = owner.get(preview_url).json()["points"][0]
         assert blocked["reason"] == "observation_authority_changed" and blocked["value"] is None
         assert owner.get(capture_url + "first/check").status_code == 403
+        with psycopg.connect(market_runtime) as c:
+            assert (
+                refresh.admit(c, point_model, frozenset({"UST_10Y"}), "c" * 64).decision
+                == "blocked"
+            )
+            assert schedule_due(c, ["UST_5Y"], datetime.now(UTC)) == []
         path = start_capture_run("capture-revoke-run")
         with psycopg.connect(admin, dbname="autoaxe_app") as c:
             c.execute(
@@ -902,7 +989,7 @@ def test_phase3_versioned_registry_and_durable_dry_run(monkeypatch):
                 "SELECT status,reason FROM workflow.market_captures "
                 "WHERE run_id='capture-revoke-run'"
             ).fetchone() == ("rejected", "authority_changed")
-            assert c.execute("SELECT count(*) FROM workflow.market_capture_refs").fetchone() == (2,)
+            assert c.execute("SELECT count(*) FROM workflow.market_capture_refs").fetchone() == (5,)
         with psycopg.connect(app) as c:
             revoke(c, sessions[OWNER][0])
         assert owner.get(run_url).status_code == 401

@@ -18,7 +18,7 @@ apps/backend/.venv/Scripts/python.exe -m pytest apps/backend/tests/test_workflow
 
 아래는 운영 환경 변경 명령이 아니라 별도로 승인된 격리 fixture 환경에 적용하는 절차이다. Phase 2 배포에는 자동 포함되지 않는다.
 
-- PostgreSQL 17의 app/dry-run DB가 최신 0033까지 별도 migration 역할로 갱신되어 있어야 한다. 기존 DB에 disposable bootstrap을 실행하지 않는다. 실제 적용 전에 백업 및 migration review가 필요하다. 기존 API/Worker를 종료한 뒤 migration과 새 버전 배포를 수행하며 이전 writer와 혼용하지 않는다.
+- PostgreSQL 17의 app/dry-run/market DB가 최신 0034까지 별도 migration 역할로 갱신되어 있어야 한다. 기존 DB에 disposable bootstrap을 실행하지 않는다. 실제 적용 전에 백업 및 migration review가 필요하다. 기존 API/Worker를 종료한 뒤 migration과 새 버전 배포를 수행하며 이전 writer와 혼용하지 않는다.
 - 기존 BFF OIDC/HTTPS 및 role/scope 구성을 유지한다. app runtime과 dry-run runtime의 서로 다른 DSN을 사용하며 admin, 시장 writer, 증권사 자격증명을 Worker에 전달하지 않는다. 두 DB의 private network 및 외부 egress 차단은 운영자가 독립적으로 검증해야 한다. Compose overlay 자체는 외부 네트워크의 방화벽이나 ACL을 생성하지 않는다.
 - `docs/examples/phase3.env.example`을 별도 승인된 fixture 전용 설정의 참고로 사용한다. 값이 비어 있는 예제는 의도적으로 실행되지 않는다. `.env.phase3`는 Git에서 제외한다.
 
@@ -64,8 +64,16 @@ apps/backend/.venv/Scripts/python.exe -m pytest apps/backend/tests/test_workflow
 
 ## 시장 원장 capture 및 과거 조건 검증 (Session 08)
 
-- API only. POST /api/v1/strategy/dry-runs/{run_id}/market-captures/{request_id}는 configured owner와 workflows:run/read, indicators:read 및 CSRF를 요구한다. 동일 request ID는 기존 receipt를 반환한다. 다른 open 요청은 거부하며 5초 DB admission interval과 30초 deadline이 적용된다.
+- POST /api/v1/strategy/dry-runs/{run_id}/market-captures/{request_id}는 configured owner와 workflows:run/read, indicators:read 및 CSRF를 요구한다. 동일 request ID와 동일 refresh 옵션은 기존 receipt를 반환한다. 다른 옵션으로 재사용하거나 다른 open 요청은 거부하며 5초 DB admission interval과 30초 deadline이 적용된다.
 - GET 동일 경로에서 queued/leased/captured/rejected/canceled 및 immutable reference manifest를 조회한다. captured는 요청 처리 완료이며 모든 입력 ready를 의미하지 않는다. 시장 스칼라 값은 mode DB에 저장하지 않는다.
 - GET 동일 경로 + /check는 complete capture의 exact observation ID/revision 및 현재 source 권한을 확인하고 원래 snapshot hash를 검증한다. 상태 없는 level indicator/logic/branch/condition-only graph만 지원한다. 원래 as-of의 historical check이며 상태·Intent·실행 평가 순번을 바꾸지 않는다. 현재 신호로 사용하지 않는다.
 - 기존 별도 DB/내부 네트워크에만 명시적으로 `workflow-market-capture` Compose profile 또는 `python -m autoaxe.entrypoints.workflow_capture_cli --once`를 사용한다. app/dry-run runtime DSN, market read DSN, configured owner가 필요하다. 외부 수집 권한이나 provider transport는 사용하지 않는다.
 - 재현: `apps/backend/.venv/Scripts/python.exe -m pytest apps/backend/tests/test_workflow_db.py apps/backend/tests/test_workflow_committed_check.py apps/backend/tests/test_workflow_upgrade.py -q`. 폐기 PG17에서만 실행한다.
+
+## 기존 승인 폴링 갱신 연동 (Session 09)
+
+- 실행 상세의 "시장 스냅샷 및 갱신 요청"을 열어 읽기 전용 스냅샷을 요청하고 동일 ID로 상태를 조회한다. 새 갱신 요청은 새 ID와 명시적 확인을 요구한다. 조회 오류 시 기존 결과가 제거된다. 자동 POST 재시도는 없다.
+- POST 동일 경로에 `?refresh=true`를 명시해야 갱신을 허용한다. 운영 worker도 `--dispatch-approved --poll-scope yahoo-treasury`처럼 별도로 지정한 승인 scope 및 market runtime DSN이 있어야 한다. 기본 `refresh=false`는 갱신 worker가 활성화되어 있어도 Job을 생성하지 않는다. 기본 read-only worker가 refresh 요청을 받으면 dispatch_not_configured로 거부한다.
+- 선택적 `infra/compose/phase3-market-refresh.yaml` overlay는 기존 authorized-bff + phase3-clock overlay에 추가하며 기존 capture service의 command와 별도 시장 runtime DSN을 지정한다. `AUTOAXE_WORKFLOW_POLL_SCOPE`는 ratios, yahoo-treasury, treasury-fallback 중 검수·승인된 범위만 사용한다. 이 overlay는 실제 provider 활성화 명령이 아니며 승인된 별도 polling worker가 있어야 처리된다. 두 capture 모드를 동시에 기동하지 않는다. DB-only capture worker에 provider credential/egress network를 추가하지 않는다.
+- 기존 Job, cadence, source circuit을 공유하므로 수집 주기를 단축하지 않는다. polling daemon의 `--interval`은 queue 확인 주기(기본 60초, 1~60초 허용)이지 provider quota 또는 TTL이 아니다. 30초 capture deadline 안에 Job이 끝나지 않으면 요청이 거부될 수 있다. Stop·권한 변경은 새 capture/dispatch를 차단한다. 다른 요청과 공유된 polling Job은 임의 취소하지 않는다. admission receipt의 job ID는 외부 호출 성공을 보장하지 않는다.
+- 이번 범위는 명시 capture 요청의 coordinator이다. 조건 달성 자동 trigger/실행 갱신 재평가 및 전용 WS/기타 수집기 연동은 후속 범위다. 실제 권한 변경·provider 통신 없이 폐기 DB에서 시험한다.

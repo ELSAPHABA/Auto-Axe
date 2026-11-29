@@ -38,10 +38,8 @@ def _open(conn: Connection[Any], sid: str, now: datetime) -> bool:
         "SELECT permission_version,blocked,retry_at FROM ops.poll_circuits WHERE source_id=%s",
         (info["source_id"],),
     ).fetchone()
-    return (
-        not row
-        or row[0] != info["permission_version"]
-        or (not row[1] and (row[2] is None or row[2] <= now))
+    return not row or (
+        (row[0] != info["permission_version"] or not row[1]) and (row[2] is None or row[2] <= now)
     )
 
 

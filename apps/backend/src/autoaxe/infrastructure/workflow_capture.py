@@ -5,6 +5,7 @@ from typing import Any, Literal
 from psycopg import Connection
 from psycopg.types.json import Jsonb
 
+from autoaxe.application.workflow_refresh import Dispatch
 from autoaxe.domain.canonical import canonical_sha256
 from autoaxe.domain.owner_access import is_configured_owner
 from autoaxe.domain.stock_groups import Id, Model, Time
@@ -56,6 +57,8 @@ class Receipt(Model):
     reason: str | None
     manifest_hash: Hash | None
     manifest: CaptureManifest | None
+    dispatches: tuple[Dispatch, ...] = ()
+    refresh_requested: bool = False
 
 
 class CaptureLease(Model):
@@ -68,6 +71,7 @@ class CaptureLease(Model):
     reset_epoch: int
     fence: int
     worker: Id
+    refresh_requested: bool = False
 
 
 class LeaseLost(store.Conflict):
@@ -80,7 +84,8 @@ def receipt(
     store._run(conn, owner, run_id, digest)
     row = conn.execute(
         """SELECT c.status,c.evaluation_seq,c.reset_epoch,c.requested_at,c.deadline_at,
-          c.finished_at,c.reason,r.manifest_hash,r.manifest,r.snapshot_hash,r.captured_at
+          c.finished_at,c.reason,r.manifest_hash,r.manifest,r.snapshot_hash,r.captured_at,
+          c.refresh_requested
           FROM workflow.market_captures c LEFT JOIN workflow.market_capture_refs r
           USING(run_id,request_id) WHERE c.run_id=%s AND c.request_id=%s""",
         (run_id, request_id),
@@ -114,6 +119,59 @@ def receipt(
         reason=row[6],
         manifest_hash=row[7],
         manifest=manifest,
+        dispatches=dispatches(conn, run_id, request_id),
+        refresh_requested=row[11],
+    )
+
+
+def dispatches(conn: Connection[Any], run_id: str, request_id: str) -> tuple[Dispatch, ...]:
+    store._dry(conn)
+    return tuple(
+        Dispatch(
+            series_id=r[0],
+            source_id=r[1],
+            permission_version=r[2],
+            mapping_version=r[3],
+            decision=r[4],
+            job_id=str(r[5]) if r[5] else None,
+        )
+        for r in conn.execute(
+            "SELECT series_id,source_id,permission_version,mapping_version,decision,job_id "
+            "FROM workflow.market_capture_dispatches WHERE run_id=%s AND request_id=%s "
+            "ORDER BY series_id",
+            (run_id, request_id),
+        ).fetchall()
+    )
+
+
+def record_dispatch(conn: Connection[Any], lease: CaptureLease, ref: Dispatch) -> None:
+    if not lease.refresh_requested or prepare(conn, lease) is None:
+        raise LeaseLost("capture no longer active")
+    conn.execute(
+        """INSERT INTO workflow.market_capture_dispatches
+          (run_id,request_id,series_id,source_id,permission_version,mapping_version,decision,job_id)
+          VALUES (%s,%s,%s,%s,%s,%s,%s,%s)""",
+        (
+            lease.run_id,
+            lease.request_id,
+            ref.series_id,
+            ref.source_id,
+            ref.permission_version,
+            ref.mapping_version,
+            ref.decision,
+            ref.job_id,
+        ),
+    )
+
+
+def defer(conn: Connection[Any], lease: CaptureLease) -> None:
+    if prepare(conn, lease) is None:
+        raise LeaseLost("capture no longer active")
+    conn.execute(
+        "UPDATE workflow.market_captures SET status='queued',lease_owner=NULL,lease_until=NULL,"
+        "available_at=LEAST(deadline_at,clock_timestamp()+interval '2 seconds') "
+        "WHERE run_id=%s AND request_id=%s",
+        (lease.run_id, lease.request_id),
     )
 
 
@@ -124,13 +182,18 @@ def enqueue(
     digest: str,
     auth_version: int,
     request_id: str,
+    *,
+    refresh_requested: bool = False,
 ) -> Receipt:
     _, state = store._run(conn, owner, run_id, digest)
     if conn.execute(
         "SELECT 1 FROM workflow.market_captures WHERE run_id=%s AND request_id=%s",
         (run_id, request_id),
     ).fetchone():
-        return receipt(conn, owner, run_id, digest, request_id)
+        old = receipt(conn, owner, run_id, digest, request_id)
+        if old.refresh_requested != refresh_requested:
+            raise store.Conflict("capture request mode changed")
+        return old
     if state.stopped:
         raise store.Conflict("run stopped")
     # A short mode-local admission lock bounds the total queue. No market IO
@@ -161,9 +224,19 @@ def enqueue(
         raise store.Conflict("market capture backlog full")
     conn.execute(
         """INSERT INTO workflow.market_captures
-          (run_id,request_id,auth_version,evaluation_seq,reset_epoch,requested_at,deadline_at,status)
-          VALUES (%s,%s,%s,%s,%s,%s,%s+interval '30 seconds','queued')""",
-        (run_id, request_id, auth_version, state.evaluation_seq, state.reset_epoch, now, now),
+          (run_id,request_id,auth_version,evaluation_seq,reset_epoch,requested_at,deadline_at,status,
+           refresh_requested)
+          VALUES (%s,%s,%s,%s,%s,%s,%s+interval '30 seconds','queued',%s)""",
+        (
+            run_id,
+            request_id,
+            auth_version,
+            state.evaluation_seq,
+            state.reset_epoch,
+            now,
+            now,
+            refresh_requested,
+        ),
     )
     return receipt(conn, owner, run_id, digest, request_id)
 
@@ -175,7 +248,8 @@ def claim(conn: Connection[Any], worker: str, seconds: int = 10) -> CaptureLease
     row = conn.execute(
         """WITH due AS (
           SELECT c.run_id,c.request_id FROM workflow.market_captures c
-          WHERE c.status='queued' OR (c.status='leased' AND c.lease_until<=clock_timestamp())
+          WHERE (c.status='queued' AND c.available_at<=clock_timestamp())
+             OR (c.status='leased' AND c.lease_until<=clock_timestamp())
           ORDER BY c.requested_at,c.run_id,c.request_id FOR UPDATE OF c SKIP LOCKED LIMIT 1
         )
         UPDATE workflow.market_captures c SET status='leased',fence=c.fence+1,
@@ -183,7 +257,7 @@ def claim(conn: Connection[Any], worker: str, seconds: int = 10) -> CaptureLease
         FROM due,workflow.runs r WHERE (c.run_id,c.request_id)=(due.run_id,due.request_id)
           AND r.run_id=c.run_id
         RETURNING c.request_id,c.run_id,r.owner_ref,r.payload_hash,c.auth_version,
-          c.evaluation_seq,c.reset_epoch,c.fence""",
+          c.evaluation_seq,c.reset_epoch,c.fence,c.refresh_requested""",
         (worker, seconds),
     ).fetchone()
     return (
@@ -197,6 +271,7 @@ def claim(conn: Connection[Any], worker: str, seconds: int = 10) -> CaptureLease
             reset_epoch=row[6],
             fence=row[7],
             worker=worker,
+            refresh_requested=row[8],
         )
         if row
         else None
@@ -225,13 +300,16 @@ def _locked(
     payload, state = store._run(conn, lease.owner, lease.run_id, lease.digest)
     row = conn.execute(
         """SELECT status,fence,lease_owner,lease_until,deadline_at,
-          auth_version,evaluation_seq,reset_epoch,requested_at
+          auth_version,evaluation_seq,reset_epoch,requested_at,refresh_requested
           FROM workflow.market_captures WHERE run_id=%s AND request_id=%s FOR UPDATE""",
         (lease.run_id, lease.request_id),
     ).fetchone()
     if not row or row[:3] != ("leased", lease.fence, lease.worker) or row[3] <= store.db_now(conn):
         raise LeaseLost("capture lease lost")
-    if row[5:8] != (lease.auth_version, lease.evaluation_seq, lease.reset_epoch):
+    if (
+        row[5:8] != (lease.auth_version, lease.evaluation_seq, lease.reset_epoch)
+        or row[9] != lease.refresh_requested
+    ):
         raise store.Conflict("capture lease binding mismatch")
     return payload, state, row
 
@@ -254,6 +332,7 @@ def finish(
     *,
     authorized: bool,
     preview: MarketPreview | None,
+    dispatch_configured: bool = True,
 ) -> Receipt:
     payload, state, row = _locked(conn, lease)
     now = store.db_now(conn)
@@ -266,6 +345,8 @@ def finish(
         reason = "deadline_expired"
     elif (state.evaluation_seq, state.reset_epoch) != (lease.evaluation_seq, lease.reset_epoch):
         reason = "run_advanced"
+    elif lease.refresh_requested and not dispatch_configured:
+        reason = "dispatch_not_configured"
     elif preview is None:
         reason = "market_unavailable"
     else:

@@ -7,14 +7,30 @@ from uuid import uuid4
 
 import psycopg
 
+from autoaxe.application import workflow_refresh as refresh
+from autoaxe.domain.canonical import canonical_sha256
+from autoaxe.entrypoints.market_poll_cli import SCOPES
 from autoaxe.infrastructure import workflow_capture as capture
 from autoaxe.infrastructure import workflow_market as market
+from autoaxe.infrastructure.market_store import PermissionDenied
 
 
-def run_once(app_dsn: str, dry_dsn: str, market_dsn: str, worker: str) -> str:
+def run_once(
+    app_dsn: str,
+    dry_dsn: str,
+    market_dsn: str,
+    worker: str,
+    *,
+    dispatch_dsn: str | None = None,
+    poll_scope: str | None = None,
+) -> str:
+    if (dispatch_dsn is None) != (poll_scope is None) or (
+        poll_scope is not None and poll_scope not in SCOPES
+    ):
+        raise ValueError("explicit registered poll scope and runtime DSN required")
     with psycopg.connect(dry_dsn, connect_timeout=3) as mode:
         mode.execute("SET LOCAL statement_timeout='5s'")
-        lease = capture.claim(mode, worker)
+        lease = capture.claim(mode, worker, seconds=20 if dispatch_dsn else 10)
     if lease is None:
         return "idle"
     try:
@@ -41,7 +57,69 @@ def run_once(app_dsn: str, dry_dsn: str, market_dsn: str, worker: str) -> str:
             allowed = allowed and capture.check_authority(app, lease)
             with psycopg.connect(dry_dsn, connect_timeout=3) as mode:
                 mode.execute("SET LOCAL statement_timeout='5s'")
-                return capture.finish(mode, lease, authorized=allowed, preview=preview).status
+                if (
+                    allowed
+                    and lease.refresh_requested
+                    and preview is not None
+                    and not preview.complete
+                    and not preview.unsupported
+                    and dispatch_dsn
+                    and poll_scope
+                    and capture.prepare(mode, lease) is not None
+                    and not any(p.status == "denied" for p in preview.points)
+                ):
+                    scope = frozenset(SCOPES[poll_scope])
+                    existing = {
+                        r.series_id: r
+                        for r in capture.dispatches(
+                            mode,
+                            lease.run_id,
+                            lease.request_id,
+                        )
+                    }
+                    additions = []
+                    # Short, bounded DB-only admission. The committed market
+                    # receipt makes a crash before mode commit recoverable.
+                    with psycopg.connect(dispatch_dsn, connect_timeout=3) as market_conn:
+                        market_conn.execute("SET LOCAL statement_timeout='3s'")
+                        market_conn.execute("SET LOCAL transaction_timeout='5s'")
+                        for point in preview.points:
+                            if point.series_id in existing or not refresh.eligible(point, scope):
+                                continue
+                            if capture.prepare(mode, lease) is None:
+                                raise capture.LeaseLost("capture deadline reached")
+                            key = canonical_sha256(
+                                [
+                                    "workflow-refresh-v1",
+                                    lease.run_id,
+                                    lease.request_id,
+                                    lease.digest,
+                                    point.series_id,
+                                ]
+                            )
+                            try:
+                                ref = refresh.admit(market_conn, point, scope, key)
+                            except PermissionDenied:
+                                # Never reissue a cross-DB admission under changed authority.
+                                continue
+                            additions.append(ref)
+                            existing[point.series_id] = ref
+                        pending = any(
+                            r.series_id in scope and refresh.waiting(market_conn, r, preview.as_of)
+                            for r in existing.values()
+                        )
+                    for ref in additions:
+                        capture.record_dispatch(mode, lease, ref)
+                    if pending:
+                        capture.defer(mode, lease)
+                        return "waiting"
+                return capture.finish(
+                    mode,
+                    lease,
+                    authorized=allowed,
+                    preview=preview,
+                    dispatch_configured=dispatch_dsn is not None,
+                ).status
     except capture.LeaseLost:
         return "lease_lost"
 
@@ -50,16 +128,25 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--once", action="store_true")
     parser.add_argument("--interval", type=int, choices=range(1, 61), default=2)
+    parser.add_argument("--poll-scope", choices=sorted(SCOPES))
+    parser.add_argument("--dispatch-approved", action="store_true")
     args = parser.parse_args()
     app = os.getenv("AUTOAXE_APP_RUNTIME_DSN")
     dry = os.getenv("AUTOAXE_DRY_RUN_RUNTIME_DSN")
     market_dsn = os.getenv("AUTOAXE_MARKET_READ_DSN")
     if not app or not dry or not market_dsn:
         parser.error("app, dry-run and market read DSNs are required")
+    if bool(args.poll_scope) != args.dispatch_approved:
+        parser.error("poll scope and explicit dispatch approval must be supplied together")
+    dispatch_dsn = os.getenv("AUTOAXE_MARKET_RUNTIME_DSN") if args.dispatch_approved else None
+    if args.dispatch_approved and not dispatch_dsn:
+        parser.error("existing market runtime DSN required for approved dispatch")
     worker = "capture-" + uuid4().hex
     while True:
         try:
-            result = run_once(app, dry, market_dsn, worker)
+            result = run_once(
+                app, dry, market_dsn, worker, dispatch_dsn=dispatch_dsn, poll_scope=args.poll_scope
+            )
         except (psycopg.Error, ValueError, KeyError, PermissionError):
             print("capture worker: store or authority unavailable", flush=True)
             if args.once:

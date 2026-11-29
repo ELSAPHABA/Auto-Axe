@@ -1059,6 +1059,24 @@ export interface components {
             data: components["schemas"]["IndicatorView"][];
             meta: components["schemas"]["DashboardMeta"];
         };
+        /** Dispatch */
+        Dispatch: {
+            /**
+             * Decision
+             * @enum {string}
+             */
+            decision: "scheduled" | "coalesced" | "blocked" | "cadence";
+            /** Job Id */
+            job_id?: string | null;
+            /** Mapping Version */
+            mapping_version: number;
+            /** Permission Version */
+            permission_version: number;
+            /** Series Id */
+            series_id: string;
+            /** Source Id */
+            source_id: string;
+        };
         /** DraftMigration */
         DraftMigration: {
             /** Mappings */
@@ -2814,6 +2832,11 @@ export interface components {
         Receipt: {
             /** Deadline At */
             deadline_at: string;
+            /**
+             * Dispatches
+             * @default []
+             */
+            dispatches: components["schemas"]["Dispatch"][];
             /** Evaluation Seq */
             evaluation_seq: number;
             /** Finished At */
@@ -2823,6 +2846,11 @@ export interface components {
             manifest_hash: string | null;
             /** Reason */
             reason: string | null;
+            /**
+             * Refresh Requested
+             * @default false
+             */
+            refresh_requested: boolean;
             /** Request Id */
             request_id: string;
             /** Requested At */
@@ -4694,7 +4722,9 @@ export interface operations {
     };
     requestMarketCapture: {
         parameters: {
-            query?: never;
+            query?: {
+                refresh?: boolean;
+            };
             header?: {
                 "X-CSRF-Token"?: string | null;
             };

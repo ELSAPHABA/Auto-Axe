@@ -79,6 +79,7 @@ def main() -> None:
     parser.add_argument("--scope", choices=sorted(SCOPES), required=True)
     parser.add_argument("--execute-approved", required=True, action="store_true")
     parser.add_argument("--daemon", action="store_true")
+    parser.add_argument("--interval", type=int, choices=range(1, 61), default=60)
     args = parser.parse_args()
     dsn = os.getenv("AUTOAXE_MARKET_RUNTIME_DSN")
     if not dsn:
@@ -104,7 +105,7 @@ def main() -> None:
                 raise SystemExit(1) from None
         if not args.daemon:
             return
-        stopped.wait(60)
+        stopped.wait(args.interval)
 
 
 if __name__ == "__main__":

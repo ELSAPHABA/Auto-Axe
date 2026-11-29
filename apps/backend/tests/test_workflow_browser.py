@@ -50,8 +50,8 @@ def test_real_browser_https_roundtrip(monkeypatch, tmp_path):
         )
         passwords = provision(admin, root / "apps/backend/alembic.ini")
 
-        def dsn(db):
-            user = db + "_runtime"
+        def dsn(db, role="runtime"):
+            user = db + "_" + role
             return psycopg.conninfo.make_conninfo(
                 **opts, dbname=db, user=user, password=passwords[user]
             )
@@ -60,11 +60,13 @@ def test_real_browser_https_roundtrip(monkeypatch, tmp_path):
         dry_dsn = dsn("autoaxe_dry_run")
         monkeypatch.setenv("AUTOAXE_APP_RUNTIME_DSN", app_dsn)
         monkeypatch.setenv("AUTOAXE_DRY_RUN_RUNTIME_DSN", dry_dsn)
+        monkeypatch.setenv("AUTOAXE_MARKET_READ_DSN", dsn("autoaxe_market", "read"))
+        monkeypatch.setenv("AUTOAXE_OWNER_SUBJECT_REF", OWNER)
         with psycopg.connect(admin, dbname="autoaxe_app") as conn:
             conn.execute(
                 "INSERT INTO identity.user_grants(subject_ref,role,scopes) "
                 "VALUES (%s,'strategy_editor',%s::jsonb)",
-                (OWNER, SCOPES),
+                (OWNER, SCOPES.replace("]", ',"indicators:read"]')),
             )
         with psycopg.connect(app_dsn) as conn:
             sid, csrf = create_session(conn, OWNER, ISSUER, datetime.now(UTC) + timedelta(hours=1))
@@ -127,6 +129,7 @@ def test_real_browser_https_roundtrip(monkeypatch, tmp_path):
             thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
             thread.start()
             worker = None
+            capture_worker = None
             try:
                 for _ in range(100):
                     if server.started:
@@ -139,6 +142,17 @@ def test_real_browser_https_roundtrip(monkeypatch, tmp_path):
                         sys.executable,
                         "-m",
                         "autoaxe.entrypoints.workflow_inbox_cli",
+                        "--interval",
+                        "1",
+                    ],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                capture_worker = subprocess.Popen(
+                    [
+                        sys.executable,
+                        "-m",
+                        "autoaxe.entrypoints.workflow_capture_cli",
                         "--interval",
                         "1",
                     ],
@@ -183,7 +197,20 @@ def test_real_browser_https_roundtrip(monkeypatch, tmp_path):
                         "SELECT healthy_until>clock_timestamp() FROM workflow.worker_pool "
                         "WHERE kind='inbox'"
                     ).fetchone() == (True,)
+                    assert conn.execute(
+                        "SELECT status,refresh_requested FROM workflow.market_captures"
+                    ).fetchall() == [("captured", False)]
+                    assert conn.execute(
+                        "SELECT count(*) FROM workflow.market_capture_dispatches"
+                    ).fetchone() == (0,)
             finally:
+                if capture_worker is not None:
+                    capture_worker.terminate()
+                    try:
+                        capture_worker.wait(timeout=10)
+                    except subprocess.TimeoutExpired:
+                        capture_worker.kill()
+                        capture_worker.wait(timeout=5)
                 if worker is not None:
                     worker.terminate()
                     try:

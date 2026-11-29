@@ -37,6 +37,7 @@ import {
 } from "./strategy-api";
 import { RunLiveMonitor, RunMonitor } from "./strategy-monitor";
 import { RunReservations, WorkflowReferences } from "./strategy-lifecycle";
+import { MarketCapture } from "./strategy-capture";
 
 function message(error: unknown): string {
   return error instanceof Error ? error.message : "요청 실패";
@@ -1706,7 +1707,17 @@ export function WorkflowsPage() {
             주기 시작 {run.cycle.first_open} · 종료 {run.cycle.last_close} (UTC)
           </p>
         )}
-        {run && <RunLiveMonitor key={run.run_id} runId={run.run_id} />}
+        {run && (
+          <RunLiveMonitor key={"live:" + run.run_id} runId={run.run_id} />
+        )}
+        {run && (
+          <MarketCapture
+            key={"capture:" + run.run_id}
+            runId={run.run_id}
+            stopped={run.stopped}
+            disabled={busy}
+          />
+        )}
         {run && (
           <div className="strategy-stack">
             <div className="strategy-toolbar">
