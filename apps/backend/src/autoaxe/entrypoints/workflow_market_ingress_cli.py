@@ -7,13 +7,23 @@ import time
 import psycopg
 
 from autoaxe.domain.owner_access import is_configured_owner
+from autoaxe.infrastructure import workflow_ingress_evaluation as evaluation
 from autoaxe.infrastructure import workflow_market_ingress as ingress
 from autoaxe.infrastructure import workflow_store as store
 
 
 def run_once(
-    app_dsn: str, dry_dsn: str, market_dsn: str, owner: str, run_id: str, *, enroll: bool = False
+    app_dsn: str,
+    dry_dsn: str,
+    market_dsn: str,
+    owner: str,
+    run_id: str,
+    *,
+    enroll: bool = False,
+    evaluate: bool = False,
 ) -> str:
+    if enroll and evaluate:
+        raise ValueError("enrollment and evaluation are separate operations")
     if not is_configured_owner(owner):
         raise PermissionError("configured owner required")
     with psycopg.connect(app_dsn, connect_timeout=3) as app:
@@ -32,6 +42,8 @@ def run_once(
                     if row is None:
                         raise PermissionError("owner grant missing")
                     return ingress.enroll(app, mode, market, owner, run_id, digest, row[0])
+                if evaluate:
+                    return evaluation.consume(app, mode, market, owner, run_id, digest)
                 return ingress.drain(app, mode, market, owner, run_id, digest)
 
 
@@ -42,6 +54,7 @@ def main() -> None:
         "--enroll", action="store_true", help="pin current source versions, then exit"
     )
     parser.add_argument("--once", action="store_true")
+    parser.add_argument("--evaluate", action="store_true", help="consume committed references")
     parser.add_argument("--interval", type=int, default=5, choices=range(1, 61))
     args = parser.parse_args()
     app = os.getenv("AUTOAXE_APP_RUNTIME_DSN")
@@ -52,7 +65,9 @@ def main() -> None:
         parser.error("app, dry-run, market read DSNs and configured owner required")
     while True:
         try:
-            result = run_once(app, dry, market, owner, args.run_id, enroll=args.enroll)
+            result = run_once(
+                app, dry, market, owner, args.run_id, enroll=args.enroll, evaluate=args.evaluate
+            )
         except (ValueError, KeyError, PermissionError):
             print("market ingress: invalid run or authority unavailable", flush=True)
             raise SystemExit(1) from None

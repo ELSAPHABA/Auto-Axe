@@ -203,6 +203,7 @@ def enqueue(
     if request_id.startswith(AUTO_PREFIX) != automatic or (automatic and not refresh_requested):
         raise store.Conflict("reserved automatic capture namespace")
     _, state = store._run(conn, owner, run_id, digest)
+    store.require_fixture_lane(conn, run_id)
     if conn.execute(
         "SELECT 1 FROM workflow.market_captures WHERE run_id=%s AND request_id=%s",
         (run_id, request_id),

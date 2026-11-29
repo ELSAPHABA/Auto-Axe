@@ -8,13 +8,15 @@ from pathlib import Path
 import psycopg
 import pytest
 from psycopg.errors import InsufficientPrivilege
-from test_workflow_core import child_graph, edge, graph_data, node
+from test_workflow_core import child_graph, edge, event, graph_data, node
 from test_workflow_db import IMAGE, OTHER, OWNER, SCOPES
 from testcontainers.postgres import PostgresContainer
 
 from autoaxe.domain.market import Candidate
 from autoaxe.domain.workflow_core import Graph
 from autoaxe.entrypoints.workflow_market_ingress_cli import run_once
+from autoaxe.infrastructure import workflow_capture, workflow_inbox
+from autoaxe.infrastructure import workflow_ingress_evaluation as evaluation
 from autoaxe.infrastructure import workflow_market_ingress as ingress
 from autoaxe.infrastructure import workflow_store as store
 from autoaxe.infrastructure.db_bootstrap import provision
@@ -92,8 +94,8 @@ def test_committed_market_ingress_reference_checkpoint(monkeypatch):
             with psycopg.connect(app) as c:
                 store.acknowledge_run(c, OWNER, run_id, payload)
 
-        def tick(run_id, *, enroll=False):
-            return run_once(app, dry, reader, OWNER, run_id, enroll=enroll)
+        def tick(run_id, *, enroll=False, evaluate=False):
+            return run_once(app, dry, reader, OWNER, run_id, enroll=enroll, evaluate=evaluate)
 
         def write(key, value, *, age=1):
             stamp = datetime.now(UTC) - timedelta(seconds=age)
@@ -126,12 +128,37 @@ def test_committed_market_ingress_reference_checkpoint(monkeypatch):
         assert tick("ingress-run", enroll=True) == "active"
         assert tick("ingress-run", enroll=True) == "active"
         assert tick("ingress-run") == "idle"
+        assert tick("ingress-run", evaluate=True) == "idle"
+        # A market-enrolled run must never accept the public synthetic lane.
+        with psycopg.connect(app) as c:
+            digest = store.check_import(c, OWNER, "ingress-run")
+            auth = c.execute(
+                "SELECT auth_version FROM identity.user_grants WHERE subject_ref=%s", (OWNER,)
+            ).fetchone()[0]
+        with psycopg.connect(dry) as c:
+            with pytest.raises(store.Conflict, match="reserved for committed"):
+                store.commit_evaluation(c, OWNER, "ingress-run", digest, event(0))
+            with pytest.raises(store.Conflict, match="reserved for committed"):
+                store.enable_clock(c, OWNER, "ingress-run", digest, auth)
+            with pytest.raises(store.Conflict, match="reserved for committed"):
+                workflow_inbox.enqueue(c, OWNER, "ingress-run", digest, auth, event(0))
+            with pytest.raises(store.Conflict, match="reserved for committed"):
+                workflow_capture.enqueue(c, OWNER, "ingress-run", digest, auth, "fixture-capture")
+        # Conversely, an existing capture lane cannot be enrolled.
+        new_run("existing-capture")
+        with psycopg.connect(app) as c:
+            capture_digest = store.check_import(c, OWNER, "existing-capture")
+        with psycopg.connect(dry) as c:
+            workflow_capture.enqueue(c, OWNER, "existing-capture", capture_digest, auth, "prior")
+        with pytest.raises(store.Conflict, match="fresh active"):
+            tick("existing-capture", enroll=True)
         with psycopg.connect(writer) as c:
             stamp = datetime.now(UTC) - timedelta(seconds=1)
             ingest(c, Candidate("UST_10Y", "rolled-back", "4.2", stamp, stamp, stamp))
             c.rollback()
         assert tick("ingress-run") == "idle"
         first, _, _ = write("first", "4.3")
+        assert tick("ingress-run", evaluate=True) == "waiting_ingress"
         # Simulate loss of the mode transaction after a successful read:
         # neither its cursor nor the reference may survive.
         with (
@@ -151,8 +178,22 @@ def test_committed_market_ingress_reference_checkpoint(monkeypatch):
         with ThreadPoolExecutor(max_workers=2) as pool:
             replies = list(pool.map(lambda _: tick("ingress-run"), range(2)))
         assert sorted(replies) == ["idle", "received"]
+        # A rolled-back condition evaluation must not consume the durable refs.
+        with (
+            psycopg.connect(app) as a,
+            psycopg.connect(dry) as m,
+            psycopg.connect(reader) as r,
+        ):
+            digest = store.check_import(a, OWNER, "ingress-run")
+            assert evaluation.consume(a, m, r, OWNER, "ingress-run", digest) == "evaluated"
+            m.rollback()
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            replies = list(pool.map(lambda _: tick("ingress-run", evaluate=True), range(2)))
+        assert sorted(replies) == ["evaluated", "idle"]
         late, _, _ = write("late", "4.4", age=400)
         assert tick("ingress-run") == "received"
+        assert tick("ingress-run", evaluate=True) == "evaluated"
+        assert tick("ingress-run", evaluate=True) == "idle"
         with psycopg.connect(dry) as c:
             assert c.execute(
                 "SELECT baseline_version,last_version FROM workflow.market_ingress_series"
@@ -167,6 +208,17 @@ def test_committed_market_ingress_reference_checkpoint(monkeypatch):
             ]
             assert c.execute("SELECT evaluation_seq FROM workflow.runs").fetchone() == (0,)
             assert c.execute("SELECT count(*) FROM workflow.intents").fetchone() == (0,)
+            frames = c.execute(
+                "SELECT ordinal,frame,projection FROM workflow.market_ingress_evaluations "
+                "ORDER BY ordinal"
+            ).fetchall()
+            assert [f[0] for f in frames] == [1, 2]
+            assert frames[0][1]["points"]["UST_10Y"]["reason"] == "ready"
+            assert frames[1][1]["points"]["UST_10Y"]["reason"] == "unknown"
+            assert all(not f[2]["execution_allowed"] for f in frames)
+            assert all(n["value"] is None for f in frames for n in f[2]["nodes"].values())
+            with pytest.raises(InsufficientPrivilege), c.transaction():
+                c.execute("UPDATE workflow.market_ingress_evaluations SET frame=frame WHERE false")
             with pytest.raises(InsufficientPrivilege), c.transaction():
                 c.execute("UPDATE workflow.market_ingress_refs SET reason='fake' WHERE false")
         with psycopg.connect(reader) as c, pytest.raises(InsufficientPrivilege):
@@ -176,9 +228,19 @@ def test_committed_market_ingress_reference_checkpoint(monkeypatch):
         assert tick("gap-run", enroll=True) == "active"
         write("gap", "4.5")
         write("after-gap", "4.6")
+        assert tick("ingress-run") == "received"
+        assert tick("ingress-run", evaluate=True) == "evaluated"
+        with psycopg.connect(dry) as c:
+            frame = c.execute(
+                "SELECT frame FROM workflow.market_ingress_evaluations WHERE ordinal=3"
+            ).fetchone()[0]
+            point = frame["points"]["UST_10Y"]
+            assert point["reason"] == "coalesced_gap" and len(point["advanced_hashes"]) == 2
         with psycopg.connect(admin, dbname="autoaxe_market") as c:
             c.execute("DELETE FROM ops.outbox WHERE aggregate_id='UST_10Y' AND aggregate_version=4")
         assert tick("gap-run") == "blocked"
+        # The coalesced intermediate event is part of the replay integrity chain.
+        assert tick("ingress-run", evaluate=True) == "blocked"
         with psycopg.connect(dry) as c:
             assert c.execute(
                 "SELECT last_version FROM workflow.market_ingress_series WHERE run_id='gap-run'"
@@ -198,6 +260,7 @@ def test_committed_market_ingress_reference_checkpoint(monkeypatch):
             store.stop_run(c, OWNER, "stop-ingress", digest)
         write("after-stop", "4.7")
         assert tick("stop-ingress") == "stopped"
+        assert tick("stop-ingress", evaluate=True) == "stopped"
         # A modified checkpoint cannot silently skip a committed reference.
         new_run("cursor-tamper")
         assert tick("cursor-tamper", enroll=True) == "active"
@@ -227,7 +290,7 @@ def test_committed_market_ingress_reference_checkpoint(monkeypatch):
                 storage=True,
                 trading=False,
             )
-        assert tick("revoked-ingress") == "blocked"
+        assert tick("revoked-ingress", evaluate=True) == "blocked"
         with psycopg.connect(dry) as c:
             assert c.execute(
                 "SELECT reason FROM workflow.market_ingress_runs WHERE run_id='cursor-tamper'"
@@ -237,5 +300,8 @@ def test_committed_market_ingress_reference_checkpoint(monkeypatch):
             ).fetchone() == ("authority_changed_or_fixture_advanced",)
             assert c.execute(
                 "SELECT reason FROM workflow.market_ingress_runs WHERE run_id='revoked-ingress'"
-            ).fetchone() == ("source_authority_changed",)
-            assert c.execute("SELECT count(*) FROM workflow.market_ingress_refs").fetchone() == (2,)
+            ).fetchone() == ("consumer_source_authority_changed",)
+            assert c.execute("SELECT count(*) FROM workflow.market_ingress_refs").fetchone() == (4,)
+            assert c.execute(
+                "SELECT count(*) FROM workflow.market_ingress_evaluations"
+            ).fetchone() == (3,)

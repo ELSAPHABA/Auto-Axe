@@ -236,6 +236,8 @@ def replay(
         raise store.Conflict("reserved automatic sequence namespace")
     # Serialize appends with Stop and fixture mutations, but do not alter them.
     payload, fixture_state = store._run(mode, owner, run_id, digest)
+    if append:
+        store.require_fixture_lane(mode, run_id)
     rows = mode.execute(
         "SELECT request_id,ordinal,snapshot_hash,result_hash,as_of,auto_refresh_requested "
         "FROM workflow.committed_condition_history WHERE run_id=%s ORDER BY ordinal",

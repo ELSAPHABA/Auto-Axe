@@ -83,6 +83,7 @@ def enqueue(
     status: Literal["completed", "failed"] = "completed",
 ) -> InboxReceipt:
     state = store.read_run(conn, owner, run_id, digest)
+    store.require_fixture_lane(conn, run_id)
     if event.refresh is not None or event.event_id.startswith(store.CLOCK_PREFIX):
         raise store.Conflict("reserved event or caller acknowledgement")
     acknowledged = (

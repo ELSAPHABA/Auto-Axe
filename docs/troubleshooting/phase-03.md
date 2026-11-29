@@ -1,5 +1,11 @@
 # Phase 3 트러블슈팅
 
+## TS-03-12 — committed condition replay 및 혼용 차단
+
+- mode-local frame/ordinal/consumed hashes/result hash를 동일 row로 저장. commit 전 rollback은 이전 cursor 유지, 동시 소비자는 run lock 아래 하나만 새 ordinal 생성. 이전 평가의 모든 consumed refs(중간 coalesced 포함) 또는 원본 outbox가 누락되면 blocked. source head가 아직 수신되지 않았으면 waiting_ingress. 한 series의 복수 신규 참조는 중간 달성 추정 대신 UNKNOWN.
+- source 권한은 매 재생 시 확인하고 과거 as-of의 유효 참조를 재생; 신규 frame은 현재 latest/health/TTL 재검증. 이전 UNKNOWN은 새 동일 series 사건 없이는 승격되지 않는다. 신규 fixture/clock/inbox/capture와 혼용 금지. 0038 이전 혼용 상태는 수신/평가 차단. 단순 해시 덮어쓰기·cursor 건너뛰기로 복구하지 않는다.
+- 초기 Ruff I001/E501 수정 후 검사 통과. PG17 rollback/동시 소비/원본 누락/Stop/권한 및 lane guard와 고정 정규장 crossing/latch 시험 통과. max 32 frames, 32 신규 refs/frame, 독립 timer/expiry 및 연속 checkpoint rotation 미구현. 상세 [Session 15](../../.ai-context/phases/phase-03/2026-11-30-15.md).
+
 ## TS-03-11 — committed reference ingress 및 순번 복구
 
 - 원본 observation과 outbox는 market transaction에 함께 commit된다. read-only snapshot에서 commit 전/rollback 이벤트는 보이지 않으며, run별 baseline 이후 version만 수신한다. mode cursor를 임의 증분하지 않는다. missing version, mismatched envelope/observation, source grant 변경에서 blocked. 오래된 이벤트/현재 latest가 아닌 이벤트는 UNKNOWN evidence로 남긴다. blocked run은 기준점 재설정으로 재개하지 않고 원인을 확인한 뒤 새 run을 등록한다.

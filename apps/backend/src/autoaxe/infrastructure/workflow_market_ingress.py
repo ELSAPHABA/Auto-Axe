@@ -81,6 +81,19 @@ def binding(market: Connection[Any], sid: str, unit: str) -> tuple[str, int, int
     return series.source_id, int(info["permission_version"]), series.mapping_version
 
 
+def clean_fixture_lane(mode: Connection[Any], run_id: str) -> bool:
+    """No preexisting fixture/clock/capture work; caller holds run row lock."""
+    return (
+        mode.execute(
+            """SELECT 1 FROM workflow.event_inbox WHERE run_id=%s
+           UNION ALL SELECT 1 FROM workflow.clock_schedules WHERE run_id=%s
+           UNION ALL SELECT 1 FROM workflow.market_captures WHERE run_id=%s LIMIT 1""",
+            (run_id, run_id, run_id),
+        ).fetchone()
+        is None
+    )
+
+
 def enroll(
     app: Connection[Any],
     mode: Connection[Any],
@@ -93,7 +106,7 @@ def enroll(
     if not authority(app, owner, run_id, digest, auth_version):
         raise PermissionDenied("market ingress authority denied")
     payload, state = store._run(mode, owner, run_id, digest)
-    if state.stopped or state.evaluation_seq:
+    if state.stopped or state.evaluation_seq or not clean_fixture_lane(mode, run_id):
         raise store.Conflict("market ingress requires fresh active fixture run")
     existing = mode.execute(
         "SELECT status,auth_version FROM workflow.market_ingress_runs WHERE run_id=%s",
@@ -258,7 +271,7 @@ def drain(
             (run_id,),
         )
         return "stopped"
-    if not allowed or state.evaluation_seq:
+    if not allowed or state.evaluation_seq or not clean_fixture_lane(mode, run_id):
         return block(mode, run_id, "authority_changed_or_fixture_advanced")
     deps = dependencies(payload)
     cursor_rows = mode.execute(

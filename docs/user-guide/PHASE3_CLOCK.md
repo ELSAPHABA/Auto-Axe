@@ -102,3 +102,9 @@ apps/backend/.venv/Scripts/python.exe -m pytest apps/backend/tests/test_workflow
 - DRY_RUN의 `workflow.market_ingress_runs`, `workflow.market_ingress_series`, `workflow.market_ingress_refs`에서 권한 있는 read role로 상태/기준 버전/최종 수신 버전/참조 상태를 조회할 수 있다. scalar/metadata는 복제하지 않는다. ready는 수신 시점의 reference 검증 결과이지 주문/실행 허용이 아니다. stale/late/미확인 품질은 unknown, gap/권한 변경/무결성 오류는 blocked. Stop 후 신규 수신 불허, blocked 상태에서 기준점 덮어쓰기로 재개하지 않는다.
 - 이 worker는 provider 호출, Job 생성, 시장 원장 ack/수정, 평가 상태 변경, Intent 생성·실제 주문을 수행하지 않는다. 기존 capture/sequence 및 합성 실행과 분리된 ingress 준비 단계. 원본 권한/TTL/health는 실제 후속 평가에서 별도 재검증해야 한다.
 - 검증: `uv run --project apps/backend --locked pytest apps/backend/tests/test_workflow_market_ingress.py -q`. 폐기 DB와 합성 원장 후보만 사용한다.
+
+## 시장 이벤트 조건 소비 (Session 15)
+
+- 0039 migration 적용 후 동일 버전의 API/worker 사용. 새 condition-only run에서 --enroll 후 기존 ingress CLI 수신을 실행하고 별도 명시 `python -m autoaxe.entrypoints.workflow_market_ingress_cli <run_id> --evaluate --once`로 수신 참조를 평가한다. 반복 소비는 --evaluate --interval 5. 등록 및 평가 옵션은 동시에 사용하지 않는다. 운영 자동 기동 없음.
+- 기존 fixture eval_seq와 독립적인 workflow.market_ingress_evaluations의 ordinal/as_of/frame/projection/result_hash를 권한 있는 read role로 확인한다. 수치나 상태 메모리를 저장하지 않으며 재시작 시 immutable original refs를 통해 이전 상태를 복원한다. ready는 평가 당시 증거이며 현재 주문 신호가 아니다. waiting_ingress면 먼저 수신을 완료하고 다시 평가. 새 event 없이 idle이면 새 frame/clock 평가 없음. 복수 미처리 event가 동일 series에 있으면 해당 series UNKNOWN, 새 같은 series event 이전까지 임의 승격하지 않음.
+- 하나의 run에 기존 fixture/clock/inbox/capture/sequence append를 섞지 않는다. 최대 32 frames/32 신규 refs per frame, 초과 및 권한/무결성 오류 blocked. 독립 clock/expiry, 장기 checkpoint rotation, BFF/SSE와 주문 의도·group/price/refresh 연동은 후속. provider/외부 주문 없음.

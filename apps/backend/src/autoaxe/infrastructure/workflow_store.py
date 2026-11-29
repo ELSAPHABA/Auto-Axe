@@ -560,6 +560,14 @@ def read_run(conn: Connection[Any], owner: str, run_id: str, digest: str) -> Run
     return _run(conn, owner, run_id, digest)[1]
 
 
+def require_fixture_lane(conn: Connection[Any], run_id: str) -> None:
+    """Call under the run row lock; committed enrollment is never a fixture run."""
+    if conn.execute(
+        "SELECT 1 FROM workflow.market_ingress_runs WHERE run_id=%s", (run_id,)
+    ).fetchone():
+        raise Conflict("run reserved for committed market ingress")
+
+
 def _inbox_guard(conn: Connection[Any], run_id: str, event_id: str | None = None) -> None:
     if conn.execute(
         "SELECT 1 FROM workflow.event_inbox WHERE run_id=%s "
@@ -623,6 +631,7 @@ def enable_clock(
     conn: Connection[Any], owner: str, run_id: str, digest: str, auth_version: int
 ) -> ClockStatus:
     payload, state = _run(conn, owner, run_id, digest)
+    require_fixture_lane(conn, run_id)
     now = db_now(conn)
     if state.stopped:
         raise Conflict("run stopped")
@@ -862,6 +871,7 @@ def stage_fixture_refresh(
 ) -> None:
     """Commit one immutable fixture snapshot before the independent evaluation transaction."""
     payload, state = _run(conn, owner, run_id, digest)
+    require_fixture_lane(conn, run_id)
     if event.event_id.startswith(CLOCK_PREFIX):
         raise Conflict("reserved clock event namespace")
     if event.refresh is not None:
@@ -965,6 +975,7 @@ def commit_evaluation(
     if not isinstance(event, Evaluation):
         raise Conflict("only fixture events may mutate fixture runs")
     payload, state = _run(conn, owner, run_id, digest)
+    require_fixture_lane(conn, run_id)
     if event.event_id.startswith(CLOCK_PREFIX):
         raise Conflict("reserved clock event namespace")
     raw = event.model_dump(mode="json")
