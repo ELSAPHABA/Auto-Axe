@@ -720,15 +720,33 @@
             "type": "string"
           },
           "source_port": {
-            "default": "result",
-            "enum": [
-              "result",
-              "true",
-              "false",
-              "unknown"
+            "anyOf": [
+              {
+                "enum": [
+                  "result",
+                  "true",
+                  "false",
+                  "unknown",
+                  "default"
+                ],
+                "type": "string"
+              },
+              {
+                "enum": [
+                  "case_1",
+                  "case_2",
+                  "case_3",
+                  "case_4",
+                  "case_5",
+                  "case_6",
+                  "case_7",
+                  "case_8"
+                ],
+                "type": "string"
+              }
             ],
-            "title": "Source Port",
-            "type": "string"
+            "default": "result",
+            "title": "Source Port"
           },
           "target_node_id": {
             "maxLength": 128,
@@ -738,13 +756,30 @@
             "type": "string"
           },
           "target_port": {
-            "default": "condition",
-            "enum": [
-              "condition",
-              "activation"
+            "anyOf": [
+              {
+                "enum": [
+                  "condition",
+                  "activation"
+                ],
+                "type": "string"
+              },
+              {
+                "enum": [
+                  "case_1",
+                  "case_2",
+                  "case_3",
+                  "case_4",
+                  "case_5",
+                  "case_6",
+                  "case_7",
+                  "case_8"
+                ],
+                "type": "string"
+              }
             ],
-            "title": "Target Port",
-            "type": "string"
+            "default": "condition",
+            "title": "Target Port"
           }
         },
         "required": [
@@ -1684,6 +1719,7 @@
                 "mapping": {
                   "branch": "#/components/schemas/ControlNode",
                   "condition_result": "#/components/schemas/ControlNode",
+                  "controlled_loop": "#/components/schemas/LoopNode",
                   "cooldown": "#/components/schemas/TimerNode",
                   "fork": "#/components/schemas/ControlNode",
                   "group_comparison": "#/components/schemas/GroupCompareNode",
@@ -1696,6 +1732,7 @@
                   "logic": "#/components/schemas/LogicNode",
                   "sequence": "#/components/schemas/ControlNode",
                   "stop": "#/components/schemas/ControlNode",
+                  "switch": "#/components/schemas/SwitchNode",
                   "timeout": "#/components/schemas/TimerNode",
                   "wait": "#/components/schemas/TimerNode",
                   "workflow_condition": "#/components/schemas/WorkflowConditionNode"
@@ -1719,6 +1756,9 @@
                   "$ref": "#/components/schemas/WorkflowConditionNode"
                 },
                 {
+                  "$ref": "#/components/schemas/LoopNode"
+                },
+                {
                   "$ref": "#/components/schemas/LogicNode"
                 },
                 {
@@ -1729,6 +1769,9 @@
                 },
                 {
                   "$ref": "#/components/schemas/JoinNode"
+                },
+                {
+                  "$ref": "#/components/schemas/SwitchNode"
                 },
                 {
                   "$ref": "#/components/schemas/TimerNode"
@@ -3048,6 +3091,112 @@
         "title": "HealthResponse",
         "type": "object"
       },
+      "InboxPage": {
+        "additionalProperties": false,
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/InboxReceipt"
+            },
+            "title": "Data",
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          }
+        },
+        "required": [
+          "data",
+          "next_cursor"
+        ],
+        "title": "InboxPage",
+        "type": "object"
+      },
+      "InboxReceipt": {
+        "additionalProperties": false,
+        "properties": {
+          "evaluation_at": {
+            "title": "Evaluation At",
+            "type": "string"
+          },
+          "evaluation_seq": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evaluation Seq"
+          },
+          "event_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_.:-]+$",
+            "title": "Event Id",
+            "type": "string"
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At"
+          },
+          "ordinal": {
+            "title": "Ordinal",
+            "type": "integer"
+          },
+          "queued_at": {
+            "title": "Queued At",
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "status": {
+            "enum": [
+              "queued",
+              "leased",
+              "committed",
+              "rejected",
+              "canceled"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "event_id",
+          "ordinal",
+          "status",
+          "queued_at",
+          "evaluation_at"
+        ],
+        "title": "InboxReceipt",
+        "type": "object"
+      },
       "IndicatorConfig": {
         "additionalProperties": false,
         "properties": {
@@ -3620,6 +3769,83 @@
         "title": "LogicNode",
         "type": "object"
       },
+      "LoopConfig": {
+        "additionalProperties": false,
+        "properties": {
+          "approval_hash": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Approval Hash",
+            "type": "string"
+          },
+          "iterations": {
+            "maximum": 20.0,
+            "minimum": 2.0,
+            "title": "Iterations",
+            "type": "integer"
+          },
+          "timeout_seconds": {
+            "maximum": 3600.0,
+            "minimum": 1.0,
+            "title": "Timeout Seconds",
+            "type": "integer"
+          },
+          "workflow_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_.:-]+$",
+            "title": "Workflow Id",
+            "type": "string"
+          },
+          "workflow_version": {
+            "maximum": 9007199254740991.0,
+            "minimum": 1.0,
+            "title": "Workflow Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "workflow_id",
+          "workflow_version",
+          "approval_hash",
+          "iterations",
+          "timeout_seconds"
+        ],
+        "title": "LoopConfig",
+        "type": "object"
+      },
+      "LoopNode": {
+        "additionalProperties": false,
+        "properties": {
+          "config": {
+            "$ref": "#/components/schemas/LoopConfig"
+          },
+          "node_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_.:-]+$",
+            "title": "Node Id",
+            "type": "string"
+          },
+          "node_schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Node Schema Version",
+            "type": "integer"
+          },
+          "node_type": {
+            "const": "controlled_loop",
+            "title": "Node Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "node_id",
+          "node_type",
+          "config"
+        ],
+        "title": "LoopNode",
+        "type": "object"
+      },
       "MarketMeta": {
         "additionalProperties": false,
         "properties": {
@@ -3836,6 +4062,27 @@
             ],
             "title": "Last Value"
           },
+          "loop_invocation": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Loop Invocation"
+          },
+          "loop_seen_refs": {
+            "default": [],
+            "items": {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            "title": "Loop Seen Refs",
+            "type": "array"
+          },
           "members": {
             "patternProperties": {
               "^[A-Za-z0-9_.:-]+$": {
@@ -4002,6 +4249,17 @@
           "reason": {
             "title": "Reason",
             "type": "string"
+          },
+          "selected_port": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Selected Port"
           },
           "value": {
             "anyOf": [
@@ -5010,6 +5268,98 @@
         "title": "RiskPolicy",
         "type": "object"
       },
+      "RunDetail": {
+        "additionalProperties": false,
+        "properties": {
+          "clock": {
+            "$ref": "#/components/schemas/ClockStatus"
+          },
+          "definition": {
+            "$ref": "#/components/schemas/GraphRecord"
+          },
+          "latest": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EvaluationResult"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "state": {
+            "$ref": "#/components/schemas/RunState"
+          }
+        },
+        "required": [
+          "definition",
+          "state",
+          "clock",
+          "latest"
+        ],
+        "title": "RunDetail",
+        "type": "object"
+      },
+      "RunOverview": {
+        "additionalProperties": false,
+        "properties": {
+          "active_definitions": {
+            "title": "Active Definitions",
+            "type": "integer"
+          },
+          "active_runs": {
+            "title": "Active Runs",
+            "type": "integer"
+          },
+          "as_of": {
+            "title": "As Of",
+            "type": "string"
+          },
+          "clock_pool_healthy": {
+            "title": "Clock Pool Healthy",
+            "type": "boolean"
+          },
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/RunSummary"
+            },
+            "title": "Data",
+            "type": "array"
+          },
+          "inbox_pool_healthy": {
+            "title": "Inbox Pool Healthy",
+            "type": "boolean"
+          },
+          "mode": {
+            "const": "DRY_RUN",
+            "default": "DRY_RUN",
+            "title": "Mode",
+            "type": "string"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          }
+        },
+        "required": [
+          "as_of",
+          "active_definitions",
+          "active_runs",
+          "clock_pool_healthy",
+          "inbox_pool_healthy",
+          "data",
+          "next_cursor"
+        ],
+        "title": "RunOverview",
+        "type": "object"
+      },
       "RunStart": {
         "additionalProperties": false,
         "properties": {
@@ -5167,6 +5517,100 @@
           "run_id"
         ],
         "title": "RunState",
+        "type": "object"
+      },
+      "RunSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "evaluation_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evaluation At"
+          },
+          "evaluation_seq": {
+            "title": "Evaluation Seq",
+            "type": "integer"
+          },
+          "intent_count": {
+            "title": "Intent Count",
+            "type": "integer"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "next_due": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Due"
+          },
+          "pending_count": {
+            "title": "Pending Count",
+            "type": "integer"
+          },
+          "reset_epoch": {
+            "title": "Reset Epoch",
+            "type": "integer"
+          },
+          "run_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_.:-]+$",
+            "title": "Run Id",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "RUNNING",
+              "MONITORING",
+              "WAITING",
+              "CLOCK_PENDING",
+              "QUEUED",
+              "MANUAL",
+              "STOPPED",
+              "ERROR"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "workflow_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_.:-]+$",
+            "title": "Workflow Id",
+            "type": "string"
+          },
+          "workflow_version": {
+            "title": "Workflow Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "run_id",
+          "workflow_id",
+          "workflow_version",
+          "name",
+          "status",
+          "evaluation_seq",
+          "evaluation_at",
+          "reset_epoch",
+          "pending_count",
+          "intent_count",
+          "next_due"
+        ],
+        "title": "RunSummary",
         "type": "object"
       },
       "SeibroMeta": {
@@ -5883,6 +6327,53 @@
           "members"
         ],
         "title": "StockGroup",
+        "type": "object"
+      },
+      "SwitchConfig": {
+        "additionalProperties": false,
+        "properties": {
+          "case_count": {
+            "default": 2,
+            "maximum": 8.0,
+            "minimum": 2.0,
+            "title": "Case Count",
+            "type": "integer"
+          }
+        },
+        "title": "SwitchConfig",
+        "type": "object"
+      },
+      "SwitchNode": {
+        "additionalProperties": false,
+        "properties": {
+          "config": {
+            "$ref": "#/components/schemas/SwitchConfig"
+          },
+          "node_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_.:-]+$",
+            "title": "Node Id",
+            "type": "string"
+          },
+          "node_schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Node Schema Version",
+            "type": "integer"
+          },
+          "node_type": {
+            "const": "switch",
+            "title": "Node Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "node_id",
+          "node_type",
+          "config"
+        ],
+        "title": "SwitchNode",
         "type": "object"
       },
       "TimerConfig": {
@@ -7412,6 +7903,76 @@
       }
     },
     "/api/v1/strategy/dry-runs": {
+      "get": {
+        "operationId": "listFixtureRuns",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "after",
+            "required": false,
+            "schema": {
+              "default": "",
+              "maxLength": 128,
+              "title": "After",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "maximum": 50,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "cookie",
+            "name": "__Host-autoaxe-sid",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "  Host-Autoaxe-Sid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunOverview"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Runs",
+        "tags": [
+          "strategy-fixture"
+        ]
+      },
       "post": {
         "operationId": "startFixtureDryRun",
         "parameters": [
@@ -7715,6 +8276,67 @@
         ]
       }
     },
+    "/api/v1/strategy/dry-runs/{run_id}/detail": {
+      "get": {
+        "operationId": "getFixtureRunDetail",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9_.:-]+$",
+              "title": "Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "cookie",
+            "name": "__Host-autoaxe-sid",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "  Host-Autoaxe-Sid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunDetail"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Run Detail",
+        "tags": [
+          "strategy-fixture"
+        ]
+      }
+    },
     "/api/v1/strategy/dry-runs/{run_id}/evaluate": {
       "post": {
         "operationId": "evaluateFixtureDryRun",
@@ -7897,6 +8519,377 @@
           }
         },
         "summary": "Run History",
+        "tags": [
+          "strategy-fixture"
+        ]
+      }
+    },
+    "/api/v1/strategy/dry-runs/{run_id}/inbox": {
+      "get": {
+        "operationId": "listFixtureInbox",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9_.:-]+$",
+              "title": "Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "after",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "title": "After",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "maximum": 50,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "cookie",
+            "name": "__Host-autoaxe-sid",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "  Host-Autoaxe-Sid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InboxPage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Inbox",
+        "tags": [
+          "strategy-fixture"
+        ]
+      },
+      "post": {
+        "operationId": "enqueueFixtureEvent",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9_.:-]+$",
+              "title": "Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-CSRF-Token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Csrf-Token"
+            }
+          },
+          {
+            "in": "cookie",
+            "name": "__Host-autoaxe-sid",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "  Host-Autoaxe-Sid"
+            }
+          },
+          {
+            "in": "cookie",
+            "name": "__Host-autoaxe-csrf",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "  Host-Autoaxe-Csrf"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Evaluation"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InboxReceipt"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Enqueue Event",
+        "tags": [
+          "strategy-fixture"
+        ]
+      }
+    },
+    "/api/v1/strategy/dry-runs/{run_id}/inbox-refresh/{generation}": {
+      "post": {
+        "operationId": "enqueueFixtureRefresh",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9_.:-]+$",
+              "title": "Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "generation",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{64}$",
+              "title": "Generation",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-CSRF-Token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Csrf-Token"
+            }
+          },
+          {
+            "in": "cookie",
+            "name": "__Host-autoaxe-sid",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "  Host-Autoaxe-Sid"
+            }
+          },
+          {
+            "in": "cookie",
+            "name": "__Host-autoaxe-csrf",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "  Host-Autoaxe-Csrf"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FixtureRefreshInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InboxReceipt"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Enqueue Refresh",
+        "tags": [
+          "strategy-fixture"
+        ]
+      }
+    },
+    "/api/v1/strategy/dry-runs/{run_id}/inbox/{event_id}": {
+      "get": {
+        "operationId": "getFixtureInboxEvent",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9_.:-]+$",
+              "title": "Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "event_id",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9_.:-]+$",
+              "title": "Event Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "cookie",
+            "name": "__Host-autoaxe-sid",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "  Host-Autoaxe-Sid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InboxReceipt"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Inbox Event",
         "tags": [
           "strategy-fixture"
         ]

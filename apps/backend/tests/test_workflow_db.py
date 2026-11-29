@@ -462,6 +462,73 @@ def test_phase3_versioned_registry_and_durable_dry_run(monkeypatch):
             ).fetchone()
             assert len(saved[0]["memory"]["members"]["members"]) == 5
             assert len(saved[0]["watermarks"]) == 10
+        from test_workflow_switch import definition as switch_definition
+
+        switch_graph = Graph.model_validate({**switch_definition(), "workflow_id": "switch-wf"})
+        assert (
+            owner.put(
+                ROOT + "/workflows/switch-wf",
+                json={"expected_version": 0, "definition": switch_graph.model_dump(mode="json")},
+            ).status_code
+            == 200
+        )
+        assert (
+            owner.post(
+                ROOT + "/dry-runs",
+                json={
+                    "run_id": "switch-run",
+                    "workflow_id": "switch-wf",
+                    "workflow_version": 1,
+                    "approval_hash": switch_graph.approval_hash(),
+                },
+            ).status_code
+            == 200
+        )
+        switch_url = ROOT + "/dry-runs/switch-run"
+        selected = owner.post(
+            switch_url + "/evaluate", json=event(0, halt="1").model_dump(mode="json")
+        )
+        assert selected.status_code == 200
+        assert selected.json()["nodes"]["switch"]["selected_port"] == "case_1"
+        selected = owner.post(
+            switch_url + "/evaluate", json=event(1, signal="0", halt="1").model_dump(mode="json")
+        )
+        assert selected.status_code == 200
+        assert selected.json()["nodes"]["switch"]["selected_port"] == "case_2"
+        history = owner.get(switch_url + "/evaluations").json()["data"]
+        assert [r["nodes"]["switch"]["selected_port"] for r in history] == ["case_1", "case_2"]
+        assert other.get(switch_url + "/evaluations").status_code == 404
+        from test_workflow_loop import loop_graph
+
+        loop_def = loop_graph(child).model_copy(update={"workflow_id": "loop-wf"})
+        assert (
+            owner.put(
+                ROOT + "/workflows/loop-wf",
+                json={"expected_version": 0, "definition": loop_def.model_dump(mode="json")},
+            ).status_code
+            == 200
+        )
+        assert (
+            owner.post(
+                ROOT + "/dry-runs",
+                json={
+                    "run_id": "loop-run",
+                    "workflow_id": "loop-wf",
+                    "workflow_version": 1,
+                    "approval_hash": loop_def.approval_hash(),
+                },
+            ).status_code
+            == 200
+        )
+        loop_url = ROOT + "/dry-runs/loop-run"
+        for offset, hits in ((0, 1), (1, 2)):
+            r = owner.post(loop_url + "/evaluate", json=event(offset).model_dump(mode="json"))
+            assert r.status_code == 200 and r.json()["nodes"]["loop"]["hits"] == hits
+        assert r.json()["nodes"]["out"]["effective"] == "TRUE"
+        with psycopg.connect(app) as c:
+            assert c.execute(
+                "SELECT child_id FROM control.workflow_references WHERE workflow_id='loop-wf'"
+            ).fetchone() == (child.workflow_id,)
         with psycopg.connect(app) as c:
             revoke(c, sessions[OWNER][0])
         assert owner.get(run_url).status_code == 401

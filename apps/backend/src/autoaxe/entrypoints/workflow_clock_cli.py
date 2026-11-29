@@ -15,6 +15,8 @@ def run_once(app_dsn: str, dry_dsn: str, worker: str) -> str:
         mode.execute("SET LOCAL statement_timeout='5s'")
         lease = store.claim_clock(mode, worker)
     if lease is None:
+        with psycopg.connect(app_dsn, connect_timeout=3) as app:
+            store._app(app)
         return "idle"
     # Claim committed before checking authority and processing. No I/O to a
     # provider. Holding the grant share lock prevents grant-change races.
@@ -43,6 +45,10 @@ def main() -> None:
     while True:
         try:
             result = run_once(app, dry, worker)
+            if not args.once:
+                with psycopg.connect(dry, connect_timeout=3) as mode:
+                    mode.execute("SET LOCAL statement_timeout='5s'")
+                    store.worker_pulse(mode, "clock", args.interval)
         except (psycopg.Error, ValueError, PermissionError, KeyError):
             # Never print DSNs, identities, SQL payloads or exception contents.
             print("clock worker: store or authority unavailable", flush=True)

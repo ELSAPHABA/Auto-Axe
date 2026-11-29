@@ -149,6 +149,14 @@ class JoinConfig(Model):
     policy: Literal["ALL", "ANY"]
 
 
+CasePort = Literal["case_1", "case_2", "case_3", "case_4", "case_5", "case_6", "case_7", "case_8"]
+CASE_PORTS = tuple(f"case_{i}" for i in range(1, 9))
+
+
+class SwitchConfig(Model):
+    case_count: Annotated[int, Field(strict=True, ge=2, le=8)] = 2
+
+
 class IntentConfig(Model):
     instrument_id: Id
     price_series_id: Id
@@ -213,6 +221,16 @@ class WorkflowConditionNode(NodeBase):
     config: WorkflowConditionConfig
 
 
+class LoopConfig(WorkflowConditionConfig):
+    iterations: Annotated[int, Field(strict=True, ge=2, le=20)]
+    timeout_seconds: Annotated[int, Field(strict=True, ge=1, le=3600)]
+
+
+class LoopNode(NodeBase):
+    node_type: Literal["controlled_loop"]
+    config: LoopConfig
+
+
 class LogicNode(NodeBase):
     node_type: Literal["logic"]
     config: LogicConfig
@@ -233,6 +251,11 @@ class JoinNode(NodeBase):
     config: JoinConfig
 
 
+class SwitchNode(NodeBase):
+    node_type: Literal["switch"]
+    config: SwitchConfig
+
+
 class TimerNode(NodeBase):
     node_type: Literal["wait", "timeout", "cooldown"]
     config: TimerConfig
@@ -249,10 +272,12 @@ Node = Annotated[
     | GroupMemberNode
     | GroupCompareNode
     | WorkflowConditionNode
+    | LoopNode
     | LogicNode
     | LatchNode
     | ControlNode
     | JoinNode
+    | SwitchNode
     | TimerNode
     | IntentNode,
     Field(discriminator="node_type"),
@@ -262,9 +287,9 @@ Node = Annotated[
 class Edge(Model):
     edge_id: Id
     source_node_id: Id
-    source_port: Literal["result", "true", "false", "unknown"] = "result"
+    source_port: Literal["result", "true", "false", "unknown", "default"] | CasePort = "result"
     target_node_id: Id
-    target_port: Literal["condition", "activation"] = "condition"
+    target_port: Literal["condition", "activation"] | CasePort = "condition"
 
 
 class Position(Model):
@@ -348,14 +373,29 @@ class Graph(Model):
                 raise ValueError("invalid edge reference")
             if src.node_type in {"intent", "stop", "condition_result"}:
                 raise ValueError("terminal node cannot have output edge")
-            if e.source_port != "result" and src.node_type != "branch":
+            if isinstance(src, SwitchNode):
+                if e.source_port not in (
+                    *CASE_PORTS[: src.config.case_count],
+                    "default",
+                    "unknown",
+                ):
+                    raise ValueError("invalid switch output port")
+            elif e.source_port != "result" and (
+                src.node_type != "branch" or e.source_port not in {"true", "false", "unknown"}
+            ):
                 raise ValueError("invalid branch port")
+            if isinstance(dst, SwitchNode):
+                if e.target_port not in CASE_PORTS[: dst.config.case_count]:
+                    raise ValueError("invalid switch input port")
+            elif e.target_port in CASE_PORTS:
+                raise ValueError("case input requires switch")
             if e.target_port == "activation" and dst.node_type not in {
                 "indicator",
                 "group_condition",
                 "group_member_condition",
                 "group_comparison",
                 "workflow_condition",
+                "controlled_loop",
                 "latch",
                 "wait",
                 "timeout",
@@ -369,6 +409,12 @@ class Graph(Model):
             incoming[e.target_node_id].append(e)
         for node in self.nodes:
             edges = incoming[node.node_id]
+            if isinstance(node, SwitchNode):
+                if sorted(e.target_port for e in edges) != list(
+                    CASE_PORTS[: node.config.case_count]
+                ):
+                    raise ValueError("switch requires exactly one input per ordered case")
+                continue
             count = sum(e.target_port == "condition" for e in edges)
             if len(edges) - count > 1:
                 raise ValueError("multiple activation inputs")
@@ -380,11 +426,12 @@ class Graph(Model):
                     GroupMemberNode,
                     GroupCompareNode,
                     WorkflowConditionNode,
+                    LoopNode,
                 ),
             ):
                 valid = count == 0
                 if (
-                    isinstance(node, WorkflowConditionNode)
+                    isinstance(node, (WorkflowConditionNode, LoopNode))
                     and node.config.workflow_id == self.workflow_id
                 ):
                     raise ValueError("self workflow reference")
@@ -412,7 +459,13 @@ class Graph(Model):
                     for edge in incoming[i]:
                         if edge.target_port != "condition" or edge.source_port != "result":
                             raise ValueError("stop path must be independent")
-                        if nodes[edge.source_node_id].node_type in {"sequence", "branch", "join"}:
+                        if nodes[edge.source_node_id].node_type in {
+                            "sequence",
+                            "branch",
+                            "join",
+                            "switch",
+                            "controlled_loop",
+                        }:
                             raise ValueError("stop path cannot depend on execution branch")
                         todo.append(edge.source_node_id)
         if not any(n.node_type in {"condition_result", "intent", "stop"} for n in self.nodes):
@@ -485,6 +538,8 @@ class Memory(Model):
     group_refs: tuple[str, ...] = ()
     last_sample_at: Time | None = None
     baseline_refs: tuple[str, ...] = ()
+    loop_invocation: Hash | None = None
+    loop_seen_refs: tuple[Hash, ...] = ()
 
 
 class RefreshRequest(Model):
@@ -533,6 +588,7 @@ class NodeResult(Model):
     input_refs: tuple[str, ...] = ()
     value: Number | None = None
     hits: int = 0
+    selected_port: str | None = None
 
 
 class EvaluationResult(Model):
@@ -926,7 +982,12 @@ def evaluate(
             del frames[frame_key]
 
     def output(edge: Edge) -> Truth:
-        value = results[edge.source_node_id].effective
+        result = results[edge.source_node_id]
+        value = result.effective
+        if isinstance(nodes[edge.source_node_id], SwitchNode):
+            if value in {Truth.SKIPPED, Truth.UNEVALUATED}:
+                return value
+            return Truth.TRUE if result.selected_port == edge.source_port else Truth.SKIPPED
         if edge.source_port == "result":
             return value
         if value in {Truth.SKIPPED, Truth.UNEVALUATED}:
@@ -962,12 +1023,21 @@ def evaluate(
                 "inactive",
             )
             continue
-        conditions = [e for e in edges if e.target_port == "condition"]
+        conditions = [e for e in edges if e.target_port != "activation"]
+        if isinstance(node, SwitchNode):
+            conditions.sort(key=lambda e: e.target_port)
         values = [output(e) for e in conditions]
         refs = tuple(
             dict.fromkeys(r for e in conditions for r in results[e.source_node_id].input_refs)
         )
         old = memory.get(i, Memory())
+        # Propagate an entirely unselected path through downstream logic,
+        # timers and nested branches rather than treating it as FALSE.
+        if values and all(v == Truth.SKIPPED for v in values):
+            memory.pop(i, None)
+            children.pop(i, None)
+            record(i, Truth.SKIPPED, "unselected_path")
+            continue
         if isinstance(node, IndicatorNode):
             c = node.config
             observation = obs.get(c.series_id)
@@ -978,6 +1048,72 @@ def evaluate(
             results[i], memory[i] = sample_condition(c, value, source_refs, old)
         elif isinstance(node, (GroupNode, GroupMemberNode, GroupCompareNode)):
             results[i], memory[i] = evaluate_group(node, old, group_defs, frames)
+        elif isinstance(node, LoopNode):
+            loop_cfg = node.config
+            child = workflow_defs[(loop_cfg.workflow_id, loop_cfg.workflow_version)]
+            started = old.since or now
+            invocation = old.loop_invocation or canonical_sha256(
+                [state.run_id, epoch, i, event.event_id]
+            )
+            old = old.model_copy(update={"since": started, "loop_invocation": invocation})
+            if (
+                old.stage < loop_cfg.iterations
+                and (now - started).total_seconds() >= loop_cfg.timeout_seconds
+            ):
+                children.pop(i, None)
+                memory[i] = old
+                record(i, Truth.UNKNOWN, "loop_timeout", hits=old.stage)
+                child_quality[i] = False
+                continue
+            complete = old.stage == loop_cfg.iterations
+            iteration = min(old.stage, loop_cfg.iterations - 1)
+            child_id = canonical_sha256([invocation, iteration])
+            child_state = children.get(i)
+            if child_state is None or child_state.run_id != child_id:
+                child_state = RunState(run_id=child_id, reset_epoch=epoch)
+            checked = evaluate(
+                child,
+                child_state,
+                event.model_copy(
+                    update={"observations": tuple(obs.values()), "groups": tuple(frames.values())}
+                ),
+                group_defs,
+                workflow_defs,
+            )
+            child_quality[i] = checked.source_quality_ok
+            result_id = next(n.node_id for n in child.nodes if n.node_type == "condition_result")
+            child_result = checked.nodes[result_id]
+            stage = old.stage
+            evidence = canonical_sha256(sorted(set(child_result.input_refs)))
+            if not complete:
+                children[i] = checked.state
+                if (
+                    checked.source_quality_ok
+                    and child_result.effective == Truth.TRUE
+                    and child_result.input_refs
+                    and evidence not in old.loop_seen_refs
+                ):
+                    stage += 1
+                    old = old.model_copy(
+                        update={"stage": stage, "loop_seen_refs": (*old.loop_seen_refs, evidence)}
+                    )
+                    # Each successful iteration has a new invocation. Keep only
+                    # the final body state for non-mutating barrier verification.
+                    if stage < loop_cfg.iterations:
+                        children.pop(i, None)
+            memory[i] = old
+            record(
+                i,
+                Truth.TRUE
+                if stage == loop_cfg.iterations and checked.source_quality_ok
+                else Truth.UNKNOWN
+                if child_result.effective == Truth.UNKNOWN or not checked.source_quality_ok
+                else Truth.FALSE,
+                f"loop:{stage}/{loop_cfg.iterations}",
+                child_result.input_refs,
+                raw=child_result.raw,
+                hits=stage,
+            )
         elif isinstance(node, WorkflowConditionNode):
             child = workflow_defs[(node.config.workflow_id, node.config.workflow_version)]
             child_state = children.get(i) or RunState(
@@ -997,6 +1133,24 @@ def evaluate(
             result_id = next(n.node_id for n in child.nodes if n.node_type == "condition_result")
             result = evaluated.nodes[result_id]
             results[i] = result.model_copy(update={"reason": "child:" + result.reason})
+        elif isinstance(node, SwitchNode):
+            selected_port = "default"
+            decision = Truth.TRUE
+            for case, value in zip(conditions, values, strict=True):
+                if value == Truth.TRUE:
+                    selected_port = case.target_port
+                    break
+                if value != Truth.FALSE:
+                    selected_port = "unknown"
+                    decision = Truth.UNKNOWN
+                    break
+            results[i] = NodeResult(
+                raw=decision,
+                effective=decision,
+                reason="switch:" + selected_port,
+                selected_port=selected_port,
+                input_refs=refs,
+            )
         elif isinstance(node, LogicNode):
             op = node.config.operator
             if op == "NOT":
@@ -1107,7 +1261,7 @@ def evaluate(
         if isinstance(source, IndicatorNode):
             sc = source.config
             source_quality_ok &= fresh(obs.get(sc.series_id), now, sc.unit, sc.freshness_seconds)
-        elif isinstance(source, WorkflowConditionNode):
+        elif isinstance(source, (WorkflowConditionNode, LoopNode)):
             source_quality_ok &= child_quality.get(source.node_id, False)
         elif isinstance(source, (GroupNode, GroupMemberNode, GroupCompareNode)):
             for pin in group_pins(source):
@@ -1263,7 +1417,7 @@ def validate_dependencies(
         if count > 300 or len(path) > 8:
             raise ValueError("workflow dependency expansion limit")
         for node in current.nodes:
-            if not isinstance(node, WorkflowConditionNode):
+            if not isinstance(node, (WorkflowConditionNode, LoopNode)):
                 continue
             cfg = node.config
             key = (cfg.workflow_id, cfg.workflow_version)

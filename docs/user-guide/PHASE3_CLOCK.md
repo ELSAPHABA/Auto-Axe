@@ -18,7 +18,7 @@ apps/backend/.venv/Scripts/python.exe -m pytest apps/backend/tests/test_workflow
 
 아래는 운영 환경 변경 명령이 아니라 별도로 승인된 격리 fixture 환경에 적용하는 절차이다. Phase 2 배포에는 자동 포함되지 않는다.
 
-- PostgreSQL 17의 app/dry-run DB가 0030까지 별도 migration 역할로 갱신되어 있어야 한다. 기존 DB에 disposable bootstrap을 실행하지 않는다. 실제 적용 전에 백업 및 migration review가 필요하다.
+- PostgreSQL 17의 app/dry-run DB가 최신 0031까지 별도 migration 역할로 갱신되어 있어야 한다. 기존 DB에 disposable bootstrap을 실행하지 않는다. 실제 적용 전에 백업 및 migration review가 필요하다.
 - 기존 BFF OIDC/HTTPS 및 role/scope 구성을 유지한다. app runtime과 dry-run runtime의 서로 다른 DSN을 사용하며 admin, 시장 writer, 증권사 자격증명을 Worker에 전달하지 않는다. 두 DB의 private network 및 외부 egress 차단은 운영자가 독립적으로 검증해야 한다. Compose overlay 자체는 외부 네트워크의 방화벽이나 ACL을 생성하지 않는다.
 - `docs/examples/phase3.env.example`을 별도 승인된 fixture 전용 설정의 참고로 사용한다. 값이 비어 있는 예제는 의도적으로 실행되지 않는다. `.env.phase3`는 Git에서 제외한다.
 
@@ -33,3 +33,15 @@ apps/backend/.venv/Scripts/python.exe -m autoaxe.entrypoints.workflow_clock_cli 
 ```
 
 `idle`은 현재 due 작업이 없다는 의미, `active`는 tick 완료, `failed`는 영속화된 실패, `lease_lost`는 만료/Stop/다른 Worker에 의한 임대 무효화를 의미한다. `--once` 성공 종료는 poll 수행 결과이며 모든 등록 run의 정상 상태를 보장하지 않는다. daemon 기본 polling 2초, lease 30초. DB clock을 기준으로 claim 후 별도 transaction에서 fencing과 권한을 재확인한다. 재시작 후 만료된 임대를 재획득한다. 외부 provider RefreshCoordinator 또는 시장 이벤트 Worker는 아직 별도 구현이 필요하다.
+
+## 합성 이벤트 Inbox (Session 05)
+
+수동 합성 replay run에서 "합성 평가 대기열 등록" 또는 pending generation의 "갱신 대기열 완료"를 사용한다. 등록은 평가 완료가 아니며, 별도 inbox worker가 처리한다. 동일 event ID와 payload는 기존 receipt를 반환한다. 서로 다른 payload, 역순 시각, 다른 owner, 직접 ACK, 이미 예약된 event의 직접 평가를 거부한다. 최대 open 100건/run, 전체 10000건/run; per-run FIFO. `queued/leased/committed/rejected/canceled` 상태와 evaluation_seq/사유는 API/화면에서 확인한다. Worker 처리 완료 후 "시계 및 실행 상태 조회"를 눌러 고정 정의와 최신 평가를 읽는다. Stop은 미처리 queue를 취소한다. wall-clock run에 역사적 inbox를 섞지 않는다.
+
+```powershell
+apps/backend/.venv/Scripts/python.exe -m pytest apps/backend/tests/test_workflow_inbox_db.py apps/backend/tests/test_workflow_switch.py apps/backend/tests/test_workflow_loop.py -q
+apps/backend/.venv/Scripts/python.exe -m autoaxe.entrypoints.workflow_inbox_cli --once
+docker compose --env-file .env.phase3 -f infra/compose/authorized-bff.yaml -f infra/compose/phase3-clock.yaml --profile workflow-inbox config --quiet
+```
+
+마지막 두 명령은 별도 승인된 기존 fixture runtime DSN/네트워크에서만 사용한다. 테스트 자체는 임시 DB를 생성하므로 환경 파일이 필요 없다. 동일 overlay의 `workflow-inbox` 서비스는 명시 profile에서만 사용한다. daemon recent poll은 활성 수의 근거 중 하나이며 외부 시장 감시를 의미하지 않는다. 메인/Workflow 목록은 서버 집계 기반 5초 REST poll, 오류/철회 시 수치 표시를 제거한다. 수동/예약/완료된 개별 job 및 중단 run은 활성 수에 가산하지 않는다. 실제 시장 데이터 권한 및 provider 연동은 별도 단계다.

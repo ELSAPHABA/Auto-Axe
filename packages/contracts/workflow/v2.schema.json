@@ -57,15 +57,33 @@
           "type": "string"
         },
         "source_port": {
-          "default": "result",
-          "enum": [
-            "result",
-            "true",
-            "false",
-            "unknown"
+          "anyOf": [
+            {
+              "enum": [
+                "result",
+                "true",
+                "false",
+                "unknown",
+                "default"
+              ],
+              "type": "string"
+            },
+            {
+              "enum": [
+                "case_1",
+                "case_2",
+                "case_3",
+                "case_4",
+                "case_5",
+                "case_6",
+                "case_7",
+                "case_8"
+              ],
+              "type": "string"
+            }
           ],
-          "title": "Source Port",
-          "type": "string"
+          "default": "result",
+          "title": "Source Port"
         },
         "target_node_id": {
           "maxLength": 128,
@@ -75,13 +93,30 @@
           "type": "string"
         },
         "target_port": {
-          "default": "condition",
-          "enum": [
-            "condition",
-            "activation"
+          "anyOf": [
+            {
+              "enum": [
+                "condition",
+                "activation"
+              ],
+              "type": "string"
+            },
+            {
+              "enum": [
+                "case_1",
+                "case_2",
+                "case_3",
+                "case_4",
+                "case_5",
+                "case_6",
+                "case_7",
+                "case_8"
+              ],
+              "type": "string"
+            }
           ],
-          "title": "Target Port",
-          "type": "string"
+          "default": "condition",
+          "title": "Target Port"
         }
       },
       "required": [
@@ -947,6 +982,83 @@
       "title": "LogicNode",
       "type": "object"
     },
+    "LoopConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "approval_hash": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Approval Hash",
+          "type": "string"
+        },
+        "iterations": {
+          "maximum": 20,
+          "minimum": 2,
+          "title": "Iterations",
+          "type": "integer"
+        },
+        "timeout_seconds": {
+          "maximum": 3600,
+          "minimum": 1,
+          "title": "Timeout Seconds",
+          "type": "integer"
+        },
+        "workflow_id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_.:-]+$",
+          "title": "Workflow Id",
+          "type": "string"
+        },
+        "workflow_version": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "title": "Workflow Version",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "workflow_id",
+        "workflow_version",
+        "approval_hash",
+        "iterations",
+        "timeout_seconds"
+      ],
+      "title": "LoopConfig",
+      "type": "object"
+    },
+    "LoopNode": {
+      "additionalProperties": false,
+      "properties": {
+        "config": {
+          "$ref": "#/$defs/LoopConfig"
+        },
+        "node_id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_.:-]+$",
+          "title": "Node Id",
+          "type": "string"
+        },
+        "node_schema_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Node Schema Version",
+          "type": "integer"
+        },
+        "node_type": {
+          "const": "controlled_loop",
+          "title": "Node Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "node_id",
+        "node_type",
+        "config"
+      ],
+      "title": "LoopNode",
+      "type": "object"
+    },
     "Position": {
       "additionalProperties": false,
       "properties": {
@@ -1052,6 +1164,53 @@
         }
       },
       "title": "RiskPolicy",
+      "type": "object"
+    },
+    "SwitchConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "case_count": {
+          "default": 2,
+          "maximum": 8,
+          "minimum": 2,
+          "title": "Case Count",
+          "type": "integer"
+        }
+      },
+      "title": "SwitchConfig",
+      "type": "object"
+    },
+    "SwitchNode": {
+      "additionalProperties": false,
+      "properties": {
+        "config": {
+          "$ref": "#/$defs/SwitchConfig"
+        },
+        "node_id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_.:-]+$",
+          "title": "Node Id",
+          "type": "string"
+        },
+        "node_schema_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Node Schema Version",
+          "type": "integer"
+        },
+        "node_type": {
+          "const": "switch",
+          "title": "Node Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "node_id",
+        "node_type",
+        "config"
+      ],
+      "title": "SwitchNode",
       "type": "object"
     },
     "TimerConfig": {
@@ -1223,6 +1382,7 @@
           "mapping": {
             "branch": "#/$defs/ControlNode",
             "condition_result": "#/$defs/ControlNode",
+            "controlled_loop": "#/$defs/LoopNode",
             "cooldown": "#/$defs/TimerNode",
             "fork": "#/$defs/ControlNode",
             "group_comparison": "#/$defs/GroupCompareNode",
@@ -1235,6 +1395,7 @@
             "logic": "#/$defs/LogicNode",
             "sequence": "#/$defs/ControlNode",
             "stop": "#/$defs/ControlNode",
+            "switch": "#/$defs/SwitchNode",
             "timeout": "#/$defs/TimerNode",
             "wait": "#/$defs/TimerNode",
             "workflow_condition": "#/$defs/WorkflowConditionNode"
@@ -1258,6 +1419,9 @@
             "$ref": "#/$defs/WorkflowConditionNode"
           },
           {
+            "$ref": "#/$defs/LoopNode"
+          },
+          {
             "$ref": "#/$defs/LogicNode"
           },
           {
@@ -1268,6 +1432,9 @@
           },
           {
             "$ref": "#/$defs/JoinNode"
+          },
+          {
+            "$ref": "#/$defs/SwitchNode"
           },
           {
             "$ref": "#/$defs/TimerNode"

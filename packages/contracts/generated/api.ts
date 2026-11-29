@@ -283,7 +283,8 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /** List Runs */
+        get: operations["listFixtureRuns"];
         put?: never;
         /** Start Run */
         post: operations["startFixtureDryRun"];
@@ -328,6 +329,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/strategy/dry-runs/{run_id}/detail": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Run Detail */
+        get: operations["getFixtureRunDetail"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/strategy/dry-runs/{run_id}/evaluate": {
         parameters: {
             query?: never;
@@ -354,6 +372,58 @@ export interface paths {
         };
         /** Run History */
         get: operations["listFixtureEvaluations"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/strategy/dry-runs/{run_id}/inbox": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Inbox */
+        get: operations["listFixtureInbox"];
+        put?: never;
+        /** Enqueue Event */
+        post: operations["enqueueFixtureEvent"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/strategy/dry-runs/{run_id}/inbox-refresh/{generation}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Enqueue Refresh */
+        post: operations["enqueueFixtureRefresh"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/strategy/dry-runs/{run_id}/inbox/{event_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Inbox Event */
+        get: operations["getFixtureInboxEvent"];
         put?: never;
         post?: never;
         delete?: never;
@@ -769,17 +839,15 @@ export interface components {
             /**
              * Source Port
              * @default result
-             * @enum {string}
              */
-            source_port: "result" | "true" | "false" | "unknown";
+            source_port: ("result" | "true" | "false" | "unknown" | "default") | ("case_1" | "case_2" | "case_3" | "case_4" | "case_5" | "case_6" | "case_7" | "case_8");
             /** Target Node Id */
             target_node_id: string;
             /**
              * Target Port
              * @default condition
-             * @enum {string}
              */
-            target_port: "condition" | "activation";
+            target_port: ("condition" | "activation") | ("case_1" | "case_2" | "case_3" | "case_4" | "case_5" | "case_6" | "case_7" | "case_8");
         };
         /** Empty */
         Empty: Record<string, never>;
@@ -1100,7 +1168,7 @@ export interface components {
             /** Name */
             name: string;
             /** Nodes */
-            nodes: (components["schemas"]["IndicatorNode"] | components["schemas"]["GroupNode"] | components["schemas"]["GroupMemberNode"] | components["schemas"]["GroupCompareNode"] | components["schemas"]["WorkflowConditionNode"] | components["schemas"]["LogicNode"] | components["schemas"]["LatchNode"] | components["schemas"]["ControlNode"] | components["schemas"]["JoinNode"] | components["schemas"]["TimerNode"] | components["schemas"]["IntentNode"])[];
+            nodes: (components["schemas"]["IndicatorNode"] | components["schemas"]["GroupNode"] | components["schemas"]["GroupMemberNode"] | components["schemas"]["GroupCompareNode"] | components["schemas"]["WorkflowConditionNode"] | components["schemas"]["LoopNode"] | components["schemas"]["LogicNode"] | components["schemas"]["LatchNode"] | components["schemas"]["ControlNode"] | components["schemas"]["JoinNode"] | components["schemas"]["SwitchNode"] | components["schemas"]["TimerNode"] | components["schemas"]["IntentNode"])[];
             /** Presentation */
             presentation?: {
                 [key: string]: components["schemas"]["Position"];
@@ -1652,6 +1720,35 @@ export interface components {
             data: components["schemas"]["Health"];
             meta: components["schemas"]["Meta"];
         };
+        /** InboxPage */
+        InboxPage: {
+            /** Data */
+            data: components["schemas"]["InboxReceipt"][];
+            /** Next Cursor */
+            next_cursor: number | null;
+        };
+        /** InboxReceipt */
+        InboxReceipt: {
+            /** Evaluation At */
+            evaluation_at: string;
+            /** Evaluation Seq */
+            evaluation_seq?: number | null;
+            /** Event Id */
+            event_id: string;
+            /** Finished At */
+            finished_at?: string | null;
+            /** Ordinal */
+            ordinal: number;
+            /** Queued At */
+            queued_at: string;
+            /** Reason */
+            reason?: string | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "queued" | "leased" | "committed" | "rejected" | "canceled";
+        };
         /** IndicatorConfig */
         IndicatorConfig: {
             /**
@@ -1888,6 +1985,36 @@ export interface components {
              */
             node_type: "logic";
         };
+        /** LoopConfig */
+        LoopConfig: {
+            /** Approval Hash */
+            approval_hash: string;
+            /** Iterations */
+            iterations: number;
+            /** Timeout Seconds */
+            timeout_seconds: number;
+            /** Workflow Id */
+            workflow_id: string;
+            /** Workflow Version */
+            workflow_version: number;
+        };
+        /** LoopNode */
+        LoopNode: {
+            config: components["schemas"]["LoopConfig"];
+            /** Node Id */
+            node_id: string;
+            /**
+             * Node Schema Version
+             * @default 1
+             * @constant
+             */
+            node_schema_version: 1;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            node_type: "controlled_loop";
+        };
         /** MarketMeta */
         MarketMeta: {
             /**
@@ -1976,6 +2103,13 @@ export interface components {
             last_sample_at?: string | null;
             /** Last Value */
             last_value?: string | null;
+            /** Loop Invocation */
+            loop_invocation?: string | null;
+            /**
+             * Loop Seen Refs
+             * @default []
+             */
+            loop_seen_refs: string[];
             /** Members */
             members?: {
                 [key: string]: components["schemas"]["Memory"];
@@ -2052,6 +2186,8 @@ export interface components {
             raw: components["schemas"]["Truth"];
             /** Reason */
             reason: string;
+            /** Selected Port */
+            selected_port?: string | null;
             /** Value */
             value?: string | null;
         };
@@ -2405,6 +2541,36 @@ export interface components {
              */
             refresh_timeout_seconds: number;
         };
+        /** RunDetail */
+        RunDetail: {
+            clock: components["schemas"]["ClockStatus"];
+            definition: components["schemas"]["GraphRecord"];
+            latest: components["schemas"]["EvaluationResult"] | null;
+            state: components["schemas"]["RunState"];
+        };
+        /** RunOverview */
+        RunOverview: {
+            /** Active Definitions */
+            active_definitions: number;
+            /** Active Runs */
+            active_runs: number;
+            /** As Of */
+            as_of: string;
+            /** Clock Pool Healthy */
+            clock_pool_healthy: boolean;
+            /** Data */
+            data: components["schemas"]["RunSummary"][];
+            /** Inbox Pool Healthy */
+            inbox_pool_healthy: boolean;
+            /**
+             * Mode
+             * @default DRY_RUN
+             * @constant
+             */
+            mode: "DRY_RUN";
+            /** Next Cursor */
+            next_cursor: string | null;
+        };
         /** RunStart */
         RunStart: {
             /** Approval Hash */
@@ -2469,6 +2635,34 @@ export interface components {
                     string
                 ];
             };
+        };
+        /** RunSummary */
+        RunSummary: {
+            /** Evaluation At */
+            evaluation_at: string | null;
+            /** Evaluation Seq */
+            evaluation_seq: number;
+            /** Intent Count */
+            intent_count: number;
+            /** Name */
+            name: string;
+            /** Next Due */
+            next_due: string | null;
+            /** Pending Count */
+            pending_count: number;
+            /** Reset Epoch */
+            reset_epoch: number;
+            /** Run Id */
+            run_id: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "RUNNING" | "MONITORING" | "WAITING" | "CLOCK_PENDING" | "QUEUED" | "MANUAL" | "STOPPED" | "ERROR";
+            /** Workflow Id */
+            workflow_id: string;
+            /** Workflow Version */
+            workflow_version: number;
         };
         /** SeibroMeta */
         SeibroMeta: {
@@ -2725,6 +2919,31 @@ export interface components {
              * @enum {string}
              */
             weighting_method: "equal" | "fixed";
+        };
+        /** SwitchConfig */
+        SwitchConfig: {
+            /**
+             * Case Count
+             * @default 2
+             */
+            case_count: number;
+        };
+        /** SwitchNode */
+        SwitchNode: {
+            config: components["schemas"]["SwitchConfig"];
+            /** Node Id */
+            node_id: string;
+            /**
+             * Node Schema Version
+             * @default 1
+             * @constant
+             */
+            node_schema_version: 1;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            node_type: "switch";
         };
         /** TimerConfig */
         TimerConfig: {
@@ -3454,6 +3673,40 @@ export interface operations {
             };
         };
     };
+    listFixtureRuns: {
+        parameters: {
+            query?: {
+                after?: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: {
+                "__Host-autoaxe-sid"?: string | null;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunOverview"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     startFixtureDryRun: {
         parameters: {
             query?: never;
@@ -3594,6 +3847,39 @@ export interface operations {
             };
         };
     };
+    getFixtureRunDetail: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: {
+                "__Host-autoaxe-sid"?: string | null;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunDetail"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     evaluateFixtureDryRun: {
         parameters: {
             query?: never;
@@ -3657,6 +3943,157 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["EvaluationPage"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    listFixtureInbox: {
+        parameters: {
+            query?: {
+                after?: number;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: {
+                "__Host-autoaxe-sid"?: string | null;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InboxPage"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    enqueueFixtureEvent: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-CSRF-Token"?: string | null;
+            };
+            path: {
+                run_id: string;
+            };
+            cookie?: {
+                "__Host-autoaxe-sid"?: string | null;
+                "__Host-autoaxe-csrf"?: string | null;
+            };
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Evaluation"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InboxReceipt"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    enqueueFixtureRefresh: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-CSRF-Token"?: string | null;
+            };
+            path: {
+                run_id: string;
+                generation: string;
+            };
+            cookie?: {
+                "__Host-autoaxe-sid"?: string | null;
+                "__Host-autoaxe-csrf"?: string | null;
+            };
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FixtureRefreshInput"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InboxReceipt"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    getFixtureInboxEvent: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+                event_id: string;
+            };
+            cookie?: {
+                "__Host-autoaxe-sid"?: string | null;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InboxReceipt"];
                 };
             };
             /** @description Validation Error */

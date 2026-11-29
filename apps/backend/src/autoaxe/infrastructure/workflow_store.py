@@ -15,6 +15,7 @@ from autoaxe.domain.workflow_core import (
     EvaluationResult,
     Graph,
     GroupMemberNode,
+    LoopNode,
     RefreshAck,
     RunState,
     WorkflowConditionNode,
@@ -33,6 +34,10 @@ class Conflict(ValueError):
 
 class ClockLeaseLost(Conflict):
     """A previous lease may not commit or reschedule after expiry or takeover."""
+
+
+class InboxLeaseLost(Conflict):
+    """Expired or superseded event deliveries cannot change the run."""
 
 
 CLOCK_PREFIX = "clock:"
@@ -56,10 +61,35 @@ class ClockLease(Model):
     due: Time
 
 
+class InboxLease(Model):
+    run_id: Id
+    event_id: Id
+    owner: str
+    digest: str
+    auth_version: int
+    ordinal: int
+    fence: int
+    worker: Id
+
+
 def db_now(conn: Connection[Any]) -> datetime:
     row = conn.execute("SELECT clock_timestamp()").fetchone()
     assert row is not None
     return cast(datetime, row[0])
+
+
+def worker_pulse(conn: Connection[Any], kind: Literal["clock", "inbox"], interval: int) -> None:
+    _dry(conn)
+    if not 1 <= interval <= 60:
+        raise ValueError("invalid poll interval")
+    now = db_now(conn)
+    conn.execute(
+        "INSERT INTO workflow.worker_pool(kind,last_poll_at,healthy_until) VALUES (%s,%s,%s) "
+        "ON CONFLICT(kind) DO UPDATE SET last_poll_at=excluded.last_poll_at,"
+        "healthy_until=excluded.healthy_until "
+        "WHERE workflow.worker_pool.last_poll_at<=excluded.last_poll_at",
+        (kind, now, now + timedelta(seconds=2 * interval + 10)),
+    )
 
 
 def _principal(conn: Connection[Any], db: str, role: str = "runtime") -> None:
@@ -108,7 +138,7 @@ def _children(conn: Connection[Any], owner: str, graph: Graph) -> tuple[Graph, .
     while todo:
         current = todo.pop()
         for n in current.nodes:
-            if not isinstance(n, WorkflowConditionNode):
+            if not isinstance(n, (WorkflowConditionNode, LoopNode)):
                 continue
             key = (n.config.workflow_id, n.config.workflow_version)
             if key not in definitions:
@@ -216,7 +246,7 @@ def save_definition[D: (StockGroup, Graph)](
         child_refs = {
             (n.config.workflow_id, n.config.workflow_version)
             for n in definition.nodes
-            if isinstance(n, WorkflowConditionNode)
+            if isinstance(n, (WorkflowConditionNode, LoopNode))
         }
         # Serialize group deletion with graph reference reservation. All group
         # locks are sorted; no group operation acquires workflow locks.
@@ -439,6 +469,40 @@ def read_run(conn: Connection[Any], owner: str, run_id: str, digest: str) -> Run
     return _run(conn, owner, run_id, digest)[1]
 
 
+def _inbox_guard(conn: Connection[Any], run_id: str, event_id: str | None = None) -> None:
+    if conn.execute(
+        "SELECT 1 FROM workflow.event_inbox WHERE run_id=%s "
+        "AND (status IN ('queued','leased') OR event_id=%s) LIMIT 1",
+        (run_id, event_id),
+    ).fetchone():
+        raise Conflict("event reserved or inbox delivery pending")
+
+
+def _cancel_inbox(conn: Connection[Any], run_id: str, except_event: str | None = None) -> None:
+    conn.execute(
+        "UPDATE workflow.event_inbox SET status='canceled',reason='run_stopped',"
+        "lease_owner=NULL,lease_until=NULL,fence=fence+1,finished_at=clock_timestamp() "
+        "WHERE run_id=%s AND status IN ('queued','leased') AND event_id IS DISTINCT FROM %s",
+        (run_id, except_event),
+    )
+
+
+def require_inbox_lease(conn: Connection[Any], lease: InboxLease) -> datetime:
+    row = conn.execute(
+        "SELECT ordinal,auth_version,status,fence,lease_owner,lease_until "
+        "FROM workflow.event_inbox WHERE run_id=%s AND event_id=%s FOR UPDATE",
+        (lease.run_id, lease.event_id),
+    ).fetchone()
+    if (
+        row is None
+        or row[:5] != (lease.ordinal, lease.auth_version, "leased", lease.fence, lease.worker)
+        or row[5] is None
+        or row[5] <= db_now(conn)
+    ):
+        raise InboxLeaseLost("inbox lease stale")
+    return cast(datetime, row[5])
+
+
 def clock_status(conn: Connection[Any], owner: str, run_id: str, digest: str) -> ClockStatus:
     _run(conn, owner, run_id, digest)
     row = conn.execute(
@@ -460,6 +524,7 @@ def enable_clock(
     now = db_now(conn)
     if state.stopped:
         raise Conflict("run stopped")
+    _inbox_guard(conn, run_id)
     if (
         state.evaluation_at is not None
         and not now - timedelta(minutes=5) <= state.evaluation_at <= now
@@ -543,21 +608,27 @@ def claim_clock(conn: Connection[Any], worker: str, lease_seconds: int = 30) -> 
 
 
 def check_clock_authority(conn: Connection[Any], lease: ClockLease) -> bool:
+    return check_worker_authority(conn, lease.owner, lease.run_id, lease.digest, lease.auth_version)
+
+
+def check_worker_authority(
+    conn: Connection[Any], owner: str, run_id: str, digest: str, auth_version: int
+) -> bool:
     _app(conn)
     row = conn.execute(
         "SELECT role,scopes,auth_version,revoked_at FROM identity.user_grants "
         "WHERE subject_ref=%s FOR SHARE",
-        (lease.owner,),
+        (owner,),
     ).fetchone()
     if (
         row is None
         or row[0] not in {"strategy_editor", "operator"}
         or "workflows:run" not in row[1]
-        or row[2:] != (lease.auth_version, None)
+        or row[2:] != (auth_version, None)
     ):
         return False
     try:
-        return check_import(conn, lease.owner, lease.run_id) == lease.digest
+        return check_import(conn, owner, run_id) == digest
     except KeyError:
         return False
 
@@ -705,6 +776,7 @@ def stage_fixture_refresh(
         if old != (key, raw):
             raise Conflict("refresh snapshot idempotency mismatch")
         return
+    _inbox_guard(conn, run_id, event.event_id)
     if state.stopped or generation not in {req.generation for req in state.pending.values()}:
         raise Conflict("refresh generation is not pending")
     _check_wall_input(conn, state, payload.graph, event, auth_version)
@@ -786,6 +858,7 @@ def commit_evaluation(
     event: Evaluation,
     *,
     auth_version: int | None = None,
+    inbox_lease: InboxLease | None = None,
 ) -> EvaluationResult:
     payload, state = _run(conn, owner, run_id, digest)
     if event.event_id.startswith(CLOCK_PREFIX):
@@ -804,6 +877,18 @@ def commit_evaluation(
         raise Conflict("run stopped")
     if state.evaluation_seq >= 10000:
         raise Conflict("fixture run evaluation capacity reached")
+    if inbox_lease is None:
+        _inbox_guard(conn, run_id, event.event_id)
+    else:
+        if (
+            inbox_lease.run_id,
+            inbox_lease.event_id,
+            inbox_lease.owner,
+            inbox_lease.digest,
+            inbox_lease.auth_version,
+        ) != (run_id, event.event_id, owner, digest, auth_version):
+            raise InboxLeaseLost("inbox delivery mismatch")
+        require_inbox_lease(conn, inbox_lease)
     _check_wall_input(conn, state, payload.graph, event, auth_version)
     _pending_integrity(conn, state)
     staged = conn.execute(
@@ -860,6 +945,8 @@ def commit_evaluation(
     )
     _persist_result(conn, state, event, result)
     _check_wall_input(conn, state, payload.graph, event, auth_version)
+    if result.state.stopped:
+        _cancel_inbox(conn, run_id, inbox_lease.event_id if inbox_lease else None)
     _reschedule_clock(conn, result.state, payload.graph)
     return result
 
@@ -907,6 +994,7 @@ def stop_run(conn: Connection[Any], owner: str, run_id: str, digest: str) -> Run
     if state.stopped:
         return state
     _pending_integrity(conn, state)
+    _cancel_inbox(conn, run_id)
     conn.execute(
         "UPDATE workflow.refresh_generations SET status='canceled',reason='operator_stop' "
         "WHERE run_id=%s AND status='pending'",

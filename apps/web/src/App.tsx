@@ -2,6 +2,7 @@ import { Link, NavLink, Route, Routes } from "react-router";
 import { DashboardHome, IndicatorsPage, MarketDetailPage } from "./dashboard";
 import { useAuthorizedStream, useAuthorizedSnapshot } from "./authorized-live";
 import { GroupsPage, WorkflowsPage } from "./strategy";
+import { WorkflowCount } from "./strategy-monitor";
 
 const NAV = [
   { to: "/", label: "시장 대시보드", icon: "◫" },
@@ -75,6 +76,7 @@ function Shell() {
         <header className="topbar">
           <span>시장 데이터 관제 / Phase 2</span>
           <div>
+            <WorkflowCount />
             <span className="topbar-pill">
               {market
                 ? stream === "ready"

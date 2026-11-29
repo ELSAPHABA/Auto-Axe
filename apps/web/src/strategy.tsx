@@ -29,8 +29,12 @@ import {
   type GroupRecord,
   type GroupSnapshot,
   type RunState,
+  type RunSummary,
+  type RunDetail,
+  type InboxReceipt,
   type StockGroup,
 } from "./strategy-api";
+import { RunMonitor } from "./strategy-monitor";
 
 function message(error: unknown): string {
   return error instanceof Error ? error.message : "요청 실패";
@@ -590,7 +594,13 @@ export function GroupsPage() {
 }
 
 type CanvasNode = Node<
-  { title: string; kind: string; result?: string },
+  {
+    title: string;
+    kind: string;
+    result?: string;
+    caseCount?: number;
+    selectedPort?: string | null;
+  },
   "workflow"
 >;
 const sourceKinds = [
@@ -599,6 +609,7 @@ const sourceKinds = [
   "group_member_condition",
   "group_comparison",
   "workflow_condition",
+  "controlled_loop",
 ];
 const terminalKinds = ["condition_result", "stop", "intent"];
 const activationKinds = [
@@ -609,6 +620,10 @@ const activationKinds = [
   "cooldown",
 ];
 function WorkflowBlock({ data }: NodeProps<CanvasNode>) {
+  const caseCount = Math.max(
+    2,
+    Math.min(8, Math.floor(Number(data.caseCount) || 2)),
+  );
   return (
     <div
       className={
@@ -620,7 +635,7 @@ function WorkflowBlock({ data }: NodeProps<CanvasNode>) {
             : "")
       }
     >
-      {!sourceKinds.includes(data.kind) && (
+      {!sourceKinds.includes(data.kind) && data.kind !== "switch" && (
         <Handle type="target" position={Position.Left} id="condition" />
       )}
       {activationKinds.includes(data.kind) && (
@@ -629,7 +644,8 @@ function WorkflowBlock({ data }: NodeProps<CanvasNode>) {
       <small>{data.kind}</small>
       <strong>{data.title}</strong>
       <span>{data.result ?? "UNEVALUATED"}</span>
-      {!terminalKinds.includes(data.kind) && (
+      {data.selectedPort && <span>선택: {data.selectedPort}</span>}
+      {!terminalKinds.includes(data.kind) && data.kind !== "switch" && (
         <Handle type="source" position={Position.Right} id="result" />
       )}
       {data.kind === "branch" &&
@@ -642,6 +658,40 @@ function WorkflowBlock({ data }: NodeProps<CanvasNode>) {
             style={{ left: (i + 1) * 25 + "%" }}
           />
         ))}
+      {data.kind === "switch" &&
+        Array.from({ length: caseCount }, (_, i) => {
+          const id = "case_" + (i + 1);
+          return (
+            <Handle
+              key={"in-" + id}
+              type="target"
+              position={Position.Left}
+              id={id}
+              style={{
+                top: ((i + 1) * 100) / (caseCount + 1) + "%",
+              }}
+              title={"입력 " + id}
+            />
+          );
+        })}
+      {data.kind === "switch" &&
+        [
+          ...Array.from({ length: caseCount }, (_, i) => "case_" + (i + 1)),
+          "default",
+          "unknown",
+        ].map((id, i, ports) => (
+          <Handle
+            key={"out-" + id}
+            type="source"
+            position={Position.Right}
+            id={id}
+            style={{
+              top: ((i + 1) * 100) / (ports.length + 1) + "%",
+              background: data.selectedPort === id ? "#47ad8e" : undefined,
+            }}
+            title={"출력 " + id}
+          />
+        ))}
     </div>
   );
 }
@@ -652,10 +702,12 @@ const palette = [
   "group_member_condition",
   "group_comparison",
   "workflow_condition",
+  "controlled_loop",
   "logic",
   "latch",
   "sequence",
   "branch",
+  "switch",
   "fork",
   "join",
   "wait",
@@ -710,10 +762,18 @@ function createNode(kind: Kind): GraphNode {
       workflow_version: 1,
       approval_hash: "0".repeat(64),
     },
+    controlled_loop: {
+      workflow_id: "choose-saved-workflow",
+      workflow_version: 1,
+      approval_hash: "0".repeat(64),
+      iterations: 2,
+      timeout_seconds: 60,
+    },
     logic: { operator: "AND", minimum: 1 },
     latch: { hits: 1, expires_seconds: 60 },
     sequence: {},
     branch: {},
+    switch: { case_count: 2 },
     fork: {},
     join: { policy: "ALL" },
     wait: { seconds: 5 },
@@ -780,11 +840,42 @@ export function WorkflowsPage() {
   const [run, setRun] = useState<RunState | null>(null);
   const [runId, setRunId] = useState("");
   const [clock, setClock] = useState<ClockStatus | null>(null);
+  const [receipt, setReceipt] = useState<InboxReceipt | null>(null);
   const [evaluation, setEvaluation] = useState("");
   const [result, setResult] = useState<EvaluationResult | null>(null);
   const [history, setHistory] = useState<EvaluationResult[]>([]);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const receiptId = receipt?.event_id;
+  const currentRunId = run?.run_id;
+  const receiptPending =
+    receipt?.status === "queued" || receipt?.status === "leased";
+  useEffect(() => {
+    if (!currentRunId || !receiptId || !receiptPending) return;
+    let active = true;
+    let timer: number | undefined;
+    async function poll() {
+      try {
+        const next = await strategyRequest<InboxReceipt>(
+          "/dry-runs/" + enc(currentRunId!) + "/inbox/" + enc(receiptId!),
+        );
+        if (!active) return;
+        setReceipt(next);
+        if (next.status === "queued" || next.status === "leased")
+          timer = window.setTimeout(() => void poll(), 2000);
+      } catch {
+        if (active) {
+          setReceipt(null);
+          setError("대기열 상태 조회 불가. 실행 상태를 다시 확인하세요.");
+        }
+      }
+    }
+    timer = window.setTimeout(() => void poll(), 2000);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [currentRunId, receiptId, receiptPending]);
   useEffect(() => {
     let active = true;
     strategyRequest<GraphPage>("/workflows")
@@ -835,6 +926,7 @@ export function WorkflowsPage() {
     setResult(null);
     setRun(null);
     setClock(null);
+    setReceipt(null);
     setRunId("");
     setHistory([]);
   }
@@ -899,8 +991,10 @@ export function WorkflowsPage() {
     const source = c.sourceHandle ?? "result",
       target = c.targetHandle ?? "condition";
     if (
-      !["result", "true", "false", "unknown"].includes(source) ||
-      !["condition", "activation"].includes(target)
+      (!["result", "true", "false", "unknown", "default"].includes(source) &&
+        !/^case_[1-8]$/.test(source)) ||
+      (!["condition", "activation"].includes(target) &&
+        !/^case_[1-8]$/.test(target))
     )
       return;
     if (
@@ -1003,6 +1097,56 @@ export function WorkflowsPage() {
       ].sort((a, b) => a.state.evaluation_seq - b.state.evaluation_seq),
     );
   }
+  async function enqueueEvent(
+    generation?: string,
+    status: "completed" | "failed" = "completed",
+  ) {
+    if (!run) return;
+    const data = JSON.parse(evaluation) as Evaluation;
+    setReceipt(
+      await strategyRequest<InboxReceipt>(
+        "/dry-runs/" +
+          enc(run.run_id) +
+          (generation ? "/inbox-refresh/" + enc(generation) : "/inbox"),
+        "POST",
+        generation ? { status, event: { ...data, refresh: null } } : data,
+      ),
+    );
+  }
+  async function selectRun(row: RunSummary) {
+    await readRunDetail(row.run_id, true);
+  }
+  async function readRunDetail(id: string, reloadDefinition: boolean) {
+    const detail = await strategyRequest<RunDetail>(
+      "/dry-runs/" + enc(id) + "/detail",
+    );
+    if (
+      reloadDefinition ||
+      saved?.approval_hash !== detail.definition.approval_hash
+    ) {
+      load(detail.definition.data, detail.definition);
+      setRunId(id);
+      setEvaluation("");
+    }
+    setRun(detail.state);
+    setClock(detail.clock);
+    setResult(detail.state.stopped ? null : detail.latest);
+    if (detail.latest) {
+      const latest = detail.latest;
+      setHistory((old) =>
+        reloadDefinition
+          ? [latest]
+          : [
+              ...old.filter(
+                (r) =>
+                  r.state.run_id === id &&
+                  r.state.evaluation_seq !== latest.state.evaluation_seq,
+              ),
+              latest,
+            ].sort((a, b) => a.state.evaluation_seq - b.state.evaluation_seq),
+      );
+    }
+  }
   const flowNodes: CanvasNode[] = draft.nodes.map((n, i) => ({
     id: n.node_id,
     type: "workflow",
@@ -1011,6 +1155,8 @@ export function WorkflowsPage() {
       title: n.node_id.slice(0, 12),
       kind: n.node_type,
       result: result?.nodes?.[n.node_id]?.effective,
+      caseCount: n.node_type === "switch" ? n.config.case_count : undefined,
+      selectedPort: result?.nodes?.[n.node_id]?.selected_port,
     },
   }));
   return (
@@ -1027,6 +1173,10 @@ export function WorkflowsPage() {
           {error}
         </p>
       )}
+      <RunMonitor
+        disabled={busy}
+        onSelect={(row) => void act(() => selectRun(row))}
+      />
       <section className="panel strategy-stack">
         <div className="strategy-toolbar">
           <input
@@ -1247,7 +1397,16 @@ export function WorkflowsPage() {
                 target: e.target_node_id,
                 sourceHandle: e.source_port,
                 targetHandle: e.target_port,
-                label: e.source_port === "result" ? undefined : e.source_port,
+                label:
+                  [
+                    e.source_port === "result" ? "" : e.source_port,
+                    e.target_port.startsWith("case_") ? e.target_port : "",
+                  ]
+                    .filter(Boolean)
+                    .join(" → ") || undefined,
+                animated:
+                  result?.nodes?.[e.source_node_id]?.selected_port ===
+                  e.source_port,
               }))}
               nodeTypes={nodeTypes}
               onNodesChange={onNodesChange}
@@ -1391,6 +1550,7 @@ export function WorkflowsPage() {
                 );
                 setRun(value);
                 setClock(null);
+                setReceipt(null);
                 setResult(null);
                 setHistory([]);
               })
@@ -1407,17 +1567,7 @@ export function WorkflowsPage() {
             disabled={busy || !runId}
             onClick={() =>
               void act(async () => {
-                const value = await strategyRequest<RunState>(
-                  "/dry-runs/" + enc(runId),
-                );
-                setRun(value);
-                setClock(
-                  await strategyRequest<ClockStatus>(
-                    "/dry-runs/" + enc(value.run_id) + "/clock",
-                  ),
-                );
-                setResult(null);
-                setHistory([]);
+                await readRunDetail(runId, true);
               })
             }
           >
@@ -1498,12 +1648,7 @@ export function WorkflowsPage() {
                 disabled={busy}
                 onClick={() =>
                   void act(async () => {
-                    const path = "/dry-runs/" + enc(run.run_id);
-                    setClock(
-                      await strategyRequest<ClockStatus>(path + "/clock"),
-                    );
-                    setRun(await strategyRequest<RunState>(path));
-                    setResult(null);
+                    await readRunDetail(run.run_id, false);
                   })
                 }
               >
@@ -1543,6 +1688,18 @@ export function WorkflowsPage() {
             >
               합성 갱신 실패
             </button>
+            <button
+              disabled={
+                busy ||
+                !evaluation ||
+                run?.stopped ||
+                clock?.status === "active" ||
+                receiptPending
+              }
+              onClick={() => void act(() => enqueueEvent(req.generation))}
+            >
+              갱신 대기열 완료
+            </button>
           </div>
         ))}
         <div className="strategy-toolbar">
@@ -1557,6 +1714,19 @@ export function WorkflowsPage() {
             onClick={() => void act(() => evaluateEvent())}
           >
             평가
+          </button>
+          <button
+            disabled={
+              !run ||
+              run.stopped ||
+              !evaluation ||
+              busy ||
+              clock?.status === "active" ||
+              receiptPending
+            }
+            onClick={() => void act(() => enqueueEvent())}
+          >
+            합성 평가 대기열 등록
           </button>
           <button
             disabled={!run || busy}
@@ -1579,6 +1749,16 @@ export function WorkflowsPage() {
           value={evaluation}
           onChange={(e) => setEvaluation(e.target.value)}
         />
+        {receipt && (
+          <p>
+            대기열 #{receipt.ordinal} · {receipt.event_id} · {receipt.status}
+            {receipt.evaluation_seq != null
+              ? " · 평가 #" + receipt.evaluation_seq
+              : ""}
+            {receipt.reason ? " · " + receipt.reason : ""} · 실행 상태 조회로
+            결과 확인
+          </p>
+        )}
         {result && (
           <>
             <div className="strategy-metrics">

@@ -30,6 +30,8 @@ from autoaxe.domain.workflow_core import (
     RunState,
 )
 from autoaxe.entrypoints.auth import CSRF_COOKIE, SESSION_COOKIE, _dsn, _trusted_origin
+from autoaxe.infrastructure import workflow_inbox as inbox
+from autoaxe.infrastructure import workflow_monitor as monitor
 from autoaxe.infrastructure import workflow_store as store
 from autoaxe.infrastructure.sessions import SessionGrant, authorize
 
@@ -93,6 +95,13 @@ class EvaluationPage(Model):
     next_cursor: int | None
 
 
+class RunDetail(Model):
+    definition: GraphRecord
+    state: RunState
+    clock: store.ClockStatus
+    latest: EvaluationResult | None
+
+
 class FixtureRefreshInput(Model):
     status: Literal["completed", "failed"]
     event: Evaluation
@@ -122,12 +131,17 @@ def csrf(request: Request, cookie: str | None, header: str | None) -> str:
 
 @contextmanager
 def authority(
-    sid: str | None, scope: str, token: str | None = None, roles: set[str] | None = None
+    sid: str | None,
+    scope: str,
+    token: str | None = None,
+    roles: set[str] | None = None,
+    *,
+    touch: bool = True,
 ) -> Iterator[tuple[psycopg.Connection[Any], SessionGrant]]:
     try:
         with psycopg.connect(_dsn(), connect_timeout=3) as conn:
             conn.execute("SET LOCAL statement_timeout='5s'")
-            grant = authorize(conn, sid, required_scope=scope, csrf=token)
+            grant = authorize(conn, sid, required_scope=scope, csrf=token, touch=touch)
             if roles is not None and grant.role not in roles:
                 raise PermissionError("role does not permit action")
             # Serialize the current grant with revocation during fixture
@@ -388,6 +402,15 @@ def retire_workflow(
     return Response(status_code=204)
 
 
+@router.get("/dry-runs", operation_id="listFixtureRuns")
+def list_runs(
+    sid: Sid = None, after: str = Query("", max_length=128), limit: int = Query(20, ge=1, le=50)
+) -> monitor.RunOverview:
+    with authority(sid, "workflows:read", touch=False) as (app, grant):
+        with dry() as mode:
+            return monitor.overview(app, mode, grant.subject_ref, grant.auth_version, after, limit)
+
+
 @router.post("/dry-runs", operation_id="startFixtureDryRun", dependencies=[BodyCheck])
 def start_run(
     body: RunStart,
@@ -431,6 +454,28 @@ def get_clock(run_id: Id, sid: Sid = None) -> store.ClockStatus:
         digest = store.check_import(app, grant.subject_ref, run_id)
         with dry() as mode:
             return store.clock_status(mode, grant.subject_ref, run_id, digest)
+
+
+@router.get("/dry-runs/{run_id}/detail", operation_id="getFixtureRunDetail")
+def run_detail(run_id: Id, sid: Sid = None) -> RunDetail:
+    with authority(sid, "workflows:read", touch=False) as (app, grant):
+        digest = store.check_import(app, grant.subject_ref, run_id)
+        with dry() as mode:
+            payload, state = store._run(mode, grant.subject_ref, run_id, digest)
+            status = store.clock_status(mode, grant.subject_ref, run_id, digest)
+            results = store.evaluations(
+                mode, grant.subject_ref, run_id, digest, max(state.evaluation_seq - 1, 0), 1
+            )
+            latest = results[0] if results else None
+            if state.evaluation_seq and (
+                latest is None
+                or latest.state.evaluation_seq != state.evaluation_seq
+                or latest.state.run_id != state.run_id
+            ):
+                raise store.Conflict("latest evaluation integrity mismatch")
+            return RunDetail(
+                definition=graph_record(payload.graph), state=state, clock=status, latest=latest
+            )
 
 
 @router.post("/dry-runs/{run_id}/clock", operation_id="enableFixtureClock")
@@ -498,6 +543,70 @@ def run_refresh(
         with dry() as mode:
             return store.consume_fixture_refresh(
                 mode, grant.subject_ref, run_id, digest, generation, auth_version=grant.auth_version
+            )
+
+
+@router.get("/dry-runs/{run_id}/inbox", operation_id="listFixtureInbox")
+def get_inbox(
+    run_id: Id, sid: Sid = None, after: int = Query(0, ge=0), limit: int = Query(20, ge=1, le=50)
+) -> inbox.InboxPage:
+    with authority(sid, "workflows:read", touch=False) as (app, grant):
+        digest = store.check_import(app, grant.subject_ref, run_id)
+        with dry() as mode:
+            return inbox.list_receipts(mode, grant.subject_ref, run_id, digest, after, limit)
+
+
+@router.get("/dry-runs/{run_id}/inbox/{event_id}", operation_id="getFixtureInboxEvent")
+def get_inbox_event(run_id: Id, event_id: Id, sid: Sid = None) -> inbox.InboxReceipt:
+    with authority(sid, "workflows:read", touch=False) as (app, grant):
+        digest = store.check_import(app, grant.subject_ref, run_id)
+        with dry() as mode:
+            return inbox.get_receipt(mode, grant.subject_ref, run_id, digest, event_id)
+
+
+@router.post(
+    "/dry-runs/{run_id}/inbox", operation_id="enqueueFixtureEvent", dependencies=[BodyCheck]
+)
+def enqueue_event(
+    run_id: Id,
+    body: Evaluation,
+    request: Request,
+    sid: Sid = None,
+    cookie: CsrfCookie = None,
+    header: CsrfHeader = None,
+) -> inbox.InboxReceipt:
+    with authority(sid, "workflows:run", csrf(request, cookie, header), RUN_ROLES) as (app, grant):
+        digest = store.check_import(app, grant.subject_ref, run_id)
+        with dry() as mode:
+            return inbox.enqueue(mode, grant.subject_ref, run_id, digest, grant.auth_version, body)
+
+
+@router.post(
+    "/dry-runs/{run_id}/inbox-refresh/{generation}",
+    operation_id="enqueueFixtureRefresh",
+    dependencies=[BodyCheck],
+)
+def enqueue_refresh(
+    run_id: Id,
+    generation: Hash,
+    body: FixtureRefreshInput,
+    request: Request,
+    sid: Sid = None,
+    cookie: CsrfCookie = None,
+    header: CsrfHeader = None,
+) -> inbox.InboxReceipt:
+    with authority(sid, "workflows:run", csrf(request, cookie, header), RUN_ROLES) as (app, grant):
+        digest = store.check_import(app, grant.subject_ref, run_id)
+        with dry() as mode:
+            return inbox.enqueue(
+                mode,
+                grant.subject_ref,
+                run_id,
+                digest,
+                grant.auth_version,
+                body.event,
+                generation=generation,
+                status=body.status,
             )
 
 

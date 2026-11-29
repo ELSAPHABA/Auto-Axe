@@ -4,6 +4,8 @@
 
 ## METADATA (메타데이터)
 
+- **최신 Phase 3 Session 05 (2026-11-29):** [Switch·bounded loop·독립 이벤트 inbox·활성 모니터](phases/phase-03/2026-11-29-05.md). 이전 미커밋 clock 작업 복구 및 071535b 커밋. 0031 durable FIFO 합성 inbox와 독립 CLI, lease/fence/Stop/권한·immutable refresh snapshot 검증, 명시 CASE 우선순위, condition-only bounded loop, owner-scoped 활성 집계와 pinned 상세 및 REST polling. 실제 Chromium→HTTPS BFF→PG17→별도 inbox daemon 검증. Phase 3 IN_PROGRESS: 실제 승인 시장 adapter/RefreshCoordinator, v1 migration, 참조 수명주기 및 잔여 activation/monitoring/exit 기준 미완료. Phase 2 운영 exit 미검증, Phase 4~8 미착수. 실제 provider/주문/운영 배포 없음.
+
 - **최신 Phase 3 Session 04 (2026-11-29):** [독립 시계 Worker·fencing·기존 DB upgrade](phases/phase-03/2026-11-29-04.md). 시작 d269734 clean ahead1. 0030 명시 등록 wall-clock fixture, DB lease/fence, 실제 별도 CLI, clock-only reset/expiry/missed recovery, Stop/권한 변경, UI/API와 별도 Compose overlay. populated 0028→0030 업그레이드와 기존 이력 보존 검증. Phase 3 IN_PROGRESS: 일반 이벤트 inbox/worker, approved market adapter/RefreshCoordinator, Switch/controlled loop, 활성/실시간 monitoring, v1 migration/잔여 수용 기준 미완료. 실제 공급자/주문 활성화 및 운영 배포 없음; Phase2 운영 exit 미검증 유지, Phase4~8 미착수.
 
 - **최신 Phase 3 Session 03 (2026-11-29):** [고급 그룹 조건·상대 비교·source watermark](phases/phase-03/2026-11-29-03.md). 시작 2536ec1 clean, 도중 origin/main 동기화 확인. GroupMemberCondition(ALL/ANY/N_OF_M/PERCENT), GroupComparison 양쪽 immutable pin, GROUP_RETURN_SPEED 및 API previous/benchmark, 기준가 변경 재기준화, per-source watermark와 nested invocation quality gate, UI 비교/비율/관측시각. PostgreSQL 17 및 실제 브라우저 검증. Phase 3 IN_PROGRESS. 독립 scheduler/worker, approved market RefreshCoordinator, 고급 제어·monitoring·v1 draft migration/잔여 수용 시험 미완료. 실제 provider/주문 활성화 없음; Phase2 운영 exit 미검증 유지, Phase4~8 미착수.

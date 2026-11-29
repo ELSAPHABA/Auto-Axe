@@ -25,6 +25,15 @@ test("Phase 3 group and graph editing fixture UI", async ({ page }) => {
   await page.getByLabel("노드 종류").selectOption("workflow_condition");
   await page.getByRole("button", { name: "노드 추가", exact: true }).click();
   await expect(nodes).toHaveCount(count + 1);
+  await page.getByLabel("노드 종류").selectOption("switch");
+  await page.getByRole("button", { name: "노드 추가", exact: true }).click();
+  await expect(nodes).toHaveCount(count + 2);
+  await expect(page.locator('[title="입력 case_1"]')).toBeVisible();
+  await expect(page.locator('[title="출력 default"]')).toBeVisible();
+  await expect(page.locator('[title="출력 unknown"]')).toBeVisible();
+  await page.getByLabel("노드 종류").selectOption("controlled_loop");
+  await page.getByRole("button", { name: "노드 추가", exact: true }).click();
+  await expect(nodes).toHaveCount(count + 3);
   await expect(
     page.getByRole("button", { name: "합성 실행 시작" }),
   ).toBeDisabled();

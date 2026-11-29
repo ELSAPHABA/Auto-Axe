@@ -8,12 +8,12 @@
 |---|---|---|
 | P3.1 | 버전 고정 그룹, CRUD/search/clone/import/export, 동일·고정 가중치, Decimal 수익률/평균/중앙값/breadth/분산/coverage, 이전·벤치마크 합성 frame의 변화속도·상대수익률, PIT 및 결측 검사, 종목별 관측시각/비율 UI | 실데이터 adapter, 실제 시가총액 가중(권한 미확보 시 비활성), 기간/기준가 자동 정렬·집계 추이 등 명세 잔여 범위 |
 | P3.2 | v2 typed graph, 포트·arity·cycle 검사, approval hash, immutable version, control→mode 예약·import·ack, 삭제 차단 | v1→v2 draft migration, 참조 해제/예약 정리·복구 운영 정책, 완전한 노드 계약 |
-| P3.3 | 순수 평가, row lock 단일 writer, evaluation_seq, AND/OR/NOT/N-of-M, sequence/branch/fork/join/wait/timeout/cooldown, 독립 clock worker의 DB lease/fencing | 일반 시장 이벤트 inbox/worker, committed market snapshot, switch/controlled loop, 전체 경로 활성화·분기 의미 검증 |
+| P3.3 | 순수 평가, row lock 단일 writer, evaluation_seq, AND/OR/NOT/N-of-M, sequence/branch/fork/join/wait/timeout/cooldown, ordered Switch, bounded condition-only loop, 독립 clock 및 합성 event inbox worker의 DB lease/fencing | 실제 시장 이벤트 adapter, committed market snapshot, 전체 활성화/분기 의미·다중 activation 검증 |
 | P3.4 | threshold/cross/change/reversal, latch count/rearm/expiry, group aggregate·member ALL/ANY/N-of-M/비율·relative comparator·return speed 조건, 동일 주기 source watermark, 검수 XNYS 1/5/20/N 세션 및 경계/late-epoch 차단, 명시 repeat_per_cycle, opt-in 독립 clock tick 및 missed reset 복구 | 레거시 실행 watermark 복원, 가격 외 종목별 지표 및 실제 data adapter, 복수 activation/action ordinal |
-| P3.5 | 하위 workflow version/hash pin, condition-only 결과, 경로별 상태, 참조 삭제 차단, 깊이·확장량·cycle 제한 | invocation/activation/timeout 및 release/reconciliation 정책 전체 검증 |
-| P3.6 | 합성 refresh generation/timeout/ack, TTL·risk 재평가, 독립 Stop 우선, immutable snapshot 선행 commit 및 재평가/재시도/Stop race | 실제 공급자 RefreshCoordinator, source rate limit/single-flight, committed market snapshot·권한/출처 검증, 운영 worker 경합 |
-| P3.7 | React Flow canvas/palette/inspector/minimap, undo/redo, node/edge 편집, 저장/가져오기/복제, 수동 fixture 결과·이력, reset/반복 설정 및 갱신 제어, clock 등록·상태/기한 조회 | 정확한 활성 top-level count, 연결 조건 요약, branch highlight, 전체 상태·템플릿 UI |
-| P3.8 | 별도 DRY_RUN DB, 합성 event/intent ledger, 재시도·동시성·Stop, API 권한/CSRF, 실제 Chromium→HTTPS BFF→PG17 기본 UI roundtrip, clock lease/복구 및 populated 0028→0030 upgrade | 전체 명세의 property/경계 시험, 실제 provider/일반 시장 이벤트 worker integration, Phase 3 exit 검토 |
+| P3.5 | 하위 workflow version/hash pin, condition-only 결과, 경로별 상태, 참조 삭제 차단, 깊이·확장량·cycle 제한, bounded loop의 iteration invocation 및 평가시각 timeout | 일반 하위 호출 activation/timeout 및 release/reconciliation 정책 전체 검증 |
+| P3.6 | 합성 refresh generation/timeout/ack, TTL·risk 재평가, 독립 Stop 우선, immutable snapshot 선행 commit 및 재평가/재시도/Stop race, 합성 refresh inbox·worker delivery | 실제 공급자 RefreshCoordinator, source rate limit/single-flight, committed market snapshot·권한/출처 검증, 운영 worker 경합 |
+| P3.7 | React Flow canvas/palette/inspector/minimap, undo/redo, node/edge 편집, 저장/가져오기/복제, 수동 fixture 결과·이력, reset/반복 설정 및 갱신 제어, clock 등록·상태/기한 조회, Switch 포트/선택 표시, owner-scoped top-level 합성 활성 집계/5초 poll 및 pinned run detail | connected AND/OR 요약, 전체 branch highlight, SSE/delta, 전체 상태·템플릿 UI |
+| P3.8 | 별도 DRY_RUN DB, 합성 event/intent ledger, 재시도·동시성·Stop, API 권한/CSRF, 실제 Chromium→HTTPS BFF→PG17 기본 UI roundtrip, clock/inbox lease/복구 및 populated 0028→head upgrade | 전체 명세의 property/경계 시험, 실제 provider/시장 이벤트 worker integration, Phase 3 exit 검토 |
 
 ## 현재 구조
 
@@ -27,6 +27,12 @@ Session 04: `0030_workflow_clock` 및 `workflow_clock.py` / `workflow_clock_cli.
 
 합성 갱신은 `POST /api/v1/strategy/dry-runs/{run_id}/refresh/{generation}`에 별도 status와 ACK 없는 Evaluation을 제출한다. 서버는 exact immutable snapshot을 먼저 별도 transaction에 확정하고 다시 읽어 평가한다. 임의 ACK는 거부한다. 재평가 시 기존 fresh data/quality/risk/Stop/epoch를 다시 확인하며 외부 I/O나 실제 공급자 확인을 수행하지 않는다. staging 후 Stop 또는 다른 평가가 먼저 commit되면 소비 시 차단된다.
 
+Session 05: Switch는 case_1~case_8 포트의 명시 우선순위, 첫 TRUE, 앞선 UNKNOWN/UNEVALUATED/부분 미선택이면 unknown 포트, 모두 FALSE일 때만 default. 모든 입력이 SKIPPED인 경로는 SKIPPED이며 memory/child 상태를 제거한다. 선택 포트는 평가 원장에 기록한다. 독립 Stop 경로에 Switch 또는 controlled_loop를 연결할 수 없다. Controlled loop는 임의 그래프 역방향 edge가 아니라 condition-only Workflow를 version/hash로 고정하여 2~20회, 1~3600초 기한, 이벤트당 최대 한 iteration 완료, 중복 참조 집합 차단, iteration별 독립 child state 및 재시작 복원. 완료 상태는 reset/deactivation 전까지 유지하되 재평가 때 현재 데이터 품질을 확인하며 최종 child state를 변경하지 않는다. timeout은 평가 이벤트 시점 처리(별도 범용 timer daemon 없음).
+
+`0031_workflow_inbox`는 합성 입력을 먼저 DB에 commit하고 독립 `workflow_inbox_cli`가 FIFO/head-of-line, lease/fencing, grant/import 재검사 후 평가/Intent/receipt를 동일 mode DB transaction으로 확정한다. per-run backlog 100/총 입력 10000, immutable event hash, reserved event ID, 직접 평가와 경쟁 차단, Stop 시 미처리 취소, 실패 시 savepoint rollback 후 rejected, 만료 lease 재획득. 합성 refresh의 snapshot과 enqueue를 먼저 commit한다. 별도 실제 주문 outbox가 아니며 evaluations/intents를 기존 mode-local 결과 원장으로 사용한다. historical/manual clock과만 사용하고 wall-clock 등록 run에는 enqueue 금지.
+
+모니터는 control의 acknowledged import와 mode ledger의 run ID/해시/owner를 대조하고 같은 mode-local SQL snapshot에서 page 및 활성 정의/실행 수를 집계한다. 유효 lease RUNNING, 최근 daemon poll 및 초기화된 정상 clock schedule MONITORING/WAITING만 활성으로 세며 수동/미처리/오류/중단/child 제외, definition ID 중복 제거. daemon pulse는 최근 성공 poll의 제한된 근거이며 전체 provider/worker health를 보장하지 않는다. 5초 REST polling, 실패/철회 시 수치 제거, poll 자체는 session idle 만료를 연장하지 않는다. pinned detail은 단일 run lock 아래 정의/state/clock/최신 평가를 읽는다. [운영 및 재현](../user-guide/PHASE3_CLOCK.md).
+
 Session 03: `group_member_condition`은 종목별 수익률에 level/cross/reversal을 적용하고 3값 ALL/ANY/N_OF_M/PERCENT를 계산한다. 엄격 coverage 실패는 raw와 별도로 effective UNKNOWN; 명시 partial의 판정 분모는 전체 구성종목 수. 주문 의도 게이트는 전체 유효 구성과 하위 호출별 품질까지 보수적으로 요구한다. `group_comparison`은 양 그룹 version/checksum/policy checksum을 고정하고 동일 기준/시각/세션/조정 및 그룹 간 source skew 검증 후 %p 차이를 계산한다. 단일 ETF는 한 종목의 벤치마크 그룹으로 구성할 수 있으나 실제 시장 데이터는 연결하지 않는다. 기준가 ID 변경은 stateful crossing/reversal 기준을 재설정한다.
 
 `GROUP_RETURN_SPEED`는 두 유효 완전 frame의 평균 수익률 변화와 실제 source 시각 차를 사용하며 동일 frame 재조회는 새 달성 사건이 아니다. 그룹 aggregate API는 optional previous/benchmark frame을 저장 버전으로 다시 계산하고 input ID 불변성 및 비교 조건을 검사한다. 임의 benchmark 수치나 이미 계산된 metrics를 외부 입력으로 신뢰하지 않는다. `derived_inputs`와 source_times로 입력 근거를 표시한다. RunState의 watermark는 등록된 source 및 그룹 구성원만 추적하며 이전 source_event_at 또는 같은 시각의 다른 ID를 UNKNOWN 처리한다. 과거 eval 결과는 수정하지 않는다. 기존 저장된 watermark 미포함 run은 이후 입력부터 추적하며 과거 원장 전체의 watermark backfill은 아직 수행하지 않는다. 같은 시각 정정은 보수적으로 보류한다.
@@ -35,6 +41,6 @@ Session 03: `group_member_condition`은 종목별 수익률에 level/cross/rever
 
 ## 운영 안전 및 후속 작업
 
-합성 DRY_RUN 전용이며 broker, 주문 credential, 실거래/외부 MCP, 실수집 권한은 추가하지 않았다. Phase 2 운영 검증 미완료(실제 provider 권한/수집, 운영 OIDC/DNS/egress 및 soak 등)는 그대로 보류한다. Phase 4~8 미착수. 일반 이벤트 inbox/worker 및 승인형 market snapshot/coordinator, 그래프/stateful 잔여 기능, monitoring 및 전체 수용 기준을 우선 보강한 뒤 exit를 다시 평가한다.
+합성 DRY_RUN 전용이며 broker, 주문 credential, 실거래/외부 MCP, 실수집 권한은 추가하지 않았다. Phase 2 운영 검증 미완료(실제 provider 권한/수집, 운영 OIDC/DNS/egress 및 soak 등)는 그대로 보류한다. Phase 4~8 미착수. 승인형 market snapshot/coordinator 및 group adapter, v1 draft migration, 참조/activation lifecycle, 나머지 monitoring 및 전체 수용 기준을 보강한 뒤 exit를 다시 평가한다.
 
-재현/시험 근거: [Phase 3 세션 01](../../.ai-context/phases/phase-03/2026-11-29-01.md), [세션 02](../../.ai-context/phases/phase-03/2026-11-29-02.md), [세션 03](../../.ai-context/phases/phase-03/2026-11-29-03.md), [세션 04](../../.ai-context/phases/phase-03/2026-11-29-04.md), [트러블슈팅](../troubleshooting/phase-03.md).
+재현/시험 근거: [Phase 3 세션 01](../../.ai-context/phases/phase-03/2026-11-29-01.md), [세션 02](../../.ai-context/phases/phase-03/2026-11-29-02.md), [세션 03](../../.ai-context/phases/phase-03/2026-11-29-03.md), [세션 04](../../.ai-context/phases/phase-03/2026-11-29-04.md), [세션 05](../../.ai-context/phases/phase-03/2026-11-29-05.md), [트러블슈팅](../troubleshooting/phase-03.md).

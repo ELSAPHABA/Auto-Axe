@@ -7,6 +7,7 @@ import os
 import secrets
 import socket
 import subprocess
+import sys
 import threading
 import time
 from datetime import UTC, datetime, timedelta
@@ -125,6 +126,7 @@ def test_real_browser_https_roundtrip(monkeypatch, tmp_path):
             )
             thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
             thread.start()
+            worker = None
             try:
                 for _ in range(100):
                     if server.started:
@@ -132,6 +134,17 @@ def test_real_browser_https_roundtrip(monkeypatch, tmp_path):
                     time.sleep(0.1)
                 else:
                     pytest.fail("HTTPS fixture not ready")
+                worker = subprocess.Popen(
+                    [
+                        sys.executable,
+                        "-m",
+                        "autoaxe.entrypoints.workflow_inbox_cli",
+                        "--interval",
+                        "1",
+                    ],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
                 result = subprocess.run(
                     ["node", "tests/strategy-real.mjs"],
                     cwd=web,
@@ -146,14 +159,28 @@ def test_real_browser_https_roundtrip(monkeypatch, tmp_path):
                 with psycopg.connect(dry_dsn) as conn:
                     assert conn.execute(
                         "SELECT count(*) FROM workflow.runs WHERE stopped"
-                    ).fetchone() == (2,)
+                    ).fetchone() == (3,)
                     assert conn.execute(
                         "SELECT count(*) FROM workflow.clock_schedules WHERE status='stopped'"
                     ).fetchone() == (1,)
                     assert conn.execute("SELECT count(*) FROM workflow.evaluations").fetchone() == (
-                        1,
+                        2,
                     )
                     assert conn.execute("SELECT count(*) FROM workflow.intents").fetchone() == (0,)
+                    assert conn.execute(
+                        "SELECT count(*) FROM workflow.event_inbox WHERE status='committed'"
+                    ).fetchone() == (1,)
+                    assert conn.execute(
+                        "SELECT healthy_until>clock_timestamp() FROM workflow.worker_pool "
+                        "WHERE kind='inbox'"
+                    ).fetchone() == (True,)
             finally:
+                if worker is not None:
+                    worker.terminate()
+                    try:
+                        worker.wait(timeout=10)
+                    except subprocess.TimeoutExpired:
+                        worker.kill()
+                        worker.wait(timeout=5)
                 server.should_exit = True
                 thread.join(timeout=10)

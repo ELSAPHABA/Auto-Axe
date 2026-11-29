@@ -26,7 +26,15 @@ def legacy_state(state):
     raw.pop("cycle")
     raw.pop("watermarks")
     for memory in raw["memory"].values():
-        for key in ("members", "group_snapshot", "group_refs", "last_sample_at", "baseline_refs"):
+        for key in (
+            "members",
+            "group_snapshot",
+            "group_refs",
+            "last_sample_at",
+            "baseline_refs",
+            "loop_invocation",
+            "loop_seen_refs",
+        ):
             memory.pop(key)
     for intent in raw["emitted"]:
         intent.pop("reset_epoch")
@@ -37,6 +45,8 @@ def legacy_result(result):
     raw = result.model_dump(mode="json")
     raw["state"] = legacy_state(result.state)
     raw.pop("source_quality_ok")
+    for node in raw["nodes"].values():
+        node.pop("selected_port")
     for intent in raw["new_intents"]:
         intent.pop("reset_epoch")
     return raw

@@ -159,6 +159,22 @@ def test_clock_worker_lease_recovery_and_stop(monkeypatch):
             assert process.returncode == 0, process.stderr
             assert process.stdout.strip() == "clock worker: active"
             assert client.get(cli).json()["evaluation_seq"] == 1
+            assert client.get(ROOT + "/dry-runs").json()["active_definitions"] == 0
+            with psycopg.connect(dry) as c:
+                store.worker_pulse(c, "clock", 2)
+            overview = client.get(ROOT + "/dry-runs?limit=1")
+            assert overview.status_code == 200, overview.json()
+            assert overview.json()["active_definitions"] == 1
+            assert overview.json()["active_runs"] == 2
+            assert overview.json()["next_cursor"] is not None
+            assert overview.json()["clock_pool_healthy"] is True
+            with psycopg.connect(dry) as c:
+                c.execute(
+                    "UPDATE workflow.worker_pool SET "
+                    "last_poll_at=clock_timestamp()-interval '2 min',"
+                    "healthy_until=clock_timestamp()-interval '1 min' WHERE kind='clock'"
+                )
+            assert client.get(ROOT + "/dry-runs").json()["active_runs"] == 0
             # Reconstruct an already-enrolled run after an extended outage.
             # Direct fixture SQL is deliberate: public enrollment rejects historical
             # replay, and no production clock is modified by this test.

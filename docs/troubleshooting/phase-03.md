@@ -31,3 +31,10 @@
 - 수정: source time 및 frame input identity 검증, baseline 변경 시 stateful 비교 재기준화, epoch 내 immutable source watermark, 두 그룹 pin 및 참조 보호, nested invocation 품질 gate. 기존 승인 hash의 JSON key 순서는 canonical sorting으로 유지된다.
 - 구현 중 tuple frame_key 및 str trigger key, NodeResult와 Truth 변수 재사용에 mypy 오류가 발생해 변수명을 분리했다. 이전 session의 `strategy-real.mjs` 신규 파일에 console no-undef lint 오류가 있어 node:console 명시 import로 수정했다.
 - 한계: 기존 run의 watermark 없는 과거 원장 backfill은 아직 없고 동시각 정정은 보류한다. 부분 group 집계는 명시 정책에만 허용하고 intent는 complete snapshot 요구. 실제 market data adapter/clock worker 및 기존 데이터 업그레이드 검증은 미수행.
+
+## TS-03-06 — 분기·반복 및 durable inbox
+
+- Switch 포트 우선순위와 UNKNOWN/default 구분, 미선택 경로의 상태 초기화, 조건 전용 bounded loop와 iteration별 invocation을 추가했다. mypy의 LoopConfig/IntentConfig 변수 충돌은 이름 분리, SQL 장문은 Ruff에 맞추어 분할했다.
+- 동기 평가와 queue를 섞으면 FIFO 및 snapshot 순서를 우회할 수 있어 run lock/예약 ID guard, lease 검증 및 Stop 취소를 추가했다. 실패한 평가의 중간 observation reference write도 savepoint rollback한다. 기존 0028→최신 DB upgrade fixture에서 새 default 상태를 소급 기록하지 않는다.
+- 활성 수는 단순 저장/예약/수동 실행 및 하위 호출을 포함하지 않는다. clock 등록만으로 worker 생존을 보장하지 않으므로 daemon poll TTL 및 초기 tick을 요구한다. 모니터는 owner/import/해시 확인 후 count와 page를 같은 mode snapshot에서 조회하며 REST polling은 세션 idle TTL을 연장하지 않는다.
+- 제한: 합성 입력 전용, wall clock과 historical inbox 혼합 금지. 실제 market RefreshCoordinator, source single-flight 및 실제 운영 daemon/egress/soak는 별도 수용 기준이다.
