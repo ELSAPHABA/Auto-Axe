@@ -7,7 +7,7 @@ from pathlib import Path
 
 import psycopg
 import pytest
-from psycopg.errors import InsufficientPrivilege
+from psycopg.errors import InsufficientPrivilege, ReadOnlySqlTransaction
 from psycopg.types.json import Jsonb
 from testcontainers.postgres import PostgresContainer
 
@@ -23,6 +23,7 @@ from autoaxe.application.scrape_broker import (
     schedule_due,
     submit,
 )
+from autoaxe.entrypoints.fedwatch_status import status as fedwatch_status
 from autoaxe.infrastructure.db_bootstrap import provision
 from autoaxe.infrastructure.market_store import (
     PermissionDenied,
@@ -92,6 +93,12 @@ def test_generic_scheduler_and_review_fences(monkeypatch, cnn_details):
             with psycopg.connect(market) as conn:
                 return schedule_due(conn, source)
 
+        def report():
+            with psycopg.connect(market) as conn:
+                result = fedwatch_status(conn)
+                assert conn.execute("SHOW transaction_read_only").fetchone() == ("on",)
+                return result
+
         def lease(source):
             with psycopg.connect(market) as conn:
                 item = claim(conn, source=source, scheduled_only=True)
@@ -148,6 +155,13 @@ def test_generic_scheduler_and_review_fences(monkeypatch, cnn_details):
 
         assert tick("cme_fedwatch") == "blocked"
         assert tick("cme_fedwatch_archive") == "blocked"
+        unavailable = report()
+        assert unavailable["fallback_needed_by_primary"]
+        assert not any(item["source_permission"] for item in unavailable["sources"])
+        with psycopg.connect(market) as conn:
+            fedwatch_status(conn)
+            with pytest.raises(ReadOnlySqlTransaction):
+                conn.execute("UPDATE ops.scrape_jobs SET status='revoked' WHERE false")
         grant("cme_fedwatch")
         grant("cme_fedwatch_archive")
         assert tick("cme_fedwatch_archive") == "not_due"
@@ -188,10 +202,34 @@ def test_generic_scheduler_and_review_fences(monkeypatch, cnn_details):
             with pytest.raises(PermissionDenied):
                 gate(conn, candidate["series_id"], "trading")
         quarantine(fw, [candidate])
+        pending = report()["sources"][0]
+        assert pending["latest_job"]["status"] == "quarantined"
+        assert pending["latest_job"]["result_sha256"]
+        assert pending["latest_checked_receipt"] is None
         review(fw, {candidate["series_id"]: "percent"})
         with psycopg.connect(market) as conn:
             assert promote_reviewed(conn, fw.job_id) == "promoted"
             assert promote_reviewed(conn, fw.job_id) == "duplicate"
+        primary = report()
+        assert not primary["fallback_needed_by_primary"]
+        assert primary["sources"][0]["latest_checked_receipt"]["integrity_verified"]
+        # Independently demonstrate that a checked status cannot mask an
+        # invalid promotion receipt. Only the disposable DB admin does this.
+        with psycopg.connect(admin, dbname="autoaxe_market") as conn:
+            receipt_ids = conn.execute(
+                "SELECT observation_ids FROM ops.scrape_promotions WHERE job_id=%s",
+                (fw.job_id,),
+            ).fetchone()[0]
+            conn.execute(
+                "UPDATE ops.scrape_promotions SET observation_ids='[]'::jsonb WHERE job_id=%s",
+                (fw.job_id,),
+            )
+        assert not report()["sources"][0]["latest_checked_receipt"]["integrity_verified"]
+        with psycopg.connect(admin, dbname="autoaxe_market") as conn:
+            conn.execute(
+                "UPDATE ops.scrape_promotions SET observation_ids=%s WHERE job_id=%s",
+                (Jsonb(receipt_ids), fw.job_id),
+            )
         read_dsn = psycopg.conninfo.make_conninfo(
             **opts,
             dbname="autoaxe_market",
@@ -229,6 +267,11 @@ def test_generic_scheduler_and_review_fences(monkeypatch, cnn_details):
                 == "failed"
             )
         assert tick("cme_fedwatch") == "blocked"
+        failure = report()
+        assert failure["fallback_needed_by_primary"]
+        assert not failure["sources"][0]["adapter_and_circuit_ready"]
+        assert failure["sources"][0]["latest_job"]["status"] == "failed"
+        assert failure["sources"][0]["latest_checked_receipt"]["integrity_verified"]
         assert tick("cme_fedwatch_archive") == "scheduled"
         archived = lease("cme_fedwatch_archive")
         archive_sid = "US_FED_RATE_PROBABILITY_ARCHIVE"
@@ -249,6 +292,8 @@ def test_generic_scheduler_and_review_fences(monkeypatch, cnn_details):
             assert promote_reviewed(conn, archived.job_id) == "duplicate"
             with pytest.raises(PermissionDenied):
                 gate(conn, archive_sid, "trading")
+        archived_status = report()["sources"][1]
+        assert archived_status["latest_checked_receipt"]["integrity_verified"]
         with psycopg.connect(read_dsn) as conn:
             cutoff = conn.execute("SELECT clock_timestamp()").fetchone()[0]
             assert (
@@ -334,6 +379,10 @@ def test_generic_scheduler_and_review_fences(monkeypatch, cnn_details):
             assert archive_needed(conn)
         assert tick("cme_fedwatch_archive") == "scheduled"
         grant("cme_fedwatch", adapter=False)
+        revoked = report()
+        assert revoked["fallback_needed_by_primary"]
+        assert not revoked["sources"][0]["adapter_and_circuit_ready"]
+        assert revoked["sources"][0]["latest_checked_receipt"] is None
         with psycopg.connect(read_dsn) as conn:
             cutoff = conn.execute("SELECT clock_timestamp()").fetchone()[0]
             assert (

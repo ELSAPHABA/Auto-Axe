@@ -2,7 +2,11 @@
 
 2026-11-27 KST. 원본 [Phase 계획](PHASE_PLAN.md) §5의 P2.1~P2.8을 변경하지 않는다. [상세 세션 기록](../../.ai-context/phases/phase-02/2026-11-27-01.md) · [별도 트러블슈팅](../troubleshooting/phase-02.md) · [전체 운영 맥락](../../.ai-context/CONTEXT.md).
 
-## 최신 사용자 변경 — Session 44
+## 최신 사용자 변경 — Session 45
+
+[Session 45](../../.ai-context/phases/phase-02/2026-11-29-45.md): 열린 CME 화면에서 실제 8개 target 및 유일한 날짜 selector 확인, 비활성 v6 예제 제공. 실제 mount digest/worker fingerprint/manifest 선행 검증, 읽기 전용 DB 상태 및 검수/승격/저장 integrity 검사 추가. 운영 설정 입력 요청 대기, 실제 권한/egress/수집 미검증, Phase2 VALIDATION_PENDING.
+
+## 이전 사용자 변경 — Session 44
 
 [Session 44](../../.ai-context/phases/phase-02/2026-11-29-44.md): v6 native browser redirect 구현 후보. Flattened CDP OOPIF 사전 연결, 실제 browser-issued 302/쿠키/POST 흐름, 동일 frame/session/DOM owner, 악성 또는 예상 외 요청 차단을 실제 Chromium 로컬 TLS fixture로 검증. v1–v5 보존. 실제 CME 운영 자동 수집 및 승인/manifest/egress/DB 미검증. Phase2 VALIDATION_PENDING.
 

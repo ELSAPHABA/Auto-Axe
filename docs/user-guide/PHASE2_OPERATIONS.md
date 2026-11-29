@@ -52,6 +52,20 @@ Session 43: `python scripts/phase2_ops.py --profile fedwatch --profile fedwatch-
 
 Session 44: 초기 302 처리를 지원하는 v6 후보는 구현되어 합성 TLS fixture로 검증되었다. 실제 허용된 운영 manifest의 `version: 6`만 새 경로를 선택하며, v5 이하 동작은 그대로이다. `AUTOAXE_FEDWATCH_DOM_CONTRACT`에 독립 검수한 파일을 지정하고 `AUTOAXE_FEDWATCH_DOM_SHA256`에는 실제 파일의 SHA-256을 입력한다(PowerShell `(Get-FileHash -Algorithm SHA256 -LiteralPath <실제 manifest 경로>).Hash.ToLowerInvariant()`). 세션 식별자/로그인 정보는 manifest에 넣지 않는다. v6의 임시 CDP 포트는 worker loopback 전용이며 포트 공개/host network 금지, egress 및 broker 접근 경계 독립 검증 필수. 실제 공급자 권한과 운영 환경이 없는 상태에서는 예제 값을 복사하여 승인하거나 활성화하지 않는다.
 
+Session 45: [비활성 v6 manifest 예제](../examples/fedwatch-v6.contract.example.json)는 공개 화면에서 확인한 CSS selector 및 8개 ordered target을 포함한다. 실제 frame URL의 사용자 관련 값을 저장하지 않았으므로 독립 검수자가 허용된 공개 진입 URL, 현재 permission_version, 실제 evidence_ref, 만료일을 확인하여 Git 외부의 사본에 입력한다. 예제를 그대로 해싱해도 운영 preflight는 거부한다. preflight는 실제 파일 SHA-256 및 worker 인증서 DER 지문, 필수 TLS 파일 존재/크기까지 확인하나 TLS 신뢰, 실제 접속 및 권한 증명의 대체가 아니다.
+
+운영 환경과 권한이 준비되면 다음 순서로 상태와 실제 수집을 분리 검증한다. 모든 명령은 기존 운영 DB만 대상으로 하며 예제 값으로 실행하지 않는다.
+
+```powershell
+python scripts/phase2_ops.py --profile fedwatch --profile fedwatch-archive preflight
+python scripts/phase2_ops.py --profile fedwatch --profile fedwatch-archive fedwatch-status --confirm-existing-infra
+# 승인/제한 egress 검수 후에만 시작
+python scripts/phase2_ops.py --profile fedwatch --profile fedwatch-archive up --confirm-existing-infra --confirm-egress
+python scripts/phase2_ops.py --profile fedwatch --profile fedwatch-archive fedwatch-status --confirm-existing-infra
+```
+
+`fedwatch-status`는 read-only repeatable-read transaction에서 source_permission, adapter_and_circuit_ready, fallback_needed_by_primary, latest_job, latest_checked_receipt를 보고한다. 후보가 quarantine에 있으면 독립 검수와 해시 기반 승격이 먼저 필요하다. `integrity_verified: true`는 현재 permission version의 최신 checked receipt와 실제 저장 레코드의 정합성을 뜻하며, 실측 시각/freshness, 공급자 이용권, 실제로 운영에서 수집했다는 독립 증거는 아니다. 출력에는 시장 값/DSN/토큰/검수 근거 원문이 포함되지 않는다. Archive만 설정된 경우 해당 profile만 선택한다. 실패 재현 목적으로 운영 회로, 권한, 시계 또는 데이터베이스를 조작하지 않는다.
+
 SEIBro는 기존 신뢰 호스트의 backend 환경에서 별도 실행한다. Docker socket을 컨테이너에 노출하지 않는 설계이다. 전용 이미지 빌드/네트워크/승인 후 `python -m autoaxe.entrypoints.seibro_review_cli run-daily --execute-approved --egress-verified` (backend venv, `AUTOAXE_MARKET_RUNTIME_DSN`, `AUTOAXE_SEIBRO_RESTRICTED_EGRESS_NETWORK` 및 기존 이미지/Compose 설정 필요). 운영 예약·15 scope 원자적 승격을 유지한다. 기존 [Compose 안내](../../infra/compose/README.md) 및 SEIBro 문서를 참조한다. BTC 현물 gap 복구는 검증된 historicalTrades 경로가 준비되기 전 fail closed; 금속 복구는 10 페이지/10,000 ID 제한. spot/metals 장애 시 검수 후 재시작하며 무제한 재접속하지 않는다.
 
 ## 검수 및 남은 단계

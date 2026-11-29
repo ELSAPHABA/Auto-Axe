@@ -4,9 +4,11 @@ import argparse
 import hashlib
 import json
 import re
+import ssl
 import subprocess
-from pathlib import Path
-from urllib.parse import urlsplit
+from datetime import UTC, datetime
+from pathlib import Path, PurePosixPath
+from urllib.parse import parse_qsl, urlsplit
 from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -35,6 +37,90 @@ def captured(command):
     if result.returncode:
         raise ValueError("Docker configuration or infrastructure inspection failed")
     return result.stdout
+
+
+def mounted_file(service, container_path):
+    """Resolve only an exact file or directory bind already checked read-only."""
+    # Container paths use POSIX semantics, including on Windows hosts.
+    target = PurePosixPath(container_path)
+    for mount in service.get("volumes", []):
+        if mount.get("type") != "bind" or not mount.get("read_only"):
+            continue
+        try:
+            relative = target.relative_to(PurePosixPath(mount["target"]))
+        except ValueError:
+            continue
+        path = Path(mount["source"]).joinpath(*relative.parts)
+        if not path.is_file():
+            raise ValueError("required evidence/TLS file missing: " + target.name)
+        return path
+    raise ValueError("required read-only file mount missing: " + target.name)
+
+
+def validate_fedwatch_files(services):
+    """Verify actual bytes, not merely a hex-shaped digest or directory path."""
+    for name in ("fedwatch-worker", "fedwatch-archive-worker"):
+        if name not in services:
+            continue
+        worker = services[name]
+        broker = services["scrape-broker"]
+        worker_env, broker_env = worker["environment"], broker["environment"]
+        for svc, env, keys in (
+            (worker, worker_env, ("AUTOAXE_SCRAPE_BROKER_CA", "AUTOAXE_SCRAPER_CERT",
+                                  "AUTOAXE_SCRAPER_KEY")),
+            (broker, broker_env, ("AUTOAXE_SCRAPE_BROKER_CERT", "AUTOAXE_SCRAPE_BROKER_KEY",
+                                  "AUTOAXE_SCRAPE_BROKER_CLIENT_CA")),
+        ):
+            for key in keys:
+                path = mounted_file(svc, env[key])
+                if not 0 < path.stat().st_size <= 1024 * 1024:
+                    raise ValueError("invalid evidence/TLS file size: " + key)
+        cert = mounted_file(worker, worker_env["AUTOAXE_SCRAPER_CERT"])
+        try:
+            leaf = re.search(rb"-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----",
+                             cert.read_bytes())
+            if not leaf:
+                raise ValueError("missing leaf")
+            der = ssl.PEM_cert_to_DER_cert(leaf.group().decode("ascii"))
+        except (ValueError, UnicodeError):
+            raise ValueError("invalid FedWatch worker certificate") from None
+        if hashlib.sha256(der).hexdigest() != broker_env["AUTOAXE_SCRAPER_CERT_SHA256"].lower():
+            raise ValueError("FedWatch worker certificate fingerprint mismatch")
+        if name == "fedwatch-worker":
+            path = mounted_file(worker, worker_env["AUTOAXE_SCRAPE_DOM_CONTRACT"])
+            with path.open("rb") as stream:
+                raw = stream.read(16385)
+            if (not 0 < len(raw) <= 16384 or
+                    hashlib.sha256(raw).hexdigest() !=
+                    worker_env["AUTOAXE_SCRAPE_DOM_CONTRACT_SHA256"]):
+                raise ValueError("FedWatch DOM contract digest mismatch")
+            validate_fedwatch_manifest_preflight(raw)
+
+
+def validate_fedwatch_manifest_preflight(raw):
+    """Reject incomplete/expired examples; the worker performs full validation."""
+    try:
+        manifest = json.loads(raw)
+        expires = datetime.fromisoformat(manifest["expires_at"])
+        frame = urlsplit(manifest["frame_url"])
+        if (
+            manifest["source_id"] != "cme_fedwatch"
+            or type(manifest["permission_version"]) is not int
+            or manifest["permission_version"] < 1
+            or not isinstance(manifest["evidence_ref"], str)
+            or not manifest["evidence_ref"].strip()
+            or expires.utcoffset() is None
+            or expires <= datetime.now(UTC)
+            or (frame.scheme, frame.netloc, frame.path)
+            != ("https", "cmegroup-tools.quikstrike.net", "/User/QuikStrikeTools.aspx")
+            or frame.fragment
+            or not frame.query
+            or any(k.casefold() in {"insid", "qsid"} for k, _ in
+                   parse_qsl(frame.query, keep_blank_values=True))
+        ):
+            raise ValueError("incomplete or expired")
+    except (KeyError, TypeError, ValueError, AttributeError):
+        raise ValueError("FedWatch DOM contract incomplete, expired or unreviewed entry") from None
 
 
 def validate(config, *, operational=False):
@@ -106,6 +192,7 @@ def validate(config, *, operational=False):
         for mount in svc.get("volumes", []):
             if mount.get("type") == "bind" and not Path(mount["source"]).exists():
                 raise ValueError(f"missing read-only evidence/TLS mount for {name}")
+    validate_fedwatch_files(services)
     active_networks = {name for svc in services.values() for name in svc.get("networks", {})}
     external = {}
     for name in active_networks:
@@ -157,7 +244,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--env-file", type=Path, default=ROOT / ".env.phase2")
     parser.add_argument("--profile", action="append", choices=PROFILES, default=[])
-    parser.add_argument("action", choices=("config", "preflight", "up", "ps", "logs", "down", "browser-check"))
+    parser.add_argument("action", choices=("config", "preflight", "up", "ps", "logs", "down", "browser-check", "fedwatch-status"))
     parser.add_argument("--confirm-existing-infra", action="store_true")
     parser.add_argument("--confirm-egress", action="store_true")
     args = parser.parse_args()
@@ -167,7 +254,7 @@ def main():
     try:
         if args.action == "browser-check":
             browser_check()
-        elif args.action in {"config", "preflight", "up"}:
+        elif args.action in {"config", "preflight", "up", "fedwatch-status"}:
             if not args.env_file.is_file():
                 raise ValueError("operational environment file missing")
             config = json.loads(captured(base + ["config", "--format", "json"]))
@@ -177,6 +264,18 @@ def main():
                 return
             if args.action == "preflight":
                 print("Phase 2 operational configuration/networks validated (no service or provider/DB call)")
+                return
+            if args.action == "fedwatch-status":
+                if not args.confirm_existing_infra:
+                    raise ValueError("explicit existing-infrastructure confirmation required")
+                selected = set(args.profile) & {"fedwatch", "fedwatch-archive"}
+                if not selected:
+                    raise ValueError("select a FedWatch profile for read-only status")
+                service = sorted(selected)[0] + "-scheduler"
+                subprocess.run(base + ["build", service], cwd=ROOT, check=True)
+                subprocess.run(base + ["run", "--rm", "--no-deps", "-T", service,
+                                "/app/.venv/bin/python", "-m",
+                                "autoaxe.entrypoints.fedwatch_status"], cwd=ROOT, check=True)
                 return
             if not args.confirm_existing_infra or args.profile and not args.confirm_egress:
                 raise ValueError("explicit existing-infrastructure and selected egress confirmation required")

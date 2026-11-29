@@ -1,8 +1,13 @@
 """Credential-free operational Compose and checked-in browser policy checks."""
 
+import base64
 import copy
+import hashlib
 import json
+import tempfile
 import unittest
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import phase2_ops as ops
 
@@ -47,6 +52,70 @@ class OperationalConfigurationTests(unittest.TestCase):
                     cfg["services"][name][key] = value
                     with self.assertRaises(ValueError):
                         ops.validate(cfg)
+
+    def test_fedwatch_actual_file_digests(self):
+        # Synthetic byte fixture: this tests digest checks, not TLS trust.
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            worker = root / "worker"
+            broker = root / "broker"
+            worker.mkdir()
+            broker.mkdir()
+            der = b"synthetic leaf bytes"
+            (worker / "worker.pem").write_bytes(
+                b"-----BEGIN CERTIFICATE-----\n" + base64.b64encode(der)
+                + b"\n-----END CERTIFICATE-----\n"
+            )
+            for file in (
+                worker / "worker.key", worker / "server-ca.pem",
+                broker / "server.pem", broker / "server.key", broker / "client-ca.pem",
+            ):
+                file.write_bytes(b"synthetic nonempty file")
+            manifest = root / "manifest.json"
+            manifest.write_text(json.dumps({
+                "version": 6, "source_id": "cme_fedwatch",
+                "permission_version": 1,
+                "expires_at": (datetime.now(UTC) + timedelta(days=1)).isoformat(),
+                "evidence_ref": "synthetic digest unit test",
+                "frame_url": "https://cmegroup-tools.quikstrike.net/User/QuikStrikeTools.aspx?fixture=1",
+            }), encoding="utf-8")
+            config = copy.deepcopy(self.config)
+            services = config["services"]
+            subset = {name: services[name] for name in (
+                "fedwatch-worker", "fedwatch-archive-worker", "scrape-broker",
+            )}
+            for name, service in subset.items():
+                for mount in service["volumes"]:
+                    mount["source"] = str(
+                        manifest if mount["target"] == "/run/fedwatch/contract.json"
+                        else broker if name == "scrape-broker" else worker
+                    )
+            subset["scrape-broker"]["environment"]["AUTOAXE_SCRAPER_CERT_SHA256"] = (
+                hashlib.sha256(der).hexdigest()
+            )
+            subset["fedwatch-worker"]["environment"]["AUTOAXE_SCRAPE_DOM_CONTRACT_SHA256"] = (
+                hashlib.sha256(manifest.read_bytes()).hexdigest()
+            )
+            ops.validate_fedwatch_files(subset)
+            manifest.write_bytes(b'{"version":5}')
+            with self.assertRaisesRegex(ValueError, "DOM contract digest mismatch"):
+                ops.validate_fedwatch_files(subset)
+            manifest.write_bytes(
+                (ops.ROOT / "docs/examples/fedwatch-v6.contract.example.json").read_bytes()
+            )
+            subset["fedwatch-worker"]["environment"]["AUTOAXE_SCRAPE_DOM_CONTRACT_SHA256"] = (
+                hashlib.sha256(manifest.read_bytes()).hexdigest()
+            )
+            with self.assertRaisesRegex(ValueError, "contract incomplete"):
+                ops.validate_fedwatch_files(subset)
+            archive_only = {k: v for k, v in subset.items() if k != "fedwatch-worker"}
+            ops.validate_fedwatch_files(archive_only)
+            subset["scrape-broker"]["environment"]["AUTOAXE_SCRAPER_CERT_SHA256"] = "0" * 64
+            with self.assertRaisesRegex(ValueError, "fingerprint mismatch"):
+                ops.validate_fedwatch_files(archive_only)
+            (worker / "worker.key").unlink()
+            with self.assertRaisesRegex(ValueError, "TLS file missing: worker.key"):
+                ops.validate_fedwatch_files(archive_only)
 
 
 if __name__ == "__main__":
