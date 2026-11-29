@@ -29,6 +29,7 @@ export type MarketCaptureReceipt = Schema["Receipt"];
 export type CommittedCheck = Schema["CommittedCheck"];
 export type CommittedSequence = Schema["SequenceResult"];
 export type DailyGroupPreview = Schema["DailyGroupPreview"];
+export type IntradayGroupPreview = Schema["IntradayPreview"];
 export type DraftRecord = Schema["DraftRecord"];
 export type DraftPage = Schema["DraftPage"];
 

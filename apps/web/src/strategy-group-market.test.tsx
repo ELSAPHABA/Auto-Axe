@@ -1,7 +1,10 @@
 import "@testing-library/jest-dom/vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
-import { GroupMarketPreview } from "./strategy-group-market";
+import {
+  GroupMarketPreview,
+  IntradayGroupMarketPreview,
+} from "./strategy-group-market";
 import { strategyRequest, type GroupRecord } from "./strategy-api";
 
 vi.mock("./strategy-api", () => ({ strategyRequest: vi.fn() }));
@@ -72,4 +75,47 @@ test("daily comparison is explicit, version bound, and clears stale results on e
   fireEvent.click(screen.getByRole("button", { name: "확정 일봉 조회" }));
   await screen.findByRole("alert");
   expect(screen.queryByText(/일봉 품질:/)).not.toBeInTheDocument();
+});
+
+test("intraday comparison requires an explicit offset and rejects mismatched or denied results", async () => {
+  const call = vi.mocked(strategyRequest);
+  render(<IntradayGroupMarketPreview group={group} disabled={false} />);
+  const button = screen.getByRole("button", { name: "확정 장중 가격 조회" });
+  expect(call).not.toHaveBeenCalled();
+  fireEvent.change(screen.getByLabelText("장중 기준 시각 (ISO 8601)"), {
+    target: { value: "2026-11-25T15:55:00" },
+  });
+  expect(button).toBeDisabled();
+  fireEvent.change(screen.getByLabelText("장중 기준 시각 (ISO 8601)"), {
+    target: { value: "2026-11-25T15:55:00Z" },
+  });
+  const report = {
+    mode: "committed_intraday_group_preview",
+    execution_allowed: false,
+    price_basis: "unadjusted",
+    group_id: "daily",
+    version: 1,
+    group_checksum: group.checksum,
+    reference_at: "2026-11-25T15:55:00Z",
+    as_of: "2026-11-25T16:00:00Z",
+    quality: "UNKNOWN",
+    valid_count: 0,
+    total_count: 1,
+    weight_coverage: "0",
+    excluded: { "XNAS:NVDA:equity": "source_permission_denied" },
+    pairs: {},
+    metrics: { GROUP_AVG_RETURN: null },
+    snapshot_hash: "a".repeat(64),
+  };
+  call.mockResolvedValueOnce(report);
+  fireEvent.click(button);
+  await screen.findByText(/장중 품질: UNKNOWN/);
+  expect(call).toHaveBeenLastCalledWith(
+    "/groups/daily/intraday-market-preview?version=1&reference_at=2026-11-25T15%3A55%3A00Z",
+  );
+  expect(screen.getByText(/source_permission_denied/)).toBeInTheDocument();
+  call.mockResolvedValueOnce({ ...report, execution_allowed: true });
+  fireEvent.click(button);
+  await screen.findByRole("alert");
+  expect(screen.queryByText(/장중 품질:/)).not.toBeInTheDocument();
 });

@@ -39,7 +39,10 @@ import {
 import { RunLiveMonitor, RunMonitor } from "./strategy-monitor";
 import { RunReservations, WorkflowReferences } from "./strategy-lifecycle";
 import { MarketCapture } from "./strategy-capture";
-import { GroupMarketPreview } from "./strategy-group-market";
+import {
+  GroupMarketPreview,
+  IntradayGroupMarketPreview,
+} from "./strategy-group-market";
 import { ServerDrafts } from "./strategy-drafts";
 
 function message(error: unknown): string {
@@ -604,6 +607,13 @@ export function GroupsPage() {
       {saved && (
         <GroupMarketPreview
           key={saved.checksum}
+          group={saved}
+          disabled={busy}
+        />
+      )}
+      {saved && (
+        <IntradayGroupMarketPreview
+          key={"intraday:" + saved.checksum}
           group={saved}
           disabled={busy}
         />

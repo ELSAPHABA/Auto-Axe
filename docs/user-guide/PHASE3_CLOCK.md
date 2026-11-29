@@ -172,3 +172,7 @@ apps/backend/.venv/Scripts/python.exe -m pytest apps/backend/tests/test_workflow
 
 - Workflow 실행 목록에서 COMMITTED 그룹 실행 선택. REST live-view/SSE로 그룹 평가 순번, checkpoint, manual/managed/waiting_clock_poll/stopped/authority_changed 및 최근 정상 clock/event poll을 표시. 기존 합성 실행 집계에 포함하지 않는다. scope 부족 시 확정 lane만 표시. 합성 입력/clock/capture 버튼 숨김, Stop 유지.
 - `원본 검증 및 상세 조건 조회` 버튼은 해당 frame의 원본과 현재 source 권한을 재검증하는 GET 요청. 과거 raw/effective/hit/reason만 표시하며 가격·수익률은 표시하지 않는다. 새 frame, 권한 버전 변경, stream disconnect 또는 조회 실패 시 기존 상세 제거. 같은 frame에서 source permission만 바뀌면 상세 재조회 필요. 120초 최근 poll은 가동/현재 신호/실행 권한 보장이 아니다.
+
+## 장중 그룹 비교 화면 (Session 27)
+
+- 그룹 화면에서 저장된 버전을 선택한 뒤 시장 원장 장중 그룹 비교의 기준 시각에 ISO 8601 UTC(Z) 또는 명시적 오프셋을 입력하고 `확정 장중 가격 조회` 클릭. 서버가 동일 정규장/권한/TTL/skew/coverage를 판단한다. 실제 source 승인 전 UNKNOWN 가능. 원본 가격/수익률/refs 및 제외 사유를 표시하고 요청 실패/불일치/입력 변경 시 이전 결과 제거. 일봉/거래량 대체나 자동 조회/실행 없음.

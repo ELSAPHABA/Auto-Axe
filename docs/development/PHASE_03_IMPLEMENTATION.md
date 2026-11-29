@@ -17,6 +17,8 @@
 
 ## 현재 구조
 
+Session 27: 그룹 화면의 읽기 전용 장중 비교 UI를 기존 0045 owner GET API에 연결. explicit timezone reference, version/checksum/time/price basis/execution_allowed 응답 검증, count/weight coverage 및 원본 가격/refs/제외 사유 표시. 실제 공급원 승인/수집 및 실행 경로 미변경. [Session 27](../../.ai-context/phases/phase-03/2026-11-30-27.md).
+
 Session 26: 기존 0048 group history/anchor/polls의 bounded metadata-only REST/SSE monitor, owner scopes/auth version 검증, COMMITTED overview 및 fixture lane UI guard. 상세 조건은 명시 원본 재생 GET으로 현재 source 권한/참조/hash 검증 후 과거 판정만 표시. 현재 source signal/uptime/주문 가능성 아님. 실제 Chromium HTTPS BFF/PG17 SSE 및 Stop 확인. [Session 26](../../.ai-context/phases/phase-03/2026-11-30-26.md).
 
 Session 25: 0048 managed group enrollment 및 poll evidence, 기존 seed history/auth/policy pin, clock freshness120초 및 recovery fence, 자동 latest-pair 평가(중간 version gap은 memory reset), manual append 차단, 원본 head/refs 및 기존 checkpoint replay 유지. 명시 CLI --enroll/--evaluate와 clock worker, 동일 transaction poll 기록. 그룹 모니터 REST/SSE/UI, 장기 운영/다중 그룹/Intent는 후속. [Session 25](../../.ai-context/phases/phase-03/2026-11-30-25.md).

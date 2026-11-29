@@ -4,6 +4,8 @@
 
 ## METADATA (메타데이터)
 
+- **최신 Phase 3 Session 27 (2026-11-30):** [intraday group preview UI](phases/phase-03/2026-11-30-27.md). Session26 2ff07c7 pushed. 저장 그룹 버전의 explicit ISO8601 reference, 기존 owner GET intraday-market-preview, quality/coverage/prices/refs/metrics/excluded, response binding 및 stale result clear, no client calculation/auto fetch/order. Phase3 IN_PROGRESS: multi-group/relative/speed/child/common evaluator, Intent/risk/active refresh/activation/ordinal 및 acceptance. 실제 provider/실거래/운영 배포 없음.
+
 - **최신 Phase 3 Session 26 (2026-11-30):** [group REST/SSE monitor](phases/phase-03/2026-11-30-26.md). Session25 regression5 pass 및 6404eb4 push 성공. GroupMonitor metadata only/owner scopes/auth redact, overview COMMITTED, latest frame/checkpoint/poll, explicit original replay detail, SSE lane flag로 fixture UI 차단, generated API/TS. PG17 및 신규 build 실제 Chromium HTTPS/BFF/SSE/Stop, web27 tests. Phase3 IN_PROGRESS: multi-group/relative/speed/child/공통 workflow, Intent/risk/active refresh/activation/ordinal·editor/exit. 실제 provider/실거래/운영 배포 없음.
 
 - **최신 Phase 3 Session 25 (2026-11-30):** [managed group worker/readiness](phases/phase-03/2026-11-30-25.md). 시작 main 1072aa3 clean, Session23/24 CI success. 0048 opt-in enrollment/auth/policy pin + clock/event poll, 120s clock freshness 및 recovery invalidation, manual guard, DB-only latest pair automatic evaluation, head/continuity/discontinuity, old hash/anchor 유지. PG17 43 frames/rollback/recovery/skip/Stop 및 비통합 검증. Phase3 IN_PROGRESS: group monitor REST/SSE/UI, multiple group/child/relative/speed, Intent/risk/active refresh/activation/ordinal·exit. 실제 provider/실거래/운영 배포 없음.

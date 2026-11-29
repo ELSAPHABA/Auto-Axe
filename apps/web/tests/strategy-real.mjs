@@ -94,6 +94,15 @@ try {
       .click();
     await page.getByText(/일봉 품질: UNKNOWN/).waitFor();
     await page.getByText(/unsupported_instrument_mapping/).waitFor();
+    const intraday = page.locator("section").filter({
+      has: page.getByRole("heading", { name: "시장 원장 장중 그룹 비교" }),
+    });
+    await intraday
+      .getByLabel("장중 기준 시각 (ISO 8601)")
+      .fill(new Date(Date.now() - 300000).toISOString());
+    await intraday.getByRole("button", { name: "확정 장중 가격 조회" }).click();
+    await intraday.getByText(/장중 품질: UNKNOWN/).waitFor();
+    await intraday.getByText(/unsupported_instrument_mapping/).waitFor();
     await page.goto(origin + "/workflows");
     await page.getByLabel("Workflow 이름").fill("Browser workflow");
     await page.getByRole("button", { name: "버전 저장", exact: true }).click();
