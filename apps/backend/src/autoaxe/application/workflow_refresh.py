@@ -30,12 +30,14 @@ class Dispatch(Model):
     job_id: str | None = None
 
 
-def eligible(point: MarketPoint, scope: frozenset[str]) -> bool:
+def eligible(point: MarketPoint, scope: frozenset[str], *, refresh_ready: bool = False) -> bool:
     return (
         point.series_id in scope
         and point.series_id in CADENCE
-        and point.status == "unknown"
-        and point.reason in ELIGIBLE
+        and (
+            (point.status == "unknown" and point.reason in ELIGIBLE)
+            or (refresh_ready and point.status == "ready")
+        )
         and point.source_id is not None
         and point.source_id != "fixture"
         and point.permission_version is not None
@@ -67,10 +69,15 @@ def _permitted(conn: Connection[Any], ref: Dispatch) -> bool:
 
 
 def admit(
-    conn: Connection[Any], point: MarketPoint, scope: frozenset[str], request_hash: str
+    conn: Connection[Any],
+    point: MarketPoint,
+    scope: frozenset[str],
+    request_hash: str,
+    *,
+    refresh_ready: bool = False,
 ) -> Dispatch:
     _principal(conn)
-    if not eligible(point, scope):
+    if not eligible(point, scope, refresh_ready=refresh_ready):
         raise ValueError("refresh outside configured poll scope")
     assert point.source_id is not None and point.permission_version is not None
     assert point.mapping_version is not None
@@ -144,3 +151,22 @@ def waiting(conn: Connection[Any], ref: Dispatch, as_of: datetime) -> bool:
         (ref.job_id, "poll:" + ref.source_id, ref.series_id),
     ).fetchone()
     return bool(row and (row[0] in {"queued", "running"} or (row[1] and row[1] > as_of)))
+
+
+def completed(conn: Connection[Any], ref: Dispatch, as_of: datetime) -> bool:
+    """Cadence reuse or a successfully finished job, never an unsuccessful fetch."""
+    _principal(conn)
+    now = conn.execute("SELECT clock_timestamp()").fetchone()
+    assert now is not None
+    if not _permitted(conn, ref) or not _open(conn, ref.series_id, now[0]):
+        return False
+    if ref.decision == "cadence":
+        return True
+    if ref.job_id is None:
+        return False
+    row = conn.execute(
+        "SELECT status,finished_at FROM ops.jobs WHERE id=%s AND kind='collect' AND owner_ref=%s "
+        "AND input_ref->>'series_id'=%s",
+        (ref.job_id, "poll:" + ref.source_id, ref.series_id),
+    ).fetchone()
+    return bool(row and row[0] == "succeeded" and row[1] is not None and row[1] <= as_of)

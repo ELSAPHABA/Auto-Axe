@@ -154,6 +154,45 @@ try {
     throw Error("unsaved migration was runnable");
   if ((await page.getByLabel("Workflow 이름").inputValue()) !== "Fixture only")
     throw Error("migration draft not loaded");
+  // Persist the condition-only draft. The mapped series is deliberately
+  // unavailable: committed sequence must report unknown, not fabricate data.
+  await page.getByRole("button", { name: "버전 저장", exact: true }).click();
+  await page
+    .getByRole("button", { name: "Fixture only v1", exact: true })
+    .waitFor();
+  await page.getByRole("button", { name: "합성 실행 시작" }).click();
+  await execution.getByText(/평가 #0/).waitFor();
+  await page.getByText("시장 스냅샷 및 갱신 요청", { exact: true }).click();
+  await page
+    .getByRole("button", { name: "읽기 전용 스냅샷", exact: true })
+    .click();
+  await page.getByText(/스냅샷: queued/).waitFor();
+  await expect
+    .poll(
+      async () => {
+        await page
+          .getByRole("button", { name: "스냅샷 상태 조회", exact: true })
+          .click();
+        await page.getByText(/스냅샷: (queued|leased|captured)/).waitFor();
+        return page.getByText(/스냅샷: captured/).count();
+      },
+      { timeout: 15000 },
+    )
+    .toBe(1);
+  await page
+    .getByRole("button", { name: "상태형 조건 평가 추가", exact: true })
+    .click();
+  await page.getByText(/상태형 조건 평가 #1/).waitFor();
+  await page
+    .getByText("입력 불완전 · 자동 갱신 미선택", { exact: true })
+    .waitFor();
+  await page
+    .getByRole("button", { name: "상태형 평가 및 갱신 조회", exact: true })
+    .click();
+  await page.getByText(/상태형 조건 평가 #1/).waitFor();
+  await page.getByText("시장 스냅샷 및 갱신 요청", { exact: true }).click();
+  await page.getByRole("button", { name: "Stop", exact: true }).click();
+  await execution.getByText(/STOPPED/).waitFor();
   console.log("Real browser HTTPS/BFF/PG group and workflow roundtrip passed");
 } finally {
   await browser.close();

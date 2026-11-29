@@ -818,6 +818,10 @@ def test_phase3_versioned_registry_and_durable_dry_run(monkeypatch):
         assert owner.post(capture_url + "first").json() == saved
         assert owner.post(capture_url + "too-soon").status_code == 409
         assert other.get(capture_url + "first").status_code == 401
+        sequence_url = capture_url + "first/sequence"
+        assert owner.get(sequence_url).status_code == 404
+        assert other.post(sequence_url).status_code == 403
+        assert owner.post(sequence_url, headers={"X-CSRF-Token": "wrong"}).status_code == 403
         with psycopg.connect(dry) as c:
             assert c.execute("SELECT count(*) FROM workflow.market_capture_refs").fetchone() == (1,)
             with pytest.raises(InsufficientPrivilege):
@@ -944,6 +948,140 @@ def test_phase3_versioned_registry_and_durable_dry_run(monkeypatch):
         )
         assert one["manifest"]["points"][0]["observation_id"] != oid
         assert owner.get(first_path).json()["evaluation_seq"] == 0
+        # Durable condition replay uses the original ordered captures, not fixture state.
+        assert owner.post(capture_url + "second").status_code == 200
+        assert capture_once(app, dry, market_read, "sequence") == "captured"
+        assert owner.post(capture_url + "second/sequence").status_code == 409
+        first = owner.post(sequence_url)
+        assert first.status_code == 200, first.text
+        assert first.json()["ordinal"] == 1 and first.json()["execution_allowed"] is False
+        assert first.json()["nodes"]["c"]["value"] is None
+        second = owner.post(capture_url + "second/sequence")
+        assert second.status_code == 200, second.text
+        assert second.json()["ordinal"] == 2
+        assert owner.get(sequence_url).json() == first.json()
+        assert owner.post(sequence_url).json() == first.json()
+        assert owner.get(capture_url + "second/sequence").json() == second.json()
+        assert owner.post(sequence_url, params={"auto_refresh": True}).status_code == 409
+        assert owner.get(ROOT + "/dry-runs/market-preview-run").json()["evaluation_seq"] == 0
+        with psycopg.connect(dry) as c:
+            assert c.execute(
+                "SELECT ordinal,result_hash FROM workflow.committed_condition_history "
+                "WHERE run_id='market-preview-run' ORDER BY ordinal"
+            ).fetchall() == [(1, first.json()["result_hash"]), (2, second.json()["result_hash"])]
+            with pytest.raises(InsufficientPrivilege):
+                c.execute(
+                    "UPDATE workflow.committed_condition_history SET ordinal=ordinal WHERE false"
+                )
+        # Sunday is outside the evaluation calendar. Inject ONLY the trigger
+        # selection in this disposable integration test; the real in-session
+        # evaluator/trigger is covered by test_workflow_committed_sequence.
+        from autoaxe.infrastructure import workflow_committed_sequence as seq
+
+        auto_graph = Graph.model_validate(
+            {
+                **market_graph.model_dump(mode="json"),
+                "workflow_id": "market-auto",
+                "nodes": [
+                    node(
+                        "c",
+                        "indicator",
+                        series_id="UST_10Y",
+                        unit="percent",
+                        threshold="4",
+                        freshness_seconds=300,
+                    ),
+                    node(
+                        "other",
+                        "indicator",
+                        series_id="UST_5Y",
+                        unit="percent",
+                        threshold="4",
+                        freshness_seconds=300,
+                    ),
+                    node("and", "logic", operator="AND"),
+                    node("out", "condition_result"),
+                ],
+                "edges": [edge("c", "and"), edge("other", "and"), edge("and", "out")],
+            }
+        )
+        assert (
+            owner.put(
+                ROOT + "/workflows/market-auto",
+                json={
+                    "expected_version": 0,
+                    "definition": auto_graph.model_dump(mode="json"),
+                },
+            ).status_code
+            == 200
+        )
+        with psycopg.connect(market_runtime) as c:
+            stamp = datetime.now(UTC) - timedelta(seconds=1)
+            ingest(c, Candidate("UST_5Y", "auto-before", "3.1", stamp, stamp, stamp))
+            c.execute(
+                "INSERT INTO ops.collector_health(series_id,status,reason) "
+                "VALUES ('UST_5Y','healthy','fixture')"
+            )
+
+        def auto_run(run_id):
+            assert (
+                owner.post(
+                    ROOT + "/dry-runs",
+                    json={
+                        "run_id": run_id,
+                        "workflow_id": auto_graph.workflow_id,
+                        "workflow_version": 1,
+                        "approval_hash": auto_graph.approval_hash(),
+                    },
+                ).status_code
+                == 200
+            )
+            path = ROOT + "/dry-runs/" + run_id + "/market-captures/"
+            assert owner.post(path + "initial").status_code == 200
+            assert capture_once(app, dry, market_read, "auto") == "captured"
+            with monkeypatch.context() as patch:
+                patch.setattr(seq, "trigger", lambda *_: (("c",), ("UST_5Y",), "f" * 64))
+                result = owner.post(path + "initial/sequence", params={"auto_refresh": True})
+            assert result.status_code == 200, result.text
+            generation = result.json()["generation"]
+            assert generation["status"] == "queued"
+            follow = generation["followup_request_id"]
+            assert follow.startswith(capture.AUTO_PREFIX)
+            assert owner.post(path + follow).status_code == 409
+            assert owner.post(path + follow + "/sequence").status_code == 409
+            return path, follow, generation
+
+        auto_path, follow, gen = auto_run("auto-generation")
+        # Initial admission interval remains in force for the generated capture.
+        time.sleep(5.1)
+        assert capture_once(app, dry, market_read, "auto", **opts) == "waiting"
+        dispatched = owner.get(auto_path + follow).json()["dispatches"]
+        assert len(dispatched) == 1 and dispatched[0]["series_id"] == "UST_5Y"
+        assert dispatched[0]["decision"] == "scheduled"
+        assert tick(market_runtime, ["UST_5Y"], collect_fixture) == {"scheduled": 0, "processed": 1}
+        time.sleep(2.1)
+        assert capture_once(app, dry, market_read, "auto", **opts) == "captured"
+        parent = owner.get(auto_path + "initial/sequence").json()
+        assert parent["generation"]["status"] == "applied"
+        child_result = owner.get(auto_path + follow + "/sequence").json()
+        assert child_result["ordinal"] == 2 and child_result["generation"] is None
+        assert child_result["execution_allowed"] is False
+        assert owner.get(ROOT + "/dry-runs/auto-generation").json()["evaluation_seq"] == 0
+        assert (
+            owner.post(auto_path + "initial/sequence", params={"auto_refresh": True}).json()
+            == parent
+        )
+        assert capture_once(app, dry, market_read, "auto", **opts) == "idle"
+        assert len(calls) == 2
+        # Stop invalidates a generated request before it can dispatch.
+        stopped_path, stopped_follow, _ = auto_run("auto-generation-stop")
+        assert owner.post(ROOT + "/dry-runs/auto-generation-stop/stop").status_code == 200
+        assert owner.get(stopped_path + stopped_follow).json()["status"] == "canceled"
+        assert (
+            owner.get(stopped_path + "initial/sequence").json()["generation"]["status"]
+            == "canceled"
+        )
+        assert capture_once(app, dry, market_read, "auto", **opts) == "idle"
         # Repeat admission cannot launch a new provider job inside the shared cadence.
         with psycopg.connect(market_runtime) as c:
             assert refresh.admit(c, point_model, frozenset({"UST_10Y"}), key) == scheduled
@@ -958,6 +1096,18 @@ def test_phase3_versioned_registry_and_durable_dry_run(monkeypatch):
                 refresh.admit(c, point_model, frozenset({"UST_10Y"}), "b" * 64).decision
                 == "blocked"
             )
+        blocked_path, blocked_follow, _ = auto_run("auto-generation-blocked")
+        time.sleep(5.1)
+        assert capture_once(app, dry, market_read, "auto", **opts) == "captured"
+        blocked_receipt = owner.get(blocked_path + blocked_follow).json()
+        assert blocked_receipt["dispatches"][0]["decision"] == "blocked"
+        assert blocked_receipt["manifest"]["complete"]
+        blocked_generation = owner.get(blocked_path + "initial/sequence").json()["generation"]
+        assert blocked_generation["status"] == "rejected"
+        assert blocked_generation["reason"] == "refresh_failed_or_unsupported"
+        assert owner.get(blocked_path + blocked_follow + "/sequence").status_code == 404
+        assert capture_once(app, dry, market_read, "auto", **opts) == "idle"
+        assert len(calls) == 2
         with psycopg.connect(admin, dbname="autoaxe_market") as c:
             set_permission(
                 c,
@@ -971,6 +1121,8 @@ def test_phase3_versioned_registry_and_durable_dry_run(monkeypatch):
         blocked = owner.get(preview_url).json()["points"][0]
         assert blocked["reason"] == "observation_authority_changed" and blocked["value"] is None
         assert owner.get(capture_url + "first/check").status_code == 403
+        assert owner.get(sequence_url).status_code == 403
+        assert owner.get(capture_url + "second/sequence").status_code == 403
         with psycopg.connect(market_runtime) as c:
             assert (
                 refresh.admit(c, point_model, frozenset({"UST_10Y"}), "c" * 64).decision
@@ -989,7 +1141,9 @@ def test_phase3_versioned_registry_and_durable_dry_run(monkeypatch):
                 "SELECT status,reason FROM workflow.market_captures "
                 "WHERE run_id='capture-revoke-run'"
             ).fetchone() == ("rejected", "authority_changed")
-            assert c.execute("SELECT count(*) FROM workflow.market_capture_refs").fetchone() == (5,)
+            assert c.execute("SELECT count(*) FROM workflow.market_capture_refs").fetchone() == (
+                11,
+            )
         with psycopg.connect(app) as c:
             revoke(c, sessions[OWNER][0])
         assert owner.get(run_url).status_code == 401

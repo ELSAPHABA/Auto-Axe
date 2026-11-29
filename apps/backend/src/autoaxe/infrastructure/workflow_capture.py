@@ -1,5 +1,6 @@
 """Fenced capture of market ledger references, not a provider or evaluation job."""
 
+from datetime import timedelta
 from typing import Any, Literal
 
 from psycopg import Connection
@@ -76,6 +77,19 @@ class CaptureLease(Model):
 
 class LeaseLost(store.Conflict):
     pass
+
+
+AUTO_PREFIX = "seq-refresh:"
+
+
+def automatic_targets(conn: Connection[Any], run_id: str, request_id: str) -> frozenset[str]:
+    store._dry(conn)
+    row = conn.execute(
+        "SELECT target_series FROM workflow.committed_condition_generations "
+        "WHERE run_id=%s AND followup_request_id=%s",
+        (run_id, request_id),
+    ).fetchone()
+    return frozenset(row[0]) if row else frozenset()
 
 
 def receipt(
@@ -184,7 +198,10 @@ def enqueue(
     request_id: str,
     *,
     refresh_requested: bool = False,
+    automatic: bool = False,
 ) -> Receipt:
+    if request_id.startswith(AUTO_PREFIX) != automatic or (automatic and not refresh_requested):
+        raise store.Conflict("reserved automatic capture namespace")
     _, state = store._run(conn, owner, run_id, digest)
     if conn.execute(
         "SELECT 1 FROM workflow.market_captures WHERE run_id=%s AND request_id=%s",
@@ -214,8 +231,11 @@ def enqueue(
     if row[0] >= 1000:
         raise store.Conflict("market capture capacity reached")
     now = store.db_now(conn)
-    if row[1] and (now - row[1]).total_seconds() < 5:
+    if row[1] and (now - row[1]).total_seconds() < 5 and not automatic:
         raise store.Conflict("market capture admission interval")
+    available_at = max(now, row[1] + timedelta(seconds=5)) if row[1] else now
+    if available_at >= now + timedelta(seconds=30):
+        raise store.Conflict("capture admission clock mismatch")
     count = conn.execute(
         "SELECT count(*) FROM workflow.market_captures WHERE status IN ('queued','leased')",
     ).fetchone()
@@ -225,8 +245,8 @@ def enqueue(
     conn.execute(
         """INSERT INTO workflow.market_captures
           (run_id,request_id,auth_version,evaluation_seq,reset_epoch,requested_at,deadline_at,status,
-           refresh_requested)
-          VALUES (%s,%s,%s,%s,%s,%s,%s+interval '30 seconds','queued',%s)""",
+           refresh_requested,available_at)
+          VALUES (%s,%s,%s,%s,%s,%s,%s+interval '30 seconds','queued',%s,%s)""",
         (
             run_id,
             request_id,
@@ -236,6 +256,7 @@ def enqueue(
             now,
             now,
             refresh_requested,
+            available_at,
         ),
     )
     return receipt(conn, owner, run_id, digest, request_id)

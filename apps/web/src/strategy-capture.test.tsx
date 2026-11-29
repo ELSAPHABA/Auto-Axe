@@ -94,3 +94,96 @@ test("a stopped run can read history but cannot submit another capture", async (
     ).toBeEnabled(),
   );
 });
+
+test("sequence append is explicit, generation followup is read-only, mismatched results purge", async () => {
+  const call = vi.mocked(strategyRequest);
+  const captured = {
+    ...response,
+    status: "captured",
+    manifest: {
+      complete: true,
+      execution_allowed: false,
+      as_of: "2026-11-29T00:00:00Z",
+      snapshot_hash: "a".repeat(64),
+      approval_hash: "b".repeat(64),
+      points: [],
+      unsupported: [],
+    },
+  };
+  const result = {
+    mode: "committed_condition_sequence",
+    run_id: "run",
+    request_id: "capture-1",
+    ordinal: 1,
+    reset_epoch: 0,
+    as_of: captured.manifest.as_of,
+    snapshot_hash: captured.manifest.snapshot_hash,
+    approval_hash: captured.manifest.approval_hash,
+    execution_allowed: false,
+    source_quality_ok: true,
+    result_hash: "c".repeat(64),
+    nodes: {
+      c: { raw: "TRUE", effective: "TRUE", hits: 1, reason: "evaluated" },
+    },
+    auto_refresh_requested: true,
+    generation: {
+      status: "queued",
+      reason: null,
+      trigger_nodes: ["c"],
+      target_series: ["UST_5Y"],
+      followup_request_id: "seq-refresh:" + "f".repeat(64),
+    },
+  };
+  call.mockResolvedValueOnce(captured);
+  render(<MarketCapture runId="run" stopped={false} disabled={false} />);
+  fireEvent.click(
+    screen.getByText("시장 스냅샷 및 갱신 요청", { exact: true }),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "읽기 전용 스냅샷" }));
+  await screen.findByText(/스냅샷: captured/);
+  const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+  fireEvent.click(
+    screen.getByRole("button", { name: "조건 달성 시 1회 자동 갱신" }),
+  );
+  expect(call).toHaveBeenCalledTimes(1);
+  confirm.mockReturnValue(true);
+  call.mockResolvedValueOnce(captured).mockResolvedValueOnce(result);
+  fireEvent.click(
+    screen.getByRole("button", { name: "조건 달성 시 1회 자동 갱신" }),
+  );
+  await screen.findByText(/상태형 조건 평가 #1/);
+  expect(call).toHaveBeenLastCalledWith(
+    "/dry-runs/run/market-captures/capture-1/sequence?auto_refresh=true",
+    "POST",
+  );
+  expect(screen.getByText(/갱신 generation: queued/)).toBeInTheDocument();
+  expect(
+    screen.getByRole("button", { name: "상태형 조건 평가 추가" }),
+  ).toBeDisabled();
+  call
+    .mockResolvedValueOnce(captured)
+    .mockResolvedValueOnce({ ...result, snapshot_hash: "bad" });
+  fireEvent.click(
+    screen.getByRole("button", { name: "상태형 평가 및 갱신 조회" }),
+  );
+  await screen.findByRole("alert");
+  expect(screen.queryByText(/상태형 조건 평가 #1/)).not.toBeInTheDocument();
+  call.mockResolvedValueOnce(captured).mockResolvedValueOnce(result);
+  fireEvent.click(
+    screen.getByRole("button", { name: "상태형 평가 및 갱신 조회" }),
+  );
+  await screen.findByText(/갱신 generation: queued/);
+  fireEvent.click(screen.getByRole("button", { name: "후속 스냅샷 ID 선택" }));
+  expect(screen.getByLabelText("스냅샷 요청 ID")).toHaveValue(
+    result.generation.followup_request_id,
+  );
+  expect(
+    screen.getByRole("button", { name: "읽기 전용 스냅샷" }),
+  ).toBeDisabled();
+  expect(
+    screen.getByRole("button", { name: "조건 달성 시 1회 자동 갱신" }),
+  ).toBeDisabled();
+  expect(
+    screen.getByRole("button", { name: "상태형 평가 및 갱신 조회" }),
+  ).toBeEnabled();
+});

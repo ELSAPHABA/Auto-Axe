@@ -164,11 +164,14 @@ def test_real_browser_https_roundtrip(monkeypatch, tmp_path):
                     cwd=web,
                     input=json.dumps({"origin": origin, "sid": sid, "csrf": csrf, "spki": spki}),
                     capture_output=True,
-                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
                     timeout=90,
                     check=False,
                 )
-                assert result.returncode == 0, "browser roundtrip failed: " + result.stderr[:3000]
+                assert result.returncode == 0, (
+                    "browser roundtrip failed: " + (result.stderr or "")[:3000]
+                )
                 assert "roundtrip passed" in result.stdout
                 with psycopg.connect(app_dsn) as conn:
                     assert conn.execute(
@@ -178,11 +181,11 @@ def test_real_browser_https_roundtrip(monkeypatch, tmp_path):
                     assert conn.execute(
                         "SELECT count(*) FROM control.workflow_version_archives"
                     ).fetchone() == (1,)
-                    assert conn.execute("SELECT count(*) FROM control.workflows").fetchone() == (1,)
+                    assert conn.execute("SELECT count(*) FROM control.workflows").fetchone() == (2,)
                 with psycopg.connect(dry_dsn) as conn:
                     assert conn.execute(
                         "SELECT count(*) FROM workflow.runs WHERE stopped"
-                    ).fetchone() == (3,)
+                    ).fetchone() == (4,)
                     assert conn.execute(
                         "SELECT count(*) FROM workflow.clock_schedules WHERE status='stopped'"
                     ).fetchone() == (1,)
@@ -199,9 +202,16 @@ def test_real_browser_https_roundtrip(monkeypatch, tmp_path):
                     ).fetchone() == (True,)
                     assert conn.execute(
                         "SELECT status,refresh_requested FROM workflow.market_captures"
-                    ).fetchall() == [("captured", False)]
+                    ).fetchall() == [("captured", False), ("captured", False)]
                     assert conn.execute(
                         "SELECT count(*) FROM workflow.market_capture_dispatches"
+                    ).fetchone() == (0,)
+                    assert conn.execute(
+                        "SELECT ordinal,auto_refresh_requested "
+                        "FROM workflow.committed_condition_history"
+                    ).fetchall() == [(1, False)]
+                    assert conn.execute(
+                        "SELECT count(*) FROM workflow.committed_condition_generations"
                     ).fetchone() == (0,)
             finally:
                 if capture_worker is not None:

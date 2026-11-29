@@ -484,6 +484,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/strategy/dry-runs/{run_id}/market-captures/{request_id}/sequence": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Sequence */
+        get: operations["getCommittedConditionSequence"];
+        put?: never;
+        /** Append Sequence */
+        post: operations["appendCommittedConditionSequence"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/strategy/dry-runs/{run_id}/market-preview": {
         parameters: {
             query?: never;
@@ -1399,6 +1417,21 @@ export interface components {
              * @enum {string}
              */
             status: "completed" | "failed";
+        };
+        /** Generation */
+        Generation: {
+            /** Followup Request Id */
+            followup_request_id: string;
+            /** Generation */
+            generation: string;
+            /** Reason */
+            reason: string | null;
+            /** Status */
+            status: string;
+            /** Target Series */
+            target_series: string[];
+            /** Trigger Nodes */
+            trigger_nodes: string[];
         };
         /** Graph */
         Graph: {
@@ -3329,6 +3362,49 @@ export interface components {
              */
             top50_coverage: true;
         };
+        /** SequenceResult */
+        SequenceResult: {
+            /** Approval Hash */
+            approval_hash: string;
+            /** As Of */
+            as_of: string;
+            /**
+             * Auto Refresh Requested
+             * @default false
+             */
+            auto_refresh_requested: boolean;
+            /**
+             * Execution Allowed
+             * @default false
+             * @constant
+             */
+            execution_allowed: false;
+            generation?: components["schemas"]["Generation"] | null;
+            /**
+             * Mode
+             * @default committed_condition_sequence
+             * @constant
+             */
+            mode: "committed_condition_sequence";
+            /** Nodes */
+            nodes: {
+                [key: string]: components["schemas"]["NodeResult"];
+            };
+            /** Ordinal */
+            ordinal: number;
+            /** Request Id */
+            request_id: string;
+            /** Reset Epoch */
+            reset_epoch: number;
+            /** Result Hash */
+            result_hash: string;
+            /** Run Id */
+            run_id: string;
+            /** Snapshot Hash */
+            snapshot_hash: string;
+            /** Source Quality Ok */
+            source_quality_ok: boolean;
+        };
         /** SeriesDTO */
         SeriesDTO: {
             /** Activation */
@@ -4780,6 +4856,79 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CommittedCheck"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    getCommittedConditionSequence: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+                request_id: string;
+            };
+            cookie?: {
+                "__Host-autoaxe-sid"?: string | null;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SequenceResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    appendCommittedConditionSequence: {
+        parameters: {
+            query?: {
+                auto_refresh?: boolean;
+            };
+            header?: {
+                "X-CSRF-Token"?: string | null;
+            };
+            path: {
+                run_id: string;
+                request_id: string;
+            };
+            cookie?: {
+                "__Host-autoaxe-sid"?: string | null;
+                "__Host-autoaxe-csrf"?: string | null;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SequenceResult"];
                 };
             };
             /** @description Validation Error */

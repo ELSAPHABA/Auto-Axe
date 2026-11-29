@@ -574,6 +574,32 @@ def supports_committed_check(graph: Graph) -> bool:
     )
 
 
+class CommittedSequenceEvaluation(CommittedEvaluation):
+    """Internal reference-replayed condition event, not a public fixture event."""
+
+
+def supports_committed_sequence(graph: Graph) -> bool:
+    return all(
+        n.node_type
+        in {
+            "indicator",
+            "logic",
+            "branch",
+            "fork",
+            "join",
+            "switch",
+            "workflow_condition",
+            "condition_result",
+            "sequence",
+            "latch",
+            "wait",
+            "timeout",
+            "cooldown",
+        }
+        for n in graph.nodes
+    )
+
+
 class Memory(Model):
     last_ref: str | None = None
     last_raw: Truth = Truth.UNKNOWN
@@ -906,12 +932,27 @@ def evaluate(
     groups: dict[tuple[str, int], StockGroup] | None = None,
     workflows: dict[tuple[str, int], Graph] | None = None,
 ) -> EvaluationResult:
-    if isinstance(event, CommittedEvaluation) and (
-        not supports_committed_check(graph)
-        or any(not supports_committed_check(g) for g in (workflows or {}).values())
-        or state != RunState(run_id=state.run_id, reset_epoch=state.reset_epoch)
+    if isinstance(event, CommittedSequenceEvaluation) and (
+        not supports_committed_sequence(graph)
+        or any(not supports_committed_sequence(g) for g in (workflows or {}).values())
+        or state.emitted
+        or state.pending
+        or state.refresh_attempted
+        or state.stopped
         or event.groups
         or any(not isinstance(o, CommittedObservation) for o in event.observations)
+    ):
+        raise ValueError("committed sequence requires condition-only state")
+    if (
+        isinstance(event, CommittedEvaluation)
+        and not isinstance(event, CommittedSequenceEvaluation)
+        and (
+            not supports_committed_check(graph)
+            or any(not supports_committed_check(g) for g in (workflows or {}).values())
+            or state != RunState(run_id=state.run_id, reset_epoch=state.reset_epoch)
+            or event.groups
+            or any(not isinstance(o, CommittedObservation) for o in event.observations)
+        )
     ):
         raise ValueError("committed checks require a fresh stateless condition-only graph")
     if state.evaluation_at is not None and event.evaluation_at <= state.evaluation_at:

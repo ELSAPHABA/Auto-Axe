@@ -18,7 +18,7 @@ apps/backend/.venv/Scripts/python.exe -m pytest apps/backend/tests/test_workflow
 
 아래는 운영 환경 변경 명령이 아니라 별도로 승인된 격리 fixture 환경에 적용하는 절차이다. Phase 2 배포에는 자동 포함되지 않는다.
 
-- PostgreSQL 17의 app/dry-run/market DB가 최신 0034까지 별도 migration 역할로 갱신되어 있어야 한다. 기존 DB에 disposable bootstrap을 실행하지 않는다. 실제 적용 전에 백업 및 migration review가 필요하다. 기존 API/Worker를 종료한 뒤 migration과 새 버전 배포를 수행하며 이전 writer와 혼용하지 않는다.
+- PostgreSQL 17의 app/dry-run/market DB가 최신 0035까지 별도 migration 역할로 갱신되어 있어야 한다. 기존 DB에 disposable bootstrap을 실행하지 않는다. 실제 적용 전에 백업 및 migration review가 필요하다. 기존 API/Worker를 종료한 뒤 migration과 새 버전 배포를 수행하며 이전 writer와 혼용하지 않는다.
 - 기존 BFF OIDC/HTTPS 및 role/scope 구성을 유지한다. app runtime과 dry-run runtime의 서로 다른 DSN을 사용하며 admin, 시장 writer, 증권사 자격증명을 Worker에 전달하지 않는다. 두 DB의 private network 및 외부 egress 차단은 운영자가 독립적으로 검증해야 한다. Compose overlay 자체는 외부 네트워크의 방화벽이나 ACL을 생성하지 않는다.
 - `docs/examples/phase3.env.example`을 별도 승인된 fixture 전용 설정의 참고로 사용한다. 값이 비어 있는 예제는 의도적으로 실행되지 않는다. `.env.phase3`는 Git에서 제외한다.
 
@@ -77,3 +77,12 @@ apps/backend/.venv/Scripts/python.exe -m pytest apps/backend/tests/test_workflow
 - 선택적 `infra/compose/phase3-market-refresh.yaml` overlay는 기존 authorized-bff + phase3-clock overlay에 추가하며 기존 capture service의 command와 별도 시장 runtime DSN을 지정한다. `AUTOAXE_WORKFLOW_POLL_SCOPE`는 ratios, yahoo-treasury, treasury-fallback 중 검수·승인된 범위만 사용한다. 이 overlay는 실제 provider 활성화 명령이 아니며 승인된 별도 polling worker가 있어야 처리된다. 두 capture 모드를 동시에 기동하지 않는다. DB-only capture worker에 provider credential/egress network를 추가하지 않는다.
 - 기존 Job, cadence, source circuit을 공유하므로 수집 주기를 단축하지 않는다. polling daemon의 `--interval`은 queue 확인 주기(기본 60초, 1~60초 허용)이지 provider quota 또는 TTL이 아니다. 30초 capture deadline 안에 Job이 끝나지 않으면 요청이 거부될 수 있다. Stop·권한 변경은 새 capture/dispatch를 차단한다. 다른 요청과 공유된 polling Job은 임의 취소하지 않는다. admission receipt의 job ID는 외부 호출 성공을 보장하지 않는다.
 - 이번 범위는 명시 capture 요청의 coordinator이다. 조건 달성 자동 trigger/실행 갱신 재평가 및 전용 WS/기타 수집기 연동은 후속 범위다. 실제 권한 변경·provider 통신 없이 폐기 DB에서 시험한다.
+
+## 상태형 조건 sequence 및 1회 자동 갱신 (Session 10)
+
+- "시장 스냅샷 및 갱신 요청"에서 확정 스냅샷을 순서대로 선택하여 "상태형 조건 평가 추가"를 누른다. POST /api/v1/strategy/dry-runs/{run_id}/market-captures/{request_id}/sequence; GET 같은 경로로 결과 및 generation 상태 조회. 승인된 owner의 workflows:read/run 및 indicators:read, POST에는 CSRF가 필요하다.
+- level/cross/change/reversal, latch, sequence, logic, branch/switch, wait/timeout/cooldown, 조건용 하위 workflow를 지원한다. 그룹·intent·stop·controlled loop graph는 이 경로에서 거부한다. 실행 DB에 시장 원본 값과 memory 값을 저장하지 않고 원본 capture 참조·결과 hash만 기록한다. 동일 request ID 재시도는 원래 ordinal 및 현재 generation 상태를 반환한다. 다른 auto_refresh 옵션은 충돌이다.
+- 최대 32개 capture/1024 point이며 capture의 앞선 기록을 생략하거나 as-of를 역행할 수 없다. 불완전한 확정 capture는 UNKNOWN을 재생한다. rejected/canceled gap 이후에는 동일 sequence append를 차단하므로 새 run으로 시작해야 한다. 기존 원본의 보존 기간 종료·권한 변경·해시 불일치는 replay를 차단한다. 이력 조회는 수동이며 실제 wall-clock/시장 event stream이 아니다.
+- "조건 달성 시 1회 자동 갱신" 또는 POST `?auto_refresh=true`는 최신 15초 이내 capture의 새 유효 root graph indicator 달성에서 나머지 series의 generation을 만든다. 별도 승인된 polling worker 설정이 필요하고 기존 source 권한/cadence/circuit을 그대로 준수한다. 재평가의 결과는 추가 generation을 생성하지 않는다. 후속 ID는 조회 전용이며 별도 POST로 생성하거나 평가할 수 없다.
+- generation의 queued/leased/applied/rejected/canceled를 조회하고 "후속 스냅샷 ID 선택" 후 상태형 평가를 조회한다. applied는 후속 평가가 완료됐다는 뜻이며 TRUE 또는 주문 성공이 아니다. 실패/미설정/차단은 주문 및 후속 평가를 허용하지 않는다. 실제 실행 원장의 평가 순번/Intent와 별개이며 자동 거래·실시간 운용 신호가 아니다.
+- 재현: `apps/backend/.venv/Scripts/python.exe -m pytest apps/backend/tests/test_workflow_db.py apps/backend/tests/test_workflow_committed_sequence.py apps/backend/tests/test_workflow_committed_check.py apps/backend/tests/test_workflow_upgrade.py -q`.

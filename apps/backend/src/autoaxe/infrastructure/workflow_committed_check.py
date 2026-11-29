@@ -88,21 +88,17 @@ def resolve_point(conn: Connection[Any], ref: PointRef) -> MarketPoint:
     return MarketPoint(**raw, value=row["value"])
 
 
-def evaluate_snapshot(
+def resolve_event(
     payload: store.Imported,
     manifest: CaptureManifest,
     points: tuple[MarketPoint, ...],
-    request_id: str,
-) -> CommittedCheck:
+) -> CommittedEvaluation:
     if (
         manifest.approval_hash != payload.graph.approval_hash()
-        or not manifest.complete
         or manifest.unsupported
         or not points
-        or any(p.status != "ready" for p in points)
-        or any(not supports_committed_check(g) for g in (payload.graph, *payload.children))
     ):
-        raise store.Conflict("historical check requires complete stateless scalar conditions")
+        raise store.Conflict("unsupported captured scalar dependencies")
     raw = {
         "run_id": manifest.run_id,
         "approval_hash": manifest.approval_hash,
@@ -114,6 +110,8 @@ def evaluate_snapshot(
         raise store.Conflict("captured snapshot hash mismatch")
     observations = []
     for p in points:
+        if p.status != "ready":
+            continue
         series = catalog().get(p.series_id)
         if (
             series is None
@@ -139,11 +137,26 @@ def evaluate_snapshot(
                 available_at=p.available_at,
             )
         )
-    event = CommittedEvaluation(
+    return CommittedEvaluation(
         event_id=manifest.snapshot_hash,
         evaluation_at=manifest.as_of,
         observations=tuple(observations),
     )
+
+
+def evaluate_snapshot(
+    payload: store.Imported,
+    manifest: CaptureManifest,
+    points: tuple[MarketPoint, ...],
+    request_id: str,
+) -> CommittedCheck:
+    if (
+        not manifest.complete
+        or any(p.status != "ready" for p in points)
+        or any(not supports_committed_check(g) for g in (payload.graph, *payload.children))
+    ):
+        raise store.Conflict("historical check requires complete stateless scalar conditions")
+    event = resolve_event(payload, manifest, points)
     result = evaluate(
         payload.graph,
         RunState(run_id=manifest.run_id),

@@ -11,6 +11,7 @@ from autoaxe.application import workflow_refresh as refresh
 from autoaxe.domain.canonical import canonical_sha256
 from autoaxe.entrypoints.market_poll_cli import SCOPES
 from autoaxe.infrastructure import workflow_capture as capture
+from autoaxe.infrastructure import workflow_committed_sequence as sequence
 from autoaxe.infrastructure import workflow_market as market
 from autoaxe.infrastructure.market_store import PermissionDenied
 
@@ -57,18 +58,29 @@ def run_once(
             allowed = allowed and capture.check_authority(app, lease)
             with psycopg.connect(dry_dsn, connect_timeout=3) as mode:
                 mode.execute("SET LOCAL statement_timeout='5s'")
+                mode.execute("SET LOCAL transaction_timeout='15s'")
+                targets = capture.automatic_targets(mode, lease.run_id, lease.request_id)
+                if lease.request_id.startswith(capture.AUTO_PREFIX) and not targets:
+                    raise capture.LeaseLost("automatic capture generation missing")
+                configured = dispatch_dsn is not None and (
+                    not targets or bool(poll_scope and targets <= frozenset(SCOPES[poll_scope]))
+                )
+                auto_ok = False
                 if (
                     allowed
                     and lease.refresh_requested
                     and preview is not None
-                    and not preview.complete
+                    and (not preview.complete or bool(targets))
                     and not preview.unsupported
                     and dispatch_dsn
                     and poll_scope
+                    and configured
                     and capture.prepare(mode, lease) is not None
                     and not any(p.status == "denied" for p in preview.points)
                 ):
                     scope = frozenset(SCOPES[poll_scope])
+                    if targets:
+                        scope &= targets
                     existing = {
                         r.series_id: r
                         for r in capture.dispatches(
@@ -84,7 +96,11 @@ def run_once(
                         market_conn.execute("SET LOCAL statement_timeout='3s'")
                         market_conn.execute("SET LOCAL transaction_timeout='5s'")
                         for point in preview.points:
-                            if point.series_id in existing or not refresh.eligible(point, scope):
+                            if point.series_id in existing or not refresh.eligible(
+                                point,
+                                scope,
+                                refresh_ready=bool(targets),
+                            ):
                                 continue
                             if capture.prepare(mode, lease) is None:
                                 raise capture.LeaseLost("capture deadline reached")
@@ -98,7 +114,9 @@ def run_once(
                                 ]
                             )
                             try:
-                                ref = refresh.admit(market_conn, point, scope, key)
+                                ref = refresh.admit(
+                                    market_conn, point, scope, key, refresh_ready=bool(targets)
+                                )
                             except PermissionDenied:
                                 # Never reissue a cross-DB admission under changed authority.
                                 continue
@@ -108,18 +126,38 @@ def run_once(
                             r.series_id in scope and refresh.waiting(market_conn, r, preview.as_of)
                             for r in existing.values()
                         )
+                        auto_ok = (
+                            bool(targets)
+                            and targets <= existing.keys()
+                            and preview.complete
+                            and all(
+                                p.status == "ready"
+                                and p.permission_version == existing[p.series_id].permission_version
+                                and p.mapping_version == existing[p.series_id].mapping_version
+                                for p in preview.points
+                                if p.series_id in targets
+                            )
+                            and all(
+                                refresh.completed(market_conn, existing[sid], preview.as_of)
+                                for sid in targets
+                            )
+                        )
                     for ref in additions:
                         capture.record_dispatch(mode, lease, ref)
                     if pending:
                         capture.defer(mode, lease)
                         return "waiting"
-                return capture.finish(
+                saved = capture.finish(
                     mode,
                     lease,
                     authorized=allowed,
                     preview=preview,
-                    dispatch_configured=dispatch_dsn is not None,
-                ).status
+                    dispatch_configured=configured,
+                )
+                if targets and saved.status == "captured":
+                    with psycopg.connect(market_dsn, connect_timeout=3) as conn:
+                        sequence.apply_followup(mode, conn, lease, refresh_ok=auto_ok)
+                return saved.status
     except capture.LeaseLost:
         return "lease_lost"
 

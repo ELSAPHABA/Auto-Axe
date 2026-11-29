@@ -50,6 +50,7 @@ from autoaxe.domain.workflow_core import (
 from autoaxe.entrypoints.auth import CSRF_COOKIE, SESSION_COOKIE, _dsn, _trusted_origin
 from autoaxe.infrastructure import workflow_capture as capture
 from autoaxe.infrastructure import workflow_committed_check as committed
+from autoaxe.infrastructure import workflow_committed_sequence as sequence
 from autoaxe.infrastructure import workflow_inbox as inbox
 from autoaxe.infrastructure import workflow_lifecycle as lifecycle
 from autoaxe.infrastructure import workflow_market as workflow_market
@@ -778,6 +779,69 @@ def check_captured_market(run_id: Id, request_id: Id, sid: Sid = None) -> commit
                 return committed.check(market, payload, saved.manifest, request_id)
         except PermissionDenied as exc:
             raise HTTPException(403, "capture source authority denied") from exc
+
+
+def _sequence_result(
+    app: psycopg.Connection[Any],
+    grant: SessionGrant,
+    run_id: str,
+    request_id: str,
+    *,
+    append: bool,
+    auto_refresh: bool = False,
+) -> sequence.SequenceResult:
+    if "indicators:read" not in grant.scopes or not is_configured_owner(grant.subject_ref):
+        raise PermissionError("private committed sequence denied")
+    digest = store.check_import(app, grant.subject_ref, run_id, writable=append)
+    dsn = os.getenv("AUTOAXE_MARKET_READ_DSN")
+    if not dsn:
+        raise HTTPException(503, "market read not configured")
+    try:
+        with dry() as mode, psycopg.connect(dsn, connect_timeout=3) as market:
+            mode.execute("SET LOCAL transaction_timeout='15s'")
+            return sequence.replay(
+                mode,
+                market,
+                grant.subject_ref,
+                run_id,
+                digest,
+                request_id,
+                append=append,
+                auto_refresh=auto_refresh,
+                auth_version=grant.auth_version,
+            )
+    except PermissionDenied as exc:
+        raise HTTPException(403, "capture source authority denied") from exc
+
+
+@router.post(
+    "/dry-runs/{run_id}/market-captures/{request_id}/sequence",
+    operation_id="appendCommittedConditionSequence",
+)
+def append_sequence(
+    run_id: Id,
+    request_id: Id,
+    request: Request,
+    sid: Sid = None,
+    cookie: CsrfCookie = None,
+    header: CsrfHeader = None,
+    auto_refresh: bool = Query(False),
+) -> sequence.SequenceResult:
+    with authority(sid, "workflows:run", csrf(request, cookie, header), RUN_ROLES) as (app, grant):
+        if "workflows:read" not in grant.scopes:
+            raise PermissionError("workflow read required")
+        return _sequence_result(
+            app, grant, run_id, request_id, append=True, auto_refresh=auto_refresh
+        )
+
+
+@router.get(
+    "/dry-runs/{run_id}/market-captures/{request_id}/sequence",
+    operation_id="getCommittedConditionSequence",
+)
+def get_sequence(run_id: Id, request_id: Id, sid: Sid = None) -> sequence.SequenceResult:
+    with authority(sid, "workflows:read", touch=False) as (app, grant):
+        return _sequence_result(app, grant, run_id, request_id, append=False)
 
 
 @router.post("/dry-runs/{run_id}/clock", operation_id="enableFixtureClock")

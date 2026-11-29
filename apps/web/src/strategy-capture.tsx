@@ -4,6 +4,7 @@ import {
   strategyRequest,
   type MarketCaptureReceipt,
   type CommittedCheck,
+  type CommittedSequence,
 } from "./strategy-api";
 
 export function MarketCapture({
@@ -18,15 +19,18 @@ export function MarketCapture({
   const [id, setId] = useState("");
   const [receipt, setReceipt] = useState<MarketCaptureReceipt | null>(null);
   const [check, setCheck] = useState<CommittedCheck | null>(null);
+  const [sequence, setSequence] = useState<CommittedSequence | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const path = "/dry-runs/" + encodeURIComponent(runId) + "/market-captures/";
   const valid = /^[A-Za-z0-9_.:-]{1,128}$/.test(id);
+  const automatic = id.startsWith("seq-refresh:");
   const blocked = disabled || busy;
   function edit(value: string) {
     setId(value);
     setReceipt(null);
     setCheck(null);
+    setSequence(null);
     setError("");
   }
   async function act(fn: () => Promise<void>) {
@@ -34,6 +38,7 @@ export function MarketCapture({
     setError("");
     setReceipt(null);
     setCheck(null);
+    setSequence(null);
     try {
       await fn();
     } catch (e) {
@@ -88,6 +93,44 @@ export function MarketCapture({
     setReceipt(r);
     setCheck(c);
   }
+  async function readSequence(
+    requestId: string,
+    method = "GET",
+    autoRefresh = false,
+  ) {
+    const r = await read(requestId);
+    if (r.status !== "captured" || !r.manifest)
+      throw Error("확정된 스냅샷이 필요합니다.");
+    const result = await strategyRequest<CommittedSequence>(
+      path +
+        encodeURIComponent(requestId) +
+        "/sequence" +
+        (method === "POST" ? "?auto_refresh=" + autoRefresh : ""),
+      method,
+    );
+    if (
+      result.run_id !== runId ||
+      result.request_id !== requestId ||
+      result.mode !== "committed_condition_sequence" ||
+      result.execution_allowed !== false ||
+      result.snapshot_hash !== r.manifest.snapshot_hash ||
+      result.approval_hash !== r.manifest.approval_hash ||
+      (method === "POST" && result.auto_refresh_requested !== autoRefresh)
+    )
+      throw Error("상태형 평가 응답 불일치");
+    setReceipt(r);
+    setSequence(result);
+  }
+  function appendSequence(autoRefresh: boolean) {
+    if (
+      autoRefresh &&
+      !window.confirm(
+        "최신 스냅샷에서 새 지표 조건이 달성되면 승인된 기존 폴링 Worker에 나머지 지표의 1회 갱신을 요청합니다. 실제 주문은 실행되지 않습니다. 계속합니까?",
+      )
+    )
+      return;
+    void act(() => readSequence(id, "POST", autoRefresh));
+  }
   return (
     <details className="strategy-stack">
       <summary>시장 스냅샷 및 갱신 요청</summary>
@@ -112,6 +155,7 @@ export function MarketCapture({
           disabled={
             blocked ||
             stopped ||
+            automatic ||
             (!!id && !valid) ||
             receipt?.refresh_requested === true
           }
@@ -123,6 +167,7 @@ export function MarketCapture({
           disabled={
             blocked ||
             stopped ||
+            automatic ||
             (!!id && !valid) ||
             receipt?.refresh_requested === false
           }
@@ -141,6 +186,40 @@ export function MarketCapture({
           onClick={() => void act(verify)}
         >
           과거 조건 검증
+        </button>
+      </div>
+      <div className="strategy-toolbar">
+        <button
+          disabled={
+            blocked ||
+            stopped ||
+            automatic ||
+            !valid ||
+            !receipt?.manifest ||
+            sequence?.auto_refresh_requested === true
+          }
+          onClick={() => appendSequence(false)}
+        >
+          상태형 조건 평가 추가
+        </button>
+        <button
+          disabled={
+            blocked ||
+            stopped ||
+            automatic ||
+            !valid ||
+            !receipt?.manifest ||
+            sequence?.auto_refresh_requested === false
+          }
+          onClick={() => appendSequence(true)}
+        >
+          조건 달성 시 1회 자동 갱신
+        </button>
+        <button
+          disabled={blocked || !valid}
+          onClick={() => void act(() => readSequence(id))}
+        >
+          상태형 평가 및 갱신 조회
         </button>
       </div>
       {error && <p role="alert">{error}</p>}
@@ -194,9 +273,51 @@ export function MarketCapture({
           ))}
         </>
       )}
+      {sequence && (
+        <>
+          <p>
+            상태형 조건 평가 #{sequence.ordinal} · 주기 {sequence.reset_epoch} ·{" "}
+            {sequence.as_of} · 실행 불허
+          </p>
+          <small>결과 해시 {sequence.result_hash}</small>
+          <p>
+            {sequence.source_quality_ok ? "입력 유효" : "입력 불완전"} ·{" "}
+            {sequence.auto_refresh_requested
+              ? "자동 갱신 선택"
+              : "자동 갱신 미선택"}
+          </p>
+          {Object.entries(sequence.nodes).map(([node, result]) => (
+            <p key={node}>
+              {node}: {result.raw} / {result.effective} · hit {result.hits} ·{" "}
+              {result.reason}
+            </p>
+          ))}
+          {sequence.generation ? (
+            <>
+              <p>
+                갱신 generation: {sequence.generation.status} ·{" "}
+                {sequence.generation.reason ?? "—"}
+              </p>
+              <small>
+                조건 {sequence.generation.trigger_nodes.join(", ")} · 대상{" "}
+                {sequence.generation.target_series.join(", ")}
+              </small>
+              <button
+                disabled={blocked}
+                onClick={() => edit(sequence.generation!.followup_request_id)}
+              >
+                후속 스냅샷 ID 선택
+              </button>
+            </>
+          ) : (
+            <small>생성된 갱신 generation 없음</small>
+          )}
+        </>
+      )}
       <small>
-        상태 조회는 수동입니다. 새 요청은 자동 반복하지 않습니다. 과거 조건
-        결과는 현재 시장 신호가 아닙니다.
+        상태 조회는 수동입니다. 상태형 평가는 확정 스냅샷을 순서대로 최대 32개
+        재생하며, 명시적으로 선택한 경우에만 1회 후속 갱신을 요청합니다. 과거
+        조건 결과는 현재 시장 신호가 아닙니다.
       </small>
     </details>
   );
