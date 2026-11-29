@@ -20,6 +20,7 @@ export type ClockStatus = Schema["ClockStatus"];
 export type RunOverview = Schema["RunOverview"];
 export type RunSummary = Schema["RunSummary"];
 export type RunDetail = Schema["RunDetail"];
+export type RunLiveView = Schema["RunLiveView"];
 export type InboxReceipt = Schema["InboxReceipt"];
 export type Evaluation = Schema["Evaluation"];
 export type EvaluationResult = Schema["EvaluationResult"];

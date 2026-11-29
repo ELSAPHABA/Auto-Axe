@@ -51,11 +51,16 @@ try {
     has: page.getByRole("heading", { name: "DRY_RUN 실행 및 이력" }),
   });
   await execution.getByText(/평가 #0/).waitFor();
+  const live = page.getByLabel("실시간 실행 상태");
+  await live.getByText(/SSE 연결/).waitFor();
+  await live.getByText(/서버 평가 순번 0/).waitFor();
   await page.getByRole("button", { name: "합성 이벤트 예제" }).click();
   await page.getByRole("button", { name: "평가", exact: true }).click();
   await execution.getByText(/평가 #1/).waitFor();
+  await live.getByText(/서버 평가 순번 1/).waitFor();
   await page.getByRole("button", { name: "Stop", exact: true }).click();
   await execution.getByText(/STOPPED/).waitFor();
+  await live.getByText(/서버 평가 순번 1.*중단/).waitFor();
   await page.getByRole("button", { name: "이력 조회" }).click();
   await page.getByText("실행 이력 (1)").waitFor();
   await page.getByRole("button", { name: "합성 실행 시작" }).click();
@@ -71,6 +76,7 @@ try {
   await page.getByRole("button", { name: "합성 이벤트 예제" }).click();
   await page.getByRole("button", { name: "합성 평가 대기열 등록" }).click();
   await execution.getByText(/대기열 #1.*committed/).waitFor();
+  await live.getByText(/서버 평가 순번 1/).waitFor();
   await page.getByRole("button", { name: "시계 및 실행 상태 조회" }).click();
   await execution.getByText(/실행 .*평가 #1/).waitFor();
   await page.getByRole("button", { name: "Stop", exact: true }).click();

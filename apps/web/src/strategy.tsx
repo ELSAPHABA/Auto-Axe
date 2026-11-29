@@ -35,7 +35,7 @@ import {
   type InboxReceipt,
   type StockGroup,
 } from "./strategy-api";
-import { RunMonitor } from "./strategy-monitor";
+import { RunLiveMonitor, RunMonitor } from "./strategy-monitor";
 import { RunReservations, WorkflowReferences } from "./strategy-lifecycle";
 
 function message(error: unknown): string {
@@ -1706,6 +1706,7 @@ export function WorkflowsPage() {
             주기 시작 {run.cycle.first_open} · 종료 {run.cycle.last_close} (UTC)
           </p>
         )}
+        {run && <RunLiveMonitor key={run.run_id} runId={run.run_id} />}
         {run && (
           <div className="strategy-stack">
             <div className="strategy-toolbar">

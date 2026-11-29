@@ -55,3 +55,9 @@ docker compose --env-file .env.phase3 -f infra/compose/authorized-bff.yaml -f in
 ```powershell
 apps/backend/.venv/Scripts/python.exe -m pytest apps/backend/tests/test_workflow_migration.py apps/backend/tests/test_workflow_db.py apps/backend/tests/test_workflow_upgrade.py -q
 ```
+
+## SSE 및 시장 입력 미리보기 (Session 07)
+
+- 개요 /dry-runs-stream 및 실행별 /dry-runs/{run_id}/stream에서 SSE 연결, 서버 확인 시각, 평가 순번, raw/effective 결과, hit/required hits, 선택 port, reset/expiry를 조회한다. 권한 변경·단절·순번 오류 시 이전 수치를 제거하며 REST 대체 조회는 별도 상태로 표시한다. 재접속은 전체 snapshot부터 시작한다. 스트림 순번은 평가 원장의 영속 순번이 아니다. 중간 이력은 "이력 조회"를 사용한다.
+- GET /api/v1/strategy/dry-runs/{run_id}/market-preview (API only)는 configured owner의 지표/Workflow 읽기 권한 및 별도 market read DSN이 필요하다. 고정 정의의 scalar 입력 준비 상태와 승인/출처/시각/ID를 조회한다. ready는 읽기 전용 preview이며 실제 평가 허용이 아니다. source 권한/TTL/health 불확실 및 group baseline·intent price mapping 미지원은 차단 또는 unsupported로 표시한다. 공급자 호출/데이터 복제/주문 생성 없음.
+- 재현: `apps/backend/.venv/Scripts/python.exe -m pytest apps/backend/tests/test_workflow_stream.py apps/backend/tests/test_workflow_db.py -q`. 테스트의 권한·데이터는 폐기 DB에만 생성된다.

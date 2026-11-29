@@ -432,6 +432,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/strategy/dry-runs/{run_id}/live-view": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Run Live View */
+        get: operations["getFixtureRunLiveView"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/strategy/dry-runs/{run_id}/market-preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Market Preview */
+        get: operations["getWorkflowMarketPreview"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/strategy/dry-runs/{run_id}/refresh/{generation}": {
         parameters: {
             query?: never;
@@ -2150,6 +2184,71 @@ export interface components {
             /** Snapshot Version */
             snapshot_version?: number | null;
         };
+        /** MarketPoint */
+        MarketPoint: {
+            /** Available At */
+            available_at?: string | null;
+            /** Expected Units */
+            expected_units: string[];
+            /** Ingested At */
+            ingested_at?: string | null;
+            /** Mapping Version */
+            mapping_version?: number | null;
+            /** Observation Id */
+            observation_id?: string | null;
+            /** Permission Version */
+            permission_version?: number | null;
+            /** Reason */
+            reason: string;
+            /** Revision */
+            revision?: number | null;
+            /** Series Id */
+            series_id: string;
+            /** Series Version */
+            series_version?: number | null;
+            /** Source Event At */
+            source_event_at?: string | null;
+            /** Source Id */
+            source_id?: string | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "ready" | "unknown" | "denied";
+            /** Unit */
+            unit?: string | null;
+            /** Value */
+            value?: string | null;
+        };
+        /** MarketPreview */
+        MarketPreview: {
+            /** Approval Hash */
+            approval_hash: string;
+            /** As Of */
+            as_of: string;
+            /** Complete */
+            complete: boolean;
+            /**
+             * Execution Allowed
+             * @default false
+             * @constant
+             */
+            execution_allowed: false;
+            /**
+             * Mode
+             * @default market_read_preview
+             * @constant
+             */
+            mode: "market_read_preview";
+            /** Points */
+            points: components["schemas"]["MarketPoint"][];
+            /** Run Id */
+            run_id: string;
+            /** Snapshot Hash */
+            snapshot_hash: string;
+            /** Unsupported */
+            unsupported: string[];
+        };
         /** Member */
         Member: {
             /**
@@ -2321,6 +2420,18 @@ export interface components {
             selected_port?: string | null;
             /** Value */
             value?: string | null;
+        };
+        /** NodeView */
+        NodeView: {
+            /** Expires At */
+            expires_at: string | null;
+            /** Kind */
+            kind: string;
+            /** Node Id */
+            node_id: string;
+            /** Required Hits */
+            required_hits: number | null;
+            result: components["schemas"]["NodeResult"] | null;
         };
         /** Observation */
         Observation: {
@@ -2738,6 +2849,44 @@ export interface components {
             definition: components["schemas"]["GraphRecord"];
             latest: components["schemas"]["EvaluationResult"] | null;
             state: components["schemas"]["RunState"];
+        };
+        /** RunLiveView */
+        RunLiveView: {
+            /** Approval Hash */
+            approval_hash: string;
+            /** As Of */
+            as_of: string;
+            clock: components["schemas"]["ClockStatus"];
+            /** Evaluation At */
+            evaluation_at: string | null;
+            /** Evaluation Seq */
+            evaluation_seq: number;
+            /** Intent Count */
+            intent_count: number;
+            /**
+             * Mode
+             * @default DRY_RUN
+             * @constant
+             */
+            mode: "DRY_RUN";
+            /** Next Reset At */
+            next_reset_at: string | null;
+            /** Nodes */
+            nodes: components["schemas"]["NodeView"][];
+            /** Pending Count */
+            pending_count: number;
+            /** Reset Epoch */
+            reset_epoch: number;
+            /** Run Id */
+            run_id: string;
+            /** Stop Reason */
+            stop_reason: string | null;
+            /** Stopped */
+            stopped: boolean;
+            /** Workflow Id */
+            workflow_id: string;
+            /** Workflow Version */
+            workflow_version: number;
         };
         /** RunOverview */
         RunOverview: {
@@ -4309,6 +4458,72 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["InboxReceipt"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    getFixtureRunLiveView: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: {
+                "__Host-autoaxe-sid"?: string | null;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunLiveView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    getWorkflowMarketPreview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: {
+                "__Host-autoaxe-sid"?: string | null;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MarketPreview"];
                 };
             };
             /** @description Validation Error */

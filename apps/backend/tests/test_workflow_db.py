@@ -59,6 +59,8 @@ def test_phase3_versioned_registry_and_durable_dry_run(monkeypatch):
         monkeypatch.setenv("AUTOAXE_APP_RUNTIME_DSN", app)
         monkeypatch.setenv("AUTOAXE_DRY_RUN_RUNTIME_DSN", dry)
         monkeypatch.setenv("AUTOAXE_PUBLIC_ORIGIN", ORIGIN)
+        monkeypatch.setenv("AUTOAXE_MARKET_READ_DSN", dsn("autoaxe_market", "read"))
+        monkeypatch.setenv("AUTOAXE_OWNER_SUBJECT_REF", OWNER)
         with psycopg.connect(admin, dbname="autoaxe_app") as c:
             for owner, role in [
                 (OWNER, "strategy_editor"),
@@ -68,7 +70,7 @@ def test_phase3_versioned_registry_and_durable_dry_run(monkeypatch):
                 c.execute(
                     "INSERT INTO identity.user_grants(subject_ref,role,scopes) "
                     "VALUES (%s,%s,%s::jsonb)",
-                    (owner, role, SCOPES),
+                    (owner, role, SCOPES.replace("]", ',"indicators:read"]')),
                 )
         with psycopg.connect(app) as c:
             sessions = {
@@ -206,6 +208,12 @@ def test_phase3_versioned_registry_and_durable_dry_run(monkeypatch):
         first = owner.post(run_url + "/evaluate", json=frame(0))
         assert first.status_code == 200, first.json()
         result = first.json()
+        live = owner.get(run_url + "/live-view")
+        assert live.status_code == 200
+        assert live.json()["evaluation_seq"] == 1
+        assert live.json()["approval_hash"] == graph.approval_hash()
+        assert other.get(run_url + "/live-view").status_code == 404
+        assert other.get(run_url + "/stream").status_code == 404
         assert result["nodes"]["child-result"]["effective"] == "TRUE"
         assert len(result["refresh_requests"]) == 1 and result["new_intents"] == []
         assert owner.post(run_url + "/evaluate", json=frame(0)).json() == result
@@ -683,6 +691,95 @@ def test_phase3_versioned_registry_and_durable_dry_run(monkeypatch):
             )
         assert other.get(ROOT + "/run-reservations").json()["data"] == []
         assert owner.get(ROOT + "/run-reservations?limit=1").json()["next_cursor"] is not None
+        # Market preview reads committed, permission-pinned scalar inputs only.
+        # These grants and observations exist solely in this disposable PG17.
+        from autoaxe.domain.canonical import canonical_sha256
+        from autoaxe.domain.market import Candidate
+        from autoaxe.infrastructure.market_store import ingest, set_permission
+
+        market_graph = Graph.model_validate(
+            {
+                **child.model_dump(mode="json"),
+                "workflow_id": "market-preview",
+                "nodes": [
+                    node(
+                        "c",
+                        "indicator",
+                        series_id="UST_10Y",
+                        unit="percent",
+                        threshold="4",
+                        freshness_seconds=300,
+                    ),
+                    node("out", "condition_result"),
+                ],
+                "edges": [edge("c", "out")],
+            }
+        )
+        assert (
+            owner.put(
+                ROOT + "/workflows/market-preview",
+                json={"expected_version": 0, "definition": market_graph.model_dump(mode="json")},
+            ).status_code
+            == 200
+        )
+        assert (
+            owner.post(
+                ROOT + "/dry-runs",
+                json={
+                    "run_id": "market-preview-run",
+                    "workflow_id": market_graph.workflow_id,
+                    "workflow_version": 1,
+                    "approval_hash": market_graph.approval_hash(),
+                },
+            ).status_code
+            == 200
+        )
+        preview_url = ROOT + "/dry-runs/market-preview-run/market-preview"
+        assert other.get(preview_url).status_code == 401
+        assert owner.get(preview_url).json()["points"][0]["status"] == "denied"
+        with psycopg.connect(admin, dbname="autoaxe_market") as c:
+            set_permission(
+                c,
+                "yfinance",
+                approved=True,
+                evidence="disposable-fixture-only",
+                fetch=True,
+                storage=True,
+                trading=True,
+            )
+        with psycopg.connect(dsn("autoaxe_market", "runtime")) as c:
+            now = datetime.now(UTC) - timedelta(seconds=1)
+            oid, _, _ = ingest(c, Candidate("UST_10Y", "preview-1", "4.2", now, now, now))
+            c.execute(
+                "INSERT INTO ops.collector_health(series_id,status,reason) "
+                "VALUES ('UST_10Y','healthy','fixture')"
+            )
+        report = owner.get(preview_url).json()
+        assert report["complete"] and report["execution_allowed"] is False, report
+        point = report["points"][0]
+        assert point["observation_id"] == oid and point["value"] == "4.2"
+        assert report["snapshot_hash"] == canonical_sha256(
+            {k: report[k] for k in ("run_id", "approval_hash", "as_of", "points", "unsupported")}
+        )
+        assert owner.get(ROOT + "/dry-runs/market-preview-run").json()["evaluation_seq"] == 0
+        with psycopg.connect(dsn("autoaxe_market", "runtime")) as c:
+            c.execute(
+                "UPDATE ops.collector_health SET status='disconnected' WHERE series_id='UST_10Y'"
+            )
+        blocked = owner.get(preview_url).json()["points"][0]
+        assert blocked["status"] == "unknown" and blocked["value"] is None
+        with psycopg.connect(admin, dbname="autoaxe_market") as c:
+            set_permission(
+                c,
+                "yfinance",
+                approved=True,
+                evidence="changed-fixture",
+                fetch=True,
+                storage=True,
+                trading=True,
+            )
+        blocked = owner.get(preview_url).json()["points"][0]
+        assert blocked["reason"] == "observation_authority_changed" and blocked["value"] is None
         with psycopg.connect(app) as c:
             revoke(c, sessions[OWNER][0])
         assert owner.get(run_url).status_code == 401

@@ -18,10 +18,13 @@ from fastapi import (
     Request,
     Response,
 )
+from fastapi.responses import StreamingResponse
 from pydantic import Field
 
+from autoaxe.adapters import workflow_stream as stream
 from autoaxe.adapters.workflow_migration import DraftMigration, MigratedDraft, migrate_draft
 from autoaxe.domain.canonical import strict_json
+from autoaxe.domain.owner_access import is_configured_owner
 from autoaxe.domain.stock_groups import (
     GroupPolicy,
     GroupSnapshot,
@@ -29,6 +32,7 @@ from autoaxe.domain.stock_groups import (
     Model,
     PriceSample,
     StockGroup,
+    Time,
     Version,
     aggregate,
 )
@@ -38,13 +42,18 @@ from autoaxe.domain.workflow_core import (
     Graph,
     GroupFrame,
     Hash,
+    LatchNode,
+    LoopNode,
+    NodeResult,
     RunState,
 )
 from autoaxe.entrypoints.auth import CSRF_COOKIE, SESSION_COOKIE, _dsn, _trusted_origin
 from autoaxe.infrastructure import workflow_inbox as inbox
 from autoaxe.infrastructure import workflow_lifecycle as lifecycle
+from autoaxe.infrastructure import workflow_market as workflow_market
 from autoaxe.infrastructure import workflow_monitor as monitor
 from autoaxe.infrastructure import workflow_store as store
+from autoaxe.infrastructure.market_store import PermissionDenied
 from autoaxe.infrastructure.sessions import SessionGrant, authorize
 
 router = APIRouter(prefix="/api/v1/strategy", tags=["strategy-fixture"])
@@ -112,6 +121,33 @@ class RunDetail(Model):
     state: RunState
     clock: store.ClockStatus
     latest: EvaluationResult | None
+
+
+class NodeView(Model):
+    node_id: Id
+    kind: str
+    result: NodeResult | None
+    required_hits: int | None
+    expires_at: Time | None
+
+
+class RunLiveView(Model):
+    mode: Literal["DRY_RUN"] = "DRY_RUN"
+    as_of: Time
+    run_id: Id
+    workflow_id: Id
+    workflow_version: Version
+    approval_hash: Hash
+    evaluation_seq: int
+    evaluation_at: Time | None
+    reset_epoch: int
+    next_reset_at: Time | None
+    stopped: bool
+    stop_reason: str | None
+    pending_count: int
+    intent_count: int
+    clock: store.ClockStatus
+    nodes: list[NodeView]
 
 
 class FixtureRefreshInput(Model):
@@ -462,6 +498,27 @@ def list_runs(
             return monitor.overview(app, mode, grant.subject_ref, grant.auth_version, after, limit)
 
 
+def read_overview_view(sid: str | None, after: str, limit: int) -> stream.View:
+    with authority(sid, "workflows:read", touch=False) as (app, grant):
+        with dry() as mode:
+            overview = monitor.overview(
+                app, mode, grant.subject_ref, grant.auth_version, after, limit
+            )
+        data = overview.model_dump(mode="json")
+        as_of = data.pop("as_of")
+        return stream.View((grant.session_hash, grant.auth_version), as_of, data)
+
+
+@router.get("/dry-runs-stream", include_in_schema=False)
+async def overview_stream(
+    request: Request,
+    sid: Sid = None,
+    after: str = Query("", max_length=128),
+    limit: int = Query(20, ge=1, le=50),
+) -> StreamingResponse:
+    return await stream.open_stream(request, lambda: read_overview_view(sid, after, limit))
+
+
 @router.post("/dry-runs", operation_id="startFixtureDryRun", dependencies=[BodyCheck])
 def start_run(
     body: RunStart,
@@ -570,6 +627,91 @@ def run_detail(run_id: Id, sid: Sid = None) -> RunDetail:
             return RunDetail(
                 definition=graph_record(payload.graph), state=state, clock=status, latest=latest
             )
+
+
+def read_run_view(sid: str | None, run_id: str) -> stream.View:
+    with authority(sid, "workflows:read", touch=False) as (app, grant):
+        digest = store.check_import(app, grant.subject_ref, run_id)
+        with dry() as mode:
+            payload, state = store._run(mode, grant.subject_ref, run_id, digest)
+            status = store.clock_status(mode, grant.subject_ref, run_id, digest)
+            results = store.evaluations(
+                mode, grant.subject_ref, run_id, digest, max(state.evaluation_seq - 1, 0), 1
+            )
+            latest = results[0] if results else None
+            if state.evaluation_seq and (
+                latest is None
+                or latest.state.evaluation_seq != state.evaluation_seq
+                or latest.state.run_id != state.run_id
+            ):
+                raise store.Conflict("latest evaluation integrity mismatch")
+            nodes = []
+            for node in payload.graph.nodes:
+                memory = state.memory.get(node.node_id)
+                nodes.append(
+                    NodeView(
+                        node_id=node.node_id,
+                        kind=node.node_type,
+                        result=latest.nodes.get(node.node_id)
+                        if latest and not state.stopped
+                        else None,
+                        required_hits=node.config.hits
+                        if isinstance(node, LatchNode)
+                        else node.config.iterations
+                        if isinstance(node, LoopNode)
+                        else None,
+                        expires_at=memory.expires if memory and not state.stopped else None,
+                    )
+                )
+            view = RunLiveView(
+                as_of=store.db_now(mode),
+                run_id=run_id,
+                workflow_id=payload.graph.workflow_id,
+                workflow_version=payload.graph.workflow_version,
+                approval_hash=payload.graph.approval_hash(),
+                evaluation_seq=state.evaluation_seq,
+                evaluation_at=state.evaluation_at,
+                reset_epoch=state.reset_epoch,
+                next_reset_at=state.cycle.last_close if state.cycle and not state.stopped else None,
+                stopped=state.stopped,
+                stop_reason=state.stop_reason,
+                pending_count=len(state.pending),
+                intent_count=len(state.emitted),
+                clock=status,
+                nodes=nodes,
+            )
+        data = view.model_dump(mode="json")
+        as_of = data.pop("as_of")
+        return stream.View((grant.session_hash, grant.auth_version), as_of, data)
+
+
+@router.get("/dry-runs/{run_id}/live-view", operation_id="getFixtureRunLiveView")
+def run_live_view(run_id: Id, sid: Sid = None) -> RunLiveView:
+    view = read_run_view(sid, run_id)
+    return RunLiveView.model_validate({**view.data, "as_of": view.as_of})
+
+
+@router.get("/dry-runs/{run_id}/stream", include_in_schema=False)
+async def run_stream(request: Request, run_id: Id, sid: Sid = None) -> StreamingResponse:
+    return await stream.open_stream(request, lambda: read_run_view(sid, run_id))
+
+
+@router.get("/dry-runs/{run_id}/market-preview", operation_id="getWorkflowMarketPreview")
+def market_preview(run_id: Id, sid: Sid = None) -> workflow_market.MarketPreview:
+    with authority(sid, "workflows:read", touch=False) as (app, grant):
+        if "indicators:read" not in grant.scopes or not is_configured_owner(grant.subject_ref):
+            raise PermissionError("private market preview denied")
+        digest = store.check_import(app, grant.subject_ref, run_id)
+        with dry() as mode:
+            payload, _ = store._run(mode, grant.subject_ref, run_id, digest)
+        dsn = os.getenv("AUTOAXE_MARKET_READ_DSN")
+        if not dsn:
+            raise HTTPException(503, "market preview not configured")
+        try:
+            with psycopg.connect(dsn, connect_timeout=3) as market:
+                return workflow_market.preview(market, payload, run_id)
+        except PermissionDenied as exc:
+            raise HTTPException(403, "market preview authority denied") from exc
 
 
 @router.post("/dry-runs/{run_id}/clock", operation_id="enableFixtureClock")
