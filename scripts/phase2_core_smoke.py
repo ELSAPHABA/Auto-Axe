@@ -1,10 +1,12 @@
 """Disposable Phase 2 core HTTP/SSE smoke; never uses an existing database."""
 
+import argparse
 import base64
 import hashlib
 import os
 import queue
 import secrets
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -89,9 +91,25 @@ main().catch(e=>{console.error(e.message);process.exitCode=1});
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--fedwatch",
+        action="store_true",
+        help="include both operational FedWatch profiles in offline integration",
+    )
+    args = parser.parse_args()
     project = "autoaxe-core-smoke-" + uuid4().hex[:12]
     pg = project + "-pg"
     networks = {k: project + "-" + k for k in ("app", "market", "identity", "edge")}
+    if args.fedwatch:
+        from phase2_fedwatch_compose import exercise, prepare
+
+        networks.update(
+            {
+                k: project + "-" + k
+                for k in ("fedwatch-egress", "fedwatch-archive-egress")
+            }
+        )
     created = []
     # No inherited operational settings, credentials, Compose project or profiles.
     env = {
@@ -117,11 +135,30 @@ def main():
             timeout=timeout,
         )
         if check and result.returncode:
+            print(f"{label} failed (exit {result.returncode})", flush=True)
+            # Docker mount/network errors are useful, but never print complete
+            # expanded configurations, child logs, SQL, or credentials.
+            for line in result.stderr.splitlines():
+                if "Error response from daemon:" in line:
+                    detail = line.lower()
+                    if "access is denied" in detail or "permission denied" in detail:
+                        print("Docker daemon: host mount access denied", flush=True)
+                    elif "mount" in detail:
+                        print("Docker daemon: mount unavailable", flush=True)
+                    else:
+                        print("Docker daemon: resource creation refused", flush=True)
+                    break
             raise RuntimeError(f"{label} failed (exit {result.returncode})")
         return result
 
     with tempfile.TemporaryDirectory(prefix="autoaxe-core-smoke-") as folder:
         root = Path(folder)
+        # Python 3.12 on Windows creates a user-only TemporaryDirectory ACL
+        # which Docker Desktop's Compose service may not traverse. Only the
+        # short-lived synthetic TLS mount files need the inherited host ACL.
+        # Real database credentials and session state stay in the private temp
+        # directory; no production secrets or mount ACL are altered.
+        mount_root = None
         pg_env, bootstrap, config = [
             root / name for name in ("pg.env", "bootstrap.env", "core.env")
         ]
@@ -151,6 +188,18 @@ def main():
             "AUTOAXE_IDENTITY_NETWORK": networks["identity"],
             "AUTOAXE_BFF_EDGE_NETWORK": networks["edge"],
         }
+        if args.fedwatch:
+            values["AUTOAXE_SCRAPE_BROKER_MARKET_DSN"] = (
+                f"host=postgres dbname=autoaxe_market user=autoaxe_market_runtime password={write}"
+            )
+            mount_root = ROOT / ".phase0-cache" / (project + "-mounts")
+            mount_root.parent.mkdir(exist_ok=True)
+            mount_root.mkdir()
+            try:
+                prepare(mount_root, values, networks)
+            except BaseException:
+                shutil.rmtree(mount_root)
+                raise
         config.write_text(
             "\n".join(f"{k}={v}" for k, v in values.items()) + "\n", encoding="utf-8"
         )
@@ -163,6 +212,8 @@ def main():
             "-f",
             "infra/compose/phase2-operational.yaml",
         ]
+        if args.fedwatch:
+            compose += ["--profile", "fedwatch", "--profile", "fedwatch-archive"]
         pg_created = False
         child = None
 
@@ -305,8 +356,18 @@ def main():
                 label="operational core start",
             )
             print("Disposable PostgreSQL and operational core ready", flush=True)
+            node = NODE
+            if args.fedwatch:
+                exercise(run, compose, networks, pg, BACKEND, bootstrap, sid)
+                node = NODE.replace(
+                    "US_FED_RATE_PROBABILITY',403", "US_FED_RATE_PROBABILITY',200"
+                )
+                node = node.replace(
+                    "US_FED_RATE_PROBABILITY_ARCHIVE',403",
+                    "US_FED_RATE_PROBABILITY_ARCHIVE',200",
+                )
             child = subprocess.Popen(
-                compose + ["exec", "-T", "web", "node", "-e", NODE],
+                compose + ["exec", "-T", "web", "node", "-e", node],
                 cwd=ROOT,
                 env=env,
                 stdin=subprocess.PIPE,
@@ -345,11 +406,13 @@ def main():
             if child is not None and child.poll() is None:
                 child.kill()
                 child.wait(timeout=10)
-            run(ops + ["down"], check=False, timeout=60)
+            run(compose + ["down", "--remove-orphans"], check=False, timeout=60)
             if pg_created:
                 run(["docker", "rm", "-f", "-v", pg], check=False, timeout=30)
             for name in reversed(created):
                 run(["docker", "network", "rm", name], check=False, timeout=30)
+            if mount_root is not None:
+                shutil.rmtree(mount_root)
             print("Disposable core cleanup attempted", flush=True)
 
 

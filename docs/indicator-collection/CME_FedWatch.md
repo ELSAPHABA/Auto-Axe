@@ -4,6 +4,10 @@ Session 29, 2026-11-28. User-selected source: [CME FedWatch Korean page](https:/
 
 ## Implementation
 
+### Session 50 — operational Compose integration
+
+The actual operational Compose profiles were exercised using disposable PG17, isolated internal networks, ephemeral mTLS certificates, running broker/schedulers and one-shot containers from both actual worker images. Both unapproved sources were rejected first. Explicit offline fixture execution then verified 429 and Retry-After, archive promotion, eight-meeting Chromium recovery, both receipt and authenticated Web proxy reads, service restart and SSE reconnection/revocation. The production egress flags remained zero and the live DOM example disabled. Windows temporary-directory ACL prevented the first broker mount; only ephemeral fixture TLS material was moved to an ignored Docker-readable host mount directory, removed at cleanup. Run `scripts/phase2_core_smoke.py --fedwatch` using the backend environment. Actual provider calls, live OIDC/HTTPS edge, production data persistence and soak are distinct unverified acceptance items. [Session 50](../../.ai-context/phases/phase-02/2026-11-29-50.md).
+
 ### Session 48 — local failure and recovery across both real workers
 
 An opt-in disposable integration now connects the actual v6 Chromium worker to the real mTLS broker and PG17 using loopback synthetic HTTPS responses. A fixture HTTP 429 with Retry-After 1800 triggers archive scheduling, actual archive worker parsing and checked promotion. After advancing only the disposable retry deadline, the direct worker captures eight meetings with seven ordered POSTs; fallback continues until the primary is reviewed and promoted. Both receipt checks and authenticated BFF reads pass. No real provider calls, operational permissions, configuration or data storage were involved. [Session 48](../../.ai-context/phases/phase-02/2026-11-29-48.md).

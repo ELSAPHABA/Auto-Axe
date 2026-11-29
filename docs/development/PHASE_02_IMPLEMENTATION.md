@@ -2,7 +2,11 @@
 
 2026-11-27 KST. 원본 [Phase 계획](PHASE_PLAN.md) §5의 P2.1~P2.8을 변경하지 않는다. [상세 세션 기록](../../.ai-context/phases/phase-02/2026-11-27-01.md) · [별도 트러블슈팅](../troubleshooting/phase-02.md) · [전체 운영 맥락](../../.ai-context/CONTEXT.md).
 
-## 최신 사용자 변경 — Session 48
+## 최신 사용자 변경 — Session 50
+
+[Session 50](../../.ai-context/phases/phase-02/2026-11-29-50.md): 사용자 운영 환경 통합 지시. 실제 운영 Compose의 API/Web/PG17/mTLS broker/두 scheduler 및 두 worker 이미지 연결. 모든 검증 네트워크 internal, 실제 provider egress 비활성, 임시 인증서 자동 생성. 미승인 차단→합성 429/Retry-After→archive→CME 복구/검수→서비스 재시작 후 두 receipt/BFF→HTTP/SSE 재접속/권한 폐기까지 exit 0. 운영 구성 통합 검증 완료, 실제 Keycloak/HTTPS edge, 공급자 실측, 배포·soak는 미검증.
+
+## 이전 사용자 변경 — Session 48
 
 [Session 48](../../.ai-context/phases/phase-02/2026-11-29-48.md): 실제 Chromium v6 worker, mTLS broker, 임시 PG17을 연결한 opt-in 로컬 합성 시험으로 HTTP 429/Retry-After→archive 저장→CME 8회의 재수집→검수/승격 후 fallback 중단→두 receipt 및 BFF 조회를 연속 검증. 운영 설정 없이 1 passed. 실제 공급자 자동 호출과 운영 배포 검증은 별개.
 

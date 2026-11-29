@@ -4,6 +4,8 @@
 
 ## METADATA (메타데이터)
 
+- **최신 Session 50 (2026-11-29):** [FedWatch 운영 Compose 전체 통합](phases/phase-02/2026-11-29-50.md). 사용자 운영 환경 통합 지시. 시작 35288ce clean, origin/main 938f48e. 실제 운영 Compose API/Web/PG17/mTLS broker/두 scheduler/두 worker 이미지 연결, 전용 internal network, 임시 인증서 자동 구성. Windows 보호 temp ACL Docker bind 오류 수정, 합성 429→archive→CME 8회의/검수 복구→두 receipt/BFF→서비스 재시작 및 SSE/폐기 검증 exit0. 임시 자원 정리 확인. 실제 OIDC/HTTPS edge, 공급자 수집/승인/운영 배포/soak 미검증; Phase2 VALIDATION_PENDING.
+
 - **최신 Session 49 (2026-11-29):** [실제 CI 및 외부 acceptance 경계](phases/phase-02/2026-11-29-49.md). 시작 e75456e clean, origin/main 938f48e. 실제 GitHub Actions run 46239297483 네 job 모두 success(후속 로컬 2 commits 제외). 참조 archive HEAD는 Session41과 동일, README MIT 주장이나 LICENSE 404/metadata null 확인. 현재 남은 핵심은 공급자 자동 수집/저장 권한 및 실수집 증거, 개발용 .env 불필요. 합성 시험 반복하지 않음. Phase2 VALIDATION_PENDING.
 
 - **최신 Session 48 (2026-11-29):** [FedWatch 로컬 전체 장애/복구 통합](phases/phase-02/2026-11-29-48.md). 시작 ec8cb63 clean, origin/main 938f48e. 실제 Chromium Worker→mTLS→합성 429/Retry-After→Archive Worker/PG17→CME 8회의 복구/검수/승격→fallback 종료/두 receipt 및 BFF 검증, opt-in 통합 1 passed. 운영 설정 불필요한 개발 시험이며 실제 공급자 자동 수집 및 운영 검증은 여전히 미검증. Phase2 VALIDATION_PENDING.

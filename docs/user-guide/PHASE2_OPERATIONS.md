@@ -70,6 +70,20 @@ SEIBro는 기존 신뢰 호스트의 backend 환경에서 별도 실행한다. D
 
 ## 검수 및 남은 단계
 
+### FedWatch 실제 운영 Compose 격리 통합 (Session 50)
+
+Docker가 실행 중이고 backend 잠금 의존성이 설치되어 있으면 다음 명령으로 별도 .env.phase2나 수동 인증서 생성 없이 전체 운영 프로필을 검증한다.
+
+```powershell
+uv run --project apps/backend --locked python scripts/phase2_core_smoke.py --fedwatch
+```
+
+실제 운영용 Compose의 API, Web, PG17, mTLS broker, CME/Archive scheduler 및 두 실제 worker 이미지를 사용한다. PG17은 새 임시 DB이며 운영 DB에 연결하지 않는다. 모든 통합 네트워크는 internal이고 공급자 egress flag는 0이다. 실제 worker entrypoint 미설정 차단 및 broker/BFF 미승인 403, 합성 TLS 429, Retry-After, archive 저장, Chromium 8회의 복구, checked promotion, 두 receipt 및 Web API, broker/scheduler/API/Web 재시작과 SSE 재접속·세션 폐기를 확인한다. PostgreSQL 자체 재시작은 이번 smoke에 포함되지 않는다.
+
+Windows의 Docker Desktop은 Python의 보호된 임시 디렉터리 bind를 거부할 수 있어 합성 시험용 단기 TLS 키/인증서와 비활성 manifest만 고유한 Git 무시 경로 .phase0-cache 아래에 만든다. 기존 운영 인증서 ACL은 변경하지 않는다. 실제 DB 비밀번호·session은 private temp에 두며 종료 시 임시 컨테이너, 네트워크, mount 디렉터리를 정리한다. 빌드 이미지/cache는 남을 수 있다.
+
+이는 운영 구성 통합 검증이며 외부 공급자 실제 호출, 실제 Keycloak OIDC 로그인, 공개 HTTPS edge 또는 장시간 운영 배포를 대신하지 않는다. 실운영은 앞의 별도 승인/설정 절차를 따른다.
+
 FedWatch 로컬 통합 검증(Session 47)은 운영용 .env.phase2, OIDC 서버, 실제 API 키 없이 자동 실행할 수 있다. Docker 실행 및 backend collection-smoke 의존성만 필요하다.
 
 ```powershell
