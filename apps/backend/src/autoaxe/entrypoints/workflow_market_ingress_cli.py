@@ -23,9 +23,10 @@ def run_once(
     enroll: bool = False,
     evaluate: bool = False,
     clock: bool = False,
+    audit_through: int | None = None,
 ) -> str:
-    if sum((enroll, evaluate, clock)) > 1:
-        raise ValueError("enrollment, event evaluation and clock are separate operations")
+    if sum((enroll, evaluate, clock, audit_through is not None)) > 1:
+        raise ValueError("enrollment, evaluation, clock and audit are separate operations")
     if not is_configured_owner(owner):
         raise PermissionError("configured owner required")
     with psycopg.connect(app_dsn, connect_timeout=3) as app:
@@ -44,6 +45,10 @@ def run_once(
                     if row is None:
                         raise PermissionError("owner grant missing")
                     return ingress.enroll(app, mode, market, owner, run_id, digest, row[0])
+                if audit_through is not None:
+                    return evaluation.consume(
+                        app, mode, market, owner, run_id, digest, audit_through=audit_through
+                    )
                 if evaluate or clock:
                     result = evaluation.consume(
                         app, mode, market, owner, run_id, digest, clock_only=clock
@@ -64,6 +69,9 @@ def main() -> None:
     parser.add_argument("--once", action="store_true")
     parser.add_argument("--evaluate", action="store_true", help="consume committed references")
     parser.add_argument("--clock", action="store_true", help="apply due clock-only transitions")
+    parser.add_argument(
+        "--audit-through", type=int, help="audit one reset segment through its anchor"
+    )
     parser.add_argument("--interval", type=int, default=5, choices=range(1, 61))
     args = parser.parse_args()
     app = os.getenv("AUTOAXE_APP_RUNTIME_DSN")
@@ -83,20 +91,23 @@ def main() -> None:
                 enroll=args.enroll,
                 evaluate=args.evaluate,
                 clock=args.clock,
+                audit_through=args.audit_through,
             )
         except (ValueError, KeyError, PermissionError):
             print("market ingress: invalid run or authority unavailable", flush=True)
             raise SystemExit(1) from None
         except psycopg.Error:
             print("market ingress: store unavailable", flush=True)
-            if args.once or args.enroll:
+            if args.once or args.enroll or args.audit_through is not None:
                 raise SystemExit(1) from None
         else:
-            if args.once or args.enroll or result != "idle":
+            if args.once or args.enroll or args.audit_through is not None or result != "idle":
                 print("market ingress: " + result, flush=True)
             if result in {"blocked", "stopped"}:
                 raise SystemExit(1 if result == "blocked" else 0)
-            if args.once or args.enroll:
+            if result == "audit_not_found":
+                raise SystemExit(1)
+            if args.once or args.enroll or args.audit_through is not None:
                 return
         time.sleep(args.interval)
 

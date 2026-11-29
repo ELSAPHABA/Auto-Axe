@@ -17,6 +17,8 @@
 
 ## 현재 구조
 
+Session 18: 0042는 실제 거래주기 clock reset 후 빈 RunState와 결과 hash 일치 시 immutable reset anchor를 같은 transaction에 생성한다. 이전 frame/receipt 보존, 직전 anchor 연결 및 bounded segment metadata hash 검증, 최신 anchor cursor/original refs와 이후 suffix replay. --audit-through <anchor ordinal>은 현재 승인된 active run의 단일 완료 구간을 원본까지 재검증, 실패 시 blocked. event32+clock32+reset1 per segment; waiting_checkpoint로 정상 reset까지 보류, 전체 ordinal65536/refs10000. 기존 frame hash 유지. intra-epoch 압축/실제 장기 부하·health barrier 및 market Intent 미구현. [Session 18](../../.ai-context/phases/phase-03/2026-11-30-18.md).
+
 Session 17: 0041은 run별 마지막 성공 ingress/event/clock poll과 ingress snapshot의 series head를 기록한다. 동일 mode transaction/run lock, 최근 120초 poll 여부(프로세스 생존 보장 아님). owner+indicators:read+workflows:read REST/SSE live-view에 과거 확정 frame의 value-null node projection, 별도 ordinal/kind/as_of 및 baseline/received/evaluated/head-at-poll/lag. auth_version 변경 시 redacted, source current 상태/실행 허용을 재검증하는 조회가 아님. 상세/목록 UI는 합성 실행과 분리하며 기존 합성 active count 유지; committed 등록 실행에서 합성 입력 숨김. 장기 checkpoint/health barrier 및 market Intent 미구현. [Session 17](../../.ai-context/phases/phase-03/2026-11-30-17.md).
 
 Session 16: 0040은 committed condition 원장에 별도 clock frame(kind=clock, zero new refs)을 허용하고 기존 event frame hash를 보존한다. 명시 CLI --clock, 같은 run lock 및 현재 권한/원본 TTL/health/ingress lag 재검증. 정규장 경계·missed cycle reset·latch expiry·wait/timeout/cooldown deadline·child invocation 시간 전이, 연속성 상실 시 wait 초기화, 새 hit/TRUE/Intent/refresh 없음. clock 결과는 실행 신호가 아니며 신규 유효 event에서 재평가. event32+clock32 한도이며 전체 history replay 및 독립 worker health 강제/운영 배포는 미구현. [Session 16](../../.ai-context/phases/phase-03/2026-11-30-16.md), 이전 Session15 CI 46283673261 success.

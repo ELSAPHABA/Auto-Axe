@@ -1,5 +1,11 @@
 # Phase 3 트러블슈팅
 
+## TS-03-15 — committed reset anchor 및 구간 감사
+
+- 기존 전체 64 frame cap/매번 genesis replay를 실제 clock reset anchor 단위로 확장. reset은 빈 state/hash/cycle 검증 후 같은 mode transaction에 anchor와 frame 저장, 임의 상태 압축 금지. 이전 frame/receipt 유지. 구간 한도 도달 waiting_checkpoint, 정상 reset 전용 1 frame 예약. 32 refs 초과 backlog를 건너뛰지 않음.
+- 최신 anchor 원본 및 이후 suffix는 정상 poll에서 검증, 이전 완료 구간의 원본은 명시 --audit-through <anchor ordinal>로 검증. 오래된 outbox 누락은 최신 poll에 영향 없을 수 있지만 audit에서 blocked 확인. DB 관리자에 대한 외부 서명/불변성 보장 아님. audit 실패 후 hash/anchor/receipt 수정 또는 자동 재등록 금지.
+- Ruff E501 및 patch context 불일치 수정, PG17 68 frames/33 anchors(제어 시계 및 축소 test cap), 동시성/rollback/audit 및 기존 회귀 통과. intra-epoch compression/부하/운영 health barrier 미완료. [Session 18](../../.ai-context/phases/phase-03/2026-11-30-18.md).
+
 ## TS-03-14 — committed monitor와 poll evidence 구분
 
 - 최근 정상 poll만 기록하며 --once도 poll로 집계된다. 최근 120초 및 active 여부를 표시하는 것이지 프로세스 생존이나 거래 신호를 보증하지 않는다. 실패/rollback은 최근 성공 poll을 갱신하지 않는다. 마지막 ingress 당시 head와 현재 receipt/eval cursor의 차이를 별도 표시.

@@ -59,7 +59,14 @@ def record_poll(
     mode: Connection[Any], market: Connection[Any], run_id: str, kind: PollKind, result: str
 ) -> None:
     """Called under the same run lock and mode transaction as the successful poll."""
-    if result not in {"idle", "received", "evaluated", "waiting_ingress", "clocked"}:
+    if result not in {
+        "idle",
+        "received",
+        "evaluated",
+        "waiting_ingress",
+        "clocked",
+        "waiting_checkpoint",
+    }:
         return
     heads = {}
     if kind == "ingress":

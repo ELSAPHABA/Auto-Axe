@@ -11,11 +11,15 @@ from pydantic import Field
 from autoaxe.domain import workflow_committed_clock as clock
 from autoaxe.domain.canonical import canonical_sha256
 from autoaxe.domain.stock_groups import Id, Model, Time
+from autoaxe.domain.workflow_calendar import Cycle, new_cycle
 from autoaxe.domain.workflow_core import (
     CommittedObservation,
     CommittedSequenceEvaluation,
+    EvaluationResult,
     Hash,
+    NodeResult,
     RunState,
+    Truth,
     evaluate,
 )
 from autoaxe.infrastructure import workflow_market_ingress as ingress
@@ -25,6 +29,8 @@ from autoaxe.infrastructure.market_store import PermissionDenied
 MAX_FRAMES = 32
 MAX_CLOCK_FRAMES = 32
 MAX_ADVANCE = 32
+MAX_LEDGER_FRAMES = 65536
+MAX_SEGMENT = MAX_FRAMES + MAX_CLOCK_FRAMES + 1
 
 
 class FramePoint(Model):
@@ -44,6 +50,169 @@ class Frame(Model):
     approval_hash: Hash
     points: dict[str, FramePoint]
     kind: Literal["clock"] | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
+class ResetAnchor(Model):
+    run_id: Id
+    ordinal: Annotated[int, Field(strict=True, ge=1, le=MAX_LEDGER_FRAMES)]
+    reset_epoch: Annotated[int, Field(strict=True, ge=1)]
+    cycle: Cycle
+    previous_ordinal: Annotated[int, Field(strict=True, ge=0)]
+    previous_hash: Hash | None
+    segment_hash: Hash
+    frame_hash: Hash
+    result_hash: Hash
+    projection_hash: Hash
+
+
+def seed(previous_hash: str | None) -> str:
+    return canonical_sha256(["committed-reset-segment-v1", previous_hash])
+
+
+def extend(
+    chain: str, ordinal: int, frame_hash: str, result_hash: str, projection: dict[str, Any]
+) -> str:
+    return canonical_sha256([chain, ordinal, frame_hash, result_hash, canonical_sha256(projection)])
+
+
+def reset_state(payload: store.Imported, frame: Frame, anchor: ResetAnchor) -> RunState:
+    """Only reconstruct a genuinely empty condition state at a clock reset."""
+    if (
+        frame.kind != "clock"
+        or frame.run_id != anchor.run_id
+        or frame.ordinal != anchor.ordinal
+        or frame.approval_hash != payload.graph.approval_hash()
+        or canonical_sha256(frame.model_dump(mode="json")) != anchor.frame_hash
+        or any(p.reason == "ready" or p.advanced_hashes for p in frame.points.values())
+        or frame.as_of >= anchor.cycle.last_close
+        or new_cycle(
+            anchor.cycle.first_open,
+            payload.graph.reset_policy.business_days,
+            payload.graph.reset_policy.calendar_version,
+        )
+        != anchor.cycle
+    ):
+        raise store.Conflict("invalid reset anchor binding")
+    state = RunState(
+        run_id=frame.run_id,
+        evaluation_seq=frame.ordinal,
+        evaluation_at=frame.as_of,
+        reset_epoch=anchor.reset_epoch,
+        cycle=anchor.cycle,
+    )
+    result = EvaluationResult(
+        state=state,
+        nodes={
+            n.node_id: NodeResult(
+                raw=Truth.UNEVALUATED, effective=Truth.UNEVALUATED, reason="clock_reset"
+            )
+            for n in payload.graph.nodes
+        },
+        refresh_requests=(),
+        new_intents=(),
+    )
+    projection = {
+        "execution_allowed": False,
+        "reset_epoch": state.reset_epoch,
+        "source_quality_ok": False,
+        "nodes": {k: v.model_dump(mode="json") for k, v in result.nodes.items()},
+    }
+    if (
+        canonical_sha256(result.model_dump(mode="json")) != anchor.result_hash
+        or canonical_sha256(projection) != anchor.projection_hash
+    ):
+        raise store.Conflict("reset anchor state hash mismatch")
+    return state
+
+
+def make_anchor(
+    payload: store.Imported,
+    before: RunState,
+    after: RunState,
+    frame: Frame,
+    result_hash: str,
+    projection: dict[str, Any],
+    previous_ordinal: int,
+    previous_hash: str | None,
+    chain: str,
+) -> ResetAnchor | None:
+    if frame.kind != "clock" or after.reset_epoch <= before.reset_epoch:
+        return None
+    if after.cycle is None:
+        raise store.Conflict("reset anchor missing cycle")
+    anchor = ResetAnchor(
+        run_id=frame.run_id,
+        ordinal=frame.ordinal,
+        reset_epoch=after.reset_epoch,
+        cycle=after.cycle,
+        previous_ordinal=previous_ordinal,
+        previous_hash=previous_hash,
+        segment_hash=chain,
+        frame_hash=canonical_sha256(frame.model_dump(mode="json")),
+        result_hash=result_hash,
+        projection_hash=canonical_sha256(projection),
+    )
+    if reset_state(payload, frame, anchor) != after:
+        raise store.Conflict("reset anchor would discard condition state")
+    return anchor
+
+
+def load_anchor(
+    mode: Connection[Any],
+    payload: store.Imported,
+    run_id: str,
+    now: datetime,
+    *,
+    through: int = MAX_LEDGER_FRAMES,
+) -> tuple[ResetAnchor, str, Frame, RunState] | None:
+    row = mode.execute(
+        """SELECT ordinal,anchor,anchor_hash FROM workflow.market_ingress_anchors
+           WHERE run_id=%s AND ordinal<=%s ORDER BY ordinal DESC LIMIT 1""",
+        (run_id, through),
+    ).fetchone()
+    if row is None:
+        return None
+    ordinal, raw, digest = row
+    anchor = ResetAnchor.model_validate(raw)
+    previous = mode.execute(
+        """SELECT ordinal,anchor_hash FROM workflow.market_ingress_anchors
+           WHERE run_id=%s AND ordinal<%s ORDER BY ordinal DESC LIMIT 1""",
+        (run_id, ordinal),
+    ).fetchone()
+    if (
+        anchor.run_id != run_id
+        or anchor.ordinal != ordinal
+        or canonical_sha256(raw) != digest
+        or (anchor.previous_ordinal, anchor.previous_hash) != (previous or (0, None))
+        or not 1 <= ordinal - anchor.previous_ordinal <= MAX_SEGMENT
+    ):
+        raise store.Conflict("reset anchor chain mismatch")
+    # Check bounded retained segment metadata. Original observations from
+    # older segments are re-read only by the explicit segment audit.
+    rows = mode.execute(
+        """SELECT ordinal,as_of,frame,frame_hash,result_hash,projection
+           FROM workflow.market_ingress_evaluations
+           WHERE run_id=%s AND ordinal>%s AND ordinal<=%s ORDER BY ordinal""",
+        (run_id, anchor.previous_ordinal, ordinal),
+    ).fetchall()
+    chain = seed(anchor.previous_hash)
+    if len(rows) != ordinal - anchor.previous_ordinal:
+        raise store.Conflict("reset anchor segment gap")
+    for expected, item in enumerate(rows, anchor.previous_ordinal + 1):
+        if item[0] != expected or canonical_sha256(item[2]) != item[3]:
+            raise store.Conflict("reset anchor retained frame mismatch")
+        chain = extend(chain, item[0], item[3], item[4], item[5])
+    last = rows[-1]
+    frame = Frame.model_validate(last[2])
+    if (
+        chain != anchor.segment_hash
+        or last[1] != frame.as_of
+        or frame.as_of > now
+        or (last[3], last[4], canonical_sha256(last[5]))
+        != (anchor.frame_hash, anchor.result_hash, anchor.projection_hash)
+    ):
+        raise store.Conflict("reset anchor segment hash mismatch")
+    return anchor, str(digest), frame, reset_state(payload, frame, anchor)
 
 
 def receipt(mode: Connection[Any], run_id: str, sid: str, version: int) -> dict[str, Any]:
@@ -206,7 +375,10 @@ def consume(
     digest: str,
     *,
     clock_only: bool = False,
+    audit_through: int | None = None,
 ) -> str:
+    if audit_through is not None and (clock_only or not 1 <= audit_through <= MAX_LEDGER_FRAMES):
+        raise ValueError("invalid reset segment audit ordinal")
     config = mode.execute(
         "SELECT auth_version FROM workflow.market_ingress_runs WHERE run_id=%s", (run_id,)
     ).fetchone()
@@ -239,11 +411,6 @@ def consume(
     baseline = {r[0]: r[4] for r in rows}
     latest = {r[0]: r[5] for r in rows}
     now = ingress.market_snapshot(market)
-    history = mode.execute(
-        """SELECT ordinal,as_of,frame,frame_hash,result_hash,projection
-           FROM workflow.market_ingress_evaluations WHERE run_id=%s ORDER BY ordinal""",
-        (run_id,),
-    ).fetchall()
     state = RunState(run_id=run_id)
     cursor = dict(baseline)
     prior_points: dict[str, FramePoint] = {}
@@ -251,6 +418,11 @@ def consume(
     workflows = {(g.workflow_id, g.workflow_version): g for g in payload.children}
     market_frames = clock_frames = 0
     ahead = False
+    previous_ordinal = 0
+    previous_hash: str | None = None
+    chain = seed(None)
+    audit_target: ResetAnchor | None = None
+    last_anchor: ResetAnchor | None = None
     try:
         for sid, (unit, _) in deps.items():
             if ingress.binding(market, sid, unit) != bindings[sid]:
@@ -276,12 +448,69 @@ def consume(
                 raise store.Conflict("consumer source version regressed")
             ahead |= version > latest[sid]
             heads[sid] = version
+        totals = mode.execute(
+            "SELECT count(*),COALESCE(max(ordinal),0) "
+            "FROM workflow.market_ingress_evaluations WHERE run_id=%s",
+            (run_id,),
+        ).fetchone()
+        assert totals is not None
+        if totals[0] != totals[1] or totals[1] > MAX_LEDGER_FRAMES:
+            raise store.Conflict("consumer ledger ordinal gap")
+        if audit_through is not None:
+            target = load_anchor(mode, payload, run_id, now, through=audit_through)
+            if target is None or target[0].ordinal != audit_through:
+                # A bad audit request does not block a valid run.
+                return "audit_not_found"
+            audit_target = target[0]
+        base = load_anchor(
+            mode,
+            payload,
+            run_id,
+            now,
+            through=audit_through - 1 if audit_through is not None else MAX_LEDGER_FRAMES,
+        )
+        if base:
+            anchor, previous_hash, frame, state = base
+            previous_ordinal = anchor.ordinal
+            chain = seed(previous_hash)
+            if frame.points.keys() != deps.keys():
+                raise store.Conflict("reset anchor dependencies mismatch")
+            for sid, point in sorted(frame.points.items()):
+                if not baseline[sid] <= point.version <= latest[sid]:
+                    raise store.Conflict("reset anchor cursor integrity")
+                if point.version == baseline[sid]:
+                    if point != FramePoint(version=point.version, reason="no_event"):
+                        raise store.Conflict("reset anchor uses baseline observation")
+                else:
+                    saved = receipt(mode, run_id, sid, point.version)
+                    if (point.observation_id, point.receipt_hash) != (
+                        saved["observation_id"],
+                        receipt_hash(saved),
+                    ):
+                        raise store.Conflict("reset anchor receipt hash mismatch")
+                    resolve(
+                        market, saved, bindings[sid], *deps[sid], frame.as_of, now, current=False
+                    )
+                cursor[sid] = point.version
+            prior_points = frame.points
+        end = audit_through if audit_through is not None else totals[1]
+        if end - previous_ordinal > MAX_SEGMENT:
+            raise store.Conflict("consumer replay segment capacity")
+        history = mode.execute(
+            """SELECT ordinal,as_of,frame,frame_hash,result_hash,projection
+               FROM workflow.market_ingress_evaluations
+               WHERE run_id=%s AND ordinal>%s AND ordinal<=%s ORDER BY ordinal""",
+            (run_id, previous_ordinal, end),
+        ).fetchall()
+        if len(history) != end - previous_ordinal:
+            raise store.Conflict("consumer replay segment gap")
         for ordinal, at, raw, frame_hash, result_hash, projection in history:
             frame = Frame.model_validate(raw)
             if (
                 frame.ordinal != ordinal
                 or frame.as_of != at
                 or frame.as_of > now
+                or (state.evaluation_at is not None and frame.as_of <= state.evaluation_at)
                 or frame.ordinal != state.evaluation_seq + 1
                 or canonical_sha256(raw) != frame_hash
                 or frame.points.keys() != deps.keys()
@@ -327,6 +556,7 @@ def consume(
                 cursor[sid] = point.version
             if frame.kind == "clock":
                 clock_frames += 1
+                resetting, active, crossed = clock.boundary(payload.graph, state, at)
                 lost_ready = (
                     any(
                         prior_points[sid].reason == "ready" and point.reason != "ready"
@@ -339,10 +569,9 @@ def consume(
                     advanced != 0
                     or not prior_points
                     or not (lost_ready or clock.due(payload.graph, state, at, workflows))
-                    or clock_frames > MAX_CLOCK_FRAMES
+                    or clock_frames > MAX_CLOCK_FRAMES + int(resetting)
                 ):
                     raise store.Conflict("consumer clock frame invalid")
-                _, active, crossed = clock.boundary(payload.graph, state, at)
                 if (crossed or not active) and observations:
                     raise store.Conflict("clock frame retains input across session boundary")
             elif not 1 <= advanced <= MAX_ADVANCE:
@@ -351,18 +580,39 @@ def consume(
                 market_frames += 1
                 if market_frames > MAX_FRAMES:
                     raise store.Conflict("consumer event frame capacity")
+            before = state
             state, computed, view = step(payload, state, frame, tuple(observations))
             if (computed, view) != (result_hash, projection):
                 raise store.Conflict("consumer replay mismatch")
+            chain = extend(chain, ordinal, frame_hash, result_hash, projection)
+            if audit_target and ordinal == audit_target.ordinal:
+                last_anchor = make_anchor(
+                    payload,
+                    before,
+                    state,
+                    frame,
+                    result_hash,
+                    projection,
+                    previous_ordinal,
+                    previous_hash,
+                    chain,
+                )
             prior_points = frame.points
+        if audit_target is not None:
+            if last_anchor != audit_target:
+                raise store.Conflict("reset segment audit mismatch")
+            return "audited"
         if ahead and not clock_only:
             return "waiting_ingress"
         if clock_only and not prior_points:
             return "idle"
         if not clock_only and cursor == latest:
             return "idle"
-        if not clock_only and market_frames >= MAX_FRAMES:
-            return ingress.block(mode, run_id, "consumer_frame_capacity")
+        resetting = bool(prior_points and clock.boundary(payload.graph, state, now)[0])
+        if not clock_only and (
+            resetting or market_frames >= MAX_FRAMES or clock_frames >= MAX_CLOCK_FRAMES
+        ):
+            return "waiting_checkpoint"
         # Process at most one bounded batch. If a series backlog exceeds the
         # budget, block instead of pretending that missing intermediates were
         # seen. A coalesced series is explicitly UNKNOWN for this frame.
@@ -438,14 +688,28 @@ def consume(
             )
             if not lost_ready and not clock.due(payload.graph, state, now, workflows):
                 return "idle"
-            if clock_frames >= MAX_CLOCK_FRAMES:
-                return ingress.block(mode, run_id, "consumer_clock_capacity")
-        _, result_hash, projection = step(payload, state, frame, tuple(current_observations))
+            if clock_frames >= MAX_CLOCK_FRAMES and not resetting:
+                return "waiting_checkpoint"
+        if frame.ordinal > MAX_LEDGER_FRAMES:
+            return ingress.block(mode, run_id, "consumer_ledger_capacity")
+        after, result_hash, projection = step(payload, state, frame, tuple(current_observations))
+        raw = frame.model_dump(mode="json")
+        chain = extend(chain, frame.ordinal, canonical_sha256(raw), result_hash, projection)
+        new_anchor = make_anchor(
+            payload,
+            state,
+            after,
+            frame,
+            result_hash,
+            projection,
+            previous_ordinal,
+            previous_hash,
+            chain,
+        )
     except PermissionDenied:
         return ingress.block(mode, run_id, "consumer_source_authority_changed")
     except ValueError:
         return ingress.block(mode, run_id, "consumer_reference_or_replay_integrity")
-    raw = frame.model_dump(mode="json")
     mode.execute(
         """INSERT INTO workflow.market_ingress_evaluations
            (run_id,ordinal,as_of,frame,frame_hash,result_hash,projection)
@@ -460,4 +724,11 @@ def consume(
             Jsonb(projection),
         ),
     )
+    if new_anchor:
+        anchor_raw = new_anchor.model_dump(mode="json")
+        mode.execute(
+            """INSERT INTO workflow.market_ingress_anchors(run_id,ordinal,anchor,anchor_hash)
+               VALUES (%s,%s,%s,%s)""",
+            (run_id, frame.ordinal, Jsonb(anchor_raw), canonical_sha256(anchor_raw)),
+        )
     return "clocked" if clock_only else "evaluated"

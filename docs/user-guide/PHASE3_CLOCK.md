@@ -120,3 +120,9 @@ apps/backend/.venv/Scripts/python.exe -m pytest apps/backend/tests/test_workflow
 - 0041 migration 및 동일 버전 API/worker/web 사용. 기존 DRY_RUN 목록에서 committed run을 선택하거나 실행 ID로 조회한다. market 등록 실행은 COMMITTED/COMMITTED_BLOCKED 또는 STOPPED로 별도 표기하고 합성 활성 수 집계에는 포함하지 않는다. 기존 합성 입력/스냅샷은 committed run 상세에서 숨기며 Stop은 유지.
 - owner 및 workflows:read/indicators:read 세션의 REST live-view 및 SSE에서 마지막 market/clock 평가의 ordinal/as_of/조건 raw/effective/hit/reason, 각 series의 baseline/received/evaluated/last ingress poll head와 대기량을 읽을 수 있다. 입력 수치/market raw 복제 없음. 과거 평가 결과는 현재 신호/주문 가능성을 뜻하지 않는다.
 - 최근 성공 poll 확인은 active run 및 서버 기준 120초 이내다. 1회 실행도 해당하며 프로세스 생존 보장 아님. blocked/stopped/권한 변경 및 stale poll을 확인한다. head는 마지막 성공 ingress snapshot으로 현재 시장 원장과 다를 수 있다. 새 입력/Clock 처리에는 기존 명시 CLI가 필요하고 자동 기동/health barrier 없음.
+
+## 거래주기 Reset Checkpoint 및 감사 (Session 18)
+
+- 0042 migration 이후 동일 버전 worker/API를 사용한다. 실제 pinned calendar epoch reset을 --clock worker가 수행할 때 빈 evaluator 상태 검증 후 anchor가 생성된다. 기존 원장/참조는 삭제하지 않으며 전체 순번은 계속 증가한다.
+- event32 + clock32 + 실제 reset 예약1 per segment, 전체 ordinal65536 / refs10000. waiting_checkpoint이면 --clock worker/거래주기 경계를 확인한다. 강제 reset이나 cursor 변경 금지. 다음 정상 reset까지 평가 보류; backlog >32 또는 무결성 실패는 blocked. 기존 blocked run 자동 재활성화 없음. 같은 epoch 내부 고빈도 장기 실행은 아직 미지원.
+- 권한 있는 DRY_RUN read role로 `SELECT ordinal,anchor_hash FROM workflow.market_ingress_anchors WHERE run_id = <bound run ID> ORDER BY ordinal` 조회. 각 anchor 순번에 대해 `python -m autoaxe.entrypoints.workflow_market_ingress_cli <run_id> --audit-through <ordinal>` 명시 실행. active enrollment/현재 grant와 writable import 필요. audited는 해당 완료 구간의 원본 replay 성공, audit_not_found는 해당 anchor 없음, blocked는 검증 실패. 성공 시 새 평가/poll 없음. 정상 worker는 최근 anchor/suffix 검증만 하므로 과거 전체 원본 감사와 다르다. 모든 완료 구간은 순서대로 개별 감사; 데이터 retention 및 운영 부하 검증은 후속.
