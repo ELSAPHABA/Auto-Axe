@@ -162,6 +162,35 @@ def test_manifest_requires_reviewed_tab_and_browser(monkeypatch, tmp_path, fixtu
     write({**data, "version": 2, "postback_target": "arbitrary javascript()"})
     with pytest.raises(SchemaChanged):
         load_contract(contract.source_id)
+    v5 = {
+        **data,
+        "version": 5,
+        "session_path": "/User/QuikStrikeView.aspx",
+        "meeting_targets": ["fixture$meetingA", "fixture$meetingB"],
+        "selectors": {
+            "iframe": "#frame",
+            "root": "#rates",
+            "table": "table",
+            "meeting_tabs": "a.meeting",
+            "meeting_date": "#date",
+        },
+        "meeting_date_format": "numeric_dmy",
+        "futures_price_header": None,
+        "current_probability_header": "NOW *",
+    }
+    write(v5)
+    grouped = load_contract(contract.source_id)
+    assert grouped.grouped_current_view
+    assert grouped.meeting_targets == ("fixture$meetingA", "fixture$meetingB")
+    for changed in (
+        {"current_probability_header": "Now"},
+        {"meeting_date_format": "iso"},
+        {"meeting_targets": ["fixture$meetingA", "fixture$meetingA"]},
+        {"version": 4},
+    ):
+        write({**v5, **changed})
+        with pytest.raises(SchemaChanged):
+            load_contract(contract.source_id)
     write({**data, "render_mode": "static"})
     with pytest.raises(SchemaChanged, match="normal browser"):
         load_contract(contract.source_id)
@@ -528,7 +557,8 @@ def test_scrapling_dynamic_session_offline(monkeypatch, fixture):
 
 
 @pytest.mark.parametrize("stale", [False, True])
-def test_reviewed_meeting_tabs_real_browser(monkeypatch, fixture, stale):
+@pytest.mark.parametrize("grouped", [False, True])
+def test_reviewed_meeting_tabs_real_browser(monkeypatch, fixture, stale, grouped):
     from urllib.parse import parse_qs
 
     from playwright.sync_api import sync_playwright
@@ -553,7 +583,8 @@ def test_reviewed_meeting_tabs_real_browser(monkeypatch, fixture, stale):
         },
         session_path="/User/QuikStrikeView.aspx",
         meeting_targets=targets,
-        current_probability_header="Now",
+        current_probability_header="NOW *" if grouped else "Now",
+        grouped_current_view=grouped,
     )
     entry = contract.frame_url
     assert entry
@@ -561,21 +592,42 @@ def test_reviewed_meeting_tabs_real_browser(monkeypatch, fixture, stale):
     session += "&insid=123&qsid=11111111-2222-3333-4444-555555555555"
     dates = [datetime.now(UTC).date() + timedelta(days=10 + i * 42) for i in range(3)]
     links = "".join(
-        f"<a class=\"meeting\" href=\"javascript:__doPostBack('{target}','')\">{day}</a>"
+        f"<a class=\"meeting\" href=\"javascript:__doPostBack('{target}','')\">"
+        + (f"{day.day} {day.month}{day.year % 100:02}" if grouped else str(day))
+        + "</a>"
         for target, day in zip(targets, dates, strict=True)
     )
 
     def html(index):
+        d = dates[index]
+        label = f"{d.day} {d.month} {d.year}" if grouped else str(d)
+        if grouped:
+            header = (
+                '<tr><th rowspan="2">TARGET RATE (BPS)</th><th colspan="4">PROBABILITY(%)</th></tr>'
+                "<tr><th>NOW&nbsp;*</th><th>1 DAY<br>1 1 2026</th>"
+                "<th>1 WEEK<br>1 1 2026</th><th>1 MONTH<br>1 1 2026</th></tr>"
+            )
+            data = (
+                '<tr style="display:none"><td>not visible</td><td>bad</td>'
+                "<td></td><td></td><td></td></tr>"
+                f"<tr><td>375-400 (Current)</td><td>{93 - index}%</td>"
+                "<td>0%</td><td>0%</td><td>0%</td></tr>"
+                f"<tr><td>400-425</td><td>{7 + index}%</td><td>0%</td><td>0%</td><td>0%</td></tr>"
+                '<tr><td colspan="5">* Data as of 1 1 2026 11:59:51 CT</td></tr>'
+            )
+        else:
+            header = "<tr><th>Target Rate (bps)</th><th>Now</th><th>1 Day</th></tr>"
+            data = (
+                f"<tr><td>375-400 (Current)</td><td>{93 - index}%</td><td>0%</td></tr>"
+                f"<tr><td>400-425</td><td>{7 + index}%</td><td>0%</td></tr>"
+            )
         return (
             '<form method="post"><input type="hidden" name="__EVENTTARGET" id="target">'
             '<input type="hidden" name="__EVENTARGUMENT" id="arg" value="">'
             + links
             + "</form><script>function __doPostBack(t,a){"
             'document.getElementById("target").value=t;document.forms[0].submit()}</script>'
-            f'<div id="rates"><p id="date">{dates[index]}</p><table>'
-            "<tr><th>Target Rate (bps)</th><th>Now</th><th>1 Day</th></tr>"
-            f"<tr><td>375-400 (Current)</td><td>{93 - index}%</td><td>0%</td></tr>"
-            f"<tr><td>400-425</td><td>{7 + index}%</td><td>0%</td></tr></table></div>"
+            f'<div id="rates"><p id="date">{label}</p><table>' + header + data + "</table></div>"
         )
 
     calls = []

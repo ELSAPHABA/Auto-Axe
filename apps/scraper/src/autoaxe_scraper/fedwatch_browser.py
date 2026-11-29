@@ -267,6 +267,44 @@ def visible_cells(locator: Locator, limit: int) -> list[str]:
     return [" ".join(visible_one(cell).inner_text(timeout=1000).split()) for cell in locator.all()]
 
 
+def read_grouped_current_table(table: Locator) -> tuple[list[str], list[list[str]], str]:
+    """Read the observed Current layout, never hidden rate cells or comparison values."""
+    rows = table.locator("tr")
+    if not 4 <= rows.count() <= 84:
+        raise SchemaChanged("FedWatch grouped table row count changed")
+    top = visible_one(rows.nth(0)).locator("th")
+    lower = visible_one(rows.nth(1)).locator("th")
+    if visible_cells(top, 2) != ["TARGET RATE (BPS)", "PROBABILITY(%)"]:
+        raise SchemaChanged("FedWatch grouped header changed")
+    if top.nth(0).get_attribute("rowspan") != "2" or top.nth(1).get_attribute("colspan") != "4":
+        raise SchemaChanged("FedWatch grouped header span changed")
+    heads = visible_cells(lower, 4)
+    if len(heads) != 4 or heads[0] != "NOW *":
+        raise SchemaChanged("FedWatch Now column changed")
+    for head, prefix in zip(heads[1:], ("1 DAY", "1 WEEK", "1 MONTH"), strict=True):
+        if not re.fullmatch(prefix + r" \d{1,2} \d{1,2} \d{4}", head):
+            raise SchemaChanged("FedWatch comparison header changed")
+    footer = visible_one(rows.last).locator("td")
+    stamp = visible_cells(footer, 1)[0]
+    if footer.get_attribute("colspan") != "5" or not re.fullmatch(
+        r"\* Data as of \d{1,2} \d{1,2} \d{4} \d{2}:\d{2}:\d{2} CT", stamp
+    ):
+        raise SchemaChanged("FedWatch source-time footer changed")
+    # Keep the displayed stamp as a consistency check only; no source-time
+    # semantics or UTC conversion are assumed by the candidate contract.
+    data = []
+    for row in rows.all()[2:-1]:
+        cells = row.locator("td")
+        if cells.count() != 5 or row.locator("th").count():
+            raise SchemaChanged("FedWatch grouped body row changed")
+        if not row.is_visible():
+            continue
+        if not all(cell.is_visible() for cell in cells.all()):
+            raise SchemaChanged("FedWatch partially hidden rate row")
+        data.append([" ".join(cells.nth(i).inner_text(timeout=1000).split()) for i in (0, 1)])
+    return ["Target Rate (bps)", heads[0]], data, stamp
+
+
 def read_meeting_tabs(frame: Frame, contract: DOMContract, fence: Fence) -> dict[str, Any]:
     """Visit every reviewed visible meeting; reject stale, missing or partial results."""
     today = datetime.now(UTC).date()
@@ -290,13 +328,19 @@ def read_meeting_tabs(frame: Frame, contract: DOMContract, fence: Fence) -> dict
     def displayed_date() -> date:
         root = visible_one(frame.locator(selectors["root"]))
         raw = visible_one(root.locator(selectors["meeting_date"])).inner_text(timeout=1000)
-        return meeting_label_date(" ".join(raw.split()), today=today)
+        return meeting_label_date(
+            " ".join(raw.split()), today=today, numeric=contract.grouped_current_view
+        )
 
     records = tabs()
-    dates = [meeting_label_date(raw, today=today) for raw, _ in records]
+    dates = [
+        meeting_label_date(raw, today=today, numeric=contract.grouped_current_view)
+        for raw, _ in records
+    ]
     if dates != sorted(set(dates)):
         raise SchemaChanged("duplicate or unordered FedWatch meeting tabs")
     combined: dict[str, Any] | None = None
+    previous_stamp: str | None = None
     for index, (meeting, target) in enumerate(zip(dates, targets, strict=True)):
         if tabs() != records or frame.url != fence.session_url or fence.error:
             raise SourceBlocked("FedWatch meeting session changed")
@@ -312,11 +356,17 @@ def read_meeting_tabs(frame: Frame, contract: DOMContract, fence: Fence) -> dict
             raise SchemaChanged("FedWatch meeting date did not change to selected tab")
         root = visible_one(frame.locator(selectors["root"]))
         table = visible_one(root.locator(selectors["table"]))
-        rows = table.locator("tr")
-        if not 2 <= rows.count() <= 82:
-            raise SchemaChanged("FedWatch meeting table row count changed")
-        heads = visible_cells(visible_one(rows.nth(0)).locator("th"), 8)
-        cells = [visible_cells(visible_one(row).locator("td"), 8) for row in rows.all()[1:]]
+        if contract.grouped_current_view:
+            heads, cells, stamp = read_grouped_current_table(table)
+            if previous_stamp is not None and previous_stamp != stamp:
+                raise SchemaChanged("FedWatch update time changed across meetings")
+            previous_stamp = stamp
+        else:
+            rows = table.locator("tr")
+            if not 2 <= rows.count() <= 82:
+                raise SchemaChanged("FedWatch meeting table row count changed")
+            heads = visible_cells(visible_one(rows.nth(0)).locator("th"), 8)
+            cells = [visible_cells(visible_one(row).locator("td"), 8) for row in rows.all()[1:]]
         result = parse_meeting_rows(
             meeting, heads, cells, today=today, now_header=contract.current_probability_header
         )

@@ -2,7 +2,11 @@
 
 2026-11-27 KST. 원본 [Phase 계획](PHASE_PLAN.md) §5의 P2.1~P2.8을 변경하지 않는다. [상세 세션 기록](../../.ai-context/phases/phase-02/2026-11-27-01.md) · [별도 트러블슈팅](../troubleshooting/phase-02.md) · [전체 운영 맥락](../../.ai-context/CONTEXT.md).
 
-## 최신 사용자 변경 — Session 41
+## 최신 사용자 변경 — Session 42
+
+[Session 42](../../.ai-context/phases/phase-02/2026-11-29-42.md): 실제 CME 공개 Current 화면의 8개 탭 및 두 번째 회의 POST 200 확인. 2단 헤더/숫자 날짜/hidden rows/CT footer 대응 v5 후보 구현 및 합성 Chromium/정적 검증 통과. 초기 Tools/Account/Login 302 확인, 기존 redirect 차단 유지. 실제 운영 worker/권한/egress/저장 미검증. Phase2 VALIDATION_PENDING.
+
+## 이전 사용자 변경 — Session 41
 
 [Session 41](../../.ai-context/phases/phase-02/2026-11-29-41.md): GitHub 실제 CSV/JSON HTTP 200, 운영 PinnedHTTPS 단발 진단, scraper/backend 8회의·47구간 일치 확인. PG17 합성 429→fallback→CME 복구 회귀 및 실제 Docker core 0027/HTTP/SSE/미승인 두 source 차단 통과. 운영 설정, CME 이용권 및 실제 직접 수집/영속 실데이터 수집 미검증. Phase2 VALIDATION_PENDING.
 

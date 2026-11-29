@@ -231,10 +231,23 @@ def fetch_fedwatch(contract: DOMContract, *, permit: Callable[[], None]) -> dict
     return fetch_rendered(contract, permit=permit)
 
 
-def meeting_label_date(raw: str, *, today: date) -> date:
+def meeting_label_date(raw: str, *, today: date, numeric: bool = False) -> date:
     """Strict English visible tab/date label; compact two-digit years supported."""
     try:
-        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", raw):
+        if numeric:
+            # The Korean Current view tab joins month and two-digit year;
+            # the displayed meeting date uses separate numeric D M YYYY.
+            full = re.fullmatch(r"(\d{1,2}) (\d{1,2}) (\d{4})", raw)
+            compact = re.fullmatch(r"(\d{1,2}) (\d{1,2})(\d{2})", raw)
+            if full is not None:
+                d, m, y = full.groups()
+                result = date(int(y), int(m), int(d))
+            elif compact is not None:
+                d, m, y = compact.groups()
+                result = date(2000 + int(y), int(m), int(d))
+            else:
+                raise ValueError("unreviewed numeric meeting label")
+        elif re.fullmatch(r"\d{4}-\d{2}-\d{2}", raw):
             result = date.fromisoformat(raw)
         else:
             match = re.fullmatch(r"(\d{1,2}) ([A-Z][a-z]{2}) ?(\d{2}|\d{4})", raw)

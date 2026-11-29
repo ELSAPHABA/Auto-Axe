@@ -36,6 +36,7 @@ class DOMContract:
     session_path: str | None = None
     meeting_targets: tuple[str, ...] = ()
     current_probability_header: str | None = None
+    grouped_current_view: bool = False
 
     def check(self, source: str, version: int | None = None) -> None:
         if (
@@ -66,8 +67,9 @@ def load_contract(source: str) -> DOMContract:
         source == "cme_fedwatch"
         and isinstance(data, dict)
         and type(data.get("version")) is int
-        and data["version"] == 4
+        and data["version"] in (4, 5)
     )
+    grouped_flow = meeting_flow and data["version"] == 5
     changed_path_flow = (session_flow and data["version"] == 3) or meeting_flow
     if (
         not isinstance(data, dict)
@@ -93,7 +95,17 @@ def load_contract(source: str) -> DOMContract:
         )
         or type(data["version"]) is not int
         or data["version"]
-        != (4 if meeting_flow else 3 if changed_path_flow else 2 if session_flow else 1)
+        != (
+            5
+            if grouped_flow
+            else 4
+            if meeting_flow
+            else 3
+            if changed_path_flow
+            else 2
+            if session_flow
+            else 1
+        )
         or data["source_id"] != source
         or source not in FIELDS
         or data["source_url"] != fixed_target(source).url
@@ -132,7 +144,9 @@ def load_contract(source: str) -> DOMContract:
             not isinstance(header, str) or not 1 <= len(header.strip()) <= 80
         ):
             raise SchemaChanged("reviewed futures price header required")
-        if data["meeting_date_format"] not in ("iso", "day_month_year"):
+        if data["meeting_date_format"] not in (
+            ("numeric_dmy",) if grouped_flow else ("iso", "day_month_year")
+        ):
             raise SchemaChanged("reviewed meeting date format required")
         if session_flow and (
             not isinstance(data["postback_target"], str)
@@ -158,6 +172,7 @@ def load_contract(source: str) -> DOMContract:
                 or not isinstance(now_header, str)
                 or not 1 <= len(now_header.strip()) <= 80
                 or now_header == "Target Rate (bps)"
+                or (grouped_flow and now_header != "NOW *")
                 or header is not None
             ):
                 raise SchemaChanged(
@@ -176,6 +191,7 @@ def load_contract(source: str) -> DOMContract:
         data.get("session_path"),
         tuple(data.get("meeting_targets", ())),
         data.get("current_probability_header"),
+        grouped_flow,
     )
     contract.check(source)
     return contract
