@@ -61,6 +61,8 @@ try {
   const live = page.getByLabel("실시간 실행 상태");
   await live.getByText(/SSE 연결/).waitFor();
   await live.getByText(/서버 평가 순번 0/).waitFor();
+  const conditions = live.getByRole("region", { name: "연결 조건식 요약" });
+  await expect(conditions.getByText(/충족 0\/1/)).toContainText("미평가 1");
   await page.getByText("시장 스냅샷 및 갱신 요청", { exact: true }).click();
   await page
     .getByRole("button", { name: "읽기 전용 스냅샷", exact: true })
@@ -88,6 +90,7 @@ try {
   await page.getByRole("button", { name: "평가", exact: true }).click();
   await execution.getByText(/평가 #1/).waitFor();
   await live.getByText(/서버 평가 순번 1/).waitFor();
+  await expect(conditions.getByText(/충족 [01]\/1/)).toContainText("미평가 0");
   try {
     await expect(
       page.getByRole("button", { name: "Stop", exact: true }),
@@ -101,6 +104,7 @@ try {
   await page.getByRole("button", { name: "Stop", exact: true }).click();
   await execution.getByText(/STOPPED/).waitFor();
   await live.getByText(/서버 평가 순번 1.*중단/).waitFor();
+  await expect(conditions.getByText(/충족 0\/1/)).toContainText("중단 1");
   await page.getByRole("button", { name: "이력 조회" }).click();
   await page.getByText("실행 이력 (1)").waitFor();
   await page.getByRole("button", { name: "합성 실행 시작" }).click();

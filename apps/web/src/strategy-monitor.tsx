@@ -28,6 +28,7 @@ function detail(raw: unknown): RunLiveView {
     !v ||
     v.mode !== "DRY_RUN" ||
     !Array.isArray(v.nodes) ||
+    !Array.isArray(v.condition_summary) ||
     !Number.isSafeInteger(v.evaluation_seq) ||
     !v.clock
   )
@@ -125,6 +126,75 @@ export function RunMonitor({
   );
 }
 
+export function ConditionOverview({
+  view,
+}: {
+  view: Pick<RunLiveView, "nodes" | "condition_summary" | "stopped">;
+}) {
+  const nodes = new Map(view.nodes.map((n) => [n.node_id, n]));
+  const state = (id: string) =>
+    view.stopped
+      ? "STOPPED"
+      : (nodes.get(id)?.result?.effective ?? "UNEVALUATED");
+  const counts = new Map<string, number>();
+  for (const item of view.condition_summary) {
+    const s = state(item.node_id);
+    counts.set(s, (counts.get(s) ?? 0) + 1);
+  }
+  return (
+    <section aria-label="연결 조건식 요약" className="strategy-stack">
+      <h4>연결 조건식 요약</h4>
+      <p>
+        충족 {counts.get("TRUE") ?? 0}/{view.condition_summary.length} · 미충족{" "}
+        {counts.get("FALSE") ?? 0} · UNKNOWN {counts.get("UNKNOWN") ?? 0} ·{" "}
+        미평가 {counts.get("UNEVALUATED") ?? 0} · 미선택{" "}
+        {counts.get("SKIPPED") ?? 0} · 중단 {counts.get("STOPPED") ?? 0}
+      </p>
+      {view.condition_summary.map((item) => (
+        <details key={item.node_id}>
+          <summary>
+            {item.node_id} {nodes.get(item.node_id)?.operator ?? ""} ·{" "}
+            {state(item.node_id)}
+          </summary>
+          <div className="strategy-stack">
+            {[item.node_id, ...(item.inputs ?? [])].map((id) => {
+              const n = nodes.get(id);
+              const r = view.stopped ? null : n?.result;
+              return (
+                <div key={id}>
+                  <strong>
+                    {id} {n?.operator ?? n?.kind}
+                  </strong>{" "}
+                  · {r?.raw ?? "—"} / {state(id)}
+                  {r && (
+                    <small>
+                      {" · "}
+                      {r.reason} · hit {r.hits}
+                      {n?.required_hits != null ? "/" + n.required_hits : ""}
+                      {r.value != null ? " · 값 " + r.value : ""}
+                      {n?.expires_at ? " · 만료 " + n.expires_at : ""}
+                    </small>
+                  )}
+                </div>
+              );
+            })}
+            {(item.edges ?? []).map((e) => (
+              <small key={e.edge_id}>
+                {e.source_node_id}:{e.source_port} → {e.target_node_id}:
+                {e.target_port}
+              </small>
+            ))}
+          </div>
+        </details>
+      ))}
+      <small>
+        고정 그래프의 최종 유효 판정 기준 · 내부 입력은 집계 제외 · 주문 가능성
+        아님
+      </small>
+    </section>
+  );
+}
+
 export function RunLiveMonitor({ runId }: { runId: string }) {
   const path = "/dry-runs/" + encodeURIComponent(runId);
   const { data, status, asOf } = useWorkflowStream(
@@ -157,6 +227,7 @@ export function RunLiveMonitor({ runId }: { runId: string }) {
             평가 시각 {v.evaluation_at ?? "—"} · 다음 리셋{" "}
             {v.next_reset_at ?? "—"} · {v.approval_hash}
           </small>
+          <ConditionOverview view={v} />
           <div className="strategy-metrics">
             {v.nodes.map((n) => (
               <div key={n.node_id}>

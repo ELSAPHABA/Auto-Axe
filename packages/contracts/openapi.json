@@ -636,6 +636,42 @@
         "title": "CommittedCheck",
         "type": "object"
       },
+      "ConditionSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "edges": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/Edge"
+            },
+            "title": "Edges",
+            "type": "array"
+          },
+          "inputs": {
+            "default": [],
+            "items": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9_.:-]+$",
+              "type": "string"
+            },
+            "title": "Inputs",
+            "type": "array"
+          },
+          "node_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_.:-]+$",
+            "title": "Node Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "node_id"
+        ],
+        "title": "ConditionSummary",
+        "type": "object"
+      },
       "ControlNode": {
         "additionalProperties": false,
         "properties": {
@@ -5293,6 +5329,23 @@
             "title": "Node Id",
             "type": "string"
           },
+          "operator": {
+            "anyOf": [
+              {
+                "enum": [
+                  "AND",
+                  "OR",
+                  "NOT",
+                  "N_OF_M"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Operator"
+          },
           "required_hits": {
             "anyOf": [
               {
@@ -5318,6 +5371,7 @@
         "required": [
           "node_id",
           "kind",
+          "operator",
           "result",
           "required_hits",
           "expires_at"
@@ -6846,6 +6900,13 @@
           "clock": {
             "$ref": "#/components/schemas/ClockStatus"
           },
+          "condition_summary": {
+            "items": {
+              "$ref": "#/components/schemas/ConditionSummary"
+            },
+            "title": "Condition Summary",
+            "type": "array"
+          },
           "evaluation_at": {
             "anyOf": [
               {
@@ -6948,7 +7009,8 @@
           "pending_count",
           "intent_count",
           "clock",
-          "nodes"
+          "nodes",
+          "condition_summary"
         ],
         "title": "RunLiveView",
         "type": "object"

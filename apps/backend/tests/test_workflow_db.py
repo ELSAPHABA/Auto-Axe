@@ -212,6 +212,12 @@ def test_phase3_versioned_registry_and_durable_dry_run(monkeypatch):
         assert live.status_code == 200
         assert live.json()["evaluation_seq"] == 1
         assert live.json()["approval_hash"] == graph.approval_hash()
+        assert {row["node_id"] for row in live.json()["condition_summary"]} == {
+            "c",
+            "stop-c",
+            "g",
+            "child",
+        }
         assert other.get(run_url + "/live-view").status_code == 404
         assert other.get(run_url + "/stream").status_code == 404
         assert result["nodes"]["child-result"]["effective"] == "TRUE"

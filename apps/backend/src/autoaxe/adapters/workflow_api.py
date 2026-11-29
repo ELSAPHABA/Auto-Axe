@@ -44,10 +44,12 @@ from autoaxe.domain.workflow_core import (
     GroupFrame,
     Hash,
     LatchNode,
+    LogicNode,
     LoopNode,
     NodeResult,
     RunState,
 )
+from autoaxe.domain.workflow_summary import ConditionSummary, condition_summary
 from autoaxe.entrypoints.auth import CSRF_COOKIE, SESSION_COOKIE, _dsn, _trusted_origin
 from autoaxe.infrastructure import workflow_capture as capture
 from autoaxe.infrastructure import workflow_committed_check as committed
@@ -138,6 +140,7 @@ class RunDetail(Model):
 class NodeView(Model):
     node_id: Id
     kind: str
+    operator: Literal["AND", "OR", "NOT", "N_OF_M"] | None
     result: NodeResult | None
     required_hits: int | None
     expires_at: Time | None
@@ -160,6 +163,7 @@ class RunLiveView(Model):
     intent_count: int
     clock: store.ClockStatus
     nodes: list[NodeView]
+    condition_summary: tuple[ConditionSummary, ...]
 
 
 class FixtureRefreshInput(Model):
@@ -745,6 +749,7 @@ def read_run_view(sid: str | None, run_id: str) -> stream.View:
                     NodeView(
                         node_id=node.node_id,
                         kind=node.node_type,
+                        operator=node.config.operator if isinstance(node, LogicNode) else None,
                         result=latest.nodes.get(node.node_id)
                         if latest and not state.stopped
                         else None,
@@ -772,6 +777,7 @@ def read_run_view(sid: str | None, run_id: str) -> stream.View:
                 intent_count=len(state.emitted),
                 clock=status,
                 nodes=nodes,
+                condition_summary=condition_summary(payload.graph),
             )
         data = view.model_dump(mode="json")
         as_of = data.pop("as_of")

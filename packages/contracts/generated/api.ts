@@ -1037,6 +1037,21 @@ export interface components {
             /** Source Quality Ok */
             source_quality_ok: boolean;
         };
+        /** ConditionSummary */
+        ConditionSummary: {
+            /**
+             * Edges
+             * @default []
+             */
+            edges: components["schemas"]["Edge"][];
+            /**
+             * Inputs
+             * @default []
+             */
+            inputs: string[];
+            /** Node Id */
+            node_id: string;
+        };
         /** ControlNode */
         ControlNode: {
             config: components["schemas"]["Empty"];
@@ -2786,6 +2801,8 @@ export interface components {
             kind: string;
             /** Node Id */
             node_id: string;
+            /** Operator */
+            operator: ("AND" | "OR" | "NOT" | "N_OF_M") | null;
             /** Required Hits */
             required_hits: number | null;
             result: components["schemas"]["NodeResult"] | null;
@@ -3290,6 +3307,8 @@ export interface components {
             /** As Of */
             as_of: string;
             clock: components["schemas"]["ClockStatus"];
+            /** Condition Summary */
+            condition_summary: components["schemas"]["ConditionSummary"][];
             /** Evaluation At */
             evaluation_at: string | null;
             /** Evaluation Seq */

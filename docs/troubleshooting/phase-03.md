@@ -1,5 +1,11 @@
 # Phase 3 트러블슈팅
 
+## TS-03-09 — 연결 조건식 요약 및 Windows 검증
+
+- 증상: 기존 상세 노드 나열만으로는 nested AND/OR 입력이 독립 조건인지 구분하기 어렵고 진행도를 중복 해석할 위험이 있다. FR-530 기준으로 pinned graph의 최종 predicate root와 내부 입력/edge를 server projection으로 분리. 브라우저에서 별도 논리 평가나 새 그룹 정의를 만들지 않는다. raw/effective 차이와 Stop/미평가를 보존. 실제 branch traversal과 운영 대규모 부하는 별도.
+- 초기 PowerShell에서 uv command not found. 기존 `.venv-tools/Scripts/uv.exe`의 존재 확인 후 명시 경로 사용으로 schema/pytest/Ruff/mypy 성공. 설치나 PATH의 영구 변경 없음.
+- 이전 CI의 opt-in browser/mTLS skip은 실패가 아니며, 이번 실제 HTTPS browser는 별도 실행 성공. Fixture-only E2E의 API proxy ECONNREFUSED 및 Vite chunk size 경고는 이전과 동일한 경계이며 실제 HTTPS/PG17 회귀로 구분. 기존 권한/테스트 조건 완화 없음. [Session 12](../../.ai-context/phases/phase-03/2026-11-29-12.md).
+
 ## TS-03-08 — 그룹 일봉 조회 및 서버 초안 참조
 
 - 일봉 조회의 HTTP query `version`은 JSON strict 정수 모델과 구별하여 범위 제한 query 정수로 받는다. 비인가 owner 요청의 기존 인증 응답은 401이며 통합 시험의 잘못된 403 기대값을 수정했다. 권한 차단 자체를 완화하지 않았다.
