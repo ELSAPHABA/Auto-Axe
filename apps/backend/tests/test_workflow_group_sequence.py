@@ -245,13 +245,48 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
         assert recovered["nodes"]["cross"]["effective"] == "UNKNOWN"
         assert recovered["nodes"]["latch"]["hits"] == 0
         assert owner.get(path + "r2").json() == recorded[1]
+        # Production checkpoint interval: preserve the same baseline and
+        # continue past the old 32-frame limit without any cycle reset.
+        for i in range(9, 35):
+            simulated += timedelta(seconds=1)
+            write(price("NVDA", "102" if i % 2 else "100", simulated - timedelta(milliseconds=100)))
+            write(price("QLD", "51" if i % 2 else "50", simulated - timedelta(milliseconds=100)))
+            if i == 32:
+                with psycopg.connect(dry) as c, psycopg.connect(reader) as market:
+                    rolled_back = sequence.replay(
+                        c, market, OWNER, run_id, digest, auth_version, "r32", policy=policy
+                    )
+                    c.rollback()
+                with psycopg.connect(dry) as c:
+                    assert c.execute(
+                        "SELECT count(*) FROM workflow.committed_group_anchors"
+                    ).fetchone() == (0,)
+
+                def seal(_):
+                    with psycopg.connect(dry) as c, psycopg.connect(reader) as market:
+                        return sequence.replay(
+                            c, market, OWNER, run_id, digest, auth_version, "r32", policy=policy
+                        )
+
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    sealed = list(pool.map(seal, range(2)))
+                assert sealed[0] == sealed[1] == rolled_back
+            else:
+                with psycopg.connect(dry) as c, psycopg.connect(reader) as market:
+                    result = sequence.replay(
+                        c, market, OWNER, run_id, digest, auth_version, f"r{i}", policy=policy
+                    )
+                    assert result.ordinal == i
+        assert owner.get(path + "r32").status_code == 200  # completed-segment original audit
+        assert owner.get(path + "r34").status_code == 200  # checkpoint restore and suffix
+        assert owner.get(path + "r2").json() == recorded[1]
         with psycopg.connect(dry) as c:
             rows = c.execute(
                 "SELECT frame FROM workflow.committed_group_history "
                 "WHERE run_id=%s ORDER BY ordinal",
                 (run_id,),
             ).fetchall()
-            assert len(rows) == 8
+            assert len(rows) == 34
             assert rows[5][0]["pairs"] == {}
             assert rows[6][0]["pairs"] == {}
             for row in rows:
@@ -260,10 +295,50 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
                     assert all("value" not in ref for ref in pair.values())
             assert c.execute("SELECT count(*) FROM workflow.intents").fetchone() == (0,)
             assert c.execute("SELECT evaluation_seq FROM workflow.runs").fetchone() == (0,)
+            ordinal, anchor = c.execute(
+                "SELECT ordinal,anchor FROM workflow.committed_group_anchors"
+            ).fetchone()
+            assert ordinal == 32
+            assert anchor["state"]["control"]["evaluation_seq"] == 32
+            assert anchor["state"]["control"]["reset_epoch"] == 0
+            assert anchor["state"]["links"]
+            assert any(link["member_id"] is not None for link in anchor["state"]["links"])
+            assert any(link["ordinal"] < 32 for link in anchor["state"]["links"])
+
+            def no_values(memory):
+                assert all(memory[k] is None for k in ("last_value", "baseline", "extreme"))
+                for child in memory["members"].values():
+                    no_values(child)
+
+            for memory in anchor["state"]["control"]["memory"].values():
+                no_values(memory)
+            with pytest.raises(InsufficientPrivilege), c.transaction():
+                c.execute("UPDATE workflow.committed_group_anchors SET anchor=anchor WHERE false")
             with pytest.raises(InsufficientPrivilege), c.transaction():
                 c.execute("UPDATE workflow.committed_group_history SET frame=frame WHERE false")
             with pytest.raises(store.Conflict):
                 store.require_fixture_lane(c, run_id)
+        # The hot suffix verifies the anchor and all required original evidence,
+        # not all superseded market data. An explicit segment audit catches a
+        # corrupted, no-longer-needed historical observation.
+        assert all(link["ordinal"] != 1 for link in anchor["state"]["links"])
+        old_id = rows[0][0]["pairs"]["XNAS:NVDA:equity"]["current"]["observation_id"]
+        with psycopg.connect(admin, dbname="autoaxe_market") as c:
+            original = c.execute(
+                "SELECT payload_hash FROM market.source_events WHERE observation_id=%s", (old_id,)
+            ).fetchone()[0]
+            c.execute(
+                "UPDATE market.source_events SET payload_hash=%s WHERE observation_id=%s",
+                ("f" * 64, old_id),
+            )
+        assert owner.get(path + "r34").status_code == 200
+        assert owner.get(path + "r32").status_code == 409
+        with psycopg.connect(admin, dbname="autoaxe_market") as c:
+            c.execute(
+                "UPDATE market.source_events SET payload_hash=%s WHERE observation_id=%s",
+                (original, old_id),
+            )
+        assert owner.get(path + "r32").status_code == 200
         assert owner.post(ROOT + f"/dry-runs/{run_id}/stop").status_code == 200
         assert owner.post(path + "stopped", json=body).status_code == 409
         assert owner.get(path + "r2").json() == recorded[1]

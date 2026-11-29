@@ -7,6 +7,7 @@ from typing import Any, Literal
 from psycopg import Connection
 from psycopg.types.json import Jsonb
 
+from autoaxe.domain import workflow_group_checkpoint as checkpoint
 from autoaxe.domain.canonical import canonical_sha256
 from autoaxe.domain.catalog import catalog
 from autoaxe.domain.equity_calendar import load_calendar
@@ -32,7 +33,9 @@ from autoaxe.infrastructure import workflow_store as store
 from autoaxe.infrastructure.market_store import PermissionDenied, gate
 from autoaxe.infrastructure.workflow_market_ingress import market_snapshot
 
-MAX_FRAMES = 32
+MAX_FRAMES = 65536
+CHECKPOINT_INTERVAL = 32
+MAX_CHECKPOINT_REFS = 128
 
 
 class PairRef(Model):
@@ -50,6 +53,19 @@ class Frame(Model):
     permissions: dict[Id, int]
     pairs: dict[Id, PairRef]
     reason: Literal["ready", "unknown"]
+
+
+class Anchor(Model):
+    run_id: Id
+    ordinal: int
+    previous_ordinal: int
+    previous_hash: Hash | None
+    segment_hash: Hash
+    frame_hash: Hash
+    result_hash: Hash
+    last_ready_ordinal: int | None
+    last_ready_hash: Hash | None
+    state: checkpoint.ReferenceState
 
 
 class GroupSequenceResult(Model):
@@ -244,6 +260,175 @@ def step(
     )
 
 
+def chain_start(previous_hash: str | None) -> str:
+    return canonical_sha256(["committed-group-segment-v1", previous_hash])
+
+
+def chain_next(chain: str, ordinal: int, frame_hash: str, result_hash: str) -> str:
+    return canonical_sha256([chain, ordinal, frame_hash, result_hash])
+
+
+def checked_frame(row: tuple[Any, ...], run_id: str, auth_version: int) -> Frame:
+    frame = Frame.model_validate(row[4])
+    if row[2] != auth_version:
+        raise PermissionDenied("group sequence authority changed")
+    if (
+        (row[0], row[1], row[3]) != (frame.ordinal, frame.request_id, frame.policy.as_of)
+        or frame.run_id != run_id
+        or canonical_sha256(row[4]) != row[5]
+        or frame.model_dump(mode="json") != row[4]
+    ):
+        raise store.Conflict("group sequence frame integrity")
+    return frame
+
+
+def history_rows(mode: Connection[Any], run_id: str, start: int, end: int) -> list[tuple[Any, ...]]:
+    if not 0 <= end - start <= CHECKPOINT_INTERVAL:
+        raise store.Conflict("group replay segment capacity")
+    rows = mode.execute(
+        "SELECT ordinal,request_id,auth_version,as_of,frame,frame_hash,result_hash "
+        "FROM workflow.committed_group_history WHERE run_id=%s AND ordinal>%s AND ordinal<=%s "
+        "ORDER BY ordinal",
+        (run_id, start, end),
+    ).fetchall()
+    if len(rows) != end - start or any(r[0] != i for i, r in enumerate(rows, start + 1)):
+        raise store.Conflict("group history gap")
+    return rows
+
+
+def read_anchor(mode: Connection[Any], run_id: str, through: int) -> tuple[Anchor, str] | None:
+    row = mode.execute(
+        "SELECT ordinal,anchor,anchor_hash FROM workflow.committed_group_anchors "
+        "WHERE run_id=%s AND ordinal<=%s ORDER BY ordinal DESC LIMIT 1",
+        (run_id, through),
+    ).fetchone()
+    if row is None:
+        return None
+    anchor = Anchor.model_validate(row[1])
+    if (
+        (anchor.run_id, anchor.ordinal) != (run_id, row[0])
+        or anchor.ordinal % CHECKPOINT_INTERVAL
+        or anchor.ordinal - anchor.previous_ordinal != CHECKPOINT_INTERVAL
+        or anchor.model_dump(mode="json") != row[1]
+        or canonical_sha256(row[1]) != row[2]
+        or (anchor.last_ready_ordinal is None) != (anchor.last_ready_hash is None)
+        or (
+            anchor.last_ready_ordinal is not None
+            and not 1 <= anchor.last_ready_ordinal <= anchor.ordinal
+        )
+    ):
+        raise store.Conflict("group checkpoint integrity")
+    return anchor, str(row[2])
+
+
+def restore_anchor(
+    mode: Connection[Any],
+    market: Connection[Any],
+    payload: store.Imported,
+    group: StockGroup,
+    anchor: Anchor,
+    auth_version: int,
+    info: dict[str, dict[str, Any]],
+    now: datetime,
+) -> tuple[RunState, checkpoint.Pool, Frame, Frame | None]:
+    previous = read_anchor(mode, anchor.run_id, anchor.ordinal - 1)
+    if (anchor.previous_ordinal, anchor.previous_hash) != (
+        (previous[0].ordinal, previous[1]) if previous else (0, None)
+    ):
+        raise store.Conflict("group checkpoint previous binding")
+    chain = chain_start(anchor.previous_hash)
+    last_ready = previous[0].last_ready_ordinal if previous else None
+    last_ready_hash = previous[0].last_ready_hash if previous else None
+    rows = history_rows(mode, anchor.run_id, anchor.previous_ordinal, anchor.ordinal)
+    for row in rows:
+        frame = checked_frame(row, anchor.run_id, auth_version)
+        if frame.pairs:
+            last_ready, last_ready_hash = frame.ordinal, row[5]
+        chain = chain_next(chain, row[0], row[5], row[6])
+    if (
+        chain != anchor.segment_hash
+        or (rows[-1][5], rows[-1][6]) != (anchor.frame_hash, anchor.result_hash)
+        or (last_ready, last_ready_hash) != (anchor.last_ready_ordinal, anchor.last_ready_hash)
+    ):
+        raise store.Conflict("group checkpoint segment mismatch")
+    frame = checked_frame(rows[-1], anchor.run_id, auth_version)
+    check_policy(payload, group, frame.policy)
+    if frame.approval_hash != payload.graph.approval_hash():
+        raise store.Conflict("group checkpoint graph mismatch")
+    ordinals = {link.ordinal for link in anchor.state.links}
+    if len(ordinals) > MAX_CHECKPOINT_REFS or any(i > anchor.ordinal for i in ordinals):
+        raise store.Conflict("group checkpoint reference capacity")
+    pool: checkpoint.Pool = {}
+    ready_frame = None
+    for ordinal in sorted(ordinals | {anchor.ordinal} | ({last_ready} if last_ready else set())):
+        row = history_rows(mode, anchor.run_id, ordinal - 1, ordinal)[0]
+        origin = checked_frame(row, anchor.run_id, auth_version)
+        check_policy(payload, group, origin.policy)
+        if origin.approval_hash != frame.approval_hash or origin.policy.as_of > frame.policy.as_of:
+            raise store.Conflict("group checkpoint evidence binding")
+        snapshot = resolve(market, group, origin, info, now)
+        if ordinal in ordinals:
+            if snapshot is None:
+                raise store.Conflict("group checkpoint evidence unavailable")
+            pool[ordinal] = snapshot
+        if ordinal == last_ready:
+            if snapshot is None or row[5] != last_ready_hash:
+                raise store.Conflict("group checkpoint last ready mismatch")
+            ready_frame = origin
+    state = checkpoint.unpack(payload.graph, group, anchor.state, pool)
+    if (state.run_id, state.evaluation_seq, state.evaluation_at) != (
+        anchor.run_id,
+        anchor.ordinal,
+        frame.policy.as_of,
+    ):
+        raise store.Conflict("group checkpoint state binding")
+    return state, pool, frame, ready_frame
+
+
+def build_anchor(
+    payload: store.Imported,
+    group: StockGroup,
+    state: RunState,
+    pool: checkpoint.Pool,
+    frame: Frame,
+    result: GroupSequenceResult,
+    previous_ordinal: int,
+    previous_hash: str | None,
+    chain: str,
+    last_ready: Frame | None,
+) -> Anchor:
+    packed = checkpoint.pack(payload.graph, group, state, pool)
+    refs = {link.ordinal for link in packed.links}
+    if (
+        len(refs) > MAX_CHECKPOINT_REFS
+        or checkpoint.unpack(payload.graph, group, packed, {i: pool[i] for i in refs}) != state
+    ):
+        raise store.Conflict("group checkpoint roundtrip")
+    return Anchor(
+        run_id=frame.run_id,
+        ordinal=frame.ordinal,
+        previous_ordinal=previous_ordinal,
+        previous_hash=previous_hash,
+        segment_hash=chain,
+        frame_hash=result.frame_hash,
+        result_hash=result.result_hash,
+        state=packed,
+        last_ready_ordinal=last_ready.ordinal if last_ready else None,
+        last_ready_hash=canonical_sha256(last_ready.model_dump(mode="json"))
+        if last_ready
+        else None,
+    )
+
+
+def insert_anchor(mode: Connection[Any], anchor: Anchor) -> None:
+    raw = anchor.model_dump(mode="json")
+    mode.execute(
+        "INSERT INTO workflow.committed_group_anchors(run_id,ordinal,anchor,anchor_hash) "
+        "VALUES (%s,%s,%s,%s)",
+        (anchor.run_id, anchor.ordinal, Jsonb(raw), canonical_sha256(raw)),
+    )
+
+
 def replay(
     mode: Connection[Any],
     market: Connection[Any],
@@ -272,37 +457,77 @@ def replay(
         check_policy(payload, group, policy)
     now = market_snapshot(market)
     info = bindings(market, group)
-    rows = mode.execute(
-        "SELECT ordinal,request_id,auth_version,as_of,frame,frame_hash,result_hash "
-        "FROM workflow.committed_group_history WHERE run_id=%s ORDER BY ordinal",
+    totals = mode.execute(
+        "SELECT count(*),COALESCE(max(ordinal),0),min(auth_version),max(auth_version) "
+        "FROM workflow.committed_group_history WHERE run_id=%s",
         (run_id,),
-    ).fetchall()
+    ).fetchone()
+    assert totals is not None
+    count, maximum, first_auth, last_auth = totals
+    if count != maximum or maximum > MAX_FRAMES:
+        raise store.Conflict("group ledger ordinal gap")
+    if count and (first_auth, last_auth) != (auth_version, auth_version):
+        raise PermissionDenied("group sequence authority changed")
+    target = mode.execute(
+        "SELECT ordinal FROM workflow.committed_group_history WHERE run_id=%s AND request_id=%s",
+        (run_id, request_id),
+    ).fetchone()
+    if target is None and policy is None:
+        raise KeyError("group sequence request not found")
+    end = target[0] if target else maximum
+    base = read_anchor(mode, run_id, end - 1 if target else end)
+    previous_ordinal = base[0].ordinal if base else 0
+    previous_hash = base[1] if base else None
+    chain = chain_start(previous_hash)
     state = RunState(run_id=run_id)
     previous = None
     last_ready = None
-    found = None
-    for expected, row in enumerate(rows, 1):
-        frame = Frame.model_validate(row[4])
-        if row[2] != auth_version:
-            raise PermissionDenied("group sequence authority changed")
-        if (row[0], row[1], row[3]) != (expected, frame.request_id, frame.policy.as_of):
-            raise store.Conflict("group sequence ordinal mismatch")
-        if frame.ordinal != expected or canonical_sha256(row[4]) != row[5]:
-            raise store.Conflict("group sequence frame hash mismatch")
+    pool: checkpoint.Pool = {}
+    if base:
+        state, pool, previous, last_ready = restore_anchor(
+            mode, market, payload, group, base[0], auth_version, info, now
+        )
+    rows = history_rows(mode, run_id, previous_ordinal, end)
+    for row in rows:
+        frame = checked_frame(row, run_id, auth_version)
         snapshot = resolve(market, group, frame, info, now)
         state, result = step(payload, group, state, frame, snapshot)
         if (result.frame_hash, result.result_hash) != (row[5], row[6]):
             raise store.Conflict("group sequence replay mismatch")
-        if frame.request_id == request_id:
-            found = result
+        chain = chain_next(chain, frame.ordinal, result.frame_hash, result.result_hash)
+        if snapshot is not None:
+            pool[frame.ordinal] = snapshot
         previous = frame
         if frame.pairs:
             last_ready = frame
-    if found is not None:
-        return found
-    if policy is None:
-        raise KeyError("group sequence request not found")
-    if len(rows) >= MAX_FRAMES:
+        if frame.ordinal - previous_ordinal == CHECKPOINT_INTERVAL:
+            anchor = build_anchor(
+                payload,
+                group,
+                state,
+                pool,
+                frame,
+                result,
+                previous_ordinal,
+                previous_hash,
+                chain,
+                last_ready,
+            )
+            saved_anchor = read_anchor(mode, run_id, frame.ordinal)
+            if saved_anchor and saved_anchor[0].ordinal == frame.ordinal:
+                if saved_anchor[0] != anchor:
+                    raise store.Conflict("group checkpoint audit mismatch")
+            elif target is None:
+                # Seal a fully replayed legacy 0046 segment without changing its frames.
+                insert_anchor(mode, anchor)
+            previous_ordinal = frame.ordinal
+            previous_hash = canonical_sha256(anchor.model_dump(mode="json"))
+            chain = chain_start(previous_hash)
+            pool = {i: pool[i] for i in {link.ordinal for link in anchor.state.links}}
+        if frame.request_id == request_id:
+            return result
+    assert policy is not None
+    if maximum >= MAX_FRAMES:
         raise store.Conflict("group sequence capacity")
     if previous and now <= previous.policy.as_of:
         raise store.Conflict("group evaluation time must increase")
@@ -321,7 +546,7 @@ def replay(
     frame = Frame(
         run_id=run_id,
         request_id=request_id,
-        ordinal=len(rows) + 1,
+        ordinal=maximum + 1,
         approval_hash=payload.graph.approval_hash(),
         group_checksum=group.checksum(),
         policy=policy,
@@ -330,7 +555,7 @@ def replay(
         reason="ready" if pairs else "unknown",
     )
     snapshot = resolve(market, group, frame, info, now)
-    _, result = step(payload, group, state, frame, snapshot)
+    state, result = step(payload, group, state, frame, snapshot)
     mode.execute(
         """INSERT INTO workflow.committed_group_history
            (run_id,request_id,ordinal,auth_version,as_of,frame,frame_hash,result_hash)
@@ -346,4 +571,23 @@ def replay(
             result.result_hash,
         ),
     )
+    if frame.ordinal - previous_ordinal == CHECKPOINT_INTERVAL:
+        if snapshot is not None:
+            pool[frame.ordinal] = snapshot
+        chain = chain_next(chain, frame.ordinal, result.frame_hash, result.result_hash)
+        insert_anchor(
+            mode,
+            build_anchor(
+                payload,
+                group,
+                state,
+                pool,
+                frame,
+                result,
+                previous_ordinal,
+                previous_hash,
+                chain,
+                frame if frame.pairs else last_ready,
+            ),
+        )
     return result

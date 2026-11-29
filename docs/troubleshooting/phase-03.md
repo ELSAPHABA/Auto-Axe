@@ -1,5 +1,10 @@
 # Phase 3 트러블슈팅
 
+## TS-03-20 — 그룹 reference-only checkpoint
+
+- 기존 max32 전체 replay를 32 frame별 anchor 및 최대 65536 ledger로 확장. 그룹 metric/member return 직접 저장 금지, ready frame refs/동일 baseline/last_ref/전체 state hash로 복원. 실제 PG17 34 frames 및 rollback/concurrent append/immutable role 검증.
+- 최신 suffix와 완료 구간 감사 구분. 과거 필요 없는 원본의 시험 손상은 최신 suffix에서는 검출하지 않으나 해당 anchor GET 감사에서 409 확인. 관리자 원장 수정 금지. 원본 retention 및 운영 부하/clock/worker/UI 미검증. [Session 23](../../.ai-context/phases/phase-03/2026-11-30-23.md).
+
 ## TS-03-19 — 확정 그룹 조건 참조 재생
 
 - 실제 가격을 fixture PriceSample으로 위장하지 않는다. 0046 별도 group sequence, graph/group/policy hash, current permission 및 historical ready refs로 전체 결과 재생. gap/undefined metric은 기존 crossing/extreme/latch continuity 제거, 동일 관측 반복은 append 거절, gap 후 동일 pair UNKNOWN. 초기 mypy 타입 오류 및 Ruff 정렬/길이 수정.

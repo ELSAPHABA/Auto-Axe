@@ -150,3 +150,8 @@ apps/backend/.venv/Scripts/python.exe -m pytest apps/backend/tests/test_workflow
 - 0046 이후 단일 group version/checksum 및 동일 GroupPolicy checksum을 pin한 condition-only graph, XNYS reviewed calendar, strict unadjusted, max_age_seconds=10, max_skew_seconds=5, session_id=reference_at의 New York 날짜(YYYY-MM-DD), 같은 정규장 기준가. 지원 node: group_condition(단 return speed 제외), group_member_condition, logic, latch, condition_result. 비교 그룹/하위 Workflow/Intent/자동 worker 및 독립 Clock은 아직 미지원.
 - fresh DRY_RUN import에 owner workflows:run/read, groups:read, indicators:read 및 CSRF로 `POST /api/v1/strategy/dry-runs/{run_id}/group-sequence/{request_id}` + GroupPolicy JSON. as_of는 서버 시각으로 대체. 동일 request ID 재조회는 기존 결과, 새 ID에 동일 pair면 409. GET 같은 경로는 원본 참조/해시 재생. max32 frames, source permission 변경 및 Stop 후 append 금지, 실행 불허. UI는 미연결이며 fixture 입력은 서버 guard로 차단.
 - 전체 원장에는 원본 값/수익률/상태를 복제하지 않는다. 원본 권한·정합성 미충족이면 거절 또는 UNKNOWN, gap에 이전 조건 상태 초기화. 0045 source trading hard deny 유지. 공급자 호출/운영 활성화 없음. 장기 checkpoint, 독립 clock/readiness와 자동 수신은 후속.
+
+## 그룹 상태 Checkpoint (Session 23)
+
+- 0047 이후 기존 32-frame 전체 상한 대신 32 frame마다 immutable state anchor, 전체 65536 frame. 기존 0046 원장은 다음 append에서 검증 후 seal. 기존 frame/hash는 변경하지 않는다. 최대 128 distinct ready frames/900 value links. 같은 session 내 장기 평가 가능, 실제 운영 검증 아님.
+- GET group-sequence/{request_id}는 대상 이전 anchor 및 suffix 재생. anchor 순번 request_id GET은 해당 완료 구간의 원본 replay/anchor 비교를 수행한다. 최신 복원은 모든 과거 원본 감사를 대체하지 않는다. 원본 retention 및 current permission 유지 필요. 독립 Clock/Worker/UI는 후속.

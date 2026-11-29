@@ -17,6 +17,8 @@
 
 ## 현재 구조
 
+Session 23: 0047은 그룹 원장 ordinal 상한 65536 및 32 frame마다 immutable reference-only group/member state anchor를 추가한다. 실제 price/return 저장 없이 ready frame refs로 last_value/baseline/extreme 복원, control state/hash/last ready identity 검증, 최신 suffix 및 완료 구간별 GET 감사. 동일 epoch PG17 34 frames/rollback/동시성/과거 원본 감사 확인. 그룹 clock/worker/readiness/UI 및 장기 부하는 후속. [Session 23](../../.ai-context/phases/phase-03/2026-11-30-23.md).
+
 Session 22: 0046은 단일 pinned group/strict same-session policy의 명시적 committed group condition sequence를 별도 DRY_RUN reference-only 원장에 저장한다(최대 32 frames). 내부 CommittedGroupEvaluation, cross/reversal/member aggregation/logic/latch, gap invalidation, original price refs 및 전체 result hash 재생, auth/source permission 재검증, request idempotency/Stop/run lock/fixture lane 분리. owner GET/POST API, value-null result, execution_allowed=false. 기존 fixture/scalar hash 유지. 그룹 장기 checkpoint/독립 clock/worker/UI, 다중 그룹/child/relative/speed 및 Intent는 후속. [Session 22](../../.ai-context/phases/phase-03/2026-11-30-22.md).
 
 Session 21: 0045는 별도 미승인 yfinance_equity_price scope 및 NVDA/QLD unadjusted USD 정규장 가격 시계열을 등록한다. 기존 yfinance grant 승계 없음, 거래/재배포 hard deny. owner 읽기 전용 intraday-market-preview는 같은 정규장 두 cutoff의 latest revision/source payload hash/availability/ingested_at/권한/health/TTL10 및 skew5, strict 100% coverage를 검증해 그룹 지표를 산출한다. late baseline correction 및 invalidation에 이전 값 fallback 없음. 기존 fixture/event lane 및 scalar checkpoint 유지. 실제 provider/transport 검증, committed group state/replay/Intent/UI는 후속. [Session 21](../../.ai-context/phases/phase-03/2026-11-30-21.md).
