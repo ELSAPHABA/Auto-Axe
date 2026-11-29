@@ -2,7 +2,11 @@
 
 2026-11-27 KST. 원본 [Phase 계획](PHASE_PLAN.md) §5의 P2.1~P2.8을 변경하지 않는다. [상세 세션 기록](../../.ai-context/phases/phase-02/2026-11-27-01.md) · [별도 트러블슈팅](../troubleshooting/phase-02.md) · [전체 운영 맥락](../../.ai-context/CONTEXT.md).
 
-## 최신 사용자 변경 — Session 46
+## 최신 사용자 변경 — Session 47
+
+[Session 47](../../.ai-context/phases/phase-02/2026-11-29-47.md): .env.phase2 없이 임시 PG17 및 mTLS 인증서를 자동 생성하여 실제 Archive Worker/TLSBroker, 8회의 합성 CSV/JSON, broker quarantine, 독립 검수·승격 및 인증된 BFF 조회/세션 폐기를 단일 통합 시험으로 검증(3 passed). 실제 공급자 수집과 운영 배포는 별개이며 미검증.
+
+## 이전 사용자 변경 — Session 46
 
 [Session 46](../../.ai-context/phases/phase-02/2026-11-29-46.md): 마지막 CME 성공 이후 스케줄러 중단으로 다음 작업 자체가 생기지 않는 장애를 감지한다. 5분 grace 초과 및 활성 작업 없음 시 unknown 상태와 fallback을 유지하고, primary 재시작/검수 대기 이후 승격 시 해제한다. PG17/Ruff/mypy 검증 완료. 실제 환경 설정 및 승인 요청 미완료로 운영 검증 BLOCKED.
 

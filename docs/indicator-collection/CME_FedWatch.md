@@ -4,6 +4,10 @@ Session 29, 2026-11-28. User-selected source: [CME FedWatch Korean page](https:/
 
 ## Implementation
 
+### Session 47 — local end-to-end development verification
+
+The disposable PG17 and ephemeral TLS certificate setup now exercises the actual archive worker and TLSBroker using synthetic CSV and JSON containing eight meetings. The real mTLS broker, lease, parser, quarantine, independent fixture review, promotion and authenticated BFF are connected in one test. Anonymous and revoked sessions are rejected; snapshot date, meeting count, hike probability and unknown source timestamp survive storage. Only the upstream download is mocked. No operational environment file, API key or production grant is needed for this test. The previous live archive compatibility diagnostic and the synthetic end-to-end result are separate evidence; neither establishes authorization or actual live CME collection. [Session 47](../../.ai-context/phases/phase-02/2026-11-29-47.md).
+
 ### Session 46 — stopped scheduler detection
 
 An existing CME schedule more than five minutes overdue with no active unexpired scheduled job is treated as unavailable, even if its last completed job succeeded. The scheduler records unknown/scrape_scheduler_overdue under the primary lock, and archive eligibility continues through rescheduling and review pending until successful checked promotion. This uses the existing dashboard unknown-state selection and preserves the archive interval, separate permission and provenance. A missing first-ever schedule alone is not treated as a failed scrape. Disposable PG17 regression covers the missed deadline, recovery and lease revocation; actual production availability remains unverified. [Session 46](../../.ai-context/phases/phase-02/2026-11-29-46.md).

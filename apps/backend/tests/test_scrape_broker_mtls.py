@@ -1,5 +1,7 @@
+import csv
 import hashlib
 import http.client
+import io
 import ipaddress
 import json
 import os
@@ -11,6 +13,7 @@ import sys
 import time
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
+from importlib import import_module
 from pathlib import Path
 
 import psycopg
@@ -19,13 +22,16 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
+from fastapi.testclient import TestClient
 from psycopg.types.json import Jsonb
 from testcontainers.postgres import PostgresContainer
 
-from autoaxe.application.scrape_broker import schedule_due
+from autoaxe.application.scrape_broker import promote_reviewed, schedule_due
+from autoaxe.entrypoints.api import create_app
 from autoaxe.entrypoints.scrape_broker import validate_candidates
 from autoaxe.infrastructure.db_bootstrap import provision
 from autoaxe.infrastructure.market_store import set_permission
+from autoaxe.infrastructure.sessions import create_session, revoke
 
 
 def test_candidate_schema_rejects_unrelated_and_trade_fields(cnn_details):
@@ -164,14 +170,14 @@ def running_broker(tmp_path, market_dsn=None):
             pytest.fail("broker did not start")
         # Actual authenticated identity passes to source guard (no DB/provider call).
         assert status[0] == 403
-        yield request, worker_cert, worker_key, other_cert, other_key
+        yield request, worker_cert, worker_key, other_cert, other_key, port
     finally:
         proc.terminate()
         proc.wait(timeout=5)
 
 
 def test_actual_mtls_peer_pin_and_body_limit(tmp_path):
-    with running_broker(tmp_path) as (request, worker_cert, worker_key, other_cert, other_key):
+    with running_broker(tmp_path) as (request, worker_cert, worker_key, other_cert, other_key, _):
         with pytest.raises((OSError, http.client.HTTPException)):
             request()  # no certificate, forged header cannot establish mTLS
         with pytest.raises((OSError, http.client.HTTPException)):
@@ -201,7 +207,7 @@ def test_fedwatch_archive_real_mtls_to_disposable_db(tmp_path, monkeypatch):
             user="autoaxe_market_runtime",
             password=passwords["autoaxe_market_runtime"],
         )
-        with running_broker(tmp_path, market) as (request, cert, key, _, _):
+        with running_broker(tmp_path, market) as (request, cert, key, _, _, port):
 
             def post(suffix, payload, expected=200):
                 status, raw = request(cert, key, json.dumps(payload), suffix)
@@ -276,3 +282,135 @@ def test_fedwatch_archive_real_mtls_to_disposable_db(tmp_path, monkeypatch):
                     (job["job_id"],),
                 ).fetchone()
                 assert row[0] == "quarantined" and row[1]["candidates"] == [candidate]
+
+            # Reuse the actual isolated worker implementation, not a hand-built
+            # broker result. Only the upstream bytes are synthetic.
+            scraper_src = Path(__file__).resolve().parents[2] / "scraper" / "src"
+            monkeypatch.syspath_prepend(str(scraper_src))
+            archive = import_module("autoaxe_scraper.fedwatch_archive")
+            worker = import_module("autoaxe_scraper.worker")
+            history = io.StringIO()
+            writer = csv.writer(history)
+            writer.writerow(archive.HEADER)
+            meetings = []
+            for index in range(8):
+                meeting_date = today + timedelta(days=10 + 42 * index)
+                bands = [("375-400 (Current)", 93 - index), ("400-425", 7 + index)]
+                for band, p in bands:
+                    writer.writerow([today, meeting_date, band, p, "", "", "", "", "", "", ""])
+                meetings.append(
+                    {
+                        "meeting_date": meeting_date.isoformat(),
+                        "rate_probabilities": [{"range": band, "now": p} for band, p in bands],
+                    }
+                )
+            daily = json.dumps(
+                {
+                    "snapshot_date": today.isoformat(),
+                    "source_url": archive.ORIGIN,
+                    "num_meetings": len(meetings),
+                    "meetings": meetings,
+                }
+            ).encode()
+            downloads = []
+
+            def offline_download(name, *, permit):
+                permit()
+                downloads.append(name)
+                if name == archive.HISTORY:
+                    raw = history.getvalue().encode()
+                else:
+                    assert name == f"daily/{today}.json"
+                    raw = daily
+                permit()
+                return raw
+
+            monkeypatch.setattr(archive, "download", offline_download)
+            monkeypatch.setenv("AUTOAXE_FEDWATCH_ARCHIVE_EGRESS_VERIFIED", "1")
+            # Move only the disposable test schedule, not a production clock.
+            with psycopg.connect(admin, dbname="autoaxe_market") as conn:
+                conn.execute(
+                    "UPDATE ops.scrape_schedule SET next_due_at="
+                    "clock_timestamp()-interval '1 second'"
+                    " WHERE source_id=%s",
+                    (source,),
+                )
+            with psycopg.connect(market) as conn:
+                assert schedule_due(conn, source) == "scheduled"
+            client = worker.TLSBroker(
+                "127.0.0.1", port, str(tmp_path / "ca.pem"), str(cert), str(key)
+            )
+            assert worker.run_once(client, source) == "quarantined"
+            assert downloads == [archive.HISTORY, f"daily/{today}.json"]
+            with psycopg.connect(admin, dbname="autoaxe_market") as conn:
+                job_id, digest, submitted, payload = conn.execute(
+                    """SELECT j.id,r.result_hash,r.submitted_at,r.payload
+                       FROM ops.scrape_jobs j JOIN ops.scrape_results r ON j.id=r.job_id
+                       WHERE j.source_id=%s AND j.id<>%s ORDER BY j.created_at DESC LIMIT 1""",
+                    (source, job["job_id"]),
+                ).fetchone()
+                assert len(payload["candidates"][0]["details"]["meetings"]) == 8
+                # Explicit fixture-only reviewer, independent from worker.
+                # The DB clock and Windows host clock can differ slightly.
+                # Do not create a review which is in the future for the BFF.
+                for _ in range(100):
+                    db_now = conn.execute("SELECT clock_timestamp()").fetchone()[0]
+                    reviewed = min(db_now, datetime.now(UTC))
+                    if reviewed >= submitted:
+                        break
+                    time.sleep(0.1)
+                else:
+                    pytest.fail("disposable database and host clocks disagree")
+                conn.execute(
+                    """INSERT INTO ops.scrape_reviews
+                       (job_id,result_hash,decision,reviewer_ref,evidence_ref,units,reviewed_at)
+                       VALUES (%s,%s,'checked','fixture reviewer','synthetic data only',%s,%s)""",
+                    (job_id, digest, Jsonb({sid: "percent"}), reviewed),
+                )
+            with psycopg.connect(market) as conn:
+                assert promote_reviewed(conn, str(job_id)) == "promoted"
+                assert promote_reviewed(conn, str(job_id)) == "duplicate"
+            app_dsn = psycopg.conninfo.make_conninfo(
+                **opts,
+                dbname="autoaxe_app",
+                user="autoaxe_app_runtime",
+                password=passwords["autoaxe_app_runtime"],
+            )
+            read_dsn = psycopg.conninfo.make_conninfo(
+                **opts,
+                dbname="autoaxe_market",
+                user="autoaxe_market_read",
+                password=passwords["autoaxe_market_read"],
+            )
+            issuer = "https://idp.example.test/realms/fixture"
+            owner = issuer + "|fixture-owner"
+            with psycopg.connect(admin, dbname="autoaxe_app") as conn:
+                conn.execute(
+                    "INSERT INTO identity.user_grants(subject_ref,role,scopes)"
+                    " VALUES (%s,'viewer','[\"indicators:read\"]'::jsonb)",
+                    (owner,),
+                )
+            with psycopg.connect(app_dsn) as conn:
+                session, _ = create_session(
+                    conn,
+                    owner,
+                    issuer,
+                    datetime.now(UTC) + timedelta(hours=1),
+                )
+            monkeypatch.setenv("AUTOAXE_OWNER_SUBJECT_REF", owner)
+            monkeypatch.setenv("AUTOAXE_APP_RUNTIME_DSN", app_dsn)
+            monkeypatch.setenv("AUTOAXE_MARKET_READ_DSN", read_dsn)
+            path = "/api/v1/dashboard/authorized/market/" + sid
+            with TestClient(create_app(), base_url="https://testserver") as api:
+                assert api.get(path).status_code == 401
+                api.cookies.set("__Host-autoaxe-sid", session)
+                result = api.get(path)
+                assert result.status_code == 200
+                point = result.json()["data"][0]
+                assert point["source_event_at"] is None
+                assert point["fedwatch"]["snapshot_date"] == today.isoformat()
+                assert len(point["fedwatch"]["meetings"]) == 8
+                assert point["fedwatch"]["meetings"][0]["hike"] == "7"
+                with psycopg.connect(app_dsn) as conn:
+                    revoke(conn, session)
+                assert api.get(path).status_code == 401

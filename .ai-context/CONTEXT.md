@@ -4,6 +4,8 @@
 
 ## METADATA (메타데이터)
 
+- **최신 Session 47 (2026-11-29):** [로컬 FedWatch 전체 경로 검증](phases/phase-02/2026-11-29-47.md). 시작 938f48e clean 및 origin/main 동일. .env.phase2 없이 임시 PG17/mTLS 자동 구성, 실제 Archive Worker/TLSBroker→합성 8회의 CSV/JSON→검수/승격→owner BFF 조회/폐기 테스트 3개 통과. 실운영 설정은 개발 테스트의 선행 조건 아님. 실제 CME 자동 수집 권한/운영 실측 미검증, Phase2 VALIDATION_PENDING.
+
 - **최신 Session 46 (2026-11-29):** [스케줄러 중단 fallback 및 운영 경계](phases/phase-02/2026-11-29-46.md). 시작 1d17754 clean, 실제 origin/main 513b5a0. 마지막 성공 이후 primary 예약 5분 초과 지연/활성 작업 없음도 장애 판정, primary lock 하 health 기록 및 검수 승격까지 fallback 유지, PG17/Ruff/mypy 통과. 운영 설정 요청 OPEN 및 .env.phase2 없음. 실제 운영 검증은 외부 입력 필요, Phase2 VALIDATION_PENDING.
 
 - **최신 Session 45 (2026-11-29):** [FedWatch 운영 검수/인계](phases/phase-02/2026-11-29-45.md). 시작 6262b85 clean, 실제 origin/main 513b5a0. 기존 공개 화면에서 유일한 날짜 selector와 8개 실제 postback target 확인, 비활성 v6 예제 생성(사용자 관련 URL 값 미저장). 운영 preflight 실제 hash/인증서 pin/만료 검사 및 read-only DB receipt integrity/status 도구 추가. 운영 설정 요청 OPEN, .env.phase2 없음, git push dry-run 인증 실패. Phase2 VALIDATION_PENDING.
