@@ -1,0 +1,274 @@
+"""Committed group conditions replay only verified, immutable price references."""
+
+import secrets
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import psycopg
+import pytest
+from fastapi.testclient import TestClient
+from psycopg.errors import InsufficientPrivilege
+from test_workflow_core import edge, graph_data, node
+from test_workflow_db import IMAGE, ISSUER, ORIGIN, OTHER, OWNER, ROOT, SCOPES
+from test_workflow_intraday_market import NOW, REFERENCE, group, price
+from testcontainers.postgres import PostgresContainer
+
+from autoaxe.domain.equity_price import SOURCE
+from autoaxe.domain.stock_groups import GroupPolicy
+from autoaxe.domain.workflow_calendar import XNYS_VERSION
+from autoaxe.domain.workflow_core import Graph, supports_committed_group
+from autoaxe.entrypoints.api import create_app
+from autoaxe.infrastructure import workflow_group_sequence as sequence
+from autoaxe.infrastructure import workflow_store as store
+from autoaxe.infrastructure.db_bootstrap import provision
+from autoaxe.infrastructure.market_store import ingest, set_permission
+from autoaxe.infrastructure.sessions import create_session
+
+
+def pinned_graph(definition, policy):
+    pin = dict(
+        group_id=definition.group_id,
+        group_version=definition.version,
+        group_checksum=definition.checksum(),
+        policy_checksum=policy.checksum(),
+    )
+    return Graph.model_validate(
+        {
+            **graph_data(),
+            "workflow_id": "committed-group",
+            "reset_policy": {"calendar_version": XNYS_VERSION},
+            "nodes": [
+                node(
+                    "cross",
+                    "group_condition",
+                    **pin,
+                    metric="GROUP_AVG_RETURN",
+                    threshold="1",
+                    trigger="cross_up",
+                ),
+                node(
+                    "reverse",
+                    "group_condition",
+                    **pin,
+                    metric="GROUP_AVG_RETURN",
+                    threshold="2",
+                    trigger="reverse_down",
+                    reversal="1",
+                ),
+                node("members", "group_member_condition", **pin, threshold="1", aggregation="ALL"),
+                node("latch", "latch", hits=2, expires_seconds=60),
+                node("out", "condition_result"),
+            ],
+            "edges": [edge("cross", "latch"), edge("latch", "out")],
+        }
+    )
+
+
+@pytest.mark.integration
+def test_reference_only_group_sequence_pg17(monkeypatch):
+    monkeypatch.setenv("AUTOAXE_DISPOSABLE_DB", "true")
+    monkeypatch.setenv("AUTOAXE_OWNER_SUBJECT_REF", OWNER)
+    simulated = NOW
+    original_snapshot = sequence.market_snapshot
+
+    def snapshot(conn):
+        original_snapshot(conn)
+        return simulated
+
+    monkeypatch.setattr(sequence, "market_snapshot", snapshot)
+    definition = group()
+    policy = GroupPolicy(
+        as_of=NOW,
+        reference_at=REFERENCE,
+        session_id="2026-11-25",
+        max_age_seconds=10,
+        max_skew_seconds=5,
+    )
+    graph = pinned_graph(definition, policy)
+    assert supports_committed_group(graph)
+    with PostgresContainer(
+        IMAGE, username="fixture_admin", password=secrets.token_urlsafe(32), dbname="postgres"
+    ) as pg:
+        opts = dict(host=pg.get_container_host_ip(), port=pg.get_exposed_port(5432))
+        admin = psycopg.conninfo.make_conninfo(
+            **opts, dbname="postgres", user="fixture_admin", password=pg.password
+        )
+        passwords = provision(admin, Path(__file__).resolve().parents[1] / "alembic.ini")
+
+        def dsn(db, role="runtime"):
+            user = db + "_" + role
+            return psycopg.conninfo.make_conninfo(
+                **opts, dbname=db, user=user, password=passwords[user]
+            )
+
+        app, dry = dsn("autoaxe_app"), dsn("autoaxe_dry_run")
+        writer, reader = dsn("autoaxe_market"), dsn("autoaxe_market", "read")
+        monkeypatch.setenv("AUTOAXE_APP_RUNTIME_DSN", app)
+        monkeypatch.setenv("AUTOAXE_DRY_RUN_RUNTIME_DSN", dry)
+        monkeypatch.setenv("AUTOAXE_PUBLIC_ORIGIN", ORIGIN)
+        monkeypatch.setenv("AUTOAXE_MARKET_READ_DSN", reader)
+        with psycopg.connect(admin, dbname="autoaxe_app") as c:
+            for who in (OWNER, OTHER):
+                c.execute(
+                    "INSERT INTO identity.user_grants(subject_ref,role,scopes) "
+                    "VALUES (%s,'strategy_editor',%s::jsonb)",
+                    (who, SCOPES.replace("]", ',"indicators:read"]')),
+                )
+        with psycopg.connect(app) as c:
+            store.save_definition(c, OWNER, definition, 0)
+            store.save_definition(c, OWNER, graph, 0)
+            sessions = {
+                who: create_session(c, who, ISSUER, datetime.now(UTC) + timedelta(hours=1))
+                for who in (OWNER, OTHER)
+            }
+
+        def client(who):
+            c = TestClient(create_app(), base_url=ORIGIN)
+            sid, csrf = sessions[who]
+            c.cookies.set("__Host-autoaxe-sid", sid)
+            c.cookies.set("__Host-autoaxe-csrf", csrf)
+            c.headers.update({"Origin": ORIGIN, "X-CSRF-Token": csrf})
+            return c
+
+        owner, other = client(OWNER), client(OTHER)
+        run_id = "group-sequence"
+        assert (
+            owner.post(
+                ROOT + "/dry-runs",
+                json={
+                    "run_id": run_id,
+                    "workflow_id": graph.workflow_id,
+                    "workflow_version": 1,
+                    "approval_hash": graph.approval_hash(),
+                },
+            ).status_code
+            == 200
+        )
+        path = ROOT + f"/dry-runs/{run_id}/group-sequence/"
+        body = policy.model_dump(mode="json")
+        assert owner.post(path + "denied", json=body).status_code == 403
+        assert other.post(path + "denied", json=body).status_code == 403
+        with psycopg.connect(admin, dbname="autoaxe_market") as c:
+            set_permission(
+                c, SOURCE, approved=True, evidence="disposable-sequence", fetch=True, storage=True
+            )
+
+        def write(candidate):
+            with psycopg.connect(writer) as c:
+                oid, _, _ = ingest(c, candidate)
+                c.execute(
+                    "INSERT INTO ops.collector_health(series_id,status,reason,checked_at) "
+                    "VALUES (%s,'healthy','fixture',%s) ON CONFLICT(series_id) "
+                    "DO UPDATE SET status='healthy',checked_at=excluded.checked_at",
+                    (candidate.series_id, simulated),
+                )
+            with psycopg.connect(admin, dbname="autoaxe_market") as c:
+                c.execute(
+                    "UPDATE market.observations SET ingested_at=%s WHERE observation_id=%s",
+                    (candidate.available_at + timedelta(milliseconds=1), oid),
+                )
+
+        write(price("NVDA", "100", REFERENCE - timedelta(seconds=2)))
+        write(price("QLD", "50", REFERENCE - timedelta(seconds=2)))
+
+        def append(i):
+            response = owner.post(path + f"r{i}", json=body)
+            assert response.status_code == 200, response.text
+            result = response.json()
+            assert result["execution_allowed"] is False
+            assert result["ordinal"] == i
+            assert all(n["value"] is None for n in result["nodes"].values())
+            assert owner.get(path + f"r{i}").json() == result
+            return result
+
+        recorded = []
+        for i, (nvda, qld) in enumerate(
+            [("100", "50"), ("102", "51"), ("100", "50"), ("103", "51.5"), ("101", "50.5")], 1
+        ):
+            simulated += timedelta(seconds=1)
+            write(price("NVDA", nvda, simulated - timedelta(milliseconds=100)))
+            write(price("QLD", qld, simulated - timedelta(milliseconds=100)))
+            recorded.append(append(i))
+        assert recorded[0]["nodes"]["cross"]["effective"] == "UNKNOWN"
+        assert recorded[1]["nodes"]["cross"]["effective"] == "TRUE"
+        assert recorded[1]["nodes"]["latch"]["hits"] == 1
+        assert recorded[2]["nodes"]["reverse"]["effective"] == "TRUE"
+        assert recorded[3]["nodes"]["latch"]["hits"] == 2
+        assert recorded[3]["nodes"]["out"]["effective"] == "TRUE"
+        assert recorded[4]["nodes"]["members"]["effective"] == "TRUE"
+        assert owner.post(path + "r5", json=body).json() == recorded[4]
+        simulated += timedelta(milliseconds=50)
+        assert owner.post(path + "duplicate", json=body).status_code == 409
+        with psycopg.connect(admin, dbname="autoaxe_market") as c:
+            c.execute(
+                "UPDATE ops.collector_health SET status='failed' "
+                "WHERE series_id='NVDA_REGULAR_PRICE'"
+            )
+        simulated += timedelta(seconds=1)
+        gap = append(6)
+        assert gap["reason"] == "unknown"
+        assert not gap["source_quality_ok"]
+        assert gap["nodes"]["out"]["effective"] == "UNKNOWN"
+        simulated += timedelta(seconds=1)
+        with psycopg.connect(admin, dbname="autoaxe_market") as c:
+            c.execute(
+                "UPDATE ops.collector_health SET status='healthy',checked_at=%s", (simulated,)
+            )
+        assert append(7)["reason"] == "unknown"
+        simulated += timedelta(seconds=1)
+        write(price("NVDA", "104", simulated - timedelta(milliseconds=100)))
+        write(price("QLD", "52", simulated - timedelta(milliseconds=100)))
+        with psycopg.connect(app) as c:
+            digest = store.check_import(c, OWNER, run_id)
+            auth_version = c.execute(
+                "SELECT auth_version FROM identity.user_grants WHERE subject_ref=%s", (OWNER,)
+            ).fetchone()[0]
+        with psycopg.connect(dry) as c, psycopg.connect(reader) as market:
+            rolled_back = sequence.replay(
+                c, market, OWNER, run_id, digest, auth_version, "r8", policy=policy
+            )
+            assert rolled_back.ordinal == 8
+            c.rollback()
+        assert owner.get(path + "r8").status_code == 404
+
+        def race(_):
+            with psycopg.connect(dry) as c, psycopg.connect(reader) as market:
+                return sequence.replay(
+                    c, market, OWNER, run_id, digest, auth_version, "r8", policy=policy
+                )
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(race, range(2)))
+        assert results[0] == results[1] == rolled_back
+        recovered = append(8)
+        assert recovered["nodes"]["cross"]["effective"] == "UNKNOWN"
+        assert recovered["nodes"]["latch"]["hits"] == 0
+        assert owner.get(path + "r2").json() == recorded[1]
+        with psycopg.connect(dry) as c:
+            rows = c.execute(
+                "SELECT frame FROM workflow.committed_group_history "
+                "WHERE run_id=%s ORDER BY ordinal",
+                (run_id,),
+            ).fetchall()
+            assert len(rows) == 8
+            assert rows[5][0]["pairs"] == {}
+            assert rows[6][0]["pairs"] == {}
+            for row in rows:
+                for pair in row[0]["pairs"].values():
+                    assert set(pair) == {"current", "baseline"}
+                    assert all("value" not in ref for ref in pair.values())
+            assert c.execute("SELECT count(*) FROM workflow.intents").fetchone() == (0,)
+            assert c.execute("SELECT evaluation_seq FROM workflow.runs").fetchone() == (0,)
+            with pytest.raises(InsufficientPrivilege), c.transaction():
+                c.execute("UPDATE workflow.committed_group_history SET frame=frame WHERE false")
+            with pytest.raises(store.Conflict):
+                store.require_fixture_lane(c, run_id)
+        assert owner.post(ROOT + f"/dry-runs/{run_id}/stop").status_code == 200
+        assert owner.post(path + "stopped", json=body).status_code == 409
+        assert owner.get(path + "r2").json() == recorded[1]
+        with psycopg.connect(admin, dbname="autoaxe_market") as c:
+            set_permission(
+                c, SOURCE, approved=False, evidence="revoked", fetch=False, storage=False
+            )
+        assert owner.get(path + "r2").status_code == 403

@@ -1,5 +1,10 @@
 # Phase 3 트러블슈팅
 
+## TS-03-19 — 확정 그룹 조건 참조 재생
+
+- 실제 가격을 fixture PriceSample으로 위장하지 않는다. 0046 별도 group sequence, graph/group/policy hash, current permission 및 historical ready refs로 전체 결과 재생. gap/undefined metric은 기존 crossing/extreme/latch continuity 제거, 동일 관측 반복은 append 거절, gap 후 동일 pair UNKNOWN. 초기 mypy 타입 오류 및 Ruff 정렬/길이 수정.
+- max32 frames, 별도 owner API, 실행 불허. 같은 run에 fixture/capture/clock/scalar ingress 혼용 금지, Stop 후 신규 append 금지. 과거 결과는 현재 신호가 아니며 source/grant 변경 시 읽기 차단. group checkpoint/clock/worker/UI/다중 그룹 미구현. [Session 22](../../.ai-context/phases/phase-03/2026-11-30-22.md).
+
 ## TS-03-18 — 장중 가격 원본과 기준가 정합성
 
 - 기존 NVDA/QLD catalog에는 adjusted 일봉/거래량만 있어 장중 USD 가격으로 대체할 수 없었다. 0045 별도 미승인 source scope 및 명시 ticker mapping, same-session unadjusted metadata contract 추가. 기존 grant 승계/실거래/재배포 금지.

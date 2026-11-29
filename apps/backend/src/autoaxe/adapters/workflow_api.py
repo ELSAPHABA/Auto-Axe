@@ -56,6 +56,7 @@ from autoaxe.infrastructure import workflow_committed_check as committed
 from autoaxe.infrastructure import workflow_committed_sequence as sequence
 from autoaxe.infrastructure import workflow_drafts as drafts
 from autoaxe.infrastructure import workflow_group_market as group_market
+from autoaxe.infrastructure import workflow_group_sequence as group_sequence
 from autoaxe.infrastructure import workflow_inbox as inbox
 from autoaxe.infrastructure import workflow_ingress_monitor as ingress_monitor
 from autoaxe.infrastructure import workflow_intraday_market as intraday_market
@@ -982,6 +983,71 @@ def append_sequence(
 def get_sequence(run_id: Id, request_id: Id, sid: Sid = None) -> sequence.SequenceResult:
     with authority(sid, "workflows:read", touch=False) as (app, grant):
         return _sequence_result(app, grant, run_id, request_id, append=False)
+
+
+def _group_sequence_result(
+    app: psycopg.Connection[Any],
+    grant: SessionGrant,
+    run_id: str,
+    request_id: str,
+    policy: GroupPolicy | None,
+) -> group_sequence.GroupSequenceResult:
+    if not is_configured_owner(grant.subject_ref) or not {
+        "indicators:read",
+        "groups:read",
+        "workflows:read",
+    } <= set(grant.scopes):
+        raise PermissionError("private committed group sequence denied")
+    digest = store.check_import(app, grant.subject_ref, run_id, writable=policy is not None)
+    dsn = os.getenv("AUTOAXE_MARKET_READ_DSN")
+    if not dsn:
+        raise HTTPException(503, "market read not configured")
+    try:
+        with dry() as mode, psycopg.connect(dsn, connect_timeout=3) as market:
+            mode.execute("SET LOCAL transaction_timeout='15s'")
+            return group_sequence.replay(
+                mode,
+                market,
+                grant.subject_ref,
+                run_id,
+                digest,
+                grant.auth_version,
+                request_id,
+                policy=policy,
+            )
+    except PermissionDenied as exc:
+        raise HTTPException(403, "group source authority denied") from exc
+
+
+@router.post(
+    "/dry-runs/{run_id}/group-sequence/{request_id}",
+    operation_id="appendCommittedGroupSequence",
+    dependencies=[BodyCheck],
+)
+def append_group_sequence(
+    run_id: Id,
+    request_id: Id,
+    policy: GroupPolicy,
+    request: Request,
+    sid: Sid = None,
+    cookie: CsrfCookie = None,
+    header: CsrfHeader = None,
+) -> group_sequence.GroupSequenceResult:
+    with authority(sid, "workflows:run", csrf(request, cookie, header), RUN_ROLES) as (app, grant):
+        return _group_sequence_result(app, grant, run_id, request_id, policy)
+
+
+@router.get(
+    "/dry-runs/{run_id}/group-sequence/{request_id}",
+    operation_id="getCommittedGroupSequence",
+)
+def get_group_sequence(
+    run_id: Id,
+    request_id: Id,
+    sid: Sid = None,
+) -> group_sequence.GroupSequenceResult:
+    with authority(sid, "workflows:read", touch=False) as (app, grant):
+        return _group_sequence_result(app, grant, run_id, request_id, None)
 
 
 @router.post("/dry-runs/{run_id}/clock", operation_id="enableFixtureClock")

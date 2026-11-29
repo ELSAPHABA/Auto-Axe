@@ -17,6 +17,8 @@
 
 ## 현재 구조
 
+Session 22: 0046은 단일 pinned group/strict same-session policy의 명시적 committed group condition sequence를 별도 DRY_RUN reference-only 원장에 저장한다(최대 32 frames). 내부 CommittedGroupEvaluation, cross/reversal/member aggregation/logic/latch, gap invalidation, original price refs 및 전체 result hash 재생, auth/source permission 재검증, request idempotency/Stop/run lock/fixture lane 분리. owner GET/POST API, value-null result, execution_allowed=false. 기존 fixture/scalar hash 유지. 그룹 장기 checkpoint/독립 clock/worker/UI, 다중 그룹/child/relative/speed 및 Intent는 후속. [Session 22](../../.ai-context/phases/phase-03/2026-11-30-22.md).
+
 Session 21: 0045는 별도 미승인 yfinance_equity_price scope 및 NVDA/QLD unadjusted USD 정규장 가격 시계열을 등록한다. 기존 yfinance grant 승계 없음, 거래/재배포 hard deny. owner 읽기 전용 intraday-market-preview는 같은 정규장 두 cutoff의 latest revision/source payload hash/availability/ingested_at/권한/health/TTL10 및 skew5, strict 100% coverage를 검증해 그룹 지표를 산출한다. late baseline correction 및 invalidation에 이전 값 fallback 없음. 기존 fixture/event lane 및 scalar checkpoint 유지. 실제 provider/transport 검증, committed group state/replay/Intent/UI는 후속. [Session 21](../../.ai-context/phases/phase-03/2026-11-30-21.md).
 
 Session 20: 0044 mode-local poll continuity 및 120초 정상 ingress/clock freshness, clock after ingress recovery, source snapshot/receipt/head 일치 admission. 새 시장 평가는 stale/missing/gap에서 waiting reason으로 보류, 독립 clock은 이전 ready 무효화/만료/reset 처리 후 동일 transaction에 poll 기록. 기존 frame/anchor hash 및 API 유지. 현재 scalar condition-only DRY_RUN, 실제 주문 실행 권한 아님. [Session 20](../../.ai-context/phases/phase-03/2026-11-30-20.md).

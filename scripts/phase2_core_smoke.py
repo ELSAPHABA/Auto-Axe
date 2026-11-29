@@ -362,7 +362,7 @@ def main():
                     "SELECT version_num FROM ops.alembic_version",
                 ]
             ).stdout.strip()
-            if revision != "0045_equity_regular_price":
+            if revision != "0046_committed_group_sequence":
                 raise RuntimeError("unexpected migration head")
             run(
                 [

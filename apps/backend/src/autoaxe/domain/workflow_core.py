@@ -578,6 +578,39 @@ class CommittedSequenceEvaluation(CommittedEvaluation):
     """Internal reference-replayed condition event, not a public fixture event."""
 
 
+class CommittedGroupSnapshot(Model):
+    """Server-resolved group return inputs; never a public fixture sample."""
+
+    group_id: Id
+    version: Version
+    group_checksum: Hash
+    policy: GroupPolicy
+    input_refs: dict[Id, tuple[Id, Id]]
+    source_times: dict[Id, Time]
+    returns: dict[Id, Number]
+    metrics: dict[str, Number | None]
+
+
+class CommittedGroupEvaluation(CommittedEvaluation):
+    """Internal single-group event; a missing snapshot explicitly breaks continuity."""
+
+    snapshot: CommittedGroupSnapshot | None = None
+
+
+def supports_committed_group(graph: Graph) -> bool:
+    pins = {
+        (p.group_id, p.group_version, p.group_checksum, p.policy_checksum)
+        for n in graph.nodes
+        for p in group_pins(n)
+    }
+    return len(pins) == 1 and all(
+        n.node_type
+        in {"group_condition", "group_member_condition", "logic", "latch", "condition_result"}
+        and (not isinstance(n, GroupNode) or n.config.metric != "GROUP_RETURN_SPEED")
+        for n in graph.nodes
+    )
+
+
 def supports_committed_sequence(graph: Graph) -> bool:
     return all(
         n.node_type
@@ -938,6 +971,80 @@ def evaluate_group(
     return sample_condition(gc, first.metrics[gc.metric], refs_tuple, old)
 
 
+def evaluate_committed_group(
+    node: GroupNode | GroupMemberNode,
+    old: Memory,
+    snapshot: CommittedGroupSnapshot | None,
+    group: StockGroup | None,
+    now: datetime,
+) -> tuple[NodeResult, Memory]:
+    cfg = node.config
+    if (
+        snapshot is None
+        or group is None
+        or (snapshot.group_id, snapshot.version, snapshot.group_checksum)
+        != (cfg.group_id, cfg.group_version, cfg.group_checksum)
+        or group.checksum() != cfg.group_checksum
+        or snapshot.policy.checksum() != cfg.policy_checksum
+        or snapshot.policy.as_of != now
+        or snapshot.policy.partial
+        or snapshot.policy.max_age_seconds > cfg.freshness_seconds
+        or snapshot.input_refs.keys() != {m.instrument_id for m in group.members}
+        or snapshot.input_refs.keys() != snapshot.returns.keys()
+        or snapshot.input_refs.keys() != snapshot.source_times.keys()
+        or any(
+            not 0 <= (now - t).total_seconds() <= cfg.freshness_seconds
+            for t in snapshot.source_times.values()
+        )
+    ):
+        return sample_condition(cfg, None, (), Memory())
+    if isinstance(node, GroupMemberNode):
+        mc = node.config
+        minimum = (
+            len(group.members)
+            if mc.aggregation == "ALL"
+            else 1
+            if mc.aggregation == "ANY"
+            else mc.minimum
+            if mc.aggregation == "N_OF_M"
+            else int(
+                (Decimal(mc.percentage) * len(group.members) / 100).to_integral_value(
+                    rounding=ROUND_CEILING
+                )
+            )
+        )
+        memories = {}
+        values = []
+        refs: list[str] = []
+        for member in group.members:
+            key = member.instrument_id
+            pair = snapshot.input_refs[key]
+            result, memories[key] = sample_condition(
+                mc,
+                snapshot.returns[key],
+                pair,
+                baseline_memory(old.members.get(key, Memory()), (pair[1],)),
+            )
+            values.append(result.effective)
+            refs.extend(result.input_refs)
+        raw = combine(values, minimum)
+        return NodeResult(
+            raw=raw,
+            effective=raw,
+            reason="committed_member_condition",
+            input_refs=tuple(refs),
+            hits=values.count(Truth.TRUE),
+        ), Memory(members=memories)
+    refs_tuple = tuple(r for k in sorted(snapshot.input_refs) for r in snapshot.input_refs[k])
+    baselines = tuple(snapshot.input_refs[k][1] for k in sorted(snapshot.input_refs))
+    return sample_condition(
+        node.config,
+        snapshot.metrics.get(node.config.metric),
+        refs_tuple,
+        baseline_memory(old, baselines),
+    )
+
+
 def evaluate(
     graph: Graph,
     state: RunState,
@@ -957,9 +1064,22 @@ def evaluate(
         or any(not isinstance(o, CommittedObservation) for o in event.observations)
     ):
         raise ValueError("committed sequence requires condition-only state")
+    if isinstance(event, CommittedGroupEvaluation):
+        if (
+            not supports_committed_group(graph)
+            or workflows
+            or event.observations
+            or event.groups
+            or state.emitted
+            or state.pending
+            or state.refresh_attempted
+            or state.action_activations
+            or state.stopped
+        ):
+            raise ValueError("committed group requires condition-only state")
     if (
         isinstance(event, CommittedEvaluation)
-        and not isinstance(event, CommittedSequenceEvaluation)
+        and not isinstance(event, (CommittedSequenceEvaluation, CommittedGroupEvaluation))
         and (
             not supports_committed_check(graph)
             or any(not supports_committed_check(g) for g in (workflows or {}).values())
@@ -1101,6 +1221,47 @@ def evaluate(
             watermarks = before
             del frames[frame_key]
 
+    committed_group = event.snapshot if isinstance(event, CommittedGroupEvaluation) else None
+    group_continuity_lost = False
+    if committed_group is not None:
+        before = dict(watermarks)
+        group_key = (committed_group.group_id, committed_group.version)
+        group_continuity_lost = any(
+            (t - previous[0]).total_seconds() > committed_group.policy.max_age_seconds
+            for ident, t in committed_group.source_times.items()
+            if (previous := before.get(canonical_sha256(["group", *group_key, ident]))) is not None
+        )
+        if (
+            group_key not in allowed_groups
+            or committed_group.source_times.keys() != committed_group.input_refs.keys()
+            or any(
+                committed_group.metrics.get(n.config.metric) is None
+                for n in graph.nodes
+                if isinstance(n, GroupNode)
+            )
+            or not all(
+                cycle.first_open <= t <= now
+                and accept(
+                    canonical_sha256(["group", *group_key, ident]),
+                    t,
+                    committed_group.input_refs[ident][0],
+                )
+                for ident, t in committed_group.source_times.items()
+            )
+        ):
+            watermarks = before
+            committed_group = None
+    if isinstance(event, CommittedGroupEvaluation) and (
+        committed_group is None
+        or group_continuity_lost
+        or (
+            state.evaluation_at is not None
+            and (now - state.evaluation_at).total_seconds() > committed_group.policy.max_age_seconds
+        )
+    ):
+        # A verified gap must not carry a previous crossing, extreme or latch.
+        memory.clear()
+
     def output(edge: Edge) -> Truth:
         result = results[edge.source_node_id]
         value = result.effective
@@ -1167,7 +1328,17 @@ def evaluate(
                 value, source_refs = observation.value, (observation.observation_id,)
             results[i], memory[i] = sample_condition(c, value, source_refs, old)
         elif isinstance(node, (GroupNode, GroupMemberNode, GroupCompareNode)):
-            results[i], memory[i] = evaluate_group(node, old, group_defs, frames)
+            if isinstance(event, CommittedGroupEvaluation):
+                assert isinstance(node, (GroupNode, GroupMemberNode))
+                results[i], memory[i] = evaluate_committed_group(
+                    node,
+                    old,
+                    committed_group,
+                    group_defs.get((node.config.group_id, node.config.group_version)),
+                    now,
+                )
+            else:
+                results[i], memory[i] = evaluate_group(node, old, group_defs, frames)
         elif isinstance(node, LoopNode):
             loop_cfg = node.config
             child = workflow_defs[(loop_cfg.workflow_id, loop_cfg.workflow_version)]
@@ -1384,6 +1555,11 @@ def evaluate(
         elif isinstance(source, (WorkflowConditionNode, LoopNode)):
             source_quality_ok &= child_quality.get(source.node_id, False)
         elif isinstance(source, (GroupNode, GroupMemberNode, GroupCompareNode)):
+            if isinstance(event, CommittedGroupEvaluation):
+                source_quality_ok &= committed_group is not None and bool(
+                    results[source.node_id].input_refs
+                )
+                continue
             for pin in group_pins(source):
                 snapshot = group_snapshot(pin, source.config.freshness_seconds, group_defs, frames)
                 source_quality_ok &= complete_snapshot(snapshot)

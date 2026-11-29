@@ -144,3 +144,9 @@ apps/backend/.venv/Scripts/python.exe -m pytest apps/backend/tests/test_workflow
 - 0045 이후 owner의 groups:read 및 indicators:read 세션으로 `GET /api/v1/strategy/groups/{group_id}/intraday-market-preview?version=1&reference_at=<UTC timestamp>` 호출. 현재 snapshot과 동일 정규장에 속한 기준 시각을 지정한다. 현재 NVDA(XNAS)/QLD(ARCX) 명시 mapping, unadjusted USD, TTL10초 및 종목간 skew5초, strict coverage만 지원. 결과의 execution_allowed는 항상 false.
 - source registry yfinance_equity_price는 기본 미승인/disabled, 기존 yfinance 승인과 별개이며 실제 provider 호출/transport/scheduling 없음. 거래 및 재배포 권한은 코드에서 차단한다. 별도 승인 및 원본 전달·권한 검증 없이 운영 활성화 금지.
 - UNKNOWN은 source_permission_denied, outside_same_regular_session, collector_health_unverified, missing_or_unverified_price_pair, observation_skew 등 excluded reason과 함께 표시된다. 늦게 도착한 정정 baseline/invalidated revision은 이전 값으로 fallback하지 않는다. 0% 대체, 일봉/거래량/파생상품 대체, 수동 원장 수정 금지. UI 및 committed condition/Intent 연결은 후속.
+
+## 확정 장중 그룹 조건 Sequence (Session 22)
+
+- 0046 이후 단일 group version/checksum 및 동일 GroupPolicy checksum을 pin한 condition-only graph, XNYS reviewed calendar, strict unadjusted, max_age_seconds=10, max_skew_seconds=5, session_id=reference_at의 New York 날짜(YYYY-MM-DD), 같은 정규장 기준가. 지원 node: group_condition(단 return speed 제외), group_member_condition, logic, latch, condition_result. 비교 그룹/하위 Workflow/Intent/자동 worker 및 독립 Clock은 아직 미지원.
+- fresh DRY_RUN import에 owner workflows:run/read, groups:read, indicators:read 및 CSRF로 `POST /api/v1/strategy/dry-runs/{run_id}/group-sequence/{request_id}` + GroupPolicy JSON. as_of는 서버 시각으로 대체. 동일 request ID 재조회는 기존 결과, 새 ID에 동일 pair면 409. GET 같은 경로는 원본 참조/해시 재생. max32 frames, source permission 변경 및 Stop 후 append 금지, 실행 불허. UI는 미연결이며 fixture 입력은 서버 guard로 차단.
+- 전체 원장에는 원본 값/수익률/상태를 복제하지 않는다. 원본 권한·정합성 미충족이면 거절 또는 UNKNOWN, gap에 이전 조건 상태 초기화. 0045 source trading hard deny 유지. 공급자 호출/운영 활성화 없음. 장기 checkpoint, 독립 clock/readiness와 자동 수신은 후속.

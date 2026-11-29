@@ -87,8 +87,9 @@ def clean_fixture_lane(mode: Connection[Any], run_id: str) -> bool:
         mode.execute(
             """SELECT 1 FROM workflow.event_inbox WHERE run_id=%s
            UNION ALL SELECT 1 FROM workflow.clock_schedules WHERE run_id=%s
-           UNION ALL SELECT 1 FROM workflow.market_captures WHERE run_id=%s LIMIT 1""",
-            (run_id, run_id, run_id),
+           UNION ALL SELECT 1 FROM workflow.market_captures WHERE run_id=%s
+           UNION ALL SELECT 1 FROM workflow.committed_group_history WHERE run_id=%s LIMIT 1""",
+            (run_id, run_id, run_id, run_id),
         ).fetchone()
         is None
     )

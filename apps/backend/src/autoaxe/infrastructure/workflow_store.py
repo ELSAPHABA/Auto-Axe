@@ -563,7 +563,9 @@ def read_run(conn: Connection[Any], owner: str, run_id: str, digest: str) -> Run
 def require_fixture_lane(conn: Connection[Any], run_id: str) -> None:
     """Call under the run row lock; committed enrollment is never a fixture run."""
     if conn.execute(
-        "SELECT 1 FROM workflow.market_ingress_runs WHERE run_id=%s", (run_id,)
+        "SELECT 1 FROM workflow.market_ingress_runs WHERE run_id=%s "
+        "UNION ALL SELECT 1 FROM workflow.committed_group_history WHERE run_id=%s LIMIT 1",
+        (run_id, run_id),
     ).fetchone():
         raise Conflict("run reserved for committed market ingress")
 

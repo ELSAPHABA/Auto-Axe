@@ -77,6 +77,8 @@ def read_price(
     now: datetime,
     calendar: ReviewedCalendar,
     info: dict[str, Any],
+    *,
+    require_latest: bool = True,
 ) -> tuple[PriceRef, str] | None:
     sid = f"{symbol}_REGULAR_PRICE"
     # Pick the newest source timestamp first, then the latest revision
@@ -151,7 +153,7 @@ def read_price(
     )
     # Current observation must match the ledger's latest pointer, including
     # invalidations. Baseline is selected by its own cutoff.
-    if cutoff == now:
+    if require_latest and cutoff == now:
         latest = conn.execute(
             "SELECT observation_id FROM market.latest_observations WHERE series_id=%s", (sid,)
         ).fetchone()
@@ -190,6 +192,13 @@ def preview(
     if conn.execute("SELECT current_database()").fetchone() != ("autoaxe_market",):
         raise PermissionDenied("wrong market database")
     now = snapshot_now(conn)
+    return preview_at(conn, group, reference_at, now)
+
+
+def preview_at(
+    conn: Connection[Any], group: StockGroup, reference_at: datetime, now: datetime
+) -> IntradayPreview:
+    """Caller owns a verified read-only snapshot."""
     if not now - timedelta(days=1) <= reference_at < now:
         raise ValueError("reference must precede current snapshot within one day")
     calendar = load_calendar(as_of=now.astimezone(NEW_YORK).date())
