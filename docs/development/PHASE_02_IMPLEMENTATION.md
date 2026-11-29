@@ -2,7 +2,11 @@
 
 2026-11-27 KST. 원본 [Phase 계획](PHASE_PLAN.md) §5의 P2.1~P2.8을 변경하지 않는다. [상세 세션 기록](../../.ai-context/phases/phase-02/2026-11-27-01.md) · [별도 트러블슈팅](../troubleshooting/phase-02.md) · [전체 운영 맥락](../../.ai-context/CONTEXT.md).
 
-## 최신 사용자 변경 — Session 42
+## 최신 사용자 변경 — Session 43
+
+[Session 43](../../.ai-context/phases/phase-02/2026-11-29-43.md): CME 실패 이후 재시도/검수 대기/만료 lease 중 fallback 유지, 정상 승격 후 archive lease/결과 차단. 실제 mTLS/PG17 합성 통합, CI 격리 Chromium Docker, 운영 preflight 추가. CDP 초기 redirect 실험은 전체 OOPIF 경계 미확립으로 제품 적용하지 않음. 운영 승인/설정/실수집 미검증, Phase2 VALIDATION_PENDING.
+
+## 이전 사용자 변경 — Session 42
 
 [Session 42](../../.ai-context/phases/phase-02/2026-11-29-42.md): 실제 CME 공개 Current 화면의 8개 탭 및 두 번째 회의 POST 200 확인. 2단 헤더/숫자 날짜/hidden rows/CT footer 대응 v5 후보 구현 및 합성 Chromium/정적 검증 통과. 초기 Tools/Account/Login 302 확인, 기존 redirect 차단 유지. 실제 운영 worker/권한/egress/저장 미검증. Phase2 VALIDATION_PENDING.
 

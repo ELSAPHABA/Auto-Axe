@@ -157,7 +157,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--env-file", type=Path, default=ROOT / ".env.phase2")
     parser.add_argument("--profile", action="append", choices=PROFILES, default=[])
-    parser.add_argument("action", choices=("config", "up", "ps", "logs", "down", "browser-check"))
+    parser.add_argument("action", choices=("config", "preflight", "up", "ps", "logs", "down", "browser-check"))
     parser.add_argument("--confirm-existing-infra", action="store_true")
     parser.add_argument("--confirm-egress", action="store_true")
     args = parser.parse_args()
@@ -167,11 +167,16 @@ def main():
     try:
         if args.action == "browser-check":
             browser_check()
-        elif args.action in {"config", "up"}:
+        elif args.action in {"config", "preflight", "up"}:
+            if not args.env_file.is_file():
+                raise ValueError("operational environment file missing")
             config = json.loads(captured(base + ["config", "--format", "json"]))
-            validate(config, operational=args.action == "up")
+            validate(config, operational=args.action != "config")
             if args.action == "config":
                 print("Phase 2 configuration validated (no service started)")
+                return
+            if args.action == "preflight":
+                print("Phase 2 operational configuration/networks validated (no service or provider/DB call)")
                 return
             if not args.confirm_existing_infra or args.profile and not args.confirm_egress:
                 raise ValueError("explicit existing-infrastructure and selected egress confirmation required")

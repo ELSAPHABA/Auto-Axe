@@ -107,9 +107,20 @@ def archive_needed(conn: Connection[Any]) -> bool:
         adapter_grant(conn, "cme_fedwatch", permission(conn, "cme_fedwatch"))
     except PermissionDenied:
         return True
+    # A queued, leased or quarantined retry is not a recovered observation.
+    # Keep the last completed outcome until a newer reviewed result succeeds.
+    # Detect abandoned jobs even if the primary scheduler itself has stopped;
+    # do not mutate the primary source while holding the archive source lock.
     row = conn.execute(
-        "SELECT status FROM ops.scrape_jobs WHERE source_id='cme_fedwatch' "
-        "AND schedule_interval_seconds IS NOT NULL ORDER BY created_at DESC,id DESC LIMIT 1"
+        """SELECT CASE WHEN status IN ('queued','leased') THEN 'failed' ELSE status END
+           FROM ops.scrape_jobs WHERE source_id='cme_fedwatch'
+           AND schedule_interval_seconds IS NOT NULL
+           AND (status IN ('succeeded','failed','revoked')
+                OR (status IN ('queued','leased') AND
+                    (deadline_at<=clock_timestamp() OR
+                     (status='leased' AND attempt>=max_attempts
+                      AND lease_expires_at<=clock_timestamp()))))
+           ORDER BY created_at DESC,id DESC LIMIT 1"""
     ).fetchone()
     return row is not None and row[0] in {"failed", "revoked"}
 
@@ -349,6 +360,8 @@ def heartbeat(conn: Connection[Any], job_id: str, token: str, nonce: str) -> boo
             raise PermissionDenied("scraper permission changed")
         if row[2] is not None and adapter_grant(conn, row[0], row[1]) != row[2]:
             raise PermissionDenied("scraper adapter changed")
+        if row[0] == ARCHIVE_SOURCE and row[2] is not None and not archive_needed(conn):
+            raise PermissionDenied("primary FedWatch recovered")
     except PermissionDenied:
         conn.execute("UPDATE ops.scrape_jobs SET status='revoked' WHERE id=%s", (job_id,))
         return False
@@ -442,6 +455,8 @@ def complete(
         raise PermissionDenied("scrape lease expired or fenced")
     if row[7] != permission(conn, source):
         raise PermissionDenied("scrape permission revoked")
+    if source == ARCHIVE_SOURCE and row[9] is not None and not archive_needed(conn):
+        raise PermissionDenied("primary FedWatch recovered")
     conn.execute(
         """INSERT INTO ops.scrape_results(job_id,payload,result_hash)
         VALUES (%s,%s,%s)""",
@@ -453,7 +468,12 @@ def complete(
         (len(candidates), payload_hash, job_id),
     )
     if row[9] is not None:
-        health(conn, source, "manual_required", "scrape_quarantined")
+        if source == "cme_fedwatch" and archive_needed(conn):
+            # A retry awaiting review must not make the dashboard report
+            # recovery or suppress a same-day archive.
+            health(conn, source, "unknown", "scrape_recovery_review_pending")
+        else:
+            health(conn, source, "manual_required", "scrape_quarantined")
     return "quarantined"
 
 

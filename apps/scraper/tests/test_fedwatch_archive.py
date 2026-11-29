@@ -3,6 +3,7 @@ import io
 import json
 from datetime import UTC, datetime, timedelta
 from unittest.mock import MagicMock
+from uuid import uuid4
 
 import pytest
 
@@ -117,3 +118,54 @@ def test_archive_egress_before_claim(monkeypatch):
     with pytest.raises(worker.BrokerError, match="egress"):
         worker.run_once(broker, archive.SOURCE)
     broker.post.assert_not_called()
+
+
+@pytest.mark.parametrize("revoked", [False, True])
+def test_archive_worker_claim_fetch_and_quarantine(monkeypatch, revoked):
+    today, history, daily = fixtures()
+    broker = MagicMock()
+    job = {
+        "job_id": str(uuid4()),
+        "source_id": archive.SOURCE,
+        "adapter_version": 1,
+        "schema_version": 1,
+        "params": {},
+        "job_nonce": "n" * 43,
+        "lease_token": "t" * 43,
+        "deadline_at": (datetime.now(UTC) + timedelta(seconds=60)).isoformat(),
+        "lease_expires_at": (datetime.now(UTC) + timedelta(seconds=30)).isoformat(),
+        "permission_version": 1,
+    }
+    requests = []
+
+    def post(path, payload):
+        if path.endswith("/claim"):
+            assert payload["source_id"] == archive.SOURCE
+            return job
+        if path.endswith("/heartbeat"):
+            return {"status": "revoked" if revoked else "leased"}
+        assert path.endswith("/result")
+        assert payload["source_id"] == archive.SOURCE
+        assert payload["candidates"] == [
+            archive.parse_daily(json.dumps(daily).encode(), snapshot=today, today=today)
+        ]
+        return {"status": "quarantined"}
+
+    def download(name, *, permit):
+        permit()
+        requests.append(name)
+        raw = history if name == archive.HISTORY else json.dumps(daily).encode()
+        permit()
+        return raw
+
+    broker.post.side_effect = post
+    monkeypatch.setenv("AUTOAXE_FEDWATCH_ARCHIVE_EGRESS_VERIFIED", "1")
+    monkeypatch.setattr(archive, "download", download)
+    if revoked:
+        with pytest.raises(worker.BrokerError, match="lease"):
+            worker.run_once(broker, archive.SOURCE)
+        assert requests == []
+        assert not any(call.args[0].endswith("/result") for call in broker.post.call_args_list)
+    else:
+        assert worker.run_once(broker, archive.SOURCE) == "quarantined"
+        assert requests == [archive.HISTORY, f"daily/{today}.json"]

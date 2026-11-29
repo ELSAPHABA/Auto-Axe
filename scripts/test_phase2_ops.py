@@ -29,6 +29,10 @@ class OperationalConfigurationTests(unittest.TestCase):
             {p for s in self.config["services"].values() for p in s.get("profiles", [])},
         )
 
+    def test_example_cannot_pass_operational_preflight(self):
+        with self.assertRaisesRegex(ValueError, "missing core setting"):
+            ops.validate(self.config, operational=True)
+
     def test_reject_unsafe_browser_settings(self):
         for name in ops.BROWSER_SERVICES:
             for key, value in (

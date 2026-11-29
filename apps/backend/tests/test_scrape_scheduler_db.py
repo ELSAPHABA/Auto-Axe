@@ -14,6 +14,7 @@ from testcontainers.postgres import PostgresContainer
 from autoaxe.adapters.authorized_cnn import read_cnn_graphs
 from autoaxe.application.scrape_broker import (
     SERIES,
+    archive_needed,
     claim,
     complete,
     fail,
@@ -280,13 +281,58 @@ def test_generic_scheduler_and_review_fences(monkeypatch, cnn_details):
             )
         reset_due("cme_fedwatch")
         assert tick("cme_fedwatch") == "scheduled"
+        # A queued retry must not hide the last failed collection.
+        with psycopg.connect(market) as conn:
+            assert archive_needed(conn)
         recovered_fw = lease("cme_fedwatch")
+        with psycopg.connect(market) as conn:
+            assert archive_needed(conn)
         quarantine(recovered_fw, [candidate])
+        with psycopg.connect(market) as conn:
+            assert archive_needed(conn)
+            assert conn.execute(
+                "SELECT status,reason FROM ops.collector_health WHERE series_id=%s",
+                (candidate["series_id"],),
+            ).fetchone() == ("unknown", "scrape_recovery_review_pending")
+        reset_due("cme_fedwatch_archive")
+        assert tick("cme_fedwatch_archive") == "scheduled"
+        in_flight_archive = lease("cme_fedwatch_archive")
         review(recovered_fw, {candidate["series_id"]: "percent"})
         with psycopg.connect(market) as conn:
             assert promote_reviewed(conn, recovered_fw.job_id) == "promoted"
+        with psycopg.connect(market) as conn:
+            with pytest.raises(PermissionDenied, match="primary FedWatch recovered"):
+                complete(
+                    conn,
+                    in_flight_archive.job_id,
+                    in_flight_archive.source_id,
+                    in_flight_archive.lease_token,
+                    in_flight_archive.nonce,
+                    [archive_candidate],
+                )
+        with psycopg.connect(market) as conn:
+            assert not heartbeat(
+                conn,
+                in_flight_archive.job_id,
+                in_flight_archive.lease_token,
+                in_flight_archive.nonce,
+            )
         reset_due("cme_fedwatch_archive")
         assert tick("cme_fedwatch_archive") == "not_due"
+        # Simulate a primary worker outage. The archive must detect an expired
+        # lease even if the primary scheduler has not yet called reap().
+        reset_due("cme_fedwatch")
+        assert tick("cme_fedwatch") == "scheduled"
+        abandoned_fw = lease("cme_fedwatch")
+        with psycopg.connect(admin, dbname="autoaxe_market") as conn:
+            conn.execute(
+                "UPDATE ops.scrape_jobs SET lease_expires_at=clock_timestamp()-interval '1 second'"
+                " WHERE id=%s",
+                (abandoned_fw.job_id,),
+            )
+        with psycopg.connect(market) as conn:
+            assert archive_needed(conn)
+        assert tick("cme_fedwatch_archive") == "scheduled"
         grant("cme_fedwatch", adapter=False)
         with psycopg.connect(read_dsn) as conn:
             cutoff = conn.execute("SELECT clock_timestamp()").fetchone()[0]

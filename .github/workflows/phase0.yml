@@ -31,10 +31,16 @@ jobs:
       - run: uv run --project apps/scraper --locked --group browser ruff check apps/scraper
       - run: uv run --project apps/scraper --locked --group browser ruff format --check apps/scraper
       - run: uv run --project apps/scraper --locked --group browser mypy apps/scraper/src
-      - run: uv run --project apps/scraper --locked --group browser python -m playwright install --with-deps chromium
-      - run: uv run --project apps/scraper --locked --group browser pytest apps/scraper/tests -q
-        env:
-          AUTOAXE_TEST_LOOPBACK_HTTP: "1"
+      - name: Scraper regression in isolated Chromium sandbox
+        run: |
+          docker build --target toss-browser -f apps/scraper/Dockerfile -t autoaxe-scraper-ci:local .
+          docker run --rm --network none --read-only --tmpfs /tmp \
+            --cap-drop ALL --security-opt no-new-privileges:true \
+            --security-opt "seccomp=$PWD/infra/compose/security/chromium-seccomp.json" \
+            --init --pids-limit 256 --memory 1g --shm-size 256m --user 10003:10003 \
+            -e AUTOAXE_TEST_LOOPBACK_HTTP=1 \
+            --entrypoint /app/.venv/bin/python autoaxe-scraper-ci:local \
+            -m pytest /app/tests -q -p no:cacheprovider
       - name: Pinned NHPLUG stdio smoke (no broker requests)
         run: |
           git init .phase0-cache/nhplug-mcp
