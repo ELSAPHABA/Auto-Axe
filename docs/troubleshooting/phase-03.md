@@ -1,5 +1,11 @@
 # Phase 3 트러블슈팅
 
+## TS-03-11 — committed reference ingress 및 순번 복구
+
+- 원본 observation과 outbox는 market transaction에 함께 commit된다. read-only snapshot에서 commit 전/rollback 이벤트는 보이지 않으며, run별 baseline 이후 version만 수신한다. mode cursor를 임의 증분하지 않는다. missing version, mismatched envelope/observation, source grant 변경에서 blocked. 오래된 이벤트/현재 latest가 아닌 이벤트는 UNKNOWN evidence로 남긴다. blocked run은 기준점 재설정으로 재개하지 않고 원인을 확인한 뒤 새 run을 등록한다.
+- mode receipt와 cursor는 동일 transaction; 독립 두 consumer는 run lock에서 직렬화. 원본 outbox를 ack/삭제하지 않는다. 초기 Ruff E501 및 mypy list type 오류 수정 후 통과. 실제 PG17 disposable test로 동시성/gap/권한/Stop/rollback을 재현. source permission은 market snapshot 시점이며 주문 권한으로 사용 금지.
+- [Session 14](../../.ai-context/phases/phase-03/2026-11-30-14.md) 검증 및 후속 범위 참조. 이전 Session 13 CI 46281432333 success 확인.
+
 ## TS-03-10 — activation 원장과 capture admission CI timing
 
 - 0037의 신규 metadata는 기존 intent JSON에 소급 추가하지 않는다. legacy unique index와 activation/ordinal unique index를 분리하고, activation payload hash를 duplicate event replay에서 확인한다.

@@ -93,3 +93,12 @@ apps/backend/.venv/Scripts/python.exe -m pytest apps/backend/tests/test_workflow
 - 공급자 조정 종가와 확인된 session close를 사용한다. source_event_at을 추정하지 않으며, 현재 조회 시점에 이미 수신/저장된 최신 revision을 확인한다. 누락, 휴장, 불명 조정 세대, 최신 invalidation 및 권한 변경은 UNKNOWN. 전체 coverage 미충족 시 평균 등 그룹 집계는 null이다. 일봉 비교 기간은 최대 366일이며 자동 기준일 선택 및 실제 장중 가격은 미지원. 시장 가격을 원장에 복제하거나 fixture input으로 변환하지 않는다.
 - Workflow 편집기의 "서버 초안 등록"으로 유효한 그래프를 실행 버전과 별도로 저장하고, "서버 초안 조회"로 다른 브라우저에서도 같은 owner의 초안을 열 수 있다. 초안 등록/갱신은 workflows:write 및 CSRF, 조회는 workflows:read를 요구한다. 등록된 초안은 실행 불허이며 실제 버전 저장은 별도 작업이다.
 - GET /api/v1/strategy/workflow-drafts 및 GET/PUT/DELETE /workflow-drafts/{draft_id}. PUT에는 expected_revision, base_version, definition(workflow_version=base_version+1)을 지정한다. DELETE에는 expected_revision query와 명시 확인이 필요하다. 열린 초안의 현재 revision은 group/child/base 참조를 보호한다. revision 변경·닫기는 이전 기록을 삭제하지 않는다. 등록되지 않은 브라우저 변경은 보호하지 않는다.
+
+## 확정 시장 이벤트 reference ingress (Session 14, CLI 전용)
+
+- migration 0038을 app/market/DRY_RUN 등 모든 DB에 적용한 뒤 같은 버전의 API/worker를 사용한다. configured owner, app/dry-run runtime DSN 및 market read DSN 필요. 새 scalar condition-only DRY_RUN의 run ID를 사용한다. source storage/trading grant를 임의 활성화하지 않는다.
+- 명시 등록: `python -m autoaxe.entrypoints.workflow_market_ingress_cli <run_id> --enroll`. 등록은 현 market series version을 기준점으로 고정하고 종료한다. 이전 이벤트를 자동 재생하지 않는다. 동일 등록 재시도는 기준점을 유지한다.
+- 1회 수신: `python -m autoaxe.entrypoints.workflow_market_ingress_cli <run_id> --once`. 명시 반복 수신은 `--interval 5` (1~60초)이며 외부 수집 주기와 관계없다. 실제 운용 기동은 별도 판단. 기존 Compose profile 자동 활성화 없음.
+- DRY_RUN의 `workflow.market_ingress_runs`, `workflow.market_ingress_series`, `workflow.market_ingress_refs`에서 권한 있는 read role로 상태/기준 버전/최종 수신 버전/참조 상태를 조회할 수 있다. scalar/metadata는 복제하지 않는다. ready는 수신 시점의 reference 검증 결과이지 주문/실행 허용이 아니다. stale/late/미확인 품질은 unknown, gap/권한 변경/무결성 오류는 blocked. Stop 후 신규 수신 불허, blocked 상태에서 기준점 덮어쓰기로 재개하지 않는다.
+- 이 worker는 provider 호출, Job 생성, 시장 원장 ack/수정, 평가 상태 변경, Intent 생성·실제 주문을 수행하지 않는다. 기존 capture/sequence 및 합성 실행과 분리된 ingress 준비 단계. 원본 권한/TTL/health는 실제 후속 평가에서 별도 재검증해야 한다.
+- 검증: `uv run --project apps/backend --locked pytest apps/backend/tests/test_workflow_market_ingress.py -q`. 폐기 DB와 합성 원장 후보만 사용한다.

@@ -582,6 +582,11 @@ def _cancel_inbox(conn: Connection[Any], run_id: str, except_event: str | None =
         "WHERE run_id=%s AND status IN ('queued','leased')",
         (run_id,),
     )
+    conn.execute(
+        "UPDATE workflow.market_ingress_runs SET status='stopped',reason='run_stopped' "
+        "WHERE run_id=%s AND status='active'",
+        (run_id,),
+    )
 
 
 def require_inbox_lease(conn: Connection[Any], lease: InboxLease) -> datetime:
