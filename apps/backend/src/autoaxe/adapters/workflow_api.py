@@ -48,6 +48,8 @@ from autoaxe.domain.workflow_core import (
     RunState,
 )
 from autoaxe.entrypoints.auth import CSRF_COOKIE, SESSION_COOKIE, _dsn, _trusted_origin
+from autoaxe.infrastructure import workflow_capture as capture
+from autoaxe.infrastructure import workflow_committed_check as committed
 from autoaxe.infrastructure import workflow_inbox as inbox
 from autoaxe.infrastructure import workflow_lifecycle as lifecycle
 from autoaxe.infrastructure import workflow_market as workflow_market
@@ -712,6 +714,63 @@ def market_preview(run_id: Id, sid: Sid = None) -> workflow_market.MarketPreview
                 return workflow_market.preview(market, payload, run_id)
         except PermissionDenied as exc:
             raise HTTPException(403, "market preview authority denied") from exc
+
+
+@router.post("/dry-runs/{run_id}/market-captures/{request_id}", operation_id="requestMarketCapture")
+def request_market_capture(
+    run_id: Id,
+    request_id: Id,
+    request: Request,
+    sid: Sid = None,
+    cookie: CsrfCookie = None,
+    header: CsrfHeader = None,
+) -> capture.Receipt:
+    with authority(sid, "workflows:run", csrf(request, cookie, header), RUN_ROLES) as (app, grant):
+        if not {"workflows:read", "indicators:read"} <= grant.scopes or not is_configured_owner(
+            grant.subject_ref
+        ):
+            raise PermissionError("private market capture denied")
+        if not os.getenv("AUTOAXE_MARKET_READ_DSN"):
+            raise HTTPException(503, "market capture not configured")
+        digest = store.check_import(app, grant.subject_ref, run_id, writable=True)
+        with dry() as mode:
+            return capture.enqueue(
+                mode, grant.subject_ref, run_id, digest, grant.auth_version, request_id
+            )
+
+
+@router.get("/dry-runs/{run_id}/market-captures/{request_id}", operation_id="getMarketCapture")
+def get_market_capture(run_id: Id, request_id: Id, sid: Sid = None) -> capture.Receipt:
+    with authority(sid, "workflows:read", touch=False) as (app, grant):
+        if "indicators:read" not in grant.scopes or not is_configured_owner(grant.subject_ref):
+            raise PermissionError("private market capture denied")
+        digest = store.check_import(app, grant.subject_ref, run_id)
+        with dry() as mode:
+            return capture.receipt(mode, grant.subject_ref, run_id, digest, request_id)
+
+
+@router.get(
+    "/dry-runs/{run_id}/market-captures/{request_id}/check",
+    operation_id="checkCapturedMarketConditions",
+)
+def check_captured_market(run_id: Id, request_id: Id, sid: Sid = None) -> committed.CommittedCheck:
+    with authority(sid, "workflows:read", touch=False) as (app, grant):
+        if "indicators:read" not in grant.scopes or not is_configured_owner(grant.subject_ref):
+            raise PermissionError("private market capture denied")
+        digest = store.check_import(app, grant.subject_ref, run_id)
+        with dry() as mode:
+            payload, _ = store._run(mode, grant.subject_ref, run_id, digest)
+            saved = capture.receipt(mode, grant.subject_ref, run_id, digest, request_id)
+        if saved.manifest is None:
+            raise store.Conflict("capture not complete")
+        dsn = os.getenv("AUTOAXE_MARKET_READ_DSN")
+        if not dsn:
+            raise HTTPException(503, "market capture not configured")
+        try:
+            with psycopg.connect(dsn, connect_timeout=3) as market:
+                return committed.check(market, payload, saved.manifest, request_id)
+        except PermissionDenied as exc:
+            raise HTTPException(403, "capture source authority denied") from exc
 
 
 @router.post("/dry-runs/{run_id}/clock", operation_id="enableFixtureClock")

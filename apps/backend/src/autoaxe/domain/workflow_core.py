@@ -522,6 +522,58 @@ class Evaluation(Model):
         return self
 
 
+class CommittedObservation(Model):
+    """Server-resolved scalar evidence, distinct from the public fixture model."""
+
+    series_id: Id
+    observation_id: Id
+    unit: Id
+    value: Number
+    source_event_at: Time
+    available_at: Time
+    quality: Literal["committed"] = "committed"
+
+    @model_validator(mode="after")
+    def time_order(self) -> "CommittedObservation":
+        if self.source_event_at > self.available_at:
+            raise ValueError("availability precedes observation")
+        return self
+
+
+class CommittedEvaluation(Model):
+    """Internal historical single-snapshot check, never a fixture mutation."""
+
+    event_id: Id
+    evaluation_at: Time
+    observations: Annotated[tuple[CommittedObservation, ...], Field(max_length=200)]
+    groups: tuple[GroupFrame, ...] = ()
+    refresh: None = None
+
+    @model_validator(mode="after")
+    def check(self) -> "CommittedEvaluation":
+        if self.groups or len({o.series_id for o in self.observations}) != len(self.observations):
+            raise ValueError("unsupported committed snapshot")
+        return self
+
+
+def supports_committed_check(graph: Graph) -> bool:
+    return all(
+        n.node_type
+        in {
+            "indicator",
+            "logic",
+            "branch",
+            "fork",
+            "join",
+            "switch",
+            "workflow_condition",
+            "condition_result",
+        }
+        and (not isinstance(n, IndicatorNode) or n.config.trigger == "level")
+        for n in graph.nodes
+    )
+
+
 class Memory(Model):
     last_ref: str | None = None
     last_raw: Truth = Truth.UNKNOWN
@@ -617,10 +669,12 @@ def compare(value: Decimal, cfg: Comparison) -> bool:
     }[cfg.operator]
 
 
-def fresh(obs: Observation | None, now: datetime, unit: str, age: int) -> bool:
+def fresh(
+    obs: Observation | CommittedObservation | None, now: datetime, unit: str, age: int
+) -> bool:
     return bool(
         obs
-        and obs.quality == "fixture"
+        and (obs.quality == "fixture" or isinstance(obs, CommittedObservation))
         and obs.unit == unit
         and obs.value is not None
         and obs.source_event_at is not None
@@ -848,10 +902,18 @@ def evaluate_group(
 def evaluate(
     graph: Graph,
     state: RunState,
-    event: Evaluation,
+    event: Evaluation | CommittedEvaluation,
     groups: dict[tuple[str, int], StockGroup] | None = None,
     workflows: dict[tuple[str, int], Graph] | None = None,
 ) -> EvaluationResult:
+    if isinstance(event, CommittedEvaluation) and (
+        not supports_committed_check(graph)
+        or any(not supports_committed_check(g) for g in (workflows or {}).values())
+        or state != RunState(run_id=state.run_id, reset_epoch=state.reset_epoch)
+        or event.groups
+        or any(not isinstance(o, CommittedObservation) for o in event.observations)
+    ):
+        raise ValueError("committed checks require a fresh stateless condition-only graph")
     if state.evaluation_at is not None and event.evaluation_at <= state.evaluation_at:
         raise ValueError("evaluation time must increase")
     now = event.evaluation_at

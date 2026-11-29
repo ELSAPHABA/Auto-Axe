@@ -449,6 +449,41 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/strategy/dry-runs/{run_id}/market-captures/{request_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Market Capture */
+        get: operations["getMarketCapture"];
+        put?: never;
+        /** Request Market Capture */
+        post: operations["requestMarketCapture"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/strategy/dry-runs/{run_id}/market-captures/{request_id}/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Check Captured Market */
+        get: operations["checkCapturedMarketConditions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/strategy/dry-runs/{run_id}/market-preview": {
         parameters: {
             query?: never;
@@ -779,6 +814,33 @@ export interface components {
             data: components["schemas"]["SnapshotPoint"][];
             meta: components["schemas"]["SnapshotMeta"];
         };
+        /** CaptureManifest */
+        CaptureManifest: {
+            /** Approval Hash */
+            approval_hash: string;
+            /** As Of */
+            as_of: string;
+            /** Complete */
+            complete: boolean;
+            /** Evaluation Seq */
+            evaluation_seq: number;
+            /**
+             * Execution Allowed
+             * @default false
+             * @constant
+             */
+            execution_allowed: false;
+            /** Points */
+            points: components["schemas"]["PointRef"][];
+            /** Reset Epoch */
+            reset_epoch: number;
+            /** Run Id */
+            run_id: string;
+            /** Snapshot Hash */
+            snapshot_hash: string;
+            /** Unsupported */
+            unsupported: string[];
+        };
         /** CatalogResponse */
         CatalogResponse: {
             /** Data */
@@ -872,6 +934,37 @@ export interface components {
              * Format: date-time
              */
             timestamp: string;
+        };
+        /** CommittedCheck */
+        CommittedCheck: {
+            /** Approval Hash */
+            approval_hash: string;
+            /** As Of */
+            as_of: string;
+            /**
+             * Execution Allowed
+             * @default false
+             * @constant
+             */
+            execution_allowed: false;
+            /**
+             * Mode
+             * @default historical_committed_check
+             * @constant
+             */
+            mode: "historical_committed_check";
+            /** Nodes */
+            nodes: {
+                [key: string]: components["schemas"]["NodeResult"];
+            };
+            /** Request Id */
+            request_id: string;
+            /** Run Id */
+            run_id: string;
+            /** Snapshot Hash */
+            snapshot_hash: string;
+            /** Source Quality Ok */
+            source_quality_ok: boolean;
         };
         /** ControlNode */
         ControlNode: {
@@ -2596,6 +2689,40 @@ export interface components {
             /** Title */
             title: string | null;
         };
+        /** PointRef */
+        PointRef: {
+            /** Available At */
+            available_at: string | null;
+            /** Expected Units */
+            expected_units: string[];
+            /** Ingested At */
+            ingested_at: string | null;
+            /** Mapping Version */
+            mapping_version: number | null;
+            /** Observation Id */
+            observation_id: string | null;
+            /** Permission Version */
+            permission_version: number | null;
+            /** Reason */
+            reason: string;
+            /** Revision */
+            revision: number | null;
+            /** Series Id */
+            series_id: string;
+            /** Series Version */
+            series_version: number | null;
+            /** Source Event At */
+            source_event_at: string | null;
+            /** Source Id */
+            source_id: string | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "ready" | "unknown" | "denied";
+            /** Unit */
+            unit: string | null;
+        };
         /** Position */
         Position: {
             /** X */
@@ -2682,6 +2809,33 @@ export interface components {
         QuoteResponse: {
             data: components["schemas"]["Quote"];
             meta: components["schemas"]["Meta"];
+        };
+        /** Receipt */
+        Receipt: {
+            /** Deadline At */
+            deadline_at: string;
+            /** Evaluation Seq */
+            evaluation_seq: number;
+            /** Finished At */
+            finished_at: string | null;
+            manifest: components["schemas"]["CaptureManifest"] | null;
+            /** Manifest Hash */
+            manifest_hash: string | null;
+            /** Reason */
+            reason: string | null;
+            /** Request Id */
+            request_id: string;
+            /** Requested At */
+            requested_at: string;
+            /** Reset Epoch */
+            reset_epoch: number;
+            /** Run Id */
+            run_id: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "queued" | "leased" | "captured" | "rejected" | "canceled";
         };
         /** Reference */
         Reference: {
@@ -4491,6 +4645,111 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RunLiveView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    getMarketCapture: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+                request_id: string;
+            };
+            cookie?: {
+                "__Host-autoaxe-sid"?: string | null;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Receipt"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    requestMarketCapture: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-CSRF-Token"?: string | null;
+            };
+            path: {
+                run_id: string;
+                request_id: string;
+            };
+            cookie?: {
+                "__Host-autoaxe-sid"?: string | null;
+                "__Host-autoaxe-csrf"?: string | null;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Receipt"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    checkCapturedMarketConditions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+                request_id: string;
+            };
+            cookie?: {
+                "__Host-autoaxe-sid"?: string | null;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CommittedCheck"];
                 };
             };
             /** @description Validation Error */

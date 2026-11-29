@@ -51,6 +51,31 @@ services:
     pids_limit: 64
     mem_limit: 384m
     cpus: 0.5
+  workflow-market-capture:
+    profiles: [workflow-market-capture]
+    build:
+      context: ../..
+      dockerfile: apps/backend/Dockerfile
+      target: backend
+    command: ["/app/.venv/bin/python", "-m", "autoaxe.entrypoints.workflow_capture_cli"]
+    environment:
+      AUTOAXE_ENVIRONMENT: fixture
+      AUTOAXE_LIVE_ENABLED: "false"
+      AUTOAXE_EXTERNAL_MCP_ENABLED: "false"
+      AUTOAXE_APP_RUNTIME_DSN: ${AUTOAXE_APP_RUNTIME_DSN:?existing app runtime DSN required}
+      AUTOAXE_DRY_RUN_RUNTIME_DSN: ${AUTOAXE_DRY_RUN_RUNTIME_DSN:?existing dry-run runtime DSN required}
+      AUTOAXE_MARKET_READ_DSN: ${AUTOAXE_MARKET_READ_DSN:?existing market read DSN required}
+      AUTOAXE_OWNER_SUBJECT_REF: ${AUTOAXE_OWNER_SUBJECT_REF:-}
+    networks: [identity, dry-run, market]
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    init: true
+    restart: unless-stopped
+    pids_limit: 64
+    mem_limit: 384m
+    cpus: 0.5
 networks:
   dry-run:
     external: true

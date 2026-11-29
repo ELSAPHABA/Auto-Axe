@@ -177,8 +177,10 @@ def release_locked(
             UNION ALL SELECT 1 FROM workflow.refresh_generations
               WHERE run_id=%s AND status='pending'
             UNION ALL SELECT 1 FROM workflow.clock_schedules WHERE run_id=%s
-              AND (status='active' OR lease_owner IS NOT NULL) LIMIT 1""",
-            (run_id, run_id, run_id),
+              AND (status='active' OR lease_owner IS NOT NULL)
+            UNION ALL SELECT 1 FROM workflow.market_captures WHERE run_id=%s
+              AND status IN ('queued','leased') LIMIT 1""",
+            (run_id, run_id, run_id, run_id),
         ).fetchone():
             raise store.Conflict("run still has open work")
         disposition = "released"

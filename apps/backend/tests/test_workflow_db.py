@@ -762,6 +762,115 @@ def test_phase3_versioned_registry_and_durable_dry_run(monkeypatch):
             {k: report[k] for k in ("run_id", "approval_hash", "as_of", "points", "unsupported")}
         )
         assert owner.get(ROOT + "/dry-runs/market-preview-run").json()["evaluation_seq"] == 0
+        from autoaxe.entrypoints.workflow_capture_cli import run_once as capture_once
+        from autoaxe.infrastructure import workflow_capture as capture
+
+        capture_url = ROOT + "/dry-runs/market-preview-run/market-captures/"
+        market_read = dsn("autoaxe_market", "read")
+        assert other.post(capture_url + "first").status_code == 403
+        assert (
+            owner.post(capture_url + "first", headers={"X-CSRF-Token": "wrong"}).status_code == 403
+        )
+        queued = owner.post(capture_url + "first")
+        assert queued.status_code == 200, queued.text
+        assert queued.json()["status"] == "queued"
+        assert owner.post(capture_url + "first").json() == queued.json()
+        assert owner.post(capture_url + "overlap").status_code == 409
+        with psycopg.connect(dry) as c:
+            lease = capture.claim(c, "crashed", seconds=1)
+        assert lease is not None and lease.request_id == "first"
+        with psycopg.connect(dry) as c:
+            assert capture.claim(c, "other-worker") is None
+        # An expired lease must be reclaimed; the old worker cannot commit.
+        import time
+
+        time.sleep(1.1)
+        with psycopg.connect(dry) as c:
+            replacement = capture.claim(c, "replacement", seconds=10)
+        assert replacement is not None and replacement.fence > lease.fence
+        with psycopg.connect(dry) as c, pytest.raises(capture.LeaseLost):
+            capture.finish(c, lease, authorized=True, preview=None)
+        with psycopg.connect(dry) as c:
+            payload = capture.prepare(c, replacement)
+        assert payload is not None
+        from autoaxe.infrastructure.workflow_market import preview as read_preview
+
+        with psycopg.connect(market_read) as c:
+            fresh = read_preview(c, payload, replacement.run_id)
+        with psycopg.connect(app) as c:
+            assert capture.check_authority(c, replacement)
+            with psycopg.connect(dry) as mode:
+                assert (
+                    capture.finish(mode, replacement, authorized=True, preview=fresh).status
+                    == "captured"
+                )
+        saved = owner.get(capture_url + "first").json()
+        assert saved["manifest"]["points"][0]["observation_id"] == oid
+        assert "value" not in saved["manifest"]["points"][0]
+        assert saved["manifest"]["execution_allowed"] is False
+        assert saved["manifest_hash"] == canonical_sha256(saved["manifest"])
+        checked = owner.get(capture_url + "first/check")
+        assert checked.status_code == 200, checked.text
+        assert checked.json()["snapshot_hash"] == saved["manifest"]["snapshot_hash"]
+        assert checked.json()["execution_allowed"] is False
+        assert checked.json()["nodes"]["c"]["value"] is None
+        assert owner.get(ROOT + "/dry-runs/market-preview-run").json()["evaluation_seq"] == 0
+        assert owner.post(capture_url + "first").json() == saved
+        assert owner.post(capture_url + "too-soon").status_code == 409
+        assert other.get(capture_url + "first").status_code == 401
+        with psycopg.connect(dry) as c:
+            assert c.execute("SELECT count(*) FROM workflow.market_capture_refs").fetchone() == (1,)
+            with pytest.raises(InsufficientPrivilege):
+                c.execute("UPDATE workflow.market_capture_refs SET manifest=manifest WHERE false")
+
+        # Independent worker sees committed data and no raw scalar copy.
+        def start_capture_run(run_id):
+            assert (
+                owner.post(
+                    ROOT + "/dry-runs",
+                    json={
+                        "run_id": run_id,
+                        "workflow_id": market_graph.workflow_id,
+                        "workflow_version": 1,
+                        "approval_hash": market_graph.approval_hash(),
+                    },
+                ).status_code
+                == 200
+            )
+            path = ROOT + "/dry-runs/" + run_id
+            assert owner.post(path + "/market-captures/req").status_code == 200
+            return path
+
+        path = start_capture_run("capture-worker-run")
+        assert capture_once(app, dry, market_read, "worker") == "captured"
+        assert owner.get(path + "/market-captures/req").json()["manifest"]["complete"]
+        assert owner.get(path).json()["evaluation_seq"] == 0
+        path = start_capture_run("capture-stop-run")
+        with psycopg.connect(dry) as c:
+            stop_lease = capture.claim(c, "stop-race")
+        assert stop_lease is not None and stop_lease.run_id == "capture-stop-run"
+        assert owner.post(path + "/stop").status_code == 200
+        with psycopg.connect(dry) as c, pytest.raises(capture.LeaseLost):
+            capture.finish(c, stop_lease, authorized=True, preview=None)
+        assert owner.get(path + "/market-captures/req").json()["status"] == "canceled"
+        assert owner.post(ROOT + "/run-reservations/capture-stop-run/release").status_code == 200
+        path = start_capture_run("capture-timeout-run")
+        # Admin time shift is confined to disposable fixture DB.
+        with psycopg.connect(admin, dbname="autoaxe_dry_run") as c:
+            c.execute(
+                "UPDATE workflow.market_captures SET "
+                "requested_at=clock_timestamp()-interval '40 seconds',"
+                "deadline_at=clock_timestamp()-interval '10 seconds' "
+                "WHERE run_id='capture-timeout-run'"
+            )
+        assert capture_once(app, dry, market_read, "worker") == "rejected"
+        assert owner.get(path + "/market-captures/req").json()["reason"] == "deadline_expired"
+        path = start_capture_run("capture-advance-run")
+        assert (
+            owner.post(path + "/evaluate", json=event(0).model_dump(mode="json")).status_code == 200
+        )
+        assert capture_once(app, dry, market_read, "worker") == "rejected"
+        assert owner.get(path + "/market-captures/req").json()["reason"] == "run_advanced"
         with psycopg.connect(dsn("autoaxe_market", "runtime")) as c:
             c.execute(
                 "UPDATE ops.collector_health SET status='disconnected' WHERE series_id='UST_10Y'"
@@ -780,6 +889,20 @@ def test_phase3_versioned_registry_and_durable_dry_run(monkeypatch):
             )
         blocked = owner.get(preview_url).json()["points"][0]
         assert blocked["reason"] == "observation_authority_changed" and blocked["value"] is None
+        assert owner.get(capture_url + "first/check").status_code == 403
+        path = start_capture_run("capture-revoke-run")
+        with psycopg.connect(admin, dbname="autoaxe_app") as c:
+            c.execute(
+                "UPDATE identity.user_grants SET auth_version=auth_version+1 WHERE subject_ref=%s",
+                (OWNER,),
+            )
+        assert capture_once(app, dry, market_read, "worker") == "rejected"
+        with psycopg.connect(dry) as c:
+            assert c.execute(
+                "SELECT status,reason FROM workflow.market_captures "
+                "WHERE run_id='capture-revoke-run'"
+            ).fetchone() == ("rejected", "authority_changed")
+            assert c.execute("SELECT count(*) FROM workflow.market_capture_refs").fetchone() == (2,)
         with psycopg.connect(app) as c:
             revoke(c, sessions[OWNER][0])
         assert owner.get(run_url).status_code == 401

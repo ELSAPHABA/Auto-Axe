@@ -549,6 +549,12 @@ def _cancel_inbox(conn: Connection[Any], run_id: str, except_event: str | None =
         "WHERE run_id=%s AND status IN ('queued','leased') AND event_id IS DISTINCT FROM %s",
         (run_id, except_event),
     )
+    conn.execute(
+        "UPDATE workflow.market_captures SET status='canceled',reason='run_stopped',"
+        "lease_owner=NULL,lease_until=NULL,fence=fence+1,finished_at=clock_timestamp() "
+        "WHERE run_id=%s AND status IN ('queued','leased')",
+        (run_id,),
+    )
 
 
 def require_inbox_lease(conn: Connection[Any], lease: InboxLease) -> datetime:
@@ -924,6 +930,8 @@ def commit_evaluation(
     auth_version: int | None = None,
     inbox_lease: InboxLease | None = None,
 ) -> EvaluationResult:
+    if not isinstance(event, Evaluation):
+        raise Conflict("only fixture events may mutate fixture runs")
     payload, state = _run(conn, owner, run_id, digest)
     if event.event_id.startswith(CLOCK_PREFIX):
         raise Conflict("reserved clock event namespace")

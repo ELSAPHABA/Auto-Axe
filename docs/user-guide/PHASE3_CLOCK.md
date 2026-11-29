@@ -18,7 +18,7 @@ apps/backend/.venv/Scripts/python.exe -m pytest apps/backend/tests/test_workflow
 
 아래는 운영 환경 변경 명령이 아니라 별도로 승인된 격리 fixture 환경에 적용하는 절차이다. Phase 2 배포에는 자동 포함되지 않는다.
 
-- PostgreSQL 17의 app/dry-run DB가 최신 0032까지 별도 migration 역할로 갱신되어 있어야 한다. 기존 DB에 disposable bootstrap을 실행하지 않는다. 실제 적용 전에 백업 및 migration review가 필요하다. 기존 API/Worker를 종료한 뒤 migration과 새 버전 배포를 수행하며 이전 writer와 혼용하지 않는다.
+- PostgreSQL 17의 app/dry-run DB가 최신 0033까지 별도 migration 역할로 갱신되어 있어야 한다. 기존 DB에 disposable bootstrap을 실행하지 않는다. 실제 적용 전에 백업 및 migration review가 필요하다. 기존 API/Worker를 종료한 뒤 migration과 새 버전 배포를 수행하며 이전 writer와 혼용하지 않는다.
 - 기존 BFF OIDC/HTTPS 및 role/scope 구성을 유지한다. app runtime과 dry-run runtime의 서로 다른 DSN을 사용하며 admin, 시장 writer, 증권사 자격증명을 Worker에 전달하지 않는다. 두 DB의 private network 및 외부 egress 차단은 운영자가 독립적으로 검증해야 한다. Compose overlay 자체는 외부 네트워크의 방화벽이나 ACL을 생성하지 않는다.
 - `docs/examples/phase3.env.example`을 별도 승인된 fixture 전용 설정의 참고로 사용한다. 값이 비어 있는 예제는 의도적으로 실행되지 않는다. `.env.phase3`는 Git에서 제외한다.
 
@@ -61,3 +61,11 @@ apps/backend/.venv/Scripts/python.exe -m pytest apps/backend/tests/test_workflow
 - 개요 /dry-runs-stream 및 실행별 /dry-runs/{run_id}/stream에서 SSE 연결, 서버 확인 시각, 평가 순번, raw/effective 결과, hit/required hits, 선택 port, reset/expiry를 조회한다. 권한 변경·단절·순번 오류 시 이전 수치를 제거하며 REST 대체 조회는 별도 상태로 표시한다. 재접속은 전체 snapshot부터 시작한다. 스트림 순번은 평가 원장의 영속 순번이 아니다. 중간 이력은 "이력 조회"를 사용한다.
 - GET /api/v1/strategy/dry-runs/{run_id}/market-preview (API only)는 configured owner의 지표/Workflow 읽기 권한 및 별도 market read DSN이 필요하다. 고정 정의의 scalar 입력 준비 상태와 승인/출처/시각/ID를 조회한다. ready는 읽기 전용 preview이며 실제 평가 허용이 아니다. source 권한/TTL/health 불확실 및 group baseline·intent price mapping 미지원은 차단 또는 unsupported로 표시한다. 공급자 호출/데이터 복제/주문 생성 없음.
 - 재현: `apps/backend/.venv/Scripts/python.exe -m pytest apps/backend/tests/test_workflow_stream.py apps/backend/tests/test_workflow_db.py -q`. 테스트의 권한·데이터는 폐기 DB에만 생성된다.
+
+## 시장 원장 capture 및 과거 조건 검증 (Session 08)
+
+- API only. POST /api/v1/strategy/dry-runs/{run_id}/market-captures/{request_id}는 configured owner와 workflows:run/read, indicators:read 및 CSRF를 요구한다. 동일 request ID는 기존 receipt를 반환한다. 다른 open 요청은 거부하며 5초 DB admission interval과 30초 deadline이 적용된다.
+- GET 동일 경로에서 queued/leased/captured/rejected/canceled 및 immutable reference manifest를 조회한다. captured는 요청 처리 완료이며 모든 입력 ready를 의미하지 않는다. 시장 스칼라 값은 mode DB에 저장하지 않는다.
+- GET 동일 경로 + /check는 complete capture의 exact observation ID/revision 및 현재 source 권한을 확인하고 원래 snapshot hash를 검증한다. 상태 없는 level indicator/logic/branch/condition-only graph만 지원한다. 원래 as-of의 historical check이며 상태·Intent·실행 평가 순번을 바꾸지 않는다. 현재 신호로 사용하지 않는다.
+- 기존 별도 DB/내부 네트워크에만 명시적으로 `workflow-market-capture` Compose profile 또는 `python -m autoaxe.entrypoints.workflow_capture_cli --once`를 사용한다. app/dry-run runtime DSN, market read DSN, configured owner가 필요하다. 외부 수집 권한이나 provider transport는 사용하지 않는다.
+- 재현: `apps/backend/.venv/Scripts/python.exe -m pytest apps/backend/tests/test_workflow_db.py apps/backend/tests/test_workflow_committed_check.py apps/backend/tests/test_workflow_upgrade.py -q`. 폐기 PG17에서만 실행한다.
