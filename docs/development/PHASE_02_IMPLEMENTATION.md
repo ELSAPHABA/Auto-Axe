@@ -2,7 +2,11 @@
 
 2026-11-27 KST. 원본 [Phase 계획](PHASE_PLAN.md) §5의 P2.1~P2.8을 변경하지 않는다. [상세 세션 기록](../../.ai-context/phases/phase-02/2026-11-27-01.md) · [별도 트러블슈팅](../troubleshooting/phase-02.md) · [전체 운영 맥락](../../.ai-context/CONTEXT.md).
 
-## 최신 사용자 변경 — Session 47
+## 최신 사용자 변경 — Session 48
+
+[Session 48](../../.ai-context/phases/phase-02/2026-11-29-48.md): 실제 Chromium v6 worker, mTLS broker, 임시 PG17을 연결한 opt-in 로컬 합성 시험으로 HTTP 429/Retry-After→archive 저장→CME 8회의 재수집→검수/승격 후 fallback 중단→두 receipt 및 BFF 조회를 연속 검증. 운영 설정 없이 1 passed. 실제 공급자 자동 호출과 운영 배포 검증은 별개.
+
+## 이전 사용자 변경 — Session 47
 
 [Session 47](../../.ai-context/phases/phase-02/2026-11-29-47.md): .env.phase2 없이 임시 PG17 및 mTLS 인증서를 자동 생성하여 실제 Archive Worker/TLSBroker, 8회의 합성 CSV/JSON, broker quarantine, 독립 검수·승격 및 인증된 BFF 조회/세션 폐기를 단일 통합 시험으로 검증(3 passed). 실제 공급자 수집과 운영 배포는 별개이며 미검증.
 

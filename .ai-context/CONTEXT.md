@@ -4,6 +4,8 @@
 
 ## METADATA (메타데이터)
 
+- **최신 Session 48 (2026-11-29):** [FedWatch 로컬 전체 장애/복구 통합](phases/phase-02/2026-11-29-48.md). 시작 ec8cb63 clean, origin/main 938f48e. 실제 Chromium Worker→mTLS→합성 429/Retry-After→Archive Worker/PG17→CME 8회의 복구/검수/승격→fallback 종료/두 receipt 및 BFF 검증, opt-in 통합 1 passed. 운영 설정 불필요한 개발 시험이며 실제 공급자 자동 수집 및 운영 검증은 여전히 미검증. Phase2 VALIDATION_PENDING.
+
 - **최신 Session 47 (2026-11-29):** [로컬 FedWatch 전체 경로 검증](phases/phase-02/2026-11-29-47.md). 시작 938f48e clean 및 origin/main 동일. .env.phase2 없이 임시 PG17/mTLS 자동 구성, 실제 Archive Worker/TLSBroker→합성 8회의 CSV/JSON→검수/승격→owner BFF 조회/폐기 테스트 3개 통과. 실운영 설정은 개발 테스트의 선행 조건 아님. 실제 CME 자동 수집 권한/운영 실측 미검증, Phase2 VALIDATION_PENDING.
 
 - **최신 Session 46 (2026-11-29):** [스케줄러 중단 fallback 및 운영 경계](phases/phase-02/2026-11-29-46.md). 시작 1d17754 clean, 실제 origin/main 513b5a0. 마지막 성공 이후 primary 예약 5분 초과 지연/활성 작업 없음도 장애 판정, primary lock 하 health 기록 및 검수 승격까지 fallback 유지, PG17/Ruff/mypy 통과. 운영 설정 요청 OPEN 및 .env.phase2 없음. 실제 운영 검증은 외부 입력 필요, Phase2 VALIDATION_PENDING.

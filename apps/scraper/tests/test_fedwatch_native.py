@@ -7,6 +7,7 @@ import shutil
 import ssl
 import subprocess
 import threading
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -125,6 +126,11 @@ def test_manifest_v6_requires_explicit_version(monkeypatch, tmp_path):
     ],
 )
 def test_v6_real_browser_tls_redirects(monkeypatch, tmp_path, mode):
+    exercise_v6_fixture(monkeypatch, tmp_path, mode)
+
+
+def exercise_v6_fixture(monkeypatch, tmp_path, mode, *, capture=None, permission_version=1):
+    """Shared offline upstream for parser tests and the actual worker smoke."""
     with sync_playwright() as pw:
         if not Path(pw.chromium.executable_path).is_file():
             pytest.skip("pinned Chromium not installed")
@@ -160,7 +166,7 @@ def test_v6_real_browser_tls_redirects(monkeypatch, tmp_path, mode):
     )
     pub = subprocess.check_output([openssl, "pkey", "-in", str(key), "-pubout", "-outform", "DER"])
     pin = base64.b64encode(hashlib.sha256(pub).digest()).decode()
-    c = contract()
+    c = replace(contract(), permission_version=permission_version)
     dates = [datetime.now(UTC).date() + timedelta(days=10 + i * 42) for i in range(len(TARGETS))]
     links = "".join(
         f"""<a class="meeting" href="javascript:__doPostBack('{target}','')">"""
@@ -315,9 +321,12 @@ def test_v6_real_browser_tls_redirects(monkeypatch, tmp_path, mode):
     monkeypatch.setenv("AUTOAXE_FEDWATCH_EGRESS_VERIFIED", "1")
     try:
         if mode == "ok":
-            result = fedwatch.fetch_fedwatch(c, permit=MagicMock())
-            assert result["value"] == "7"
-            assert len(result["details"]["meetings"]) == len(TARGETS)
+            if capture is None:
+                result = fedwatch.fetch_fedwatch(c, permit=MagicMock())
+                assert result["value"] == "7"
+                assert len(result["details"]["meetings"]) == len(TARGETS)
+            else:
+                assert capture(c) == "quarantined"
             assert post_targets == list(TARGETS[1:])
             assert ("GET", "https://cmegroup-tools.quikstrike.net/fixture.js") in calls
             assert ("POST", POST_VIEW) in calls
@@ -338,6 +347,12 @@ def test_v6_real_browser_tls_redirects(monkeypatch, tmp_path, mode):
                 "https://cmegroup-tools.quikstrike.net/fixture.js",
                 200,
             ) in observed
+        elif capture is not None:
+            assert mode == "rate_limit"
+            assert capture(c) == "failed"
+            assert ("GET", ENTRY) in calls
+            assert ("GET", TOOLS) not in calls
+            assert not post_targets
         else:
             with pytest.raises(SourceBlocked) as failure:
                 fedwatch.fetch_fedwatch(c, permit=MagicMock())

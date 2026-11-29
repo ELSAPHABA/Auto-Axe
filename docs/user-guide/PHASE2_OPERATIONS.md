@@ -78,6 +78,18 @@ uv run --project apps/backend --locked --group collection-smoke pytest apps/back
 
 임시 PostgreSQL 17, CA 및 mTLS 인증서, broker를 생성하고 실제 archive worker가 8개 회의의 합성 CSV/JSON을 파싱하여 quarantine/검수/승격/인증 BFF 조회/세션 폐기를 수행한다. 종료 시 임시 DB 및 broker를 정리한다. 공급자 실제 자동 호출이나 실운영 승인, OIDC 로그인을 대신하지 않으며 운영 설정 파일을 만들거나 수정하지 않는다.
 
+Session 48: 두 실제 worker의 장애→복구 전체 경로도 로컬 opt-in으로 실행 가능하다. Windows에서 scraper browser 의존성 및 pinned Chromium이 준비된 경우:
+
+```powershell
+uv sync --project apps/scraper --locked --group browser
+uv run --project apps/scraper --locked --group browser playwright install chromium
+$env:AUTOAXE_TEST_FEDWATCH_BROWSER_PYTHON = (Resolve-Path apps/scraper/.venv/Scripts/python.exe).Path
+uv run --project apps/backend --locked --group collection-smoke pytest apps/backend/tests/test_scrape_broker_mtls.py -q -k True
+Remove-Item Env:AUTOAXE_TEST_FEDWATCH_BROWSER_PYTHON
+```
+
+실제 Chromium의 합성 429 및 8회의 postback, mTLS failure/result, archive 저장, checked primary 복구와 두 receipt/API 조회를 연결한다. 기본 backend CI에서는 이 host-browser 추가 경로를 건너뛰며 기존 Linux 격리 browser regression은 유지한다. 실제 CME/GitHub 운영 호출이나 승인 검증을 대체하지 않는다.
+
 - 네 지연 공급자의 MockTransport 및 임시 PG17 검증은 `apps/backend/tests/test_phase2_db.py` 등에서 수행한다. 가짜 키/값/권한은 실제 운영에 복사하지 않는다. 실제 API 키 준비는 이번 통합 개발의 필수 선행 조건에서 제외한다.
 - `dev.yaml`에서 fixture collector→PostgreSQL→API→Web proxy를 기동하고 재시작 후 영속 레코드 확인. 실제 운영 Compose의 core도 별도의 내부 네트워크/임시 DB에서 기동했다. 실제 운영 OIDC/HTTPS/egress, 모든 profile 실제 실행 및 24~48h soak는 아직 확인하지 않았다.
 - Session 32에서 최신 0026_fedwatch 마이그레이션을 적용한 별도 PG17과 임시 owner/session으로 운영 core를 다시 기동했다. Web proxy health 및 조회 200, 비인증/폐기 세션 401, 미승인 CME 403을 확인했다. 실제 OIDC 로그인 및 실제 공급자 접속 시험은 아니다. `python scripts/test_phase2_ops.py`로 17개 profile과 canonical LF seccomp digest/보안 설정을 검사한다.

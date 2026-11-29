@@ -26,8 +26,9 @@ from fastapi.testclient import TestClient
 from psycopg.types.json import Jsonb
 from testcontainers.postgres import PostgresContainer
 
-from autoaxe.application.scrape_broker import promote_reviewed, schedule_due
+from autoaxe.application.scrape_broker import archive_needed, promote_reviewed, schedule_due
 from autoaxe.entrypoints.api import create_app
+from autoaxe.entrypoints.fedwatch_status import status as fedwatch_status
 from autoaxe.entrypoints.scrape_broker import validate_candidates
 from autoaxe.infrastructure.db_bootstrap import provision
 from autoaxe.infrastructure.market_store import set_permission
@@ -186,7 +187,20 @@ def test_actual_mtls_peer_pin_and_body_limit(tmp_path):
 
 
 @pytest.mark.integration
-def test_fedwatch_archive_real_mtls_to_disposable_db(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    "browser_e2e",
+    [
+        False,
+        pytest.param(
+            True,
+            marks=pytest.mark.skipif(
+                not os.environ.get("AUTOAXE_TEST_FEDWATCH_BROWSER_PYTHON"),
+                reason="explicit local Chromium integration opt-in",
+            ),
+        ),
+    ],
+)
+def test_fedwatch_archive_real_mtls_to_disposable_db(tmp_path, monkeypatch, browser_e2e):
     """Exercise the actual HTTPS broker and database, with no external requests."""
     monkeypatch.setenv("AUTOAXE_DISPOSABLE_DB", "true")
     image = "postgres:17@sha256:87c8b42f423b45d5247e6aa8fdb2e7762fec164c68a50fe3eb07e7bfcaf4dbcf"
@@ -238,6 +252,62 @@ def test_fedwatch_archive_real_mtls_to_disposable_db(tmp_path, monkeypatch):
                     (source, version, Jsonb({sid: 1})),
                 )
             assert post("/claim", {"source_id": source}) is None
+            primary_source = "cme_fedwatch"
+            primary_sid = "US_FED_RATE_PROBABILITY"
+            primary_version = None
+
+            def run_primary(mode):
+                # The child is the real scraper worker with a loopback-only
+                # synthetic HTTPS origin, never the live CME server.
+                script = (
+                    Path(__file__).resolve().parents[2]
+                    / "scraper"
+                    / "tests"
+                    / "fedwatch_worker_fixture.py"
+                )
+                python = os.environ["AUTOAXE_TEST_FEDWATCH_BROWSER_PYTHON"]
+                env = {k: v for k, v in os.environ.items() if not k.startswith("AUTOAXE_")}
+                subprocess.run(
+                    [python, str(script), mode, str(port), str(tmp_path), str(primary_version)],
+                    env=env,
+                    check=True,
+                    timeout=150,
+                )
+
+            if browser_e2e:
+                with psycopg.connect(admin, dbname="autoaxe_market") as conn:
+                    set_permission(
+                        conn,
+                        primary_source,
+                        approved=True,
+                        evidence="synthetic browser only",
+                        fetch=True,
+                        storage=True,
+                        trading=False,
+                    )
+                    primary_version = conn.execute(
+                        "SELECT permission_version FROM catalog.source_registry WHERE source_id=%s",
+                        (primary_source,),
+                    ).fetchone()[0]
+                    conn.execute(
+                        """INSERT INTO ops.scrape_adapter_grants
+                        (source_id,permission_version,adapter_version,schema_version,
+                         mapping_versions,interval_seconds,evidence_ref)
+                        VALUES (%s,%s,1,1,%s,900,'synthetic browser only')""",
+                        (primary_source, primary_version, Jsonb({primary_sid: 1})),
+                    )
+                with psycopg.connect(market) as conn:
+                    assert schedule_due(conn, source) == "not_due"
+                    assert schedule_due(conn, primary_source) == "scheduled"
+                run_primary("rate_limit")
+                with psycopg.connect(market) as conn:
+                    circuit = conn.execute(
+                        """SELECT reason,retry_at>=clock_timestamp()+interval '29 minutes'
+                           FROM ops.poll_circuits WHERE source_id=%s""",
+                        (primary_source,),
+                    ).fetchone()
+                    assert circuit == ("http_429", True)
+                    assert archive_needed(conn)
             with psycopg.connect(market) as conn:
                 assert schedule_due(conn, source) == "scheduled"
             job = post("/claim", {"source_id": source})
@@ -370,6 +440,58 @@ def test_fedwatch_archive_real_mtls_to_disposable_db(tmp_path, monkeypatch):
             with psycopg.connect(market) as conn:
                 assert promote_reviewed(conn, str(job_id)) == "promoted"
                 assert promote_reviewed(conn, str(job_id)) == "duplicate"
+            if browser_e2e:
+                # Advance only the synthetic cooldown and schedule in the
+                # disposable DB. Never reset a production provider circuit.
+                with psycopg.connect(admin, dbname="autoaxe_market") as conn:
+                    conn.execute(
+                        "UPDATE ops.poll_circuits SET retry_at="
+                        "clock_timestamp()-interval '1 second'"
+                        " WHERE source_id=%s",
+                        (primary_source,),
+                    )
+                    conn.execute(
+                        "UPDATE ops.scrape_schedule SET next_due_at="
+                        "clock_timestamp()-interval '1 second' WHERE source_id=%s",
+                        (primary_source,),
+                    )
+                with psycopg.connect(market) as conn:
+                    assert schedule_due(conn, primary_source) == "scheduled"
+                run_primary("ok")
+                with psycopg.connect(market) as conn:
+                    assert archive_needed(conn)
+                with psycopg.connect(admin, dbname="autoaxe_market") as conn:
+                    primary_job, digest, submitted, payload = conn.execute(
+                        """SELECT j.id,r.result_hash,r.submitted_at,r.payload
+                           FROM ops.scrape_jobs j JOIN ops.scrape_results r ON r.job_id=j.id
+                           WHERE j.source_id=%s AND j.status='quarantined'""",
+                        (primary_source,),
+                    ).fetchone()
+                    assert len(payload["candidates"][0]["details"]["meetings"]) == 8
+                    for _ in range(100):
+                        db_now = conn.execute("SELECT clock_timestamp()").fetchone()[0]
+                        reviewed = min(db_now, datetime.now(UTC))
+                        if reviewed >= submitted:
+                            break
+                        time.sleep(0.1)
+                    else:
+                        pytest.fail("disposable database and host clocks disagree")
+                    conn.execute(
+                        """INSERT INTO ops.scrape_reviews
+                        (job_id,result_hash,decision,reviewer_ref,evidence_ref,units,reviewed_at)
+                        VALUES (%s,%s,'checked','fixture reviewer','synthetic data only',%s,%s)""",
+                        (primary_job, digest, Jsonb({primary_sid: "percent"}), reviewed),
+                    )
+                with psycopg.connect(market) as conn:
+                    assert promote_reviewed(conn, str(primary_job)) == "promoted"
+                    assert not archive_needed(conn)
+                    assert schedule_due(conn, source) == "not_due"
+                with psycopg.connect(market) as conn:
+                    report = fedwatch_status(conn)
+                    assert all(
+                        item["latest_checked_receipt"]["integrity_verified"]
+                        for item in report["sources"]
+                    )
             app_dsn = psycopg.conninfo.make_conninfo(
                 **opts,
                 dbname="autoaxe_app",
@@ -411,6 +533,14 @@ def test_fedwatch_archive_real_mtls_to_disposable_db(tmp_path, monkeypatch):
                 assert point["fedwatch"]["snapshot_date"] == today.isoformat()
                 assert len(point["fedwatch"]["meetings"]) == 8
                 assert point["fedwatch"]["meetings"][0]["hike"] == "7"
+                if browser_e2e:
+                    direct = api.get("/api/v1/dashboard/authorized/market/" + primary_sid)
+                    assert direct.status_code == 200
+                    direct_point = direct.json()["data"][0]
+                    assert direct_point["source_event_at"] is None
+                    assert direct_point["fedwatch"]["snapshot_date"] is None
+                    assert len(direct_point["fedwatch"]["meetings"]) == 8
+                    assert direct_point["fedwatch"]["meetings"][0]["hike"] == "7"
                 with psycopg.connect(app_dsn) as conn:
                     revoke(conn, session)
                 assert api.get(path).status_code == 401

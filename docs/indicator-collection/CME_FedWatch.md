@@ -4,6 +4,10 @@ Session 29, 2026-11-28. User-selected source: [CME FedWatch Korean page](https:/
 
 ## Implementation
 
+### Session 48 — local failure and recovery across both real workers
+
+An opt-in disposable integration now connects the actual v6 Chromium worker to the real mTLS broker and PG17 using loopback synthetic HTTPS responses. A fixture HTTP 429 with Retry-After 1800 triggers archive scheduling, actual archive worker parsing and checked promotion. After advancing only the disposable retry deadline, the direct worker captures eight meetings with seven ordered POSTs; fallback continues until the primary is reviewed and promoted. Both receipt checks and authenticated BFF reads pass. No real provider calls, operational permissions, configuration or data storage were involved. [Session 48](../../.ai-context/phases/phase-02/2026-11-29-48.md).
+
 ### Session 47 — local end-to-end development verification
 
 The disposable PG17 and ephemeral TLS certificate setup now exercises the actual archive worker and TLSBroker using synthetic CSV and JSON containing eight meetings. The real mTLS broker, lease, parser, quarantine, independent fixture review, promotion and authenticated BFF are connected in one test. Anonymous and revoked sessions are rejected; snapshot date, meeting count, hike probability and unknown source timestamp survive storage. Only the upstream download is mocked. No operational environment file, API key or production grant is needed for this test. The previous live archive compatibility diagnostic and the synthetic end-to-end result are separate evidence; neither establishes authorization or actual live CME collection. [Session 47](../../.ai-context/phases/phase-02/2026-11-29-47.md).
