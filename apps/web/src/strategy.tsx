@@ -613,9 +613,9 @@ function initialGraph(): Graph {
     fixture_only: true,
     priority: 50,
     reset_policy: {
-      business_days: 5,
+      business_days: 1,
       calendar_id: "XNYS",
-      calendar_version: "fixture-1",
+      calendar_version: "xnys_regular_2024_2028_reviewed_20261129",
       timezone: "America/New_York",
     },
     nodes: [a, b],
@@ -810,7 +810,9 @@ export function WorkflowsPage() {
   function exampleEvaluation() {
     if (!saved || !run) return;
     const at = new Date(
-      run.evaluation_at ? Date.parse(run.evaluation_at) + 1000 : Date.now(),
+      run.evaluation_at
+        ? Date.parse(run.evaluation_at) + 1000
+        : Date.parse("2026-11-27T15:00:00Z"),
     ).toISOString();
     const values = new Map<string, { unit: string; value: string }>();
     for (const n of saved.data.nodes) {
@@ -839,13 +841,18 @@ export function WorkflowsPage() {
       }),
     );
   }
-  async function evaluateEvent() {
+  async function evaluateEvent(
+    generation?: string,
+    status: "completed" | "failed" = "completed",
+  ) {
     if (!run) return;
     const data = JSON.parse(evaluation) as Evaluation;
     const answer = await strategyRequest<EvaluationResult>(
-      "/dry-runs/" + enc(run.run_id) + "/evaluate",
+      "/dry-runs/" +
+        enc(run.run_id) +
+        (generation ? "/refresh/" + enc(generation) : "/evaluate"),
       "POST",
-      data,
+      generation ? { status, event: { ...data, refresh: null } } : data,
     );
     setResult(answer);
     setRun(answer.state);
@@ -916,6 +923,69 @@ export function WorkflowsPage() {
             onChange={(e) => edit({ ...draft, name: e.target.value })}
           />
         </label>
+        <div className="strategy-toolbar">
+          <label>
+            리셋 거래일 수
+            <input
+              type="number"
+              min={1}
+              max={250}
+              value={draft.reset_policy.business_days}
+              onChange={(e) =>
+                edit({
+                  ...draft,
+                  reset_policy: {
+                    ...draft.reset_policy,
+                    business_days: Number(e.target.value),
+                  },
+                })
+              }
+            />
+          </label>
+          <label>
+            기준 캘린더
+            <select
+              value={draft.reset_policy.calendar_version}
+              onChange={(e) =>
+                edit({
+                  ...draft,
+                  reset_policy: {
+                    ...draft.reset_policy,
+                    calendar_version: e.target.value,
+                  },
+                })
+              }
+            >
+              <option value="xnys_regular_2024_2028_reviewed_20261129">
+                XNYS 2024–2028
+              </option>
+              <option value="fixture-1">기존 fixture 2024–2026</option>
+              <option value="us_equity_regular_2024_2026_reviewed_20261127">
+                기존 검수 2024–2026
+              </option>
+            </select>
+          </label>
+          <label>
+            실행 정책
+            <select
+              value={draft.execution_policy ?? "once"}
+              onChange={(e) =>
+                edit({
+                  ...draft,
+                  execution_policy:
+                    e.target.value === "repeat_per_cycle"
+                      ? "repeat_per_cycle"
+                      : "once",
+                })
+              }
+            >
+              <option value="once">노드당 1회</option>
+              <option value="repeat_per_cycle">
+                리셋 주기당 1회 (누적 한도 유지)
+              </option>
+            </select>
+          </label>
+        </div>
         <div className="strategy-toolbar">
           <select
             aria-label="노드 종류"
@@ -1229,9 +1299,36 @@ export function WorkflowsPage() {
         {run && (
           <p>
             실행 {run.run_id} · {run.stopped ? "STOPPED" : "MANUAL FIXTURE"} ·
-            평가 #{run.evaluation_seq} · 의도 {run.emitted.length}개
+            평가 #{run.evaluation_seq} · 의도 {run.emitted.length}개 · 주기{" "}
+            {run.reset_epoch}
           </p>
         )}
+        {run?.cycle && (
+          <p>
+            주기 시작 {run.cycle.first_open} · 종료 {run.cycle.last_close} (UTC)
+          </p>
+        )}
+        {Object.values(run?.pending ?? {}).map((req) => (
+          <div key={req.generation} className="strategy-toolbar">
+            <small>
+              대기 중인 갱신 {req.node_id} · {req.deadline_at}
+            </small>
+            <button
+              disabled={busy || !evaluation || run?.stopped}
+              onClick={() => void act(() => evaluateEvent(req.generation))}
+            >
+              합성 갱신 완료
+            </button>
+            <button
+              disabled={busy || !evaluation || run?.stopped}
+              onClick={() =>
+                void act(() => evaluateEvent(req.generation, "failed"))
+              }
+            >
+              합성 갱신 실패
+            </button>
+          </div>
+        ))}
         <div className="strategy-toolbar">
           <button
             disabled={!run || !saved || run.stopped}
@@ -1241,7 +1338,7 @@ export function WorkflowsPage() {
           </button>
           <button
             disabled={!run || run.stopped || !evaluation || busy}
-            onClick={() => void act(evaluateEvent)}
+            onClick={() => void act(() => evaluateEvent())}
           >
             평가
           </button>

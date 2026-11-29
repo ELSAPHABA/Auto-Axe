@@ -488,10 +488,18 @@
       "additionalProperties": false,
       "properties": {
         "expires_seconds": {
-          "maximum": 86400,
-          "minimum": 1,
-          "title": "Expires Seconds",
-          "type": "integer"
+          "anyOf": [
+            {
+              "maximum": 86400,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Expires Seconds"
         },
         "hits": {
           "default": 1,
@@ -501,9 +509,6 @@
           "type": "integer"
         }
       },
-      "required": [
-        "expires_seconds"
-      ],
       "title": "LatchConfig",
       "type": "object"
     },
@@ -623,7 +628,7 @@
       "additionalProperties": false,
       "properties": {
         "business_days": {
-          "default": 5,
+          "default": 1,
           "maximum": 250,
           "minimum": 1,
           "title": "Business Days",
@@ -835,6 +840,22 @@
       "maxItems": 300,
       "title": "Edges",
       "type": "array"
+    },
+    "execution_policy": {
+      "anyOf": [
+        {
+          "enum": [
+            "once",
+            "repeat_per_cycle"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Execution Policy"
     },
     "fixture_only": {
       "const": true,

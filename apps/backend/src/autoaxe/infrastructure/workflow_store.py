@@ -12,6 +12,7 @@ from autoaxe.domain.workflow_core import (
     EvaluationResult,
     Graph,
     GroupNode,
+    RefreshAck,
     RunState,
     WorkflowConditionNode,
     evaluate,
@@ -415,6 +416,120 @@ def _reference(conn: Connection[Any], run_id: str, id_: str, value: dict[str, An
         raise Conflict("immutable observation ID reused with different data")
 
 
+def _pending_integrity(conn: Connection[Any], state: RunState) -> None:
+    rows = conn.execute(
+        "SELECT node_id,generation,request FROM workflow.refresh_generations "
+        "WHERE run_id=%s AND status='pending'",
+        (state.run_id,),
+    ).fetchall()
+    expected = {
+        node: (req.generation, req.model_dump(mode="json")) for node, req in state.pending.items()
+    }
+    if {row[0]: (row[1], row[2]) for row in rows} != expected:
+        raise Conflict("refresh ledger integrity mismatch")
+
+
+def _finish_refresh(
+    conn: Connection[Any], before: RunState, result: EvaluationResult, event: Evaluation
+) -> None:
+    seq = result.state.evaluation_seq
+    completed = {i.refresh_generation for i in result.new_intents}
+    for node, req in before.pending.items():
+        if node in result.state.pending and result.state.pending[node].generation == req.generation:
+            continue
+        status = "canceled"
+        if req.generation in completed:
+            status = "completed"
+        elif event.evaluation_at >= req.deadline_at:
+            status = "expired"
+        elif (
+            event.refresh
+            and event.refresh.generation == req.generation
+            and event.refresh.status == "failed"
+        ):
+            status = "failed"
+        changed = conn.execute(
+            "UPDATE workflow.refresh_generations SET status=%s,finished_seq=%s,reason=%s "
+            "WHERE run_id=%s AND generation=%s AND status='pending'",
+            (status, seq, result.nodes[node].reason, before.run_id, req.generation),
+        )
+        if changed.rowcount != 1:
+            raise Conflict("refresh terminal transition mismatch")
+    for req in result.refresh_requests:
+        conn.execute(
+            "INSERT INTO workflow.refresh_generations"
+            "(run_id,generation,node_id,request,created_seq,status) "
+            "VALUES (%s,%s,%s,%s,%s,'pending')",
+            (before.run_id, req.generation, req.node_id, Jsonb(req.model_dump(mode="json")), seq),
+        )
+    _pending_integrity(conn, result.state)
+
+
+def stage_fixture_refresh(
+    conn: Connection[Any],
+    owner: str,
+    run_id: str,
+    digest: str,
+    generation: str,
+    status: Literal["completed", "failed"],
+    event: Evaluation,
+) -> None:
+    """Commit one immutable fixture snapshot before the independent evaluation transaction."""
+    _, state = _run(conn, owner, run_id, digest)
+    if event.refresh is not None:
+        raise Conflict("caller-supplied refresh acknowledgement")
+    ack = RefreshAck(generation=generation, status=status)
+    acknowledged = event.model_copy(update={"refresh": ack})
+    raw = acknowledged.model_dump(mode="json")
+    key = canonical_sha256(raw)
+    old = conn.execute(
+        "SELECT input_hash,input FROM workflow.refresh_snapshots WHERE run_id=%s AND generation=%s",
+        (run_id, generation),
+    ).fetchone()
+    if old:
+        if old != (key, raw):
+            raise Conflict("refresh snapshot idempotency mismatch")
+        return
+    if state.stopped or generation not in {req.generation for req in state.pending.values()}:
+        raise Conflict("refresh generation is not pending")
+    if state.evaluation_at is not None and event.evaluation_at <= state.evaluation_at:
+        raise Conflict("refresh snapshot evaluation time must increase")
+    _pending_integrity(conn, state)
+    if conn.execute(
+        "SELECT 1 FROM workflow.evaluations WHERE run_id=%s AND event_id=%s "
+        "UNION ALL SELECT 1 FROM workflow.refresh_snapshots WHERE run_id=%s AND event_id=%s",
+        (run_id, event.event_id, run_id, event.event_id),
+    ).fetchone():
+        raise Conflict("refresh event ID already reserved")
+    conn.execute(
+        "INSERT INTO workflow.refresh_snapshots(run_id,generation,event_id,input_hash,input) "
+        "VALUES (%s,%s,%s,%s,%s)",
+        (run_id, generation, event.event_id, key, Jsonb(raw)),
+    )
+
+
+def consume_fixture_refresh(
+    conn: Connection[Any], owner: str, run_id: str, digest: str, generation: str
+) -> EvaluationResult:
+    _run(conn, owner, run_id, digest)
+    row = conn.execute(
+        "SELECT event_id,input_hash,input FROM workflow.refresh_snapshots "
+        "WHERE run_id=%s AND generation=%s",
+        (run_id, generation),
+    ).fetchone()
+    if row is None:
+        raise KeyError("refresh snapshot not found")
+    event = Evaluation.model_validate(row[2])
+    if (
+        event.event_id != row[0]
+        or canonical_sha256(event.model_dump(mode="json")) != row[1]
+        or event.refresh is None
+        or event.refresh.generation != generation
+    ):
+        raise Conflict("refresh snapshot integrity mismatch")
+    return commit_evaluation(conn, owner, run_id, digest, event)
+
+
 def commit_evaluation(
     conn: Connection[Any], owner: str, run_id: str, digest: str, event: Evaluation
 ) -> EvaluationResult:
@@ -433,6 +548,19 @@ def commit_evaluation(
         raise Conflict("run stopped")
     if state.evaluation_seq >= 10000:
         raise Conflict("fixture run evaluation capacity reached")
+    _pending_integrity(conn, state)
+    staged = conn.execute(
+        "SELECT generation,input_hash,input FROM workflow.refresh_snapshots "
+        "WHERE run_id=%s AND event_id=%s",
+        (run_id, event.event_id),
+    ).fetchone()
+    if event.refresh is not None:
+        if staged != (event.refresh.generation, key, raw) or event.refresh.generation not in {
+            req.generation for req in state.pending.values()
+        }:
+            raise Conflict("refresh requires an exact committed pending snapshot")
+    elif staged is not None:
+        raise Conflict("event ID reserved for refresh snapshot")
     for observation in event.observations:
         _reference(conn, run_id, observation.observation_id, observation.model_dump(mode="json"))
     for frame in event.groups:
@@ -481,9 +609,19 @@ def commit_evaluation(
     )
     for intent in result.new_intents:
         conn.execute(
-            "INSERT INTO workflow.intents VALUES (%s,%s,%s,%s,%s)",
-            (run_id, intent.intent_id, intent.node_id, seq, Jsonb(intent.model_dump(mode="json"))),
+            "INSERT INTO workflow.intents"
+            "(run_id,intent_id,node_id,evaluation_seq,payload,reset_epoch) "
+            "VALUES (%s,%s,%s,%s,%s,%s)",
+            (
+                run_id,
+                intent.intent_id,
+                intent.node_id,
+                seq,
+                Jsonb(intent.model_dump(mode="json")),
+                intent.reset_epoch,
+            ),
         )
+    _finish_refresh(conn, state, result, event)
     if result.state.stopped:
         conn.execute(
             "INSERT INTO workflow.stop_audit(run_id,reason) VALUES (%s,%s) ON CONFLICT DO NOTHING",
@@ -500,6 +638,12 @@ def stop_run(conn: Connection[Any], owner: str, run_id: str, digest: str) -> Run
     _, state = _run(conn, owner, run_id, digest)
     if state.stopped:
         return state
+    _pending_integrity(conn, state)
+    conn.execute(
+        "UPDATE workflow.refresh_generations SET status='canceled',reason='operator_stop' "
+        "WHERE run_id=%s AND status='pending'",
+        (run_id,),
+    )
     state = state.model_copy(update={"stopped": True, "stop_reason": "operator", "pending": {}})
     conn.execute("INSERT INTO workflow.stop_audit(run_id,reason) VALUES (%s,'operator')", (run_id,))
     conn.execute(

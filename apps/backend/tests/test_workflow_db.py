@@ -20,7 +20,7 @@ from test_workflow_core import (
 )
 from testcontainers.postgres import PostgresContainer
 
-from autoaxe.domain.workflow_core import Graph
+from autoaxe.domain.workflow_core import Evaluation, Graph
 from autoaxe.entrypoints.api import create_app
 from autoaxe.infrastructure import workflow_store as store
 from autoaxe.infrastructure.db_bootstrap import provision
@@ -214,11 +214,14 @@ def test_phase3_versioned_registry_and_durable_dry_run(monkeypatch):
         assert owner.post(run_url + "/evaluate", json=altered).status_code == 409
         ack = {"generation": result["refresh_requests"][0]["generation"], "status": "completed"}
         second = frame(1, refresh=ack)
+        assert owner.post(run_url + "/evaluate", json=second).status_code == 409
+        refresh_url = run_url + "/refresh/" + ack["generation"]
+        refresh_body = {"status": "completed", "event": frame(1)}
 
         # Independent HTTP workers racing the same event share the durable row lock.
         def post_same(_):
             with client(OWNER) as c:
-                r = c.post(run_url + "/evaluate", json=second)
+                r = c.post(refresh_url, json=refresh_body)
                 return r.status_code, r.json()
 
         with ThreadPoolExecutor(max_workers=2) as pool:
@@ -230,6 +233,10 @@ def test_phase3_versioned_registry_and_durable_dry_run(monkeypatch):
         with psycopg.connect(dry) as c:
             assert c.execute("SELECT count(*) FROM workflow.intents").fetchone() == (1,)
             assert c.execute("SELECT count(*) FROM workflow.evaluations").fetchone() == (2,)
+            assert c.execute(
+                "SELECT status,created_seq,finished_seq FROM workflow.refresh_generations"
+            ).fetchone() == ("completed", 1, 2)
+            assert c.execute("SELECT count(*) FROM workflow.refresh_snapshots").fetchone() == (1,)
         with psycopg.connect(app) as c:
             with pytest.raises(InsufficientPrivilege):
                 c.execute("UPDATE control.stock_group_versions SET checksum=checksum WHERE false")
@@ -238,7 +245,88 @@ def test_phase3_versioned_registry_and_durable_dry_run(monkeypatch):
                 c.execute("UPDATE workflow.runs SET stopped=true WHERE false")
         assert owner.post(run_url + "/stop").json()["stopped"] is True
         assert owner.post(run_url + "/evaluate", json=frame(2)).status_code == 409
-        assert owner.post(run_url + "/evaluate", json=second).json() == replies[0][1]
+        assert owner.post(refresh_url, json=refresh_body).json() == replies[0][1]
+
+        # New run: stage commits separately, then Stop wins before consumption.
+        assert (
+            owner.post(ROOT + "/dry-runs", json={**start, "run_id": "stop-race"}).status_code == 200
+        )
+        race_url = ROOT + "/dry-runs/stop-race"
+        r = owner.post(race_url + "/evaluate", json=frame(0)).json()
+        generation = r["refresh_requests"][0]["generation"]
+        with psycopg.connect(app) as c:
+            digest = store.check_import(c, OWNER, "stop-race")
+        with psycopg.connect(dry) as c:
+            store.stage_fixture_refresh(
+                c,
+                OWNER,
+                "stop-race",
+                digest,
+                generation,
+                "completed",
+                Evaluation.model_validate(frame(1)),
+            )
+        assert owner.post(race_url + "/stop").json()["stopped"] is True
+        assert owner.post(race_url + "/refresh/" + generation, json=refresh_body).status_code == 409
+        with psycopg.connect(dry) as c:
+            assert c.execute(
+                "SELECT count(*) FROM workflow.intents WHERE run_id='stop-race'"
+            ).fetchone() == (0,)
+            assert c.execute(
+                "SELECT status,reason FROM workflow.refresh_generations WHERE run_id='stop-race'"
+            ).fetchone() == ("canceled", "operator_stop")
+
+        # Explicit opt-in repeat across a reviewed early-close boundary.
+        repeated_data = graph_data()
+        repeated_data["workflow_id"] = "repeat-wf"
+        repeated_data["execution_policy"] = "repeat_per_cycle"
+        repeated_data["risk"]["max_intents"] = 2
+        repeated_graph = Graph.model_validate(repeated_data)
+        assert (
+            owner.put(
+                ROOT + "/workflows/repeat-wf",
+                json={"expected_version": 0, "definition": repeated_graph.model_dump(mode="json")},
+            ).status_code
+            == 200
+        )
+        assert (
+            owner.post(
+                ROOT + "/dry-runs",
+                json={
+                    "run_id": "repeat-run",
+                    "workflow_id": "repeat-wf",
+                    "workflow_version": 1,
+                    "approval_hash": repeated_graph.approval_hash(),
+                },
+            ).status_code
+            == 200
+        )
+        repeat_url = ROOT + "/dry-runs/repeat-run"
+        for epoch, offset in enumerate((0, 3 * 86400)):
+            req = owner.post(repeat_url + "/evaluate", json=event(offset).model_dump(mode="json"))
+            assert req.status_code == 200, req.json()
+            generation = req.json()["refresh_requests"][0]["generation"]
+            refreshed = owner.post(
+                repeat_url + "/refresh/" + generation,
+                json={"status": "completed", "event": event(offset + 1).model_dump(mode="json")},
+            )
+            assert refreshed.status_code == 200, refreshed.json()
+            assert refreshed.json()["new_intents"][0]["reset_epoch"] == epoch
+            if epoch == 0:
+                boundary = owner.post(
+                    repeat_url + "/evaluate", json=event(3 * 3600).model_dump(mode="json")
+                )
+                assert boundary.status_code == 200
+                assert boundary.json()["state"]["reset_epoch"] == 1
+                assert boundary.json()["state"]["memory"] == {}
+        with psycopg.connect(dry) as c:
+            rows = c.execute(
+                "SELECT reset_epoch,intent_id FROM workflow.intents "
+                "WHERE run_id='repeat-run' ORDER BY reset_epoch"
+            ).fetchall()
+            assert [r[0] for r in rows] == [0, 1] and rows[0][1] != rows[1][1]
+            with pytest.raises(InsufficientPrivilege):
+                c.execute("UPDATE workflow.refresh_snapshots SET input=input WHERE false")
         with psycopg.connect(app) as c:
             revoke(c, sessions[OWNER][0])
         assert owner.get(run_url).status_code == 401

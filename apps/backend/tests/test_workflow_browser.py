@@ -1,0 +1,156 @@
+"""Opt-in browser -> actual HTTPS BFF -> disposable PostgreSQL acceptance."""
+
+import base64
+import hashlib
+import json
+import os
+import secrets
+import socket
+import subprocess
+import threading
+import time
+from datetime import UTC, datetime, timedelta
+from ipaddress import ip_address
+from pathlib import Path
+
+import psycopg
+import pytest
+import uvicorn
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.x509.oid import NameOID
+from starlette.responses import FileResponse
+from starlette.staticfiles import StaticFiles
+from test_workflow_db import IMAGE, ISSUER, OWNER, SCOPES
+from testcontainers.postgres import PostgresContainer
+
+from autoaxe.entrypoints.api import create_app
+from autoaxe.infrastructure.db_bootstrap import provision
+from autoaxe.infrastructure.sessions import create_session
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(
+    os.getenv("AUTOAXE_PHASE3_BROWSER") != "1", reason="explicit local browser opt-in"
+)
+def test_real_browser_https_roundtrip(monkeypatch, tmp_path):
+    root = Path(__file__).resolve().parents[3]
+    web = root / "apps/web"
+    dist = web / "dist"
+    assert (dist / "index.html").is_file(), "run pnpm build first"
+    monkeypatch.setenv("AUTOAXE_DISPOSABLE_DB", "true")
+    with PostgresContainer(
+        IMAGE, username="fixture_admin", password=secrets.token_urlsafe(32), dbname="postgres"
+    ) as pg:
+        opts = dict(host=pg.get_container_host_ip(), port=pg.get_exposed_port(5432))
+        admin = psycopg.conninfo.make_conninfo(
+            **opts, dbname="postgres", user="fixture_admin", password=pg.password
+        )
+        passwords = provision(admin, root / "apps/backend/alembic.ini")
+
+        def dsn(db):
+            user = db + "_runtime"
+            return psycopg.conninfo.make_conninfo(
+                **opts, dbname=db, user=user, password=passwords[user]
+            )
+
+        app_dsn = dsn("autoaxe_app")
+        dry_dsn = dsn("autoaxe_dry_run")
+        monkeypatch.setenv("AUTOAXE_APP_RUNTIME_DSN", app_dsn)
+        monkeypatch.setenv("AUTOAXE_DRY_RUN_RUNTIME_DSN", dry_dsn)
+        with psycopg.connect(admin, dbname="autoaxe_app") as conn:
+            conn.execute(
+                "INSERT INTO identity.user_grants(subject_ref,role,scopes) "
+                "VALUES (%s,'strategy_editor',%s::jsonb)",
+                (OWNER, SCOPES),
+            )
+        with psycopg.connect(app_dsn) as conn:
+            sid, csrf = create_session(conn, OWNER, ISSUER, datetime.now(UTC) + timedelta(hours=1))
+        key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "disposable local fixture")])
+        now = datetime.now(UTC)
+        cert = (
+            x509.CertificateBuilder()
+            .subject_name(name)
+            .issuer_name(name)
+            .public_key(key.public_key())
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(now - timedelta(minutes=5))
+            .not_valid_after(now + timedelta(hours=1))
+            .add_extension(
+                x509.SubjectAlternativeName([x509.IPAddress(ip_address("127.0.0.1"))]), False
+            )
+            .sign(key, hashes.SHA256())
+        )
+        certfile, keyfile = tmp_path / "cert.pem", tmp_path / "key.pem"
+        certfile.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+        keyfile.write_bytes(
+            key.private_bytes(
+                serialization.Encoding.PEM,
+                serialization.PrivateFormat.PKCS8,
+                serialization.NoEncryption(),
+            )
+        )
+        spki = base64.b64encode(
+            hashlib.sha256(
+                key.public_key().public_bytes(
+                    serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo
+                )
+            ).digest()
+        ).decode()
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+            origin = f"https://127.0.0.1:{port}"
+            monkeypatch.setenv("AUTOAXE_PUBLIC_ORIGIN", origin)
+            app = create_app()
+            app.mount("/assets", StaticFiles(directory=dist / "assets"), name="fixture-assets")
+
+            @app.get("/groups", include_in_schema=False)
+            @app.get("/workflows", include_in_schema=False)
+            def fixture_page():
+                return FileResponse(dist / "index.html")
+
+            server = uvicorn.Server(
+                uvicorn.Config(
+                    app,
+                    host="127.0.0.1",
+                    port=port,
+                    ssl_certfile=str(certfile),
+                    ssl_keyfile=str(keyfile),
+                    log_level="warning",
+                    access_log=False,
+                )
+            )
+            thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
+            thread.start()
+            try:
+                for _ in range(100):
+                    if server.started:
+                        break
+                    time.sleep(0.1)
+                else:
+                    pytest.fail("HTTPS fixture not ready")
+                result = subprocess.run(
+                    ["node", "tests/strategy-real.mjs"],
+                    cwd=web,
+                    input=json.dumps({"origin": origin, "sid": sid, "csrf": csrf, "spki": spki}),
+                    capture_output=True,
+                    text=True,
+                    timeout=90,
+                    check=False,
+                )
+                assert result.returncode == 0, "browser roundtrip failed: " + result.stderr[:3000]
+                assert "roundtrip passed" in result.stdout
+                with psycopg.connect(dry_dsn) as conn:
+                    assert conn.execute(
+                        "SELECT count(*) FROM workflow.runs WHERE stopped"
+                    ).fetchone() == (1,)
+                    assert conn.execute("SELECT count(*) FROM workflow.evaluations").fetchone() == (
+                        1,
+                    )
+                    assert conn.execute("SELECT count(*) FROM workflow.intents").fetchone() == (0,)
+            finally:
+                server.should_exit = True
+                thread.join(timeout=10)

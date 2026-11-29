@@ -27,6 +27,7 @@ from autoaxe.domain.stock_groups import (
     aggregate,
 )
 from autoaxe.domain.types import decimal_string
+from autoaxe.domain.workflow_calendar import SUPPORTED_VERSIONS, Cycle, advance
 
 Hash = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
 PositiveSeconds = Annotated[int, Field(strict=True, ge=1, le=86400)]
@@ -105,7 +106,7 @@ class LogicConfig(Model):
 
 class LatchConfig(Model):
     hits: Annotated[int, Field(strict=True, ge=1, le=100)] = 1
-    expires_seconds: PositiveSeconds
+    expires_seconds: PositiveSeconds | None = None
 
 
 class TimerConfig(Model):
@@ -236,10 +237,16 @@ class RiskPolicy(Model):
 
 
 class ResetPolicy(Model):
-    business_days: Annotated[int, Field(strict=True, ge=1, le=250)] = 5
+    business_days: Annotated[int, Field(strict=True, ge=1, le=250)] = 1
     calendar_id: Literal["XNYS"] = "XNYS"
     calendar_version: Id
     timezone: Literal["America/New_York"] = "America/New_York"
+
+    @model_validator(mode="after")
+    def reviewed(self) -> "ResetPolicy":
+        if self.calendar_version not in SUPPORTED_VERSIONS:
+            raise ValueError("unverified workflow calendar version")
+        return self
 
 
 class Graph(Model):
@@ -251,6 +258,10 @@ class Graph(Model):
     fixture_only: Literal[True] = True
     priority: Annotated[int, Field(strict=True, ge=0, le=9007199254740991)] = 50
     reset_policy: ResetPolicy
+    # Omit the absent field from canonical serialization for existing v2 pins.
+    execution_policy: Literal["once", "repeat_per_cycle"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     risk: RiskPolicy = Field(default_factory=RiskPolicy)
     nodes: Annotated[tuple[Node, ...], Field(min_length=1, max_length=100)]
     edges: Annotated[tuple[Edge, ...], Field(max_length=300)] = ()
@@ -424,6 +435,7 @@ class Intent(Model):
     notional_usd: Number
     observation_id: Id
     refresh_generation: Hash
+    reset_epoch: int = 0
     external_order_allowed: Literal[False] = False
 
 
@@ -432,6 +444,7 @@ class RunState(Model):
     evaluation_seq: int = 0
     evaluation_at: Time | None = None
     reset_epoch: int = 0
+    cycle: Cycle | None = None
     stopped: bool = False
     stop_reason: str | None = None
     memory: dict[str, Memory] = Field(default_factory=dict)
@@ -561,6 +574,51 @@ def evaluate(
     if state.evaluation_at is not None and event.evaluation_at <= state.evaluation_at:
         raise ValueError("evaluation time must increase")
     now = event.evaluation_at
+    if state.stopped:
+        return EvaluationResult(
+            state=state.model_copy(
+                update={"evaluation_at": now, "evaluation_seq": state.evaluation_seq + 1}
+            ),
+            nodes={
+                n.node_id: NodeResult(raw=Truth.SKIPPED, effective=Truth.SKIPPED, reason="stopped")
+                for n in graph.nodes
+            },
+            refresh_requests=(),
+            new_intents=(),
+        )
+    cycle, epoch, session_active = advance(
+        state.cycle,
+        state.reset_epoch,
+        now,
+        graph.reset_policy.business_days,
+        graph.reset_policy.calendar_version,
+    )
+    if epoch != state.reset_epoch or (state.cycle is None and state.evaluation_at is not None):
+        # Legacy runs with no cycle cannot safely inherit pre-cycle condition state.
+        state = state.model_copy(
+            update={"memory": {}, "children": {}, "pending": {}, "refresh_attempted": ()}
+        )
+    state = state.model_copy(update={"cycle": cycle, "reset_epoch": epoch})
+    if not session_active:
+        return EvaluationResult(
+            state=state.model_copy(
+                update={
+                    "evaluation_at": now,
+                    "evaluation_seq": state.evaluation_seq + 1,
+                    "pending": {},
+                }
+            ),
+            nodes={
+                n.node_id: NodeResult(
+                    raw=Truth.UNEVALUATED,
+                    effective=Truth.UNEVALUATED,
+                    reason="outside_regular_session",
+                )
+                for n in graph.nodes
+            },
+            refresh_requests=(),
+            new_intents=(),
+        )
     memory, pending = dict(state.memory), dict(state.pending)
     children = dict(state.children)
     emitted = list(state.emitted)
@@ -569,8 +627,17 @@ def evaluate(
     requests: list[RefreshRequest] = []
     intents: list[Intent] = []
     nodes = {n.node_id: n for n in graph.nodes}
-    obs = {o.series_id: o for o in event.observations}
-    frames = {(f.group_id, f.version): f for f in event.groups}
+    obs = {
+        o.series_id: o
+        for o in event.observations
+        if o.source_event_at is not None and o.source_event_at >= cycle.first_open
+    }
+    frames = {
+        (f.group_id, f.version): f.model_copy(
+            update={"samples": tuple(s for s in f.samples if s.source_event_at >= cycle.first_open)}
+        )
+        for f in event.groups
+    }
     group_defs = groups or {}
     workflow_defs = workflows or {}
     referenced = validate_dependencies(graph, workflow_defs)
@@ -680,10 +747,16 @@ def evaluate(
             key = canonical_sha256(refs)
             if raw == Truth.FALSE:
                 armed = True
-            elif raw == Truth.TRUE and armed and refs and key != old.last_ref:
-                hits += 1
+            elif (
+                raw == Truth.TRUE
+                and armed
+                and refs
+                and key != old.last_ref
+                and hits < node.config.hits
+            ):
+                hits = min(hits + 1, node.config.hits)
                 armed = False
-                if hits == 1:
+                if hits == node.config.hits and node.config.expires_seconds is not None:
                     expiry = now + timedelta(seconds=node.config.expires_seconds)
                 old = old.model_copy(update={"last_ref": key})
             memory[i] = old.model_copy(update={"hits": hits, "armed": armed, "expires": expiry})
@@ -768,7 +841,11 @@ def evaluate(
             pending.pop(i, None)
             attempted.discard(i)
             continue
-        if any(x.node_id == i for x in emitted):
+        if any(
+            x.node_id == i
+            and (graph.execution_policy != "repeat_per_cycle" or x.reset_epoch == epoch)
+            for x in emitted
+        ):
             record(i, Truth.SKIPPED, "intent_already_emitted", prior.input_refs)
             continue
         risk = graph.risk
@@ -841,7 +918,20 @@ def evaluate(
                 and event.refresh.status == "completed"
             ):
                 intent = Intent(
-                    intent_id=canonical_sha256([state.run_id, graph.approval_hash(), i]),
+                    intent_id=canonical_sha256(
+                        [state.run_id, graph.approval_hash(), i]
+                        if graph.execution_policy != "repeat_per_cycle"
+                        else [
+                            "DRY_RUN",
+                            graph.workflow_id,
+                            graph.workflow_version,
+                            state.run_id,
+                            graph.approval_hash(),
+                            epoch,
+                            i,
+                            0,
+                        ]
+                    ),
                     node_id=i,
                     instrument_id=cfg.instrument_id,
                     side=cfg.side,
@@ -850,6 +940,7 @@ def evaluate(
                     notional_usd=decimal_string(notional),
                     observation_id=price.observation_id,
                     refresh_generation=request.generation,
+                    reset_epoch=epoch,
                 )
                 pending.pop(i)
                 emitted.append(intent)
@@ -857,7 +948,7 @@ def evaluate(
                 record(i, Truth.TRUE, "dry_run_intent", prior.input_refs)
             else:
                 record(i, Truth.UNKNOWN, "refresh_pending", prior.input_refs)
-        elif i not in attempted:
+        elif i not in attempted and event.refresh is None:
             request = RefreshRequest(
                 generation=canonical_sha256([state.run_id, state.reset_epoch, i, event.event_id]),
                 node_id=i,

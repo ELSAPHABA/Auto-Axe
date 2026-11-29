@@ -362,7 +362,7 @@ def main():
                     "SELECT version_num FROM ops.alembic_version",
                 ]
             ).stdout.strip()
-            if revision != "0028_workflow_core":
+            if revision != "0029_workflow_cycles":
                 raise RuntimeError("unexpected migration head")
             run(
                 [

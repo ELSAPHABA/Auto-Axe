@@ -18,3 +18,9 @@
 - Vite production build는 통과했지만 500 kB 기준 초과 chunk 경고가 출력되었다(React Flow 포함 index 약 548 kB, ECharts 공용 chunk 약 506 kB). 오류가 아니며 이번에는 기준을 임의 상향하지 않았다. Phase 3 UI 후속 성능 검토에서 route-level lazy loading 등 검토 필요.
 
 [세션 기록](../../.ai-context/phases/phase-03/2026-11-29-01.md) 및 [구현 현황](../development/PHASE_03_IMPLEMENTATION.md) 참조.
+
+## TS-03-04 — 거래일 리셋 및 기존 갱신 ACK의 경계
+
+- 기존 평가에서 ResetPolicy가 선언에 그쳤고, 직접 전달한 합성 ACK만으로 평가가 재개되는 문제가 있었다. 공식 일정 버전 고정, epoch 전환 및 기존 누적 한도 보존, 0029 refresh lifecycle/immutable snapshot, 별도 commit 후 재조회로 보강. 기존 v2의 absent execution_policy는 canonical serialization에서 제외하여 저장된 승인 hash를 보존한다. 이전 기록의 갱신 성공 여부는 추정하지 않는다.
+- 구현 중 boolean session_active와 기존 activation list의 변수명 충돌이 mypy 오류를 일으켰으며 이름 분리로 해결했다. SQL 장문은 Ruff E501에 따라 분할했다. PG17 새 DB에서 0029 적용/동시 요청/Stop-after-stage/주기별 Intent unique 검증 통과. 기존 0028 데이터가 있는 DB의 실제 업그레이드 검증은 아직 하지 않았다.
+- 정규장 시간 검수 범위 밖 또는 직접 생성한 시장 ACK는 허용하지 않는다. 실제 provider refresh/scheduler는 후속 작업. 자세한 결과는 [세션 02](../../.ai-context/phases/phase-03/2026-11-29-02.md).

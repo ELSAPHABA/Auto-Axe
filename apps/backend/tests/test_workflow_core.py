@@ -340,7 +340,7 @@ def test_latch_counts_distinct_rearmed_events():
         s = result.state
         assert result.nodes["l"].hits == hits
     assert result.nodes["r"].effective == Truth.TRUE
-    expiry = evaluate(graph, s, event(31))
+    expiry = evaluate(graph, s, event(36))
     assert expiry.nodes["l"].effective == Truth.FALSE
 
 

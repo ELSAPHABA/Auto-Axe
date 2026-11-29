@@ -344,6 +344,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/strategy/dry-runs/{run_id}/refresh/{generation}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Run Refresh */
+        post: operations["completeFixtureRefresh"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/strategy/dry-runs/{run_id}/stop": {
         parameters: {
             query?: never;
@@ -629,6 +646,13 @@ export interface components {
              * @enum {string}
              */
             node_type: "branch" | "condition_result" | "fork" | "sequence" | "stop";
+        };
+        /** Cycle */
+        Cycle: {
+            /** First Open */
+            first_open: string;
+            /** Last Close */
+            last_close: string;
         };
         /** DailyBar */
         DailyBar: {
@@ -1001,6 +1025,15 @@ export interface components {
              */
             source: "synthetic_fixture";
         };
+        /** FixtureRefreshInput */
+        FixtureRefreshInput: {
+            event: components["schemas"]["Evaluation"];
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "completed" | "failed";
+        };
         /** Graph */
         Graph: {
             /**
@@ -1008,6 +1041,8 @@ export interface components {
              * @default []
              */
             edges: components["schemas"]["Edge"][];
+            /** Execution Policy */
+            execution_policy?: ("once" | "repeat_per_cycle") | null;
             /**
              * Fixture Only
              * @default true
@@ -1537,6 +1572,11 @@ export interface components {
             /** Refresh Generation */
             refresh_generation: string;
             /**
+             * Reset Epoch
+             * @default 0
+             */
+            reset_epoch: number;
+            /**
              * Side
              * @enum {string}
              */
@@ -1601,7 +1641,7 @@ export interface components {
         /** LatchConfig */
         LatchConfig: {
             /** Expires Seconds */
-            expires_seconds: number;
+            expires_seconds?: number | null;
             /**
              * Hits
              * @default 1
@@ -2062,7 +2102,7 @@ export interface components {
         ResetPolicy: {
             /**
              * Business Days
-             * @default 5
+             * @default 1
              */
             business_days: number;
             /**
@@ -2152,6 +2192,7 @@ export interface components {
             children?: {
                 [key: string]: components["schemas"]["RunState"];
             };
+            cycle?: components["schemas"]["Cycle"] | null;
             /**
              * Emitted
              * @default []
@@ -3310,6 +3351,47 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["EvaluationPage"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    completeFixtureRefresh: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-CSRF-Token"?: string | null;
+            };
+            path: {
+                run_id: string;
+                generation: string;
+            };
+            cookie?: {
+                "__Host-autoaxe-sid"?: string | null;
+                "__Host-autoaxe-csrf"?: string | null;
+            };
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FixtureRefreshInput"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EvaluationResult"];
                 };
             };
             /** @description Validation Error */

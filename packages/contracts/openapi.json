@@ -479,6 +479,25 @@
         "title": "ControlNode",
         "type": "object"
       },
+      "Cycle": {
+        "additionalProperties": false,
+        "properties": {
+          "first_open": {
+            "title": "First Open",
+            "type": "string"
+          },
+          "last_close": {
+            "title": "Last Close",
+            "type": "string"
+          }
+        },
+        "required": [
+          "first_open",
+          "last_close"
+        ],
+        "title": "Cycle",
+        "type": "object"
+      },
       "DailyBar": {
         "additionalProperties": false,
         "properties": {
@@ -1529,6 +1548,28 @@
         "title": "FixturePageMeta",
         "type": "object"
       },
+      "FixtureRefreshInput": {
+        "additionalProperties": false,
+        "properties": {
+          "event": {
+            "$ref": "#/components/schemas/Evaluation"
+          },
+          "status": {
+            "enum": [
+              "completed",
+              "failed"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "event"
+        ],
+        "title": "FixtureRefreshInput",
+        "type": "object"
+      },
       "Graph": {
         "additionalProperties": false,
         "properties": {
@@ -1540,6 +1581,21 @@
             "maxItems": 300,
             "title": "Edges",
             "type": "array"
+          },
+          "execution_policy": {
+            "anyOf": [
+              {
+                "enum": [
+                  "once",
+                  "repeat_per_cycle"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Execution Policy"
           },
           "fixture_only": {
             "const": true,
@@ -2834,6 +2890,11 @@
             "title": "Refresh Generation",
             "type": "string"
           },
+          "reset_epoch": {
+            "default": 0,
+            "title": "Reset Epoch",
+            "type": "integer"
+          },
           "side": {
             "enum": [
               "BUY",
@@ -2985,10 +3046,17 @@
         "additionalProperties": false,
         "properties": {
           "expires_seconds": {
-            "maximum": 86400.0,
-            "minimum": 1.0,
-            "title": "Expires Seconds",
-            "type": "integer"
+            "anyOf": [
+              {
+                "maximum": 86400.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires Seconds"
           },
           "hits": {
             "default": 1,
@@ -2998,9 +3066,6 @@
             "type": "integer"
           }
         },
-        "required": [
-          "expires_seconds"
-        ],
         "title": "LatchConfig",
         "type": "object"
       },
@@ -4237,7 +4302,7 @@
         "additionalProperties": false,
         "properties": {
           "business_days": {
-            "default": 5,
+            "default": 1,
             "maximum": 250.0,
             "minimum": 1.0,
             "title": "Business Days",
@@ -4427,6 +4492,16 @@
             },
             "title": "Children",
             "type": "object"
+          },
+          "cycle": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Cycle"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "emitted": {
             "default": [],
@@ -7085,6 +7160,119 @@
           }
         },
         "summary": "Run History",
+        "tags": [
+          "strategy-fixture"
+        ]
+      }
+    },
+    "/api/v1/strategy/dry-runs/{run_id}/refresh/{generation}": {
+      "post": {
+        "operationId": "completeFixtureRefresh",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9_.:-]+$",
+              "title": "Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "generation",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{64}$",
+              "title": "Generation",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-CSRF-Token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Csrf-Token"
+            }
+          },
+          {
+            "in": "cookie",
+            "name": "__Host-autoaxe-sid",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "  Host-Autoaxe-Sid"
+            }
+          },
+          {
+            "in": "cookie",
+            "name": "__Host-autoaxe-csrf",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "  Host-Autoaxe-Csrf"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FixtureRefreshInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EvaluationResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Run Refresh",
         "tags": [
           "strategy-fixture"
         ]

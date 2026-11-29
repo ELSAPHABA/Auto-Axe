@@ -4,7 +4,7 @@ import hmac
 import os
 from collections.abc import Iterator
 from contextlib import contextmanager
-from typing import Annotated, Any, cast
+from typing import Annotated, Any, Literal, cast
 
 import psycopg
 from fastapi import APIRouter, Cookie, Depends, Header, HTTPException, Query, Request, Response
@@ -81,6 +81,11 @@ class RunStart(Model):
 class EvaluationPage(Model):
     data: list[EvaluationResult]
     next_cursor: int | None
+
+
+class FixtureRefreshInput(Model):
+    status: Literal["completed", "failed"]
+    event: Evaluation
 
 
 async def strict_body(request: Request) -> None:
@@ -360,6 +365,40 @@ def run_evaluate(
         digest = store.check_import(app, grant.subject_ref, run_id)
         with dry() as mode:
             return store.commit_evaluation(mode, grant.subject_ref, run_id, digest, body)
+
+
+@router.post(
+    "/dry-runs/{run_id}/refresh/{generation}",
+    operation_id="completeFixtureRefresh",
+    dependencies=[BodyCheck],
+)
+def run_refresh(
+    run_id: Id,
+    generation: Hash,
+    body: FixtureRefreshInput,
+    request: Request,
+    sid: Sid = None,
+    cookie: CsrfCookie = None,
+    header: CsrfHeader = None,
+) -> EvaluationResult:
+    with authority(sid, "workflows:run", csrf(request, cookie, header), RUN_ROLES) as (app, grant):
+        digest = store.check_import(app, grant.subject_ref, run_id)
+        with dry() as mode:
+            store.stage_fixture_refresh(
+                mode,
+                grant.subject_ref,
+                run_id,
+                digest,
+                generation,
+                body.status,
+                body.event,
+            )
+        # The first transaction has committed; stop and state are checked again
+        # under the run lock. A retry after a crash reuses the exact snapshot.
+        with dry() as mode:
+            return store.consume_fixture_refresh(
+                mode, grant.subject_ref, run_id, digest, generation
+            )
 
 
 @router.post("/dry-runs/{run_id}/stop", operation_id="stopFixtureDryRun")
