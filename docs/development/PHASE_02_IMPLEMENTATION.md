@@ -2,7 +2,11 @@
 
 2026-11-27 KST. 원본 [Phase 계획](PHASE_PLAN.md) §5의 P2.1~P2.8을 변경하지 않는다. [상세 세션 기록](../../.ai-context/phases/phase-02/2026-11-27-01.md) · [별도 트러블슈팅](../troubleshooting/phase-02.md) · [전체 운영 맥락](../../.ai-context/CONTEXT.md).
 
-## 최신 사용자 변경 — Session 40
+## 최신 사용자 변경 — Session 41
+
+[Session 41](../../.ai-context/phases/phase-02/2026-11-29-41.md): GitHub 실제 CSV/JSON HTTP 200, 운영 PinnedHTTPS 단발 진단, scraper/backend 8회의·47구간 일치 확인. PG17 합성 429→fallback→CME 복구 회귀 및 실제 Docker core 0027/HTTP/SSE/미승인 두 source 차단 통과. 운영 설정, CME 이용권 및 실제 직접 수집/영속 실데이터 수집 미검증. Phase2 VALIDATION_PENDING.
+
+## 이전 사용자 변경 — Session 40
 
 [Session 40](../../.ai-context/phases/phase-02/2026-11-29-40.md): 사용자 지정 GitHub 참고 저장소의 회의별 탭 수집 방식 독립 구현(v4 후보), CSV/daily JSON fallback 별도 권한/시계열/검수 승격, 0027 migration, 18번째 opt-in profile 및 대시보드 출처·날짜 표시. [수집 계약](../indicator-collection/CME_FedWatch.md). 실제 provider 권한/DOM/운영 수집 미검증, Phase2 VALIDATION_PENDING.
 

@@ -4,6 +4,10 @@ Session 29, 2026-11-28. User-selected source: [CME FedWatch Korean page](https:/
 
 ## Implementation
 
+### Session 41 — real archive compatibility validation (2026-11-29)
+
+The actual reference repository commit de91a6630cb97c5b3e6810c425def86fd977b66b was inspected. Its CSV and matching 2026-11-29 daily JSON were downloaded via public HTTPS and parsed successfully, then retrieved with the application's fixed PinnedHTTPS transport in a bounded read-only diagnostic (not a production worker/lease). Hashes matched the pinned files. Both formats independently passed the backend candidate validator; all 8 meetings/47 target ranges agreed. Raw data and candidates were not persisted. The disposable PostgreSQL integration test now exercises a synthetic HTTP 429, Retry-After, archive scheduling and reviewed promotion, recovery to CME and stopping archive scheduling. No production grant, live manifest, real provider authorization or operational egress was established; .env.phase2 absent. See [Session 41](../../.ai-context/phases/phase-02/2026-11-29-41.md).
+
 ### Session 40 — meeting-by-meeting capture and GitHub archive fallback
 
 User selected [cme-fedwatch-tracker](https://github.com/zuowood1234/cme-fedwatch-tracker) as a reference and fallback. Its Chinese-page collector iterates visible meeting tabs and parses per-meeting target-rate probabilities. Auto-Axe independently implements that workflow for the existing reviewed Korean-page source; it does not vendor the reference scraper or its market data.

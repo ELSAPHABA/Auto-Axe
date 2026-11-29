@@ -69,6 +69,7 @@ async function main() {
   await status(prefix+'stream',401,false);
   await status(prefix+'snapshot',200);
   await status(prefix+'market/US_FED_RATE_PROBABILITY',403);
+  await status(prefix+'market/US_FED_RATE_PROBABILITY_ARCHIVE',403);
   let s = await stream();
   try {await expectEvent(s,'ready'); await expectEvent(s,'heartbeat');}
   finally {await s.close();}

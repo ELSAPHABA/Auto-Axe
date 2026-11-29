@@ -209,7 +209,25 @@ def test_generic_scheduler_and_review_fences(monkeypatch, cnn_details):
             )
             assert len(rows) == 1
             assert fedwatch_view(rows[0]).meetings[0].hike == "7"
-        grant("cme_fedwatch", adapter=False)
+        # Exercise actual failure reporting, not merely unavailable permission.
+        reset_due("cme_fedwatch")
+        assert tick("cme_fedwatch") == "scheduled"
+        failed_fw = lease("cme_fedwatch")
+        with psycopg.connect(market) as conn:
+            assert (
+                fail(
+                    conn,
+                    failed_fw.job_id,
+                    failed_fw.source_id,
+                    failed_fw.lease_token,
+                    failed_fw.nonce,
+                    reason="http",
+                    http_status=429,
+                    retry_header="1800",
+                )
+                == "failed"
+            )
+        assert tick("cme_fedwatch") == "blocked"
         assert tick("cme_fedwatch_archive") == "scheduled"
         archived = lease("cme_fedwatch_archive")
         archive_sid = "US_FED_RATE_PROBABILITY_ARCHIVE"
@@ -233,13 +251,15 @@ def test_generic_scheduler_and_review_fences(monkeypatch, cnn_details):
         with psycopg.connect(read_dsn) as conn:
             cutoff = conn.execute("SELECT clock_timestamp()").fetchone()[0]
             assert (
-                authorized_observations(
-                    conn,
-                    series_id=candidate["series_id"],
-                    cutoff=cutoff,
-                    private_use=True,
+                len(
+                    authorized_observations(
+                        conn,
+                        series_id=candidate["series_id"],
+                        cutoff=cutoff,
+                        private_use=True,
+                    )
                 )
-                == []
+                == 1
             )
             with pytest.raises(PermissionDenied):
                 authorized_observations(conn, series_id=archive_sid, cutoff=cutoff)
@@ -251,6 +271,31 @@ def test_generic_scheduler_and_review_fences(monkeypatch, cnn_details):
             assert str(view.snapshot_date) == snapshot
             assert view.archive_format == "json"
             assert view.meetings[0].hike == "7"
+
+        # Simulate elapsed cooldown only in the disposable test database.
+        with psycopg.connect(admin, dbname="autoaxe_market") as conn:
+            conn.execute(
+                "UPDATE ops.poll_circuits SET retry_at=clock_timestamp()-interval '1 second' "
+                "WHERE source_id='cme_fedwatch'"
+            )
+        reset_due("cme_fedwatch")
+        assert tick("cme_fedwatch") == "scheduled"
+        recovered_fw = lease("cme_fedwatch")
+        quarantine(recovered_fw, [candidate])
+        review(recovered_fw, {candidate["series_id"]: "percent"})
+        with psycopg.connect(market) as conn:
+            assert promote_reviewed(conn, recovered_fw.job_id) == "promoted"
+        reset_due("cme_fedwatch_archive")
+        assert tick("cme_fedwatch_archive") == "not_due"
+        grant("cme_fedwatch", adapter=False)
+        with psycopg.connect(read_dsn) as conn:
+            cutoff = conn.execute("SELECT clock_timestamp()").fetchone()[0]
+            assert (
+                authorized_observations(
+                    conn, series_id=candidate["series_id"], cutoff=cutoff, private_use=True
+                )
+                == []
+            )
 
         assert tick("toss") == "blocked"
         grant("toss", adapter=False)
