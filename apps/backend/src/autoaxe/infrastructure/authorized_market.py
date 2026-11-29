@@ -48,7 +48,9 @@ def authorized_observations(
         or row[4] is not True
         or row[5] is not True
         or (row[6] is not True and not private_use)
-        or (series.source_id in {"toss", "cme_fedwatch"} and not private_use)
+        or (
+            series.source_id in {"toss", "cme_fedwatch", "cme_fedwatch_archive"} and not private_use
+        )
         or row[7] is None
         or not row[8]
     ):
@@ -75,9 +77,10 @@ def authorized_observations(
                 cutoff,
                 cutoff,
                 series.mapping_version,
-                series.source_id in {"toss", "cme_fedwatch"},
+                series.source_id in {"toss", "cme_fedwatch", "cme_fedwatch_archive"},
                 row[9],
-                series_id in {"NVDA_DAILY_OHLCV", "QLD_DAILY_OHLCV"},
+                series_id
+                in {"NVDA_DAILY_OHLCV", "QLD_DAILY_OHLCV", "US_FED_RATE_PROBABILITY_ARCHIVE"},
                 limit,
             ),
         ).fetchall()

@@ -525,3 +525,107 @@ def test_scrapling_dynamic_session_offline(monkeypatch, fixture):
     assert result["value"] == "7.0"
     assert browser.URL in requests and contract.frame_url in requests
     assert permit.call_count == 4
+
+
+@pytest.mark.parametrize("stale", [False, True])
+def test_reviewed_meeting_tabs_real_browser(monkeypatch, fixture, stale):
+    from urllib.parse import parse_qs
+
+    from playwright.sync_api import sync_playwright
+
+    from autoaxe_scraper import fedwatch_browser as browser
+    from autoaxe_scraper.transport import SourceBlocked
+
+    with sync_playwright() as pw:
+        if not Path(pw.chromium.executable_path).is_file():
+            pytest.skip("pinned Chromium not installed")
+    contract, _ = fixture
+    targets = ("fixture$meetingA", "fixture$meetingB", "fixture$meetingC")
+    contract = replace(
+        contract,
+        render_mode="dynamic",
+        selectors={
+            "iframe": "#frame",
+            "root": "#rates",
+            "meeting_tabs": "a.meeting",
+            "meeting_date": "#date",
+            "table": "table",
+        },
+        session_path="/User/QuikStrikeView.aspx",
+        meeting_targets=targets,
+        current_probability_header="Now",
+    )
+    entry = contract.frame_url
+    assert entry
+    session = entry.replace("QuikStrikeTools.aspx", "QuikStrikeView.aspx")
+    session += "&insid=123&qsid=11111111-2222-3333-4444-555555555555"
+    dates = [datetime.now(UTC).date() + timedelta(days=10 + i * 42) for i in range(3)]
+    links = "".join(
+        f"<a class=\"meeting\" href=\"javascript:__doPostBack('{target}','')\">{day}</a>"
+        for target, day in zip(targets, dates, strict=True)
+    )
+
+    def html(index):
+        return (
+            '<form method="post"><input type="hidden" name="__EVENTTARGET" id="target">'
+            '<input type="hidden" name="__EVENTARGUMENT" id="arg" value="">'
+            + links
+            + "</form><script>function __doPostBack(t,a){"
+            'document.getElementById("target").value=t;document.forms[0].submit()}</script>'
+            f'<div id="rates"><p id="date">{dates[index]}</p><table>'
+            "<tr><th>Target Rate (bps)</th><th>Now</th><th>1 Day</th></tr>"
+            f"<tr><td>375-400 (Current)</td><td>{93 - index}%</td><td>0%</td></tr>"
+            f"<tr><td>400-425</td><td>{7 + index}%</td><td>0%</td></tr></table></div>"
+        )
+
+    calls = []
+
+    class OfflineRoute:
+        def __init__(self, route):
+            self.route = route
+            self.request = route.request
+
+        def fetch(self, **kwargs):
+            req = self.request
+            if req.method == "POST" and req.url == session:
+                target = parse_qs(req.post_data)["__EVENTTARGET"][0]
+                calls.append(target)
+                body = html(0 if stale else targets.index(target))
+            else:
+                body = {
+                    browser.URL: f'<iframe id="frame" src="{entry}"></iframe>',
+                    entry: "<script>setTimeout(()=>location.assign("
+                    + json.dumps(session)
+                    + "), 100)</script>",
+                    session: html(0),
+                }.get(req.url)
+            response = MagicMock()
+            response.status = 200 if body is not None else 404
+            response.headers = {}
+            response.body.return_value = (body or "").encode()
+            return response
+
+        def fulfill(self, *, response):
+            self.route.fulfill(
+                status=response.status, content_type="text/html", body=response.body()
+            )
+
+        def abort(self, reason):
+            self.route.abort(reason)
+
+    def configure(context, fence):
+        context.route("**/*", lambda route: fence.handle(OfflineRoute(route)))
+        context.route_web_socket("**/*", lambda ws: ws.close(code=1008, reason="offline"))
+
+    monkeypatch.setattr(browser, "configure", configure)
+    monkeypatch.setattr(browser, "public_addresses", lambda host: ["203.0.113.1"])
+    monkeypatch.setenv("AUTOAXE_FEDWATCH_EGRESS_VERIFIED", "1")
+    if stale:
+        with pytest.raises(SourceBlocked):
+            fedwatch.fetch_fedwatch(contract, permit=MagicMock())
+        assert calls == [targets[1]]
+    else:
+        result = fedwatch.fetch_fedwatch(contract, permit=MagicMock())
+        assert result["value"] == "7"
+        assert len(result["details"]["meetings"]) == 3
+        assert calls == list(targets[1:])

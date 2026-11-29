@@ -34,6 +34,8 @@ class DOMContract:
     meeting_date_format: str = "iso"
     postback_target: str | None = None
     session_path: str | None = None
+    meeting_targets: tuple[str, ...] = ()
+    current_probability_header: str | None = None
 
     def check(self, source: str, version: int | None = None) -> None:
         if (
@@ -60,7 +62,13 @@ def load_contract(source: str) -> DOMContract:
         and type(data.get("version")) is int
         and data["version"] in (2, 3)
     )
-    changed_path_flow = session_flow and data["version"] == 3
+    meeting_flow = (
+        source == "cme_fedwatch"
+        and isinstance(data, dict)
+        and type(data.get("version")) is int
+        and data["version"] == 4
+    )
+    changed_path_flow = (session_flow and data["version"] == 3) or meeting_flow
     if (
         not isinstance(data, dict)
         or set(data)
@@ -81,9 +89,11 @@ def load_contract(source: str) -> DOMContract:
             )
             | ({"postback_target"} if session_flow else set())
             | ({"session_path"} if changed_path_flow else set())
+            | ({"meeting_targets", "current_probability_header"} if meeting_flow else set())
         )
         or type(data["version"]) is not int
-        or data["version"] != (3 if changed_path_flow else 2 if session_flow else 1)
+        or data["version"]
+        != (4 if meeting_flow else 3 if changed_path_flow else 2 if session_flow else 1)
         or data["source_id"] != source
         or source not in FIELDS
         or data["source_url"] != fixed_target(source).url
@@ -93,7 +103,11 @@ def load_contract(source: str) -> DOMContract:
         or not 1 <= len(data["evidence_ref"].strip()) <= 512
         or not isinstance(data["selectors"], dict)
         or set(data["selectors"])
-        != (FIELDS[source] | ({"probabilities_tab"} if source == "cme_fedwatch" else set()))
+        != (
+            {"iframe", "root", "table", "meeting_tabs", "meeting_date"}
+            if meeting_flow
+            else FIELDS[source] | ({"probabilities_tab"} if source == "cme_fedwatch" else set())
+        )
         or any(
             not isinstance(s, str) or not 1 <= len(s) <= 256 or "::" in s
             for s in data["selectors"].values()
@@ -128,6 +142,27 @@ def load_contract(source: str) -> DOMContract:
             raise SchemaChanged("reviewed postback target required")
         if changed_path_flow and data["session_path"] != "/User/QuikStrikeView.aspx":
             raise SchemaChanged("reviewed FedWatch session document path required")
+        if meeting_flow:
+            targets = data["meeting_targets"]
+            now_header = data["current_probability_header"]
+            if (
+                not isinstance(targets, list)
+                or not 1 <= len(targets) <= 24
+                or any(
+                    not isinstance(t, str)
+                    or len(t) > 256
+                    or not re.fullmatch(r"[A-Za-z0-9_]+(?:\$[A-Za-z0-9_]+)+", t)
+                    for t in targets
+                )
+                or len(set(targets)) != len(targets)
+                or not isinstance(now_header, str)
+                or not 1 <= len(now_header.strip()) <= 80
+                or now_header == "Target Rate (bps)"
+                or header is not None
+            ):
+                raise SchemaChanged(
+                    "reviewed FedWatch meeting targets and probability header required"
+                )
     contract = DOMContract(
         source,
         data["permission_version"],
@@ -139,6 +174,8 @@ def load_contract(source: str) -> DOMContract:
         data.get("meeting_date_format", "iso"),
         data.get("postback_target"),
         data.get("session_path"),
+        tuple(data.get("meeting_targets", ())),
+        data.get("current_probability_header"),
     )
     contract.check(source)
     return contract

@@ -229,3 +229,62 @@ def fetch_fedwatch(contract: DOMContract, *, permit: Callable[[], None]) -> dict
     from autoaxe_scraper.fedwatch_browser import fetch_rendered
 
     return fetch_rendered(contract, permit=permit)
+
+
+def meeting_label_date(raw: str, *, today: date) -> date:
+    """Strict English visible tab/date label; compact two-digit years supported."""
+    try:
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", raw):
+            result = date.fromisoformat(raw)
+        else:
+            match = re.fullmatch(r"(\d{1,2}) ([A-Z][a-z]{2}) ?(\d{2}|\d{4})", raw)
+            if match is None:
+                raise ValueError("unreviewed meeting label")
+            day, month, year = match.groups()
+            months = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
+            result = date(
+                int(year) + (2000 if len(year) == 2 else 0), months.index(month) + 1, int(day)
+            )
+        if not 0 <= (result - today).days <= 730:
+            raise ValueError("meeting outside horizon")
+        return result
+    except ValueError as exc:
+        raise SchemaChanged("invalid FedWatch meeting date label") from exc
+
+
+def parse_meeting_rows(
+    meeting: date, heads: list[str], rows: list[list[str]], *, today: date, now_header: str
+) -> dict[str, Any]:
+    """Normalize the Current-view vertical distribution, not comparison columns."""
+    if (
+        not 2 <= len(heads) <= 8
+        or heads[0] != "Target Rate (bps)"
+        or now_header == heads[0]
+        or heads.count(now_header) != 1
+        or not 1 <= len(rows) <= 81
+    ):
+        raise SchemaChanged("FedWatch meeting table header or row count changed")
+    index = heads.index(now_header)
+    bands, values, current = [], [], []
+    for row in rows:
+        if len(row) != len(heads):
+            raise SchemaChanged("FedWatch meeting table row width changed")
+        raw = row[0]
+        label = raw.removesuffix(" (Current)")
+        bp(label)
+        if raw != label:
+            current.append(label)
+        bands.append(label)
+        raw_value = row[index]
+        if not re.fullmatch(r"\d{1,3}(?:\.\d{1,4})?%?", raw_value):
+            raise SchemaChanged("invalid current meeting probability")
+        values.append(raw_value if raw_value.endswith("%") else raw_value + "%")
+    if len(current) != 1:
+        raise SchemaChanged("missing or ambiguous current target range")
+    return parse_display(
+        "Target Rate - Probabilities",
+        current[0],
+        ["Meeting Date", *bands],
+        [[meeting.isoformat(), *values]],
+        today=today,
+    )

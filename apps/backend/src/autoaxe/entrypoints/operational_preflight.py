@@ -25,9 +25,10 @@ def main() -> None:
                     conn.execute(
                         "SELECT net_display_rounding_usd FROM indicators.seibro_top50_rows LIMIT 0"
                     )
-                    if not conn.execute(
-                        "SELECT 1 FROM catalog.series WHERE series_id='US_FED_RATE_PROBABILITY'"
-                    ).fetchone():
+                    if conn.execute(
+                        "SELECT count(*) FROM catalog.series WHERE series_id IN "
+                        "('US_FED_RATE_PROBABILITY','US_FED_RATE_PROBABILITY_ARCHIVE')"
+                    ).fetchone() != (2,):
                         raise ValueError("FedWatch migration required")
                     if not conn.execute("SELECT 1 FROM catalog.series LIMIT 1").fetchone():
                         raise ValueError("market registry not provisioned")

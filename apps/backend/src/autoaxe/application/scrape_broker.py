@@ -16,6 +16,7 @@ from autoaxe.application.cnn_graphs import save_graphs, validate_details
 from autoaxe.application.market_worker import record_health
 from autoaxe.domain.canonical import canonical_sha256
 from autoaxe.domain.catalog import SOURCE_URLS, catalog
+from autoaxe.domain.fedwatch import ARCHIVE_SID, ARCHIVE_SOURCE, archive_details
 from autoaxe.domain.fedwatch import SID as FEDWATCH_SID
 from autoaxe.domain.fedwatch import validate_candidate as validate_fedwatch
 from autoaxe.domain.market import Candidate, Quality
@@ -24,9 +25,10 @@ from autoaxe.infrastructure.jobs import retry_after
 from autoaxe.infrastructure.market_store import PermissionDenied, gate, ingest, verify_connection
 from autoaxe.infrastructure.sessions import digest
 
-SOURCES = {"cnn", "pizzint", "dramexchange", "seibro", "toss", "cme_fedwatch"}
+SOURCES = {"cnn", "pizzint", "dramexchange", "seibro", "toss", "cme_fedwatch", ARCHIVE_SOURCE}
 SERIES = {
     "cme_fedwatch": (FEDWATCH_SID,),
+    ARCHIVE_SOURCE: (ARCHIVE_SID,),
     "cnn": ("CNN_FEAR_GREED_CNN",),
     "dramexchange": ("DRAM_DDR5_UDIMM_AUTO", "DRAM_DDR5_RDIMM_AUTO"),
     "toss": ("UST_2Y_TOSS",),
@@ -76,6 +78,8 @@ def adapter_grant(conn: Connection[Any], source: str, version: int) -> int:
     # A renewed approval is not a license to shorten an outstanding Retry-After.
     if circuit and ((circuit[0] == version and circuit[1]) or circuit[2]):
         raise PermissionDenied("source circuit open")
+    if source == ARCHIVE_SOURCE:
+        return max(int(row[0]), 3600)
     return max(int(row[0]), 900) if source in {"toss", "cme_fedwatch"} else int(row[0])
 
 
@@ -91,6 +95,23 @@ def reap(conn: Connection[Any], source: str) -> int:
     if any(row[0] is not None for row in rows):
         health(conn, source, "unknown", "scrape_lease_expired")
     return len(rows)
+
+
+def archive_needed(conn: Connection[Any]) -> bool:
+    """A separate grant permits archive polling only when primary is unavailable.
+
+    A denied/failed CME request still records its own circuit and Retry-After.
+    No CME request, source approval or observation is synthesized by this test.
+    """
+    try:
+        adapter_grant(conn, "cme_fedwatch", permission(conn, "cme_fedwatch"))
+    except PermissionDenied:
+        return True
+    row = conn.execute(
+        "SELECT status FROM ops.scrape_jobs WHERE source_id='cme_fedwatch' "
+        "AND schedule_interval_seconds IS NOT NULL ORDER BY created_at DESC,id DESC LIMIT 1"
+    ).fetchone()
+    return row is not None and row[0] in {"failed", "revoked"}
 
 
 def schedule_due(conn: Connection[Any], source: str) -> str:
@@ -111,6 +132,8 @@ def schedule_due(conn: Connection[Any], source: str) -> str:
         )
         health(conn, source, "blocked", "scrape_permission_or_adapter_required")
         return "blocked"
+    if source == ARCHIVE_SOURCE and not archive_needed(conn):
+        return "not_due"
     if conn.execute(
         "SELECT 1 FROM ops.scrape_schedule WHERE source_id=%s AND next_due_at>clock_timestamp()",
         (source,),
@@ -249,6 +272,8 @@ def claim(
     if scheduled_only:
         version = permission(conn, source)
         adapter_grant(conn, source, version)
+        if source == ARCHIVE_SOURCE and not archive_needed(conn):
+            return None
     with conn.cursor(row_factory=dict_row) as cursor:
         row = cursor.execute(
             """SELECT * FROM ops.scrape_jobs WHERE source_id=%s
@@ -434,10 +459,10 @@ def complete(
 
 def validate_candidates(source: str, candidates: list[dict[str, Any]]) -> None:
     """Constrain quarantined candidate schema even if a trusted worker is compromised."""
-    if source == "cme_fedwatch":
+    if source in {"cme_fedwatch", ARCHIVE_SOURCE}:
         if len(candidates) != 1:
             raise ValueError("expected one FedWatch snapshot")
-        validate_fedwatch(candidates[0], datetime.now(UTC).date())
+        validate_fedwatch(candidates[0], datetime.now(UTC).date(), archive=source == ARCHIVE_SOURCE)
         return
     common = {"series_id", "value", "source_event_at", "quality"}
     dram_items = {
@@ -650,6 +675,9 @@ def promote_reviewed(conn: Connection[Any], job_id: str) -> str:
             )
             # Unknown source time must remain unknown; use per-job identity only.
             key = utc_string(stamp) if stamp else "review:" + job_id
+            if source == ARCHIVE_SOURCE:
+                snapshot, _, _ = archive_details(item["details"])
+                key = "archive:" + snapshot.isoformat()
             metadata: dict[str, Any] = {"automated_trading_allowed": trading_allowed}
             if source == "cnn":
                 metadata["category"] = item["category"]
@@ -667,8 +695,10 @@ def promote_reviewed(conn: Connection[Any], job_id: str) -> str:
                     symbol="ROB.US2YT-RR",
                     source_time_verified=False,
                 )
-            if source == "cme_fedwatch":
+            if source in {"cme_fedwatch", ARCHIVE_SOURCE}:
                 metadata.update(fedwatch=item["details"], source_time_verified=False)
+                if source == ARCHIVE_SOURCE:
+                    metadata["observation_date"] = snapshot.isoformat()
             candidate = Candidate(
                 sid,
                 key,

@@ -4,7 +4,7 @@
 
 ## 구성 및 준비
 
-`infra/compose/phase2-operational.yaml`은 기존에 마이그레이션된 PostgreSQL 17, 기존 HTTPS reverse proxy/OIDC 및 검증된 egress 네트워크에 연결한다. 자동 DB 생성, 마이그레이션, grant 부여, 모의 데이터 생성 및 외부 주문은 수행하지 않는다. 실제 DB 관리자 권한으로 백업 및 마이그레이션 head `0026_fedwatch`을 먼저 확인한다(버전 테이블 `ops.alembic_version`). 런타임 role에는 관리자 권한을 부여하지 않는다. 기존 개발용 `dev.yaml`과는 별개이다.
+`infra/compose/phase2-operational.yaml`은 기존에 마이그레이션된 PostgreSQL 17, 기존 HTTPS reverse proxy/OIDC 및 검증된 egress 네트워크에 연결한다. 자동 DB 생성, 마이그레이션, grant 부여, 모의 데이터 생성 및 외부 주문은 수행하지 않는다. 실제 DB 관리자 권한으로 백업 및 마이그레이션 head `0027_fedwatch_archive`를 먼저 확인한다(버전 테이블 `ops.alembic_version`). 런타임 role에는 관리자 권한을 부여하지 않는다. 기존 개발용 `dev.yaml`과는 별개이다.
 
 1. `docs/examples/phase2.env.example`을 루트 `.env.phase2`에 복사한다. 실제 비밀번호/키/DSN/인증서/공급자 계약은 Git에 저장하지 않는다. 세부 발급 절차는 [PROVIDER_SETUP](PROVIDER_SETUP.md) 참조.
 2. `AUTOAXE_APP_RUNTIME_DSN`은 `autoaxe_app_runtime`, `AUTOAXE_MARKET_READ_DSN`은 `autoaxe_market_read`, 수집용 DSN은 `autoaxe_market_runtime` 권한의 기존 DB로 설정한다. 사전 provision된 owner의 issuer|subject와 `indicators:read` scope가 필요하다.
@@ -43,7 +43,10 @@ Session 31에서 Chromium용 allowlist seccomp 프로필을 추가했다. Toss/F
 | vix / equity-volume / equity-daily | VIX 10초 TTL, 주식 거래량, OHLCV/지표 |
 | pizzint | DOUGHCON 전용 기존 300초 수집 |
 | cnn / dram / toss | 격리 worker, private mTLS broker, 영속 scheduler |
-| fedwatch | |
+| fedwatch | 검수된 CME browser manifest로 직접 수집 |
+| fedwatch-archive | CME 실패/사용 불가 시 별도 GitHub 일별 자료 수집, 최소 1시간 간격 |
+
+FedWatch 두 경로를 함께 구성하려면 `python scripts/phase2_ops.py --profile fedwatch --profile fedwatch-archive config`로 점검한다. 각각의 독립 source/adapter grant 및 실제 egress 검수가 선행되어야 한다. Archive에는 `AUTOAXE_FEDWATCH_ARCHIVE_EGRESS_NETWORK`와 `AUTOAXE_FEDWATCH_ARCHIVE_EGRESS_VERIFIED`를 사용한다. 실제 확인 후 동일 profile 인자로 `up --confirm-existing-infra --confirm-egress`를 실행한다. 후보 결과는 검수 및 승격 후에만 조회된다. [세부 수집 계약](../indicator-collection/CME_FedWatch.md).
 
 SEIBro는 기존 신뢰 호스트의 backend 환경에서 별도 실행한다. Docker socket을 컨테이너에 노출하지 않는 설계이다. 전용 이미지 빌드/네트워크/승인 후 `python -m autoaxe.entrypoints.seibro_review_cli run-daily --execute-approved --egress-verified` (backend venv, `AUTOAXE_MARKET_RUNTIME_DSN`, `AUTOAXE_SEIBRO_RESTRICTED_EGRESS_NETWORK` 및 기존 이미지/Compose 설정 필요). 운영 예약·15 scope 원자적 승격을 유지한다. 기존 [Compose 안내](../../infra/compose/README.md) 및 SEIBro 문서를 참조한다. BTC 현물 gap 복구는 검증된 historicalTrades 경로가 준비되기 전 fail closed; 금속 복구는 10 페이지/10,000 ID 제한. spot/metals 장애 시 검수 후 재시작하며 무제한 재접속하지 않는다.
 

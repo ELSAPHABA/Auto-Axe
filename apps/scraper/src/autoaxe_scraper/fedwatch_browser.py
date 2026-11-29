@@ -7,14 +7,21 @@ An independently restricted host egress network is mandatory.
 import os
 import re
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Any
 from urllib.parse import parse_qsl, urlsplit
 
 from playwright.sync_api import BrowserContext, Error, Frame, Locator, Page, Route
 from scrapling.fetchers import DynamicSession
 
-from autoaxe_scraper.fedwatch import SOURCE, frame_url, parse_display, session_url_matches
+from autoaxe_scraper.fedwatch import (
+    SOURCE,
+    frame_url,
+    meeting_label_date,
+    parse_display,
+    parse_meeting_rows,
+    session_url_matches,
+)
 from autoaxe_scraper.parsers import SchemaChanged
 from autoaxe_scraper.policy import fixed_target
 from autoaxe_scraper.reviewed_dom import DOMContract
@@ -31,6 +38,7 @@ class Fence:
         postback_target: str | None = None,
         permit: Callable[[], None] | None = None,
         session_path: str | None = None,
+        meeting_targets: tuple[str, ...] = (),
     ) -> None:
         self.frame = frame_url(frame)
         if postback_target is not None and (
@@ -39,8 +47,22 @@ class Fence:
         ):
             raise SchemaChanged("invalid postback target")
         self.postback_target = postback_target
+        if meeting_targets and (
+            postback_target is not None
+            or not 1 <= len(meeting_targets) <= 24
+            or len(set(meeting_targets)) != len(meeting_targets)
+            or any(
+                len(t) > 256 or not re.fullmatch(r"[A-Za-z0-9_]+(?:\$[A-Za-z0-9_]+)+", t)
+                for t in meeting_targets
+            )
+        ):
+            raise SchemaChanged("invalid reviewed meeting postback targets")
+        self.meeting_targets = meeting_targets
+        self.reviewed_targets = meeting_targets or ((postback_target,) if postback_target else ())
+        self.active_target: str | None = None
+        self.completed_targets: set[str] = set()
         if session_path is not None and (
-            not postback_target or session_path != "/User/QuikStrikeView.aspx"
+            not self.reviewed_targets or session_path != "/User/QuikStrikeView.aspx"
         ):
             raise SchemaChanged("invalid reviewed session document path")
         self.session_path = session_path
@@ -55,17 +77,22 @@ class Fence:
         self.requests = 0
         self.total = 0
 
-    def arm_postback(self, current: str) -> None:
+    def arm_postback(self, current: str, target: str | None = None) -> None:
+        target = target or self.postback_target
         if (
-            not self.postback_target
+            target is None
+            or target not in self.reviewed_targets
+            or target in self.completed_targets
             or self.error
             or self.session_url != current
             or self.postback_armed
-            or self.postback_complete
+            or (self.postback_complete and not self.meeting_targets)
         ):
             raise SourceBlocked("FedWatch postback not authorized by browser flow")
         if self.permit is not None:
             self.permit()
+        self.active_target = target
+        self.postback_complete = False
         self.postback_armed = True
 
     def reviewed_flow(self, route: Route) -> str:
@@ -124,7 +151,7 @@ class Fence:
                 )
             except (ValueError, UnicodeError) as exc:
                 raise SourceBlocked("FedWatch postback encoding changed") from exc
-            if [v for k, v in fields if k == "__EVENTTARGET"] != [self.postback_target] or [
+            if [v for k, v in fields if k == "__EVENTTARGET"] != [self.active_target] or [
                 v for k, v in fields if k == "__EVENTARGUMENT"
             ] != [""]:
                 raise SourceBlocked("FedWatch postback target changed")
@@ -147,7 +174,7 @@ class Fence:
             and not parts.username
             and not parts.password
         ):
-            if self.postback_target is not None:
+            if self.reviewed_targets:
                 try:
                     step = self.reviewed_flow(route)
                 except (Error, SourceBlocked):
@@ -167,7 +194,7 @@ class Fence:
             or parts.username
             or parts.password
             or (
-                self.postback_target is None
+                not self.reviewed_targets
                 and (
                     req.method != "GET"
                     or (req.is_navigation_request() and req.url not in (URL, self.frame))
@@ -212,6 +239,8 @@ class Fence:
                 elif step == "session":
                     self.session_url = req.url
                 elif step == "postback":
+                    assert self.active_target is not None
+                    self.completed_targets.add(self.active_target)
                     self.postback_complete = True
             finally:
                 response.dispose()
@@ -238,6 +267,76 @@ def visible_cells(locator: Locator, limit: int) -> list[str]:
     return [" ".join(visible_one(cell).inner_text(timeout=1000).split()) for cell in locator.all()]
 
 
+def read_meeting_tabs(frame: Frame, contract: DOMContract, fence: Fence) -> dict[str, Any]:
+    """Visit every reviewed visible meeting; reject stale, missing or partial results."""
+    today = datetime.now(UTC).date()
+    selectors = contract.selectors
+    targets = contract.meeting_targets
+    if not targets or not contract.current_probability_header:
+        raise SchemaChanged("reviewed meeting tabs required")
+
+    def tabs() -> list[tuple[str, str]]:
+        links = frame.locator(selectors["meeting_tabs"])
+        if links.count() != len(targets):
+            raise SchemaChanged("FedWatch meeting tab count changed")
+        records = []
+        for link, target in zip(links.all(), targets, strict=True):
+            link = visible_one(link)
+            if link.get_attribute("href") != f"javascript:__doPostBack('{target}','')":
+                raise SchemaChanged("FedWatch meeting postback target changed")
+            records.append((" ".join(link.inner_text(timeout=1000).split()), target))
+        return records
+
+    def displayed_date() -> date:
+        root = visible_one(frame.locator(selectors["root"]))
+        raw = visible_one(root.locator(selectors["meeting_date"])).inner_text(timeout=1000)
+        return meeting_label_date(" ".join(raw.split()), today=today)
+
+    records = tabs()
+    dates = [meeting_label_date(raw, today=today) for raw, _ in records]
+    if dates != sorted(set(dates)):
+        raise SchemaChanged("duplicate or unordered FedWatch meeting tabs")
+    combined: dict[str, Any] | None = None
+    for index, (meeting, target) in enumerate(zip(dates, targets, strict=True)):
+        if tabs() != records or frame.url != fence.session_url or fence.error:
+            raise SourceBlocked("FedWatch meeting session changed")
+        before = displayed_date()
+        if before != meeting:
+            fence.arm_postback(frame.url, target)
+            link = visible_one(frame.locator(selectors["meeting_tabs"]).nth(index))
+            with frame.expect_navigation(timeout=4000, wait_until="domcontentloaded"):
+                link.click(timeout=3000)
+            if not fence.postback_complete or fence.error or frame.url != fence.session_url:
+                raise SourceBlocked("FedWatch meeting postback did not complete")
+        if displayed_date() != meeting:
+            raise SchemaChanged("FedWatch meeting date did not change to selected tab")
+        root = visible_one(frame.locator(selectors["root"]))
+        table = visible_one(root.locator(selectors["table"]))
+        rows = table.locator("tr")
+        if not 2 <= rows.count() <= 82:
+            raise SchemaChanged("FedWatch meeting table row count changed")
+        heads = visible_cells(visible_one(rows.nth(0)).locator("th"), 8)
+        cells = [visible_cells(visible_one(row).locator("td"), 8) for row in rows.all()[1:]]
+        result = parse_meeting_rows(
+            meeting, heads, cells, today=today, now_header=contract.current_probability_header
+        )
+        if combined is None:
+            combined = result
+        else:
+            detail, other = combined["details"], result["details"]
+            if (detail["current_lower_bp"], detail["current_upper_bp"]) != (
+                other["current_lower_bp"],
+                other["current_upper_bp"],
+            ):
+                raise SchemaChanged("FedWatch current target changed across meetings")
+            detail["meetings"].extend(other["meetings"])
+        if fence.permit is not None:
+            fence.permit()
+    if combined is None or tabs() != records:
+        raise SchemaChanged("incomplete FedWatch meeting capture")
+    return combined
+
+
 def read_visible(page: Page, contract: DOMContract, fence: Fence | None = None) -> dict[str, Any]:
     if page.url != URL or not contract.frame_url:
         raise SchemaChanged("FedWatch page changed")
@@ -249,7 +348,7 @@ def read_visible(page: Page, contract: DOMContract, fence: Fence | None = None) 
     frame = element.content_frame() if element else None
     if frame is None:
         raise SchemaChanged("FedWatch frame navigation changed")
-    if contract.postback_target is not None:
+    if contract.postback_target is not None or contract.meeting_targets:
         if fence is None:
             raise SchemaChanged("reviewed browser flow required")
         frame.wait_for_url(
@@ -261,6 +360,12 @@ def read_visible(page: Page, contract: DOMContract, fence: Fence | None = None) 
             raise SchemaChanged("FedWatch session transition not observed")
     elif frame.url != contract.frame_url:
         raise SchemaChanged("FedWatch frame navigation changed")
+    if contract.meeting_targets:
+        assert fence is not None
+        result = read_meeting_tabs(frame, contract, fence)
+        if frame.url != fence.session_url or page.url != URL or frame != fence.entry_frame:
+            raise SchemaChanged("FedWatch navigation changed during meeting capture")
+        return result
     # Current is the default view in the public user guide. Only interact with
     # the uniquely reviewed visible Probabilities control, never guess a selector.
     if "probabilities_tab" in selectors:
@@ -306,7 +411,13 @@ def fetch_rendered(contract: DOMContract, *, permit: Callable[[], None]) -> dict
     contract.check(SOURCE)
     if os.getenv("AUTOAXE_FEDWATCH_EGRESS_VERIFIED") != "1" or not contract.frame_url:
         raise SourceBlocked("restricted FedWatch egress and reviewed frame required")
-    fence = Fence(contract.frame_url, contract.postback_target, permit, contract.session_path)
+    fence = Fence(
+        contract.frame_url,
+        contract.postback_target,
+        permit,
+        contract.session_path,
+        contract.meeting_targets,
+    )
     permit()
     for host in sorted(HOSTS):
         public_addresses(host)

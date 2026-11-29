@@ -25,6 +25,7 @@ TREASURY = {
 }
 SOURCE_URLS = {
     "cme_fedwatch": "https://www.cmegroup.com/trading/market-data-explanation-disclaimer.html",
+    "cme_fedwatch_archive": "https://github.com/zuowood1234/cme-fedwatch-tracker",
     "binance_spot": "https://developers.binance.com/en/docs/products/spot/web-socket-streams",
     "binance_futures": "https://developers.binance.com/en/docs/products/derivatives-trading-usds-futures/Introduction",
     "yfinance": "https://finance.yahoo.com/",
@@ -85,6 +86,17 @@ for _sid in MANUAL:
 
 def catalog() -> dict[str, Series]:
     rows = [
+        Series(
+            "US_FED_RATE_PROBABILITY_ARCHIVE",
+            "US_FED_RATE_PROBABILITY_ARCHIVE",
+            "cme_fedwatch_archive",
+            "FEDWATCH_ARCHIVE",
+            "fomc_target_rate_probability",
+            "percent",
+            None,
+            "snapshot",
+            None,
+        ),
         Series(
             "US_FED_RATE_PROBABILITY",
             "US_FED_RATE_PROBABILITY",

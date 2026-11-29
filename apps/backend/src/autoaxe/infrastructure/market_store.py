@@ -12,6 +12,7 @@ from psycopg.types.json import Jsonb
 
 from autoaxe.domain.canonical import canonical_sha256
 from autoaxe.domain.catalog import SOURCE_URLS, catalog
+from autoaxe.domain.fedwatch import ARCHIVE_SID, ARCHIVE_SOURCE, archive_details
 from autoaxe.domain.fedwatch import SID as FEDWATCH_SID
 from autoaxe.domain.fedwatch import validate_candidate as validate_fedwatch
 from autoaxe.domain.market import Candidate, Quality
@@ -94,7 +95,7 @@ def gate(conn: Connection[Any], series_id: str, action: str = "storage") -> dict
         raise PermissionDenied("retired PizzINT series")
     if series_id == "UST_2Y_NAVER":
         raise PermissionDenied("retired Naver series")
-    if series_id in {"UST_2Y_TOSS", "US_FED_RATE_PROBABILITY"} and action == "redistribution":
+    if series_id in {"UST_2Y_TOSS", FEDWATCH_SID, ARCHIVE_SID} and action == "redistribution":
         raise PermissionDenied("observations are private only")
     if series_id == "PENTAGON_PIZZA_PIZZINT" and action == "trading":
         raise PermissionDenied("DOUGHCON is informational only")
@@ -105,6 +106,7 @@ def gate(conn: Connection[Any], series_id: str, action: str = "storage") -> dict
         "VIX_YAHOO_WS",
         "CNN_FEAR_GREED_CNN",
         "US_FED_RATE_PROBABILITY",
+        ARCHIVE_SID,
     }:
         raise PermissionDenied("unverified WebSocket series is informational only")
     with conn.cursor(row_factory=dict_row) as cur:
@@ -182,7 +184,7 @@ def emit(
 def ingest(conn: Connection[Any], item: Candidate) -> tuple[str, int, bool]:
     """Lock per series, recheck gate, deduplicate and atomically append + outbox."""
     verify_connection(conn, write=True)
-    if item.series_id == FEDWATCH_SID:
+    if item.series_id in {FEDWATCH_SID, ARCHIVE_SID}:
         if (
             item.quality != Quality.MANUAL_CHECKED
             or item.source_event_at is not None
@@ -200,7 +202,15 @@ def ingest(conn: Connection[Any], item: Candidate) -> tuple[str, int, bool]:
                 "details": item.metadata.get("fedwatch"),
             },
             item.received_at.date(),
+            archive=item.series_id == ARCHIVE_SID,
         )
+        if item.series_id == ARCHIVE_SID:
+            snapshot, _, _ = archive_details(item.metadata.get("fedwatch"))
+            if (
+                item.key != "archive:" + snapshot.isoformat()
+                or item.metadata.get("observation_date") != snapshot.isoformat()
+            ):
+                raise ValueError("FedWatch archive event key must preserve snapshot day")
     # Admin permission updates must use the same source lock (see set_permission).
     series = catalog().get(item.series_id)
     if series is None:
@@ -310,8 +320,12 @@ def ingest(conn: Connection[Any], item: Candidate) -> tuple[str, int, bool]:
             partition_at,
             oid,
             version,
-            item.metadata.get("observation_date") if series.interval == "1d" else None,
-            item.metadata.get("observation_date") if series.interval == "1d" else None,
+            item.metadata.get("observation_date")
+            if series.interval == "1d" or item.series_id == ARCHIVE_SID
+            else None,
+            item.metadata.get("observation_date")
+            if series.interval == "1d" or item.series_id == ARCHIVE_SID
+            else None,
             version,
             item.source_event_at,
             version,
@@ -349,7 +363,7 @@ def set_permission(
     if (
         (source == "pizzint" and trading)
         or (source == "toss" and redistribution)
-        or (source == "cme_fedwatch" and (trading or redistribution))
+        or (source in {"cme_fedwatch", ARCHIVE_SOURCE} and (trading or redistribution))
     ):
         raise ValueError("source is private/informational only")
     conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("source:" + source,))

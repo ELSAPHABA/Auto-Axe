@@ -7,6 +7,9 @@ from typing import Any
 
 SID = "US_FED_RATE_PROBABILITY"
 SOURCE = "cme_fedwatch"
+ARCHIVE_SID = "US_FED_RATE_PROBABILITY_ARCHIVE"
+ARCHIVE_SOURCE = "cme_fedwatch_archive"
+ARCHIVE_URL = "https://github.com/zuowood1234/cme-fedwatch-tracker"
 URL = "https://www.cmegroup.com/ko/markets/interest-rates/cme-fedwatch-tool.html"
 
 
@@ -81,7 +84,30 @@ def validate_details(details: Any, today: date) -> list[dict[str, Any]]:
     return result
 
 
-def validate_candidate(item: Any, today: date) -> None:
+def archive_details(details: Any) -> tuple[date, str, dict[str, Any]]:
+    """The tracker snapshot day is NOT an official CME event timestamp."""
+    if not isinstance(details, dict) or set(details) != {
+        "current_lower_bp",
+        "current_upper_bp",
+        "meetings",
+        "snapshot_date",
+        "archive_format",
+    }:
+        raise ValueError("invalid FedWatch archive provenance")
+    raw = details["snapshot_date"]
+    if not isinstance(raw, str):
+        raise ValueError("invalid archive snapshot day")
+    snapshot = date.fromisoformat(raw)
+    if raw != snapshot.isoformat() or details["archive_format"] not in ("json", "csv"):
+        raise ValueError("invalid FedWatch archive provenance")
+    return (
+        snapshot,
+        details["archive_format"],
+        {k: v for k, v in details.items() if k not in {"snapshot_date", "archive_format"}},
+    )
+
+
+def validate_candidate(item: Any, today: date, *, archive: bool = False) -> None:
     if (
         not isinstance(item, dict)
         or set(item)
@@ -93,7 +119,7 @@ def validate_candidate(item: Any, today: date) -> None:
             "automated_trading_allowed",
             "details",
         }
-        or item["series_id"] != SID
+        or item["series_id"] != (ARCHIVE_SID if archive else SID)
         or item["source_event_at"] is not None
         or (
             item["quality"] != "manual_review_required"
@@ -101,7 +127,13 @@ def validate_candidate(item: Any, today: date) -> None:
         )
     ):
         raise ValueError("invalid FedWatch candidate")
-    meetings = validate_details(item["details"], today)
+    details = item["details"]
+    if archive:
+        snapshot, _, details = archive_details(details)
+        if not 0 <= (today - snapshot).days <= 7:
+            raise ValueError("archive snapshot outside accepted age")
+        today = snapshot
+    meetings = validate_details(details, today)
     value = item["value"]
     if (
         not isinstance(value, str)

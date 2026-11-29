@@ -23,6 +23,17 @@
             ],
             "title": "Collector Checked At"
           },
+          "collector_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Collector Reason"
+          },
           "collector_status": {
             "anyOf": [
               {
@@ -1093,6 +1104,17 @@
       "FedWatchDistribution": {
         "additionalProperties": false,
         "properties": {
+          "archive_format": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Archive Format"
+          },
           "current_lower_bp": {
             "title": "Current Lower Bp",
             "type": "integer"
@@ -1107,6 +1129,18 @@
             },
             "title": "Meetings",
             "type": "array"
+          },
+          "snapshot_date": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Snapshot Date"
           }
         },
         "required": [

@@ -292,3 +292,7 @@ Session 35: 합성 302 route.fulfill 후 다음 URL route callback을 받지 못
 2026-11-29: `CONTEXT.md`에 기록된 Session 38 로그와 CME 실검수 문서가 현재 체크아웃 및 추적 파일에 없다. `Get-Content` 파일 없음, `git ls-files` 마지막은 Session 37. 원인은 확인되지 않았으며 삭제 또는 복구를 추측하지 않는다. Session 37을 확인하고 현 상태를 [Session 39](../../.ai-context/phases/phase-02/2026-11-29-39.md)에 기록했다.
 
 참고 저장소 CSV는 중복 및 비금리 구간 요약 행이 존재하고 코드가 파싱 실패를 0으로 바꾸는 사례가 있다. 실제 CME/제3자 데이터 이용권, 일별 파일 및 실제 browser 계약은 미확인. 기존 검증을 완화하거나 출처를 바꾸어 저장하는 방안은 기각. 제품 수정 및 회귀 시험은 수행하지 않았다.
+
+## TS-02-57 — 회의별 FedWatch 수집 및 archive provenance
+
+Session 40: 참고 저장소의 CSV/daily JSON 스키마 및 회의별 탭 수집 코드를 확인했다. current_target 문자열에 다른 숫자가 붙은 사례가 있어 해당 필드를 신뢰하지 않고 명시적인 (Current) range만 사용한다. 각 회의 날짜 일치·유일성, 확률 합계, CSV/JSON 일치 여부를 검사하고 원본 시각은 추정하지 않는다. 이전 직접 수집 경로와 별도 원장/권한으로 구성했다. 처음 mypy에서 archive list의 heterogeneous dict 추론으로 Collection[str] index 오류 2건; list[dict[str, Any]] 명시 후 strict mypy 통과. 기존 오래된 CSV 행의 회의 날짜를 먼저 파싱하지 않고 최신 snapshot 선택 후 처리. 실제 Chromium 합성 탭 전환 및 stale 응답 거부 2/2, archive/기존 FedWatch 53/53, PG17 통합 1/1, UI 17/17, 운영 구성 3/3 통과. Playwright 종료 경고는 남음. 실제 CME/제3자 이용권·DOM 및 운영 egress 미검증; 기존 원격 Chromium sandbox 실패는 이번 작업의 해결 대상으로 변경하지 않음. [Session 40](../../.ai-context/phases/phase-02/2026-11-29-40.md).

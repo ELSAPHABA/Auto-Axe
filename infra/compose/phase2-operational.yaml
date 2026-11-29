@@ -204,7 +204,7 @@ services:
     command: ["/app/.venv/bin/python", "-m", "autoaxe.entrypoints.pizzint_cli"]
   scrape-broker:
     <<: *backend
-    profiles: [cnn, dram, toss, fedwatch]
+    profiles: [cnn, dram, toss, fedwatch, fedwatch-archive]
     networks: [market, control]
     environment:
       <<: *runtime
@@ -254,6 +254,24 @@ services:
     networks: [market]
     environment: *scheduler-env
     command: ["/app/.venv/bin/python", "-m", "autoaxe.entrypoints.scrape_scheduler_cli", "schedule", "--sources", "cme_fedwatch", "--daemon"]
+  fedwatch-archive-scheduler:
+    <<: *backend
+    profiles: [fedwatch-archive]
+    networks: [market]
+    environment: *scheduler-env
+    command: ["/app/.venv/bin/python", "-m", "autoaxe.entrypoints.scrape_scheduler_cli", "schedule", "--sources", "cme_fedwatch_archive", "--daemon"]
+  fedwatch-archive-worker:
+    <<: *worker
+    profiles: [fedwatch-archive]
+    build:
+      context: ../..
+      dockerfile: apps/scraper/Dockerfile
+      target: scraper
+    networks: [control, fedwatch-archive-egress]
+    environment:
+      <<: *worker-env
+      AUTOAXE_FEDWATCH_ARCHIVE_EGRESS_VERIFIED: ${AUTOAXE_FEDWATCH_ARCHIVE_EGRESS_VERIFIED:-0}
+    command: ["cme_fedwatch_archive", "--daemon"]
   fedwatch-worker:
     <<: *worker
     security_opt: ["no-new-privileges:true", "seccomp:./security/chromium-seccomp.json"]
@@ -361,3 +379,6 @@ networks:
   fedwatch-egress:
     external: true
     name: ${AUTOAXE_FEDWATCH_EGRESS_NETWORK:-unconfigured-fedwatch-egress}
+  fedwatch-archive-egress:
+    external: true
+    name: ${AUTOAXE_FEDWATCH_ARCHIVE_EGRESS_NETWORK:-unconfigured-fedwatch-archive-egress}

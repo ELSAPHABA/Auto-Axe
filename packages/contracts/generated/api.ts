@@ -306,6 +306,8 @@ export interface components {
             as_of: string;
             /** Collector Checked At */
             collector_checked_at?: string | null;
+            /** Collector Reason */
+            collector_reason?: string | null;
             /** Collector Status */
             collector_status?: string | null;
             /** Currency */
@@ -665,12 +667,16 @@ export interface components {
         FamilyState: "YES" | "NO" | "UNKNOWN";
         /** FedWatchDistribution */
         FedWatchDistribution: {
+            /** Archive Format */
+            archive_format?: string | null;
             /** Current Lower Bp */
             current_lower_bp: number;
             /** Current Upper Bp */
             current_upper_bp: number;
             /** Meetings */
             meetings: components["schemas"]["FedWatchMeeting"][];
+            /** Snapshot Date */
+            snapshot_date?: string | null;
         };
         /** FedWatchMeeting */
         FedWatchMeeting: {

@@ -80,6 +80,8 @@ def test_generic_scheduler_and_review_fences(monkeypatch, cnn_details):
                             if source == "dramexchange"
                             else 900
                             if source == "cme_fedwatch"
+                            else 3600
+                            if source == "cme_fedwatch_archive"
                             else 300,
                         ),
                     )
@@ -144,7 +146,10 @@ def test_generic_scheduler_and_review_fences(monkeypatch, cnn_details):
         from autoaxe.infrastructure.authorized_market import authorized_observations
 
         assert tick("cme_fedwatch") == "blocked"
+        assert tick("cme_fedwatch_archive") == "blocked"
         grant("cme_fedwatch")
+        grant("cme_fedwatch_archive")
+        assert tick("cme_fedwatch_archive") == "not_due"
         assert tick("cme_fedwatch") == "scheduled"
         fw = lease("cme_fedwatch")
         date = (datetime.now(UTC) + timedelta(days=10)).date().isoformat()
@@ -205,6 +210,26 @@ def test_generic_scheduler_and_review_fences(monkeypatch, cnn_details):
             assert len(rows) == 1
             assert fedwatch_view(rows[0]).meetings[0].hike == "7"
         grant("cme_fedwatch", adapter=False)
+        assert tick("cme_fedwatch_archive") == "scheduled"
+        archived = lease("cme_fedwatch_archive")
+        archive_sid = "US_FED_RATE_PROBABILITY_ARCHIVE"
+        snapshot = (datetime.now(UTC).date() - timedelta(days=1)).isoformat()
+        archive_candidate = {
+            **candidate,
+            "series_id": archive_sid,
+            "details": {
+                **candidate["details"],
+                "snapshot_date": snapshot,
+                "archive_format": "json",
+            },
+        }
+        quarantine(archived, [archive_candidate])
+        review(archived, {archive_sid: "percent"})
+        with psycopg.connect(market) as conn:
+            assert promote_reviewed(conn, archived.job_id) == "promoted"
+            assert promote_reviewed(conn, archived.job_id) == "duplicate"
+            with pytest.raises(PermissionDenied):
+                gate(conn, archive_sid, "trading")
         with psycopg.connect(read_dsn) as conn:
             cutoff = conn.execute("SELECT clock_timestamp()").fetchone()[0]
             assert (
@@ -216,6 +241,16 @@ def test_generic_scheduler_and_review_fences(monkeypatch, cnn_details):
                 )
                 == []
             )
+            with pytest.raises(PermissionDenied):
+                authorized_observations(conn, series_id=archive_sid, cutoff=cutoff)
+            archived_rows = authorized_observations(
+                conn, series_id=archive_sid, cutoff=cutoff, private_use=True
+            )
+            assert len(archived_rows) == 1
+            view = fedwatch_view(archived_rows[0])
+            assert str(view.snapshot_date) == snapshot
+            assert view.archive_format == "json"
+            assert view.meetings[0].hike == "7"
 
         assert tick("toss") == "blocked"
         grant("toss", adapter=False)

@@ -21,7 +21,12 @@ const meeting = (meeting_date: string, hike: string) => ({
   ],
 });
 
-function setup(authorized: boolean, asOf = "2026-11-28T00:00:00Z") {
+function setup(
+  authorized: boolean,
+  asOf = "2026-11-28T00:00:00Z",
+  primaryFailed = false,
+  archiveDay?: string,
+) {
   const fetcher = vi.fn(async (url: string) => {
     if (url.includes("/auth/session"))
       return {
@@ -33,7 +38,10 @@ function setup(authorized: boolean, asOf = "2026-11-28T00:00:00Z") {
       return {
         ok: true,
         json: async () => ({
-          meta: { as_of: asOf },
+          meta: {
+            as_of: asOf,
+            collector_status: primaryFailed ? "unknown" : "healthy",
+          },
           data: [
             {
               received_at: "2026-11-28T00:00:00Z",
@@ -47,6 +55,27 @@ function setup(authorized: boolean, asOf = "2026-11-28T00:00:00Z") {
               },
             },
           ],
+        }),
+      };
+    if (url.includes("/market/US_FED_RATE_PROBABILITY_ARCHIVE?limit=1"))
+      return {
+        ok: true,
+        json: async () => ({
+          meta: { as_of: asOf },
+          data: archiveDay
+            ? [
+                {
+                  received_at: asOf,
+                  fedwatch: {
+                    current_lower_bp: 375,
+                    current_upper_bp: 400,
+                    snapshot_date: archiveDay,
+                    archive_format: "json",
+                    meetings: [meeting("2026-12-09", "12")],
+                  },
+                },
+              ]
+            : [],
         }),
       };
     throw new Error("unexpected request");
@@ -91,4 +120,26 @@ test("FedWatch past meeting is labeled historical", async () => {
   expect(
     await screen.findByText("지난 회의의 과거 검수 데이터입니다."),
   ).toBeInTheDocument();
+});
+
+test("FedWatch switches to a labeled archive after primary failure", async () => {
+  setup(true, "2026-11-28T00:00:00Z", true, "2026-11-28");
+  expect(await screen.findByText(/GitHub fallback/)).toBeInTheDocument();
+  expect(screen.getByText(/기준일 2026-11-28/)).toBeInTheDocument();
+  expect(
+    screen.getByText("인하 45% · 동결 43% · 인상 12%"),
+  ).toBeInTheDocument();
+  expect(
+    screen.getByRole("link", { name: "GitHub 아카이브 출처" }),
+  ).toHaveAttribute(
+    "href",
+    "https://github.com/zuowood1234/cme-fedwatch-tracker/blob/main/data/daily/2026-11-28.json",
+  );
+});
+
+test("FedWatch never replaces a newer direct capture with an older archive", async () => {
+  setup(true, "2026-11-28T00:00:00Z", true, "2026-11-27");
+  expect(await screen.findByText(/직접 수집 실패/)).toBeInTheDocument();
+  expect(screen.getByText("인하 45% · 동결 48% · 인상 7%")).toBeInTheDocument();
+  expect(screen.queryByText(/GitHub fallback/)).not.toBeInTheDocument();
 });

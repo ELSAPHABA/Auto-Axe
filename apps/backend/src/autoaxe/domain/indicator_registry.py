@@ -292,6 +292,10 @@ STATIC = (
 def all_indicators() -> list[IndicatorDefinition]:
     records = {item.id: item for item in STATIC}
     for series in catalog().values():
+        # The archive is an alternate source on the single FedWatch card,
+        # not a second independent indicator.
+        if series.id == "US_FED_RATE_PROBABILITY_ARCHIVE":
+            continue
         if series.id not in records:
             records[series.id] = IndicatorDefinition(
                 series.id,

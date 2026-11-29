@@ -285,7 +285,7 @@ def main():
                     "SELECT version_num FROM ops.alembic_version",
                 ]
             ).stdout.strip()
-            if revision != "0026_fedwatch":
+            if revision != "0027_fedwatch_archive":
                 raise RuntimeError("unexpected migration head")
             run(
                 [

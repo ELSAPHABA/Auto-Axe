@@ -294,23 +294,60 @@ export function FedWatchCard() {
     retry: false,
     refetchInterval: 30_000,
   });
+  const archive = useQuery({
+    queryKey: ["authorized", "history", "US_FED_RATE_PROBABILITY_ARCHIVE"],
+    queryFn: () =>
+      getApprovedMarketSeries("US_FED_RATE_PROBABILITY_ARCHIVE", 1),
+    enabled: session.data === true && !session.isError,
+    retry: false,
+    refetchInterval: 30_000,
+  });
   const [selected, setSelected] = useState("");
-  const point =
+  const primary =
     session.data === true && !session.isError && !history.isError
       ? history.data?.data[0]
       : undefined;
+  const fallback =
+    session.data === true && !session.isError && !archive.isError
+      ? archive.data?.data[0]
+      : undefined;
+  const archiveDay = fallback?.fedwatch?.snapshot_date;
+  const directDay = primary?.received_at.slice(0, 10);
+  const primaryFailed =
+    history.isError ||
+    ["unknown", "blocked", "schema_error"].includes(
+      history.data?.meta.collector_status ?? "",
+    ) ||
+    history.data?.meta.collector_reason === "scrape_review_rejected";
+  // Never let a delayed archive replace a newer official display snapshot.
+  const useArchive = Boolean(
+    archiveDay &&
+    (!primary?.fedwatch ||
+      (directDay &&
+        (archiveDay > directDay ||
+          (archiveDay === directDay && primaryFailed)))),
+  );
+  const point = useArchive ? fallback : primary;
   const distribution = point?.fedwatch;
   const meetings = distribution?.meetings ?? [];
   const meeting =
     meetings.find((m) => m.meeting_date === selected) ?? meetings[0];
-  const asOf = history.data?.meta.as_of?.slice(0, 10);
+  const asOf = (useArchive ? archive : history).data?.meta.as_of?.slice(0, 10);
   const expired = meeting && asOf && meeting.meeting_date < asOf;
+  const archiveExpired = Boolean(
+    useArchive &&
+    archiveDay &&
+    asOf &&
+    Date.parse(asOf) - Date.parse(archiveDay) > 7 * 86_400_000,
+  );
   const range = (low: number, high: number) =>
     `${(low / 100).toFixed(2)}–${(high / 100).toFixed(2)}%`;
   return (
     <article className="indicator-card" aria-label="미국 금리 인상 확률">
       <div className="indicator-card-top">
-        <span className="indicator-source">CME FedWatch</span>
+        <span className="indicator-source">
+          {useArchive ? "FedWatch Tracker · GitHub fallback" : "CME FedWatch"}
+        </span>
       </div>
       <h3>미국 금리 인상 확률</h3>
       {distribution && meeting ? (
@@ -334,10 +371,21 @@ export function FedWatchCard() {
             )}
           </p>
           <div className="indicator-value">
-            {expired ? "—" : meeting.hike}
+            {expired || archiveExpired ? "—" : meeting.hike}
             <span>%</span>
           </div>
           {expired && <p role="status">지난 회의의 과거 검수 데이터입니다.</p>}
+          {useArchive && (
+            <p role="status">
+              제3자 일별 아카이브 · 기준일 {archiveDay} ·{" "}
+              {distribution.archive_format?.toUpperCase()} · 실시간 CME 데이터
+              아님
+              {archiveExpired ? " · 7일 초과 과거 데이터" : ""}
+            </p>
+          )}
+          {!useArchive && primaryFailed && (
+            <p role="status">직접 수집 실패 · 마지막 검수 데이터입니다.</p>
+          )}
           <p>
             인하 {meeting.cut}% · 동결 {meeting.hold}% · 인상 {meeting.hike}%
           </p>
@@ -358,8 +406,9 @@ export function FedWatchCard() {
             </tbody>
           </table>
           <p className="indicator-note">
-            수집 시각 (UTC): {point?.received_at} · 원본 갱신 시각 미확인. 미래
-            회의는 현재 목표금리 대비 확률이며 회의 자체의 인상 확률과 다릅니다.
+            {useArchive ? "아카이브 수신" : "수집"} 시각 (UTC):{" "}
+            {point?.received_at} · 원본 갱신 시각 미확인. 미래 회의는 현재
+            목표금리 대비 확률이며 회의 자체의 인상 확률과 다릅니다.
           </p>
         </>
       ) : (
@@ -377,6 +426,20 @@ export function FedWatchCard() {
       >
         CME FedWatch 원본
       </a>
+      {useArchive && (
+        <a
+          href={
+            "https://github.com/zuowood1234/cme-fedwatch-tracker/blob/main/data/" +
+            (distribution?.archive_format === "json"
+              ? "daily/" + archiveDay + ".json"
+              : "fedwatch_history.csv")
+          }
+          target="_blank"
+          rel="noreferrer"
+        >
+          GitHub 아카이브 출처
+        </a>
+      )}
     </article>
   );
 }

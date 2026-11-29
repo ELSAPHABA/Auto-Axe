@@ -25,7 +25,7 @@ from autoaxe_scraper.transport import (
     fetch_cnn_fear_greed,
 )
 
-HTTP_SOURCES = frozenset({"cnn", "dramexchange", "toss", "cme_fedwatch"})
+HTTP_SOURCES = frozenset({"cnn", "dramexchange", "toss", "cme_fedwatch", "cme_fedwatch_archive"})
 BROKER_PATH = "/internal/v1/scrape/jobs"
 MAX_BROKER_BYTES = 262_144
 JOB_BUDGET_SECONDS = 25
@@ -161,7 +161,14 @@ def run_once(
         raise BrokerError("source unavailable to generic HTTP worker")
     if source == "toss" and os.environ.get("AUTOAXE_TOSS_EGRESS_VERIFIED") != "1":
         raise BrokerError("restricted browser egress not verified")
-    if source in {"cnn", "toss"} and (contract is not None or fixture_parser is not None):
+    if (
+        source == "cme_fedwatch_archive"
+        and os.environ.get("AUTOAXE_FEDWATCH_ARCHIVE_EGRESS_VERIFIED") != "1"
+    ):
+        raise BrokerError("restricted archive egress not verified")
+    if source in {"cnn", "toss", "cme_fedwatch_archive"} and (
+        contract is not None or fixture_parser is not None
+    ):
         raise BrokerError("source uses a fixed dedicated adapter")
     if source == "dramexchange" and (contract is None) == (fixture_parser is None):
         raise BrokerError("reviewed DOM contract required; fixtures must be injected explicitly")
@@ -172,7 +179,7 @@ def run_once(
     if source == "cme_fedwatch" and (
         contract is None
         or contract.render_mode != "dynamic"
-        or "probabilities_tab" not in contract.selectors
+        or ("probabilities_tab" not in contract.selectors and not contract.meeting_targets)
     ):
         raise BrokerError("reviewed FedWatch browser and probabilities tab required")
     if contract is not None:
@@ -208,6 +215,10 @@ def run_once(
 
             assert contract is not None
             parsed = fetch_fedwatch(contract, permit=permit)
+        elif source == "cme_fedwatch_archive":
+            from autoaxe_scraper.fedwatch_archive import fetch_archive
+
+            parsed = fetch_archive(permit=permit)
         else:
             from autoaxe_scraper.dram_fetcher import fetch_dramexchange_html
 
@@ -254,7 +265,9 @@ def run_once(
 
 def _child(source: str) -> None:
     try:
-        contract = None if source in {"cnn", "toss"} else load_contract(source)
+        contract = (
+            None if source in {"cnn", "toss", "cme_fedwatch_archive"} else load_contract(source)
+        )
         broker = TLSBroker(
             os.environ["AUTOAXE_SCRAPE_BROKER_HOST"],
             int(os.environ.get("AUTOAXE_SCRAPE_BROKER_PORT", "8443")),
@@ -278,7 +291,9 @@ def run_bounded(source: str) -> int:
     # socket timeouts alone would not stop a slow-drip response or DNS stall.
     child = multiprocessing.get_context("spawn").Process(target=_child, args=(source,))
     child.start()
-    child.join(JOB_BUDGET_SECONDS)
+    # Reviewed meeting-tab flow may visit several distinct form postbacks.
+    # Each click refreshes the broker lease, the outer process remains bounded.
+    child.join(120 if source == "cme_fedwatch" else JOB_BUDGET_SECONDS)
     if child.is_alive():
         child.kill()
         child.join()

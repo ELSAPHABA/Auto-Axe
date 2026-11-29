@@ -107,14 +107,16 @@ def read_snapshot(
                          AND o.observation_id=l.observation_id
                          AND o.mapping_version=s.mapping_version
                          AND (s.series_id NOT IN
-                              ('UST_2Y_TOSS','UST_2Y_TREASURY','US_FED_RATE_PROBABILITY')
+                              ('UST_2Y_TOSS','UST_2Y_TREASURY','US_FED_RATE_PROBABILITY',
+                               'US_FED_RATE_PROBABILITY_ARCHIVE')
                               OR o.permission_version=r.permission_version)
                          AND o.available_at<=%s AND o.ingested_at<=%s
                        LEFT JOIN ops.collector_health h ON h.series_id=s.series_id
                        WHERE r.permission_status='approved' AND r.enabled AND r.free_only
                          AND r.allow_fetch AND r.allow_storage
                          AND (r.allow_redistribution OR %s::boolean)
-                         AND (s.source_id NOT IN ('toss','cme_fedwatch') OR %s::boolean)
+                         AND (s.source_id NOT IN ('toss','cme_fedwatch','cme_fedwatch_archive')
+                              OR %s::boolean)
                          AND r.verified_at IS NOT NULL AND r.evidence_ref <> ''
                          AND s.source_id <> 'fixture'
                        ORDER BY s.series_id""",

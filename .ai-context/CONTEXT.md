@@ -4,6 +4,8 @@
 
 ## METADATA (메타데이터)
 
+- **최신 Session 40 (2026-11-29):** [FedWatch 회의별 수집 및 GitHub fallback](phases/phase-02/2026-11-29-40.md). 시작 main f7c5aed clean. 사용자 지정 참고 저장소 분석, v4 reviewed meeting-tab 후보, CSV/daily JSON 검증·별도 archive source/series, 0027 migration, 18번째 opt-in profile, owner-only UI fallback. 로컬 합성 Chromium/PG17/웹 검증, 실제 공급자 권한·운영 데이터 수집은 미검증. Phase2 VALIDATION_PENDING / exit BLOCKED, Phase3 미착수. 과거 삭제된 Session38/39 문서는 임의 복구하지 않음.
+
 - **최신 Session 38:** [CME 실제 검수 선행조건](phases/phase-02/2026-11-28-38.md). 시작 906922e clean, .env.phase2 없음. 공식 이용조건 및 GAM 연락처 재확인, [실제 검수 재개/승인 문의 초안](../docs/indicator-collection/CME_FedWatch_LIVE_ACCEPTANCE.md) 추가. 최신 전체 scraper Linux Docker 167 passed. 실제 권한/HTTP/DOM/수집 증거 없으므로 실제 수집 BLOCKED, 제품 코드/권한 변경 없음. Phase2 VALIDATION_PENDING.
 
 - **최신 Session 37:** [CME 문서 경로 변경 대응 후보](phases/phase-02/2026-11-28-37.md). 시작 8b761a2 clean. CME v3 manifest에 검수된 QuikStrikeView.aspx session_path 추가, same-origin/entry query/동일 frame 및 단일 client-side 200 GET/POST 경계 유지, v1/v2 유지. Chromium/Scrapling 합성 v2/v3 flow 및 Windows/Linux Docker 동일 56 tests 양쪽 통과. 실제 redirect/query/POST/표/이용권/수집 미검증, source 비활성 유지. Phase2 VALIDATION_PENDING.

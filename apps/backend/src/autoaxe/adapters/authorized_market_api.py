@@ -10,8 +10,8 @@ from fastapi import APIRouter, Cookie, HTTPException, Query, Request
 from autoaxe.adapters.authorized_cnn import CnnGraphPage, read_cnn_graphs
 from autoaxe.adapters.contracts import Contract, Identifier, Money, UtcTime
 from autoaxe.domain.catalog import catalog
+from autoaxe.domain.fedwatch import ARCHIVE_SID, archive_details, validate_details
 from autoaxe.domain.fedwatch import SID as FEDWATCH_SID
-from autoaxe.domain.fedwatch import validate_details
 from autoaxe.domain.owner_access import is_configured_owner
 from autoaxe.entrypoints.auth import SESSION_COOKIE
 from autoaxe.entrypoints.auth import _dsn as identity_dsn
@@ -80,17 +80,25 @@ class FedWatchDistribution(Contract):
     current_lower_bp: int
     current_upper_bp: int
     meetings: list[FedWatchMeeting]
+    snapshot_date: date | None = None
+    archive_format: str | None = None
 
 
 def fedwatch_view(row: dict[str, Any]) -> FedWatchDistribution:
     details = row["metadata"]["fedwatch"]
+    snapshot = None
+    archive_format = None
+    if "snapshot_date" in details:
+        snapshot, archive_format, details = archive_details(details)
     return FedWatchDistribution(
         current_lower_bp=details["current_lower_bp"],
         current_upper_bp=details["current_upper_bp"],
         meetings=[
             FedWatchMeeting.model_validate(m)
-            for m in validate_details(details, row["received_at"].date())
+            for m in validate_details(details, snapshot or row["received_at"].date())
         ],
+        snapshot_date=snapshot,
+        archive_format=archive_format,
     )
 
 
@@ -117,6 +125,7 @@ class AuthorizedMeta(Contract):
     permission: str
     collector_status: str | None = None
     collector_checked_at: UtcTime | None = None
+    collector_reason: str | None = None
 
 
 class AuthorizedSeriesPage(Contract):
@@ -161,10 +170,10 @@ def list_authorized_market_observations(
             )
             health = (
                 market.execute(
-                    "SELECT status,checked_at FROM ops.collector_health WHERE series_id=%s",
+                    "SELECT status,checked_at,reason FROM ops.collector_health WHERE series_id=%s",
                     (series_id,),
                 ).fetchone()
-                if entry.source_id == "pizzint"
+                if entry.source_id in {"pizzint", "cme_fedwatch", "cme_fedwatch_archive"}
                 else None
             )
     except PermissionError as exc:
@@ -202,7 +211,7 @@ def list_authorized_market_observations(
                 }
                 if series_id in {"NVDA_FUNDAMENTALS", "QLD_FUNDAMENTALS"}
                 else None,
-                fedwatch=fedwatch_view(row) if series_id == FEDWATCH_SID else None,
+                fedwatch=fedwatch_view(row) if series_id in {FEDWATCH_SID, ARCHIVE_SID} else None,
             )
             for row in rows
         ],
@@ -218,5 +227,6 @@ def list_authorized_market_observations(
             ),
             collector_status=health[0] if health else None,
             collector_checked_at=health[1] if health else None,
+            collector_reason=health[2] if health else None,
         ),
     )
