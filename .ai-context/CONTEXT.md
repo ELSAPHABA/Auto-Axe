@@ -4,6 +4,8 @@
 
 ## METADATA (메타데이터)
 
+- **최신 Phase 3 Session 03 (2026-11-29):** [고급 그룹 조건·상대 비교·source watermark](phases/phase-03/2026-11-29-03.md). 시작 2536ec1 clean, 도중 origin/main 동기화 확인. GroupMemberCondition(ALL/ANY/N_OF_M/PERCENT), GroupComparison 양쪽 immutable pin, GROUP_RETURN_SPEED 및 API previous/benchmark, 기준가 변경 재기준화, per-source watermark와 nested invocation quality gate, UI 비교/비율/관측시각. PostgreSQL 17 및 실제 브라우저 검증. Phase 3 IN_PROGRESS. 독립 scheduler/worker, approved market RefreshCoordinator, 고급 제어·monitoring·v1 draft migration/잔여 수용 시험 미완료. 실제 provider/주문 활성화 없음; Phase2 운영 exit 미검증 유지, Phase4~8 미착수.
+
 - **최신 Phase 3 Session 02 (2026-11-29):** [거래일 리셋·갱신 장벽·실제 브라우저 검증](phases/phase-03/2026-11-29-02.md). 시작 4b4dfdd clean, main ahead6. XNYS 2024~2028 검수 일정 고정, 1/5/20/N 세션 경계/early close/DST 및 missed reset, late epoch, 명시 repeat_per_cycle/누적 한도, 0029 refresh generation 및 immutable committed snapshot 후 재평가/Stop 경합. 전체 backend 416 passed, 1 skipped; 별도 실제 Chromium→HTTPS FastAPI→PG17 1 passed, web17+2 E2E pass. Phase 3 IN_PROGRESS, 독립 worker/scheduler·approved market coordinator/graph/UI 잔여 명세 유지. Phase 2 운영 검증 미완료, Phase 4~8 미착수. 운영 설정/실제 공급자/주문 활성화 없음.
 
 - **최신 Phase 3 Session 01 (2026-11-29):** 사용자가 "Phase 3을 진행해 주세요."라고 명시 승인. [세션 기록](phases/phase-03/2026-11-29-01.md), [구현 및 잔여 수용 조건](../docs/development/PHASE_03_IMPLEMENTATION.md), [트러블슈팅](../docs/troubleshooting/phase-03.md). Phase 3 **IN_PROGRESS**, 첫 단면(버전 그룹, graph v2, child 참조, 수동 fixture evaluator, PG17 DRY_RUN ledger, React Flow 편집기) 구현/검증. Phase 2의 구현과 운영 exit를 분리하여 운영 미검증 유지(IMPLEMENTED_UNVERIFIED / 운영 exit BLOCKED); 과거 "Phase 3 미착수" 기록은 당시 상태이며 현재 이 항목이 우선. 실제 공급자/주문/외부 MCP 승인 없음. Phase 4~8 미착수. 우선 후속: calendar reset/committed RefreshCoordinator 및 잔여 P3.1~P3.8 수용 검증.

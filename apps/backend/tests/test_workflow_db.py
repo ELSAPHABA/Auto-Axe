@@ -327,6 +327,141 @@ def test_phase3_versioned_registry_and_durable_dry_run(monkeypatch):
             assert [r[0] for r in rows] == [0, 1] and rows[0][1] != rows[1][1]
             with pytest.raises(InsufficientPrivilege):
                 c.execute("UPDATE workflow.refresh_snapshots SET input=input WHERE false")
+
+        # A two-group comparison reserves both immutable versions.
+        bench = group.model_copy(update={"group_id": "fixture-benchmark", "name": "Benchmark"})
+        bench_url = ROOT + "/groups/" + bench.group_id
+        assert (
+            owner.put(
+                bench_url, json={"expected_version": 0, "definition": bench.model_dump(mode="json")}
+            ).status_code
+            == 200
+        )
+        pin = dict(
+            group_id=group.group_id,
+            group_version=1,
+            group_checksum=group.checksum(),
+            policy_checksum=policy.checksum(),
+        )
+        bench_pin = dict(
+            group_id=bench.group_id,
+            group_version=1,
+            group_checksum=bench.checksum(),
+            policy_checksum=policy.checksum(),
+        )
+        compare_data = {
+            **graph_data(),
+            "workflow_id": "compare-wf",
+            "nodes": [
+                node(
+                    "g",
+                    "group_comparison",
+                    **pin,
+                    benchmark=bench_pin,
+                    metric="GROUP_AVG_RETURN",
+                    threshold="1",
+                ),
+                node(
+                    "members",
+                    "group_member_condition",
+                    **pin,
+                    threshold="1",
+                    aggregation="N_OF_M",
+                    minimum=3,
+                ),
+                node("both", "logic", operator="AND"),
+                node("out", "condition_result"),
+            ],
+            "edges": [edge("g", "both"), edge("members", "both"), edge("both", "out")],
+        }
+        compare_graph = Graph.model_validate(compare_data)
+        compare_url = ROOT + "/workflows/compare-wf"
+        invalid = compare_graph.model_dump(mode="json")
+        invalid["nodes"][0]["config"]["benchmark"]["group_checksum"] = "0" * 64
+        assert (
+            owner.put(compare_url, json={"expected_version": 0, "definition": invalid}).status_code
+            == 409
+        )
+        assert (
+            owner.put(
+                compare_url,
+                json={"expected_version": 0, "definition": compare_graph.model_dump(mode="json")},
+            ).status_code
+            == 200
+        )
+        assert owner.delete(bench_url + "?expected_version=1").status_code == 409
+        assert (
+            owner.post(
+                ROOT + "/dry-runs",
+                json={
+                    "run_id": "compare-run",
+                    "workflow_id": "compare-wf",
+                    "workflow_version": 1,
+                    "approval_hash": compare_graph.approval_hash(),
+                },
+            ).status_code
+            == 200
+        )
+        compare_event = frame(0)
+        compare_event["groups"].append(
+            {
+                **compare_event["groups"][0],
+                "group_id": bench.group_id,
+                "samples": [
+                    {**s.model_dump(mode="json"), "price": "100", "observation_id": f"bench-p{i}"}
+                    for i, s in enumerate(samples)
+                ],
+            }
+        )
+        compare_result = owner.post(ROOT + "/dry-runs/compare-run/evaluate", json=compare_event)
+        assert compare_result.status_code == 200, compare_result.json()
+        assert compare_result.json()["nodes"]["out"]["effective"] == "TRUE"
+        assert compare_result.json()["nodes"]["g"]["value"] == "1"
+        group_input = {
+            "version": 1,
+            "policy": policy.model_dump(mode="json"),
+            "samples": [s.model_dump(mode="json") for s in samples],
+            "benchmark": compare_event["groups"][1],
+            "previous": {
+                "group_id": group.group_id,
+                "version": 1,
+                "policy": policy.model_copy(
+                    update={"as_of": policy.as_of - timedelta(seconds=30)}
+                ).model_dump(mode="json"),
+                "samples": [
+                    s.model_copy(
+                        update={
+                            "price": "100",
+                            "observation_id": f"old-p{i}",
+                            "source_event_at": s.source_event_at - timedelta(seconds=30),
+                            "available_at": s.available_at - timedelta(seconds=30),
+                        }
+                    ).model_dump(mode="json")
+                    for i, s in enumerate(samples)
+                ],
+            },
+        }
+        derived = owner.post(url + "/aggregate", json=group_input)
+        assert derived.status_code == 200, derived.json()
+        assert derived.json()["metrics"]["GROUP_RETURN_SPEED"] == "2"
+        assert derived.json()["metrics"]["GROUP_RELATIVE_RETURN"] == "1"
+        assert (
+            derived.json()["derived_inputs"]["GROUP_RELATIVE_RETURN"]["group_id"] == bench.group_id
+        )
+        assert other.post(url + "/aggregate", json=group_input).status_code == 404
+        group_input["previous"]["samples"][0]["observation_id"] = samples[0].observation_id
+        assert owner.post(url + "/aggregate", json=group_input).status_code == 422
+        with psycopg.connect(app) as c:
+            reservation = store.reserve_run(
+                c, OWNER, "compare-run", "compare-wf", 1, compare_graph.approval_hash()
+            )
+            assert {g.group_id for g in reservation.groups} == {group.group_id, bench.group_id}
+        with psycopg.connect(dry) as c:
+            saved = c.execute(
+                "SELECT state FROM workflow.runs WHERE run_id='compare-run'"
+            ).fetchone()
+            assert len(saved[0]["memory"]["members"]["members"]) == 5
+            assert len(saved[0]["watermarks"]) == 10
         with psycopg.connect(app) as c:
             revoke(c, sessions[OWNER][0])
         assert owner.get(run_url).status_code == 401

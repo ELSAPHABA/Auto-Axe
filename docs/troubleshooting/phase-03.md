@@ -24,3 +24,10 @@
 - 기존 평가에서 ResetPolicy가 선언에 그쳤고, 직접 전달한 합성 ACK만으로 평가가 재개되는 문제가 있었다. 공식 일정 버전 고정, epoch 전환 및 기존 누적 한도 보존, 0029 refresh lifecycle/immutable snapshot, 별도 commit 후 재조회로 보강. 기존 v2의 absent execution_policy는 canonical serialization에서 제외하여 저장된 승인 hash를 보존한다. 이전 기록의 갱신 성공 여부는 추정하지 않는다.
 - 구현 중 boolean session_active와 기존 activation list의 변수명 충돌이 mypy 오류를 일으켰으며 이름 분리로 해결했다. SQL 장문은 Ruff E501에 따라 분할했다. PG17 새 DB에서 0029 적용/동시 요청/Stop-after-stage/주기별 Intent unique 검증 통과. 기존 0028 데이터가 있는 DB의 실제 업그레이드 검증은 아직 하지 않았다.
 - 정규장 시간 검수 범위 밖 또는 직접 생성한 시장 ACK는 허용하지 않는다. 실제 provider refresh/scheduler는 후속 작업. 자세한 결과는 [세션 02](../../.ai-context/phases/phase-03/2026-11-29-02.md).
+
+## TS-03-05 — 그룹 비교·상태 및 소스 시각의 정합성
+
+- 이전에는 그룹 속도/상대수익률은 API/Workflow 입력 경로에서 사용할 수 없었고, 지연 관측을 새 crossing/hit로 처리할 가능성이 있었다.
+- 수정: source time 및 frame input identity 검증, baseline 변경 시 stateful 비교 재기준화, epoch 내 immutable source watermark, 두 그룹 pin 및 참조 보호, nested invocation 품질 gate. 기존 승인 hash의 JSON key 순서는 canonical sorting으로 유지된다.
+- 구현 중 tuple frame_key 및 str trigger key, NodeResult와 Truth 변수 재사용에 mypy 오류가 발생해 변수명을 분리했다. 이전 session의 `strategy-real.mjs` 신규 파일에 console no-undef lint 오류가 있어 node:console 명시 import로 수정했다.
+- 한계: 기존 run의 watermark 없는 과거 원장 backfill은 아직 없고 동시각 정정은 보류한다. 부분 group 집계는 명시 정책에만 허용하고 intent는 complete snapshot 요구. 실제 market data adapter/clock worker 및 기존 데이터 업그레이드 검증은 미수행.

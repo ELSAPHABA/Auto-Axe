@@ -1,5 +1,6 @@
 // Explicit local HTTPS/PG acceptance helper; credentials arrive only via stdin.
 import { readFileSync } from "node:fs";
+import console from "node:console";
 import { chromium } from "@playwright/test";
 
 const { origin, sid, csrf, spki } = JSON.parse(readFileSync(0, "utf8"));
@@ -37,6 +38,8 @@ try {
   await page.getByRole("button", { name: "예제 입력 생성" }).click();
   await page.getByRole("button", { name: "계산", exact: true }).click();
   await page.getByText("GROUP_AVG_RETURN", { exact: true }).waitFor();
+  await page.getByText("GROUP_RETURN_SPEED", { exact: true }).waitFor();
+  await page.getByLabel("상승·하락·보합 구성").waitFor();
   await page.goto(origin + "/workflows");
   await page.getByLabel("Workflow 이름").fill("Browser workflow");
   await page.getByRole("button", { name: "버전 저장", exact: true }).click();

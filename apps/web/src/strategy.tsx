@@ -67,6 +67,7 @@ export function GroupsPage() {
   const [saved, setSaved] = useState<GroupRecord | null>(null);
   const [json, setJson] = useState("");
   const [sample, setSample] = useState("");
+  const [benchmarkId, setBenchmarkId] = useState("");
   const [metrics, setMetrics] = useState<GroupSnapshot | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -143,28 +144,64 @@ export function GroupsPage() {
     if (!saved) return;
     const asof = "2026-11-27T15:00:00Z",
       baseline = "2026-11-27T14:00:00Z";
+    const prior = "2026-11-27T14:59:30Z";
+    const policy = {
+      as_of: asof,
+      reference_at: baseline,
+      session_id: "fixture-session",
+    };
+    const samples = saved.data.members.map((m, i) => ({
+      instrument_id: m.instrument_id,
+      observation_id: "fixture-p" + i,
+      baseline_id: "fixture-b" + i,
+      price: ["102", "101", "97", "100", "105"][i % 5],
+      baseline: "100",
+      source_event_at: asof,
+      available_at: asof,
+      baseline_at: baseline,
+      baseline_available_at: baseline,
+      session_id: "fixture-session",
+      adjustment: "unadjusted",
+      quality: "fixture",
+    }));
+    const benchmark = items.find(
+      (r) =>
+        r.data.group_id === benchmarkId &&
+        r.data.group_id !== saved.data.group_id,
+    );
     setSample(
       pretty({
         version: saved.data.version,
-        policy: {
-          as_of: asof,
-          reference_at: baseline,
-          session_id: "fixture-session",
+        policy,
+        samples,
+        previous: {
+          group_id: saved.data.group_id,
+          version: saved.data.version,
+          policy: { ...policy, as_of: prior },
+          samples: samples.map((s, i) => ({
+            ...s,
+            observation_id: "fixture-prior" + i,
+            price: "100",
+            source_event_at: prior,
+            available_at: prior,
+          })),
         },
-        samples: saved.data.members.map((m, i) => ({
-          instrument_id: m.instrument_id,
-          observation_id: "fixture-p" + i,
-          baseline_id: "fixture-b" + i,
-          price: ["102", "101", "97", "100", "105"][i % 5],
-          baseline: "100",
-          source_event_at: asof,
-          available_at: asof,
-          baseline_at: baseline,
-          baseline_available_at: baseline,
-          session_id: "fixture-session",
-          adjustment: "unadjusted",
-          quality: "fixture",
-        })),
+        ...(benchmark
+          ? {
+              benchmark: {
+                group_id: benchmark.data.group_id,
+                version: benchmark.data.version,
+                policy,
+                samples: benchmark.data.members.map((m, i) => ({
+                  ...samples[0],
+                  instrument_id: m.instrument_id,
+                  observation_id: "fixture-peer-p" + i,
+                  baseline_id: "fixture-peer-b" + i,
+                  price: "100",
+                })),
+              },
+            }
+          : {}),
       }),
     );
   }
@@ -438,6 +475,22 @@ export function GroupsPage() {
           데이터가 아닙니다.
         </p>
         <div className="strategy-toolbar">
+          <label>
+            비교 그룹 (합성 예제)
+            <select
+              value={benchmarkId}
+              onChange={(e) => setBenchmarkId(e.target.value)}
+            >
+              <option value="">선택 안 함</option>
+              {items
+                .filter((r) => r.data.group_id !== saved?.data.group_id)
+                .map((r) => (
+                  <option key={r.data.group_id} value={r.data.group_id}>
+                    {r.data.name} v{r.data.version}
+                  </option>
+                ))}
+            </select>
+          </label>
           <button disabled={!saved} onClick={exampleSamples}>
             예제 입력 생성
           </button>
@@ -483,6 +536,50 @@ export function GroupsPage() {
             <p>
               그룹 정책 체크섬: <code>{metrics.policy_checksum}</code>
             </p>
+            <p>
+              평가 시각 {metrics.policy.as_of} · 기준{" "}
+              {metrics.policy.reference_at}
+            </p>
+            {metrics.quality === "fixture" && (
+              <div className="group-breadth" aria-label="상승·하락·보합 구성">
+                {(["UP", "DOWN", "FLAT"] as const).map((k) => (
+                  <span
+                    key={k}
+                    className={"breadth-" + k.toLowerCase()}
+                    style={{
+                      flexBasis:
+                        (metrics.metrics["GROUP_" + k + "_PCT"] ?? "0") + "%",
+                    }}
+                    title={
+                      k + " " + metrics.metrics["GROUP_" + k + "_PCT"] + "%"
+                    }
+                  />
+                ))}
+              </div>
+            )}
+            <div className="strategy-toolbar">
+              <small>
+                상승 {metrics.metrics.GROUP_UP_PCT ?? "UNKNOWN"}% · 하락{" "}
+                {metrics.metrics.GROUP_DOWN_PCT ?? "UNKNOWN"}% · 보합{" "}
+                {metrics.metrics.GROUP_FLAT_PCT ?? "UNKNOWN"}%
+              </small>
+            </div>
+            <div className="strategy-metrics">
+              {Object.entries(metrics.returns).map(([id, value]) => (
+                <div key={id}>
+                  <small>{id}</small>
+                  <strong>{value}%</strong>
+                  <span>{metrics.source_times?.[id] ?? "UNKNOWN"}</span>
+                </div>
+              ))}
+            </div>
+            {Object.entries(metrics.derived_inputs ?? {}).map(
+              ([name, input]) => (
+                <p key={name}>
+                  {name} 입력: {input.group_id} v{input.version} · {input.as_of}
+                </p>
+              ),
+            )}
             <pre>{pretty(metrics.excluded)}</pre>
           </>
         )}
@@ -495,7 +592,13 @@ type CanvasNode = Node<
   { title: string; kind: string; result?: string },
   "workflow"
 >;
-const sourceKinds = ["indicator", "group_condition", "workflow_condition"];
+const sourceKinds = [
+  "indicator",
+  "group_condition",
+  "group_member_condition",
+  "group_comparison",
+  "workflow_condition",
+];
 const terminalKinds = ["condition_result", "stop", "intent"];
 const activationKinds = [
   ...sourceKinds,
@@ -545,6 +648,8 @@ const nodeTypes = { workflow: WorkflowBlock };
 const palette = [
   "indicator",
   "group_condition",
+  "group_member_condition",
+  "group_comparison",
   "workflow_condition",
   "logic",
   "latch",
@@ -573,6 +678,29 @@ function createNode(kind: Kind): GraphNode {
       group_version: 1,
       group_checksum: "0".repeat(64),
       policy_checksum: "0".repeat(64),
+      metric: "GROUP_AVG_RETURN",
+      threshold: "1",
+    },
+    group_member_condition: {
+      group_id: "choose-saved-group",
+      group_version: 1,
+      group_checksum: "0".repeat(64),
+      policy_checksum: "0".repeat(64),
+      aggregation: "N_OF_M",
+      minimum: 1,
+      threshold: "1",
+    },
+    group_comparison: {
+      group_id: "choose-saved-group",
+      group_version: 1,
+      group_checksum: "0".repeat(64),
+      policy_checksum: "0".repeat(64),
+      benchmark: {
+        group_id: "choose-benchmark-group",
+        group_version: 1,
+        group_checksum: "0".repeat(64),
+        policy_checksum: "0".repeat(64),
+      },
       metric: "GROUP_AVG_RETURN",
       threshold: "1",
     },

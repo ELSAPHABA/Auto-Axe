@@ -858,6 +858,11 @@
             "title": "Refresh Requests",
             "type": "array"
           },
+          "source_quality_ok": {
+            "default": false,
+            "title": "Source Quality Ok",
+            "type": "boolean"
+          },
           "state": {
             "$ref": "#/components/schemas/RunState"
           }
@@ -1623,7 +1628,9 @@
                   "condition_result": "#/components/schemas/ControlNode",
                   "cooldown": "#/components/schemas/TimerNode",
                   "fork": "#/components/schemas/ControlNode",
+                  "group_comparison": "#/components/schemas/GroupCompareNode",
                   "group_condition": "#/components/schemas/GroupNode",
+                  "group_member_condition": "#/components/schemas/GroupMemberNode",
                   "indicator": "#/components/schemas/IndicatorNode",
                   "intent": "#/components/schemas/IntentNode",
                   "join": "#/components/schemas/JoinNode",
@@ -1643,6 +1650,12 @@
                 },
                 {
                   "$ref": "#/components/schemas/GroupNode"
+                },
+                {
+                  "$ref": "#/components/schemas/GroupMemberNode"
+                },
+                {
+                  "$ref": "#/components/schemas/GroupCompareNode"
                 },
                 {
                   "$ref": "#/components/schemas/WorkflowConditionNode"
@@ -1796,6 +1809,152 @@
         "title": "GraphSave",
         "type": "object"
       },
+      "GroupCompareConfig": {
+        "additionalProperties": false,
+        "properties": {
+          "benchmark": {
+            "$ref": "#/components/schemas/GroupPin"
+          },
+          "freshness_seconds": {
+            "default": 60,
+            "maximum": 86400.0,
+            "minimum": 1.0,
+            "title": "Freshness Seconds",
+            "type": "integer"
+          },
+          "group_checksum": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Group Checksum",
+            "type": "string"
+          },
+          "group_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_.:-]+$",
+            "title": "Group Id",
+            "type": "string"
+          },
+          "group_version": {
+            "maximum": 9007199254740991.0,
+            "minimum": 1.0,
+            "title": "Group Version",
+            "type": "integer"
+          },
+          "metric": {
+            "enum": [
+              "GROUP_AVG_RETURN",
+              "GROUP_WEIGHTED_RETURN",
+              "GROUP_NET_BREADTH"
+            ],
+            "title": "Metric",
+            "type": "string"
+          },
+          "operator": {
+            "default": "GTE",
+            "enum": [
+              "GTE",
+              "LTE",
+              "GT",
+              "LT",
+              "EQ",
+              "BETWEEN"
+            ],
+            "title": "Operator",
+            "type": "string"
+          },
+          "policy_checksum": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Policy Checksum",
+            "type": "string"
+          },
+          "reversal": {
+            "anyOf": [
+              {
+                "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reversal"
+          },
+          "threshold": {
+            "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$",
+            "title": "Threshold",
+            "type": "string"
+          },
+          "trigger": {
+            "default": "level",
+            "enum": [
+              "level",
+              "cross_up",
+              "cross_down",
+              "change_pct",
+              "reverse_down",
+              "reverse_up"
+            ],
+            "title": "Trigger",
+            "type": "string"
+          },
+          "upper": {
+            "anyOf": [
+              {
+                "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Upper"
+          }
+        },
+        "required": [
+          "group_id",
+          "group_version",
+          "group_checksum",
+          "policy_checksum",
+          "threshold",
+          "benchmark",
+          "metric"
+        ],
+        "title": "GroupCompareConfig",
+        "type": "object"
+      },
+      "GroupCompareNode": {
+        "additionalProperties": false,
+        "properties": {
+          "config": {
+            "$ref": "#/components/schemas/GroupCompareConfig"
+          },
+          "node_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_.:-]+$",
+            "title": "Node Id",
+            "type": "string"
+          },
+          "node_schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Node Schema Version",
+            "type": "integer"
+          },
+          "node_type": {
+            "const": "group_comparison",
+            "title": "Node Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "node_id",
+          "node_type",
+          "config"
+        ],
+        "title": "GroupCompareNode",
+        "type": "object"
+      },
       "GroupConfig": {
         "additionalProperties": false,
         "properties": {
@@ -1890,11 +2049,11 @@
           }
         },
         "required": [
-          "threshold",
           "group_id",
           "group_version",
           "group_checksum",
           "policy_checksum",
+          "threshold",
           "metric"
         ],
         "title": "GroupConfig",
@@ -1940,8 +2099,37 @@
       "GroupInput": {
         "additionalProperties": false,
         "properties": {
+          "benchmark": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GroupFrame"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "benchmark_metric": {
+            "default": "GROUP_AVG_RETURN",
+            "enum": [
+              "GROUP_AVG_RETURN",
+              "GROUP_WEIGHTED_RETURN"
+            ],
+            "title": "Benchmark Metric",
+            "type": "string"
+          },
           "policy": {
             "$ref": "#/components/schemas/GroupPolicy-Input"
+          },
+          "previous": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GroupFrame"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "samples": {
             "items": {
@@ -1964,6 +2152,162 @@
           "samples"
         ],
         "title": "GroupInput",
+        "type": "object"
+      },
+      "GroupMemberConfig": {
+        "additionalProperties": false,
+        "properties": {
+          "aggregation": {
+            "default": "ALL",
+            "enum": [
+              "ALL",
+              "ANY",
+              "N_OF_M",
+              "PERCENT"
+            ],
+            "title": "Aggregation",
+            "type": "string"
+          },
+          "freshness_seconds": {
+            "default": 60,
+            "maximum": 86400.0,
+            "minimum": 1.0,
+            "title": "Freshness Seconds",
+            "type": "integer"
+          },
+          "group_checksum": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Group Checksum",
+            "type": "string"
+          },
+          "group_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_.:-]+$",
+            "title": "Group Id",
+            "type": "string"
+          },
+          "group_version": {
+            "maximum": 9007199254740991.0,
+            "minimum": 1.0,
+            "title": "Group Version",
+            "type": "integer"
+          },
+          "minimum": {
+            "default": 1,
+            "maximum": 100.0,
+            "minimum": 1.0,
+            "title": "Minimum",
+            "type": "integer"
+          },
+          "operator": {
+            "default": "GTE",
+            "enum": [
+              "GTE",
+              "LTE",
+              "GT",
+              "LT",
+              "EQ",
+              "BETWEEN"
+            ],
+            "title": "Operator",
+            "type": "string"
+          },
+          "percentage": {
+            "default": "100",
+            "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$",
+            "title": "Percentage",
+            "type": "string"
+          },
+          "policy_checksum": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Policy Checksum",
+            "type": "string"
+          },
+          "reversal": {
+            "anyOf": [
+              {
+                "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reversal"
+          },
+          "threshold": {
+            "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$",
+            "title": "Threshold",
+            "type": "string"
+          },
+          "trigger": {
+            "default": "level",
+            "enum": [
+              "level",
+              "cross_up",
+              "cross_down",
+              "change_pct",
+              "reverse_down",
+              "reverse_up"
+            ],
+            "title": "Trigger",
+            "type": "string"
+          },
+          "upper": {
+            "anyOf": [
+              {
+                "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Upper"
+          }
+        },
+        "required": [
+          "group_id",
+          "group_version",
+          "group_checksum",
+          "policy_checksum",
+          "threshold"
+        ],
+        "title": "GroupMemberConfig",
+        "type": "object"
+      },
+      "GroupMemberNode": {
+        "additionalProperties": false,
+        "properties": {
+          "config": {
+            "$ref": "#/components/schemas/GroupMemberConfig"
+          },
+          "node_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_.:-]+$",
+            "title": "Node Id",
+            "type": "string"
+          },
+          "node_schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Node Schema Version",
+            "type": "integer"
+          },
+          "node_type": {
+            "const": "group_member_condition",
+            "title": "Node Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "node_id",
+          "node_type",
+          "config"
+        ],
+        "title": "GroupMemberNode",
         "type": "object"
       },
       "GroupNode": {
@@ -2026,6 +2370,42 @@
           "next_cursor"
         ],
         "title": "GroupPage",
+        "type": "object"
+      },
+      "GroupPin": {
+        "additionalProperties": false,
+        "properties": {
+          "group_checksum": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Group Checksum",
+            "type": "string"
+          },
+          "group_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_.:-]+$",
+            "title": "Group Id",
+            "type": "string"
+          },
+          "group_version": {
+            "maximum": 9007199254740991.0,
+            "minimum": 1.0,
+            "title": "Group Version",
+            "type": "integer"
+          },
+          "policy_checksum": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Policy Checksum",
+            "type": "string"
+          }
+        },
+        "required": [
+          "group_id",
+          "group_version",
+          "group_checksum",
+          "policy_checksum"
+        ],
+        "title": "GroupPin",
         "type": "object"
       },
       "GroupPolicy-Input": {
@@ -2267,6 +2647,13 @@
             "title": "Coverage",
             "type": "string"
           },
+          "derived_inputs": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/MetricInput"
+            },
+            "title": "Derived Inputs",
+            "type": "object"
+          },
           "excluded": {
             "additionalProperties": {
               "type": "string"
@@ -2349,6 +2736,19 @@
               "type": "string"
             },
             "title": "Returns",
+            "type": "object"
+          },
+          "source_times": {
+            "patternProperties": {
+              "^[A-Za-z0-9_.:-]+$": {
+                "type": "string"
+              }
+            },
+            "propertyNames": {
+              "maxLength": 128,
+              "minLength": 1
+            },
+            "title": "Source Times",
             "type": "object"
           },
           "total_count": {
@@ -3286,6 +3686,14 @@
             ],
             "title": "Baseline"
           },
+          "baseline_refs": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Baseline Refs",
+            "type": "array"
+          },
           "expires": {
             "anyOf": [
               {
@@ -3309,6 +3717,24 @@
             ],
             "title": "Extreme"
           },
+          "group_refs": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Group Refs",
+            "type": "array"
+          },
+          "group_snapshot": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GroupSnapshot"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "hits": {
             "default": 0,
             "title": "Hits",
@@ -3329,6 +3755,17 @@
             ],
             "title": "Last Ref"
           },
+          "last_sample_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Sample At"
+          },
           "last_value": {
             "anyOf": [
               {
@@ -3340,6 +3777,19 @@
               }
             ],
             "title": "Last Value"
+          },
+          "members": {
+            "patternProperties": {
+              "^[A-Za-z0-9_.:-]+$": {
+                "$ref": "#/components/schemas/Memory"
+              }
+            },
+            "propertyNames": {
+              "maxLength": 128,
+              "minLength": 1
+            },
+            "title": "Members",
+            "type": "object"
           },
           "since": {
             "anyOf": [
@@ -3393,6 +3843,63 @@
           "request_id"
         ],
         "title": "Meta",
+        "type": "object"
+      },
+      "MetricInput": {
+        "additionalProperties": false,
+        "properties": {
+          "as_of": {
+            "title": "As Of",
+            "type": "string"
+          },
+          "group_checksum": {
+            "title": "Group Checksum",
+            "type": "string"
+          },
+          "group_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_.:-]+$",
+            "title": "Group Id",
+            "type": "string"
+          },
+          "input_refs": {
+            "additionalProperties": {
+              "maxItems": 2,
+              "minItems": 2,
+              "prefixItems": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "string"
+                }
+              ],
+              "type": "array"
+            },
+            "title": "Input Refs",
+            "type": "object"
+          },
+          "policy_checksum": {
+            "title": "Policy Checksum",
+            "type": "string"
+          },
+          "version": {
+            "maximum": 9007199254740991.0,
+            "minimum": 1.0,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "group_id",
+          "version",
+          "group_checksum",
+          "policy_checksum",
+          "as_of",
+          "input_refs"
+        ],
+        "title": "MetricInput",
         "type": "object"
       },
       "MutationResponse": {
@@ -4576,6 +5083,26 @@
             "default": false,
             "title": "Stopped",
             "type": "boolean"
+          },
+          "watermarks": {
+            "additionalProperties": {
+              "maxItems": 2,
+              "minItems": 2,
+              "prefixItems": [
+                {
+                  "type": "string"
+                },
+                {
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "pattern": "^[A-Za-z0-9_.:-]+$",
+                  "type": "string"
+                }
+              ],
+              "type": "array"
+            },
+            "title": "Watermarks",
+            "type": "object"
           }
         },
         "required": [

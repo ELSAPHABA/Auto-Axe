@@ -790,6 +790,26 @@ a {
 .workflow-unknown {
   border-color: #d1a453;
 }
+.group-breadth {
+  display: flex;
+  height: 12px;
+  overflow: hidden;
+  border-radius: 5px;
+  background: #24364e;
+}
+.group-breadth span {
+  flex-grow: 0;
+  flex-shrink: 1;
+}
+.breadth-up {
+  background: #47ad8e;
+}
+.breadth-down {
+  background: #d67c78;
+}
+.breadth-flat {
+  background: #8da4bf;
+}
 @media (max-width: 900px) {
   .strategy-layout,
   .workflow-editor {

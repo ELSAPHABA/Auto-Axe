@@ -21,7 +21,14 @@ from autoaxe.domain.stock_groups import (
     Version,
     aggregate,
 )
-from autoaxe.domain.workflow_core import Evaluation, EvaluationResult, Graph, Hash, RunState
+from autoaxe.domain.workflow_core import (
+    Evaluation,
+    EvaluationResult,
+    Graph,
+    GroupFrame,
+    Hash,
+    RunState,
+)
 from autoaxe.entrypoints.auth import CSRF_COOKIE, SESSION_COOKIE, _dsn, _trusted_origin
 from autoaxe.infrastructure import workflow_store as store
 from autoaxe.infrastructure.sessions import SessionGrant, authorize
@@ -69,6 +76,9 @@ class GroupInput(Model):
     version: Version
     policy: GroupPolicy
     samples: Annotated[tuple[PriceSample, ...], Field(max_length=100)]
+    previous: GroupFrame | None = None
+    benchmark: GroupFrame | None = None
+    benchmark_metric: Literal["GROUP_AVG_RETURN", "GROUP_WEIGHTED_RETURN"] = "GROUP_AVG_RETURN"
 
 
 class RunStart(Model):
@@ -245,7 +255,72 @@ def group_metrics(
             StockGroup,
             store.get_definition(conn, grant.subject_ref, "group", group_id, body.version),
         )
-        return aggregate(definition, body.policy, body.samples)
+        previous, benchmark = None, None
+        if body.previous is not None:
+            f = body.previous
+            if (f.group_id, f.version) != (group_id, body.version):
+                raise ValueError("previous group version mismatch")
+            previous = aggregate(definition, f.policy, f.samples)
+        if body.benchmark is not None:
+            f = body.benchmark
+            if (f.group_id, f.version) == (group_id, body.version):
+                raise ValueError("benchmark must be a separate group version")
+            peer = cast(
+                StockGroup,
+                store.get_definition(conn, grant.subject_ref, "group", f.group_id, f.version),
+            )
+            benchmark = aggregate(peer, f.policy, f.samples)
+        # Validate the immutable input identities across every supplied frame.
+        refs: dict[str, dict[str, Any]] = {}
+        for samples in (
+            body.samples,
+            body.previous.samples if body.previous else (),
+            body.benchmark.samples if body.benchmark else (),
+        ):
+            for sample in samples:
+                raw = sample.model_dump(mode="json")
+                for ref, data in (
+                    (
+                        sample.observation_id,
+                        {
+                            k: v
+                            for k, v in raw.items()
+                            if k
+                            not in {
+                                "baseline",
+                                "baseline_id",
+                                "baseline_at",
+                                "baseline_available_at",
+                            }
+                        },
+                    ),
+                    (
+                        sample.baseline_id,
+                        {
+                            k: v
+                            for k, v in raw.items()
+                            if k
+                            in {
+                                "instrument_id",
+                                "baseline",
+                                "baseline_id",
+                                "baseline_at",
+                                "baseline_available_at",
+                                "adjustment",
+                            }
+                        },
+                    ),
+                ):
+                    if refs.setdefault(ref, data) != data:
+                        raise ValueError("sample ID reused with different data")
+        return aggregate(
+            definition,
+            body.policy,
+            body.samples,
+            previous=previous,
+            benchmark=benchmark,
+            benchmark_metric=body.benchmark_metric,
+        )
 
 
 @router.get("/workflows", operation_id="listWorkflows")

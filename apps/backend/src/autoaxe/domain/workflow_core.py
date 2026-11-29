@@ -6,7 +6,7 @@ All state transitions are returned for the mode-local transaction to commit.
 
 from collections.abc import Sequence
 from datetime import datetime, timedelta
-from decimal import Decimal
+from decimal import ROUND_CEILING, Decimal
 from enum import StrEnum
 from graphlib import CycleError, TopologicalSorter
 from typing import Annotated, Literal
@@ -17,6 +17,7 @@ from autoaxe.domain.canonical import canonical_sha256
 from autoaxe.domain.stock_groups import (
     METRICS,
     GroupPolicy,
+    GroupSnapshot,
     Id,
     Model,
     Number,
@@ -25,6 +26,8 @@ from autoaxe.domain.stock_groups import (
     Time,
     Version,
     aggregate,
+    relative_metric,
+    return_speed,
 )
 from autoaxe.domain.types import decimal_string
 from autoaxe.domain.workflow_calendar import SUPPORTED_VERSIONS, Cycle, advance
@@ -81,11 +84,14 @@ class IndicatorConfig(Comparison):
     unit: Id
 
 
-class GroupConfig(Comparison):
+class GroupPin(Model):
     group_id: Id
     group_version: Version
     group_checksum: Hash
     policy_checksum: Hash
+
+
+class GroupConfig(Comparison, GroupPin):
     metric: str
 
     @model_validator(mode="after")
@@ -93,9 +99,35 @@ class GroupConfig(Comparison):
         if (
             self.metric not in METRICS
             or self.trigger == "change_pct"
-            or self.metric in {"GROUP_RETURN_SPEED", "GROUP_RELATIVE_RETURN"}
+            or self.metric == "GROUP_RELATIVE_RETURN"
         ):
             raise ValueError("unsupported group metric or relative change of return")
+        return self
+
+
+class GroupMemberConfig(Comparison, GroupPin):
+    aggregation: Literal["ALL", "ANY", "N_OF_M", "PERCENT"] = "ALL"
+    minimum: Annotated[int, Field(strict=True, ge=1, le=100)] = 1
+    percentage: Number = "100"
+
+    @model_validator(mode="after")
+    def member_check(self) -> "GroupMemberConfig":
+        if self.trigger == "change_pct" or not 0 < Decimal(self.percentage) <= 100:
+            raise ValueError("invalid member return comparison")
+        return self
+
+
+class GroupCompareConfig(Comparison, GroupPin):
+    benchmark: GroupPin
+    metric: Literal["GROUP_AVG_RETURN", "GROUP_WEIGHTED_RETURN", "GROUP_NET_BREADTH"]
+
+    @model_validator(mode="after")
+    def comparison_check(self) -> "GroupCompareConfig":
+        if self.trigger == "change_pct" or (self.group_id, self.group_version) == (
+            self.benchmark.group_id,
+            self.benchmark.group_version,
+        ):
+            raise ValueError("invalid relative group comparison")
         return self
 
 
@@ -149,6 +181,27 @@ class GroupNode(NodeBase):
     config: GroupConfig
 
 
+class GroupMemberNode(NodeBase):
+    node_type: Literal["group_member_condition"]
+    config: GroupMemberConfig
+
+
+class GroupCompareNode(NodeBase):
+    node_type: Literal["group_comparison"]
+    config: GroupCompareConfig
+
+
+GroupSource = GroupNode | GroupMemberNode | GroupCompareNode
+
+
+def group_pins(node: NodeBase) -> tuple[GroupPin, ...]:
+    if isinstance(node, GroupCompareNode):
+        return node.config, node.config.benchmark
+    if isinstance(node, (GroupNode, GroupMemberNode)):
+        return (node.config,)
+    return ()
+
+
 class WorkflowConditionConfig(Model):
     workflow_id: Id
     workflow_version: Version
@@ -193,6 +246,8 @@ class IntentNode(NodeBase):
 Node = Annotated[
     IndicatorNode
     | GroupNode
+    | GroupMemberNode
+    | GroupCompareNode
     | WorkflowConditionNode
     | LogicNode
     | LatchNode
@@ -298,6 +353,8 @@ class Graph(Model):
             if e.target_port == "activation" and dst.node_type not in {
                 "indicator",
                 "group_condition",
+                "group_member_condition",
+                "group_comparison",
                 "workflow_condition",
                 "latch",
                 "wait",
@@ -315,7 +372,16 @@ class Graph(Model):
             count = sum(e.target_port == "condition" for e in edges)
             if len(edges) - count > 1:
                 raise ValueError("multiple activation inputs")
-            if isinstance(node, (IndicatorNode, GroupNode, WorkflowConditionNode)):
+            if isinstance(
+                node,
+                (
+                    IndicatorNode,
+                    GroupNode,
+                    GroupMemberNode,
+                    GroupCompareNode,
+                    WorkflowConditionNode,
+                ),
+            ):
                 valid = count == 0
                 if (
                     isinstance(node, WorkflowConditionNode)
@@ -414,6 +480,11 @@ class Memory(Model):
     stage: int = 0
     since: Time | None = None
     expires: Time | None = None
+    members: dict[Id, "Memory"] = Field(default_factory=dict)
+    group_snapshot: GroupSnapshot | None = None
+    group_refs: tuple[str, ...] = ()
+    last_sample_at: Time | None = None
+    baseline_refs: tuple[str, ...] = ()
 
 
 class RefreshRequest(Model):
@@ -452,6 +523,7 @@ class RunState(Model):
     pending: dict[str, RefreshRequest] = Field(default_factory=dict)
     emitted: tuple[Intent, ...] = ()
     refresh_attempted: tuple[str, ...] = ()
+    watermarks: dict[str, tuple[Time, Id]] = Field(default_factory=dict)
 
 
 class NodeResult(Model):
@@ -468,6 +540,7 @@ class EvaluationResult(Model):
     nodes: dict[str, NodeResult]
     refresh_requests: tuple[RefreshRequest, ...]
     new_intents: tuple[Intent, ...]
+    source_quality_ok: bool = False
 
 
 def truth(value: bool) -> Truth:
@@ -506,7 +579,14 @@ def sample_condition(
     if value is None:
         # A gap cannot prove a crossing or preserve a reversal extreme.
         memory = old.model_copy(
-            update={"last_value": None, "last_raw": Truth.UNKNOWN, "extreme": None, "armed": True}
+            update={
+                "last_value": None,
+                "last_raw": Truth.UNKNOWN,
+                "extreme": None,
+                "armed": True,
+                "last_ref": None,
+                "baseline": None,
+            }
         )
         return NodeResult(
             raw=Truth.UNKNOWN, effective=Truth.UNKNOWN, reason="invalid_input"
@@ -564,6 +644,151 @@ def sample_condition(
     ), memory
 
 
+def group_snapshot(
+    pin: GroupPin,
+    age: int,
+    groups: dict[tuple[str, int], StockGroup],
+    frames: dict[tuple[str, int], GroupFrame],
+) -> GroupSnapshot | None:
+    key = (pin.group_id, pin.group_version)
+    group, frame = groups.get(key), frames.get(key)
+    if (
+        group is None
+        or frame is None
+        or group.checksum() != pin.group_checksum
+        or frame.policy.checksum() != pin.policy_checksum
+        or frame.policy.max_age_seconds > age
+    ):
+        return None
+    return aggregate(group, frame.policy, frame.samples)
+
+
+def complete_snapshot(snapshot: GroupSnapshot | None) -> bool:
+    return bool(
+        snapshot and snapshot.quality == "fixture" and snapshot.valid_count == snapshot.total_count
+    )
+
+
+def snapshot_refs(snapshot: GroupSnapshot) -> tuple[str, ...]:
+    return tuple(x for key in sorted(snapshot.input_refs) for x in snapshot.input_refs[key])
+
+
+def baseline_memory(old: Memory, refs: tuple[str, ...]) -> Memory:
+    # Corrections to the reference-price identity cannot prove a crossing.
+    if old.baseline_refs != refs:
+        return Memory(baseline_refs=refs)
+    return old
+
+
+def evaluate_group(
+    node: GroupSource,
+    old: Memory,
+    groups: dict[tuple[str, int], StockGroup],
+    frames: dict[tuple[str, int], GroupFrame],
+) -> tuple[NodeResult, Memory]:
+    cfg = node.config
+    first = group_snapshot(cfg, cfg.freshness_seconds, groups, frames)
+    if isinstance(node, GroupMemberNode):
+        mc = node.config
+        group = groups.get((mc.group_id, mc.group_version))
+        if group is None or first is None:
+            return sample_condition(mc, None, (), Memory())
+        minimum = (
+            len(group.members)
+            if mc.aggregation == "ALL"
+            else 1
+            if mc.aggregation == "ANY"
+            else mc.minimum
+            if mc.aggregation == "N_OF_M"
+            else int(
+                (Decimal(mc.percentage) * len(group.members) / 100).to_integral_value(
+                    rounding=ROUND_CEILING
+                )
+            )
+        )
+        if minimum > len(group.members):
+            raise ValueError("member condition minimum exceeds group size")
+        memories: dict[str, Memory] = {}
+        values: list[Truth] = []
+        refs: list[str] = []
+        for member in group.members:
+            key = member.instrument_id
+            sample_refs = first.input_refs.get(key, ())
+            member_memory = baseline_memory(old.members.get(key, Memory()), tuple(sample_refs[1:]))
+            result, memories[key] = sample_condition(
+                mc,
+                first.returns.get(key)
+                if first.reason
+                in {None, "strict_coverage", "insufficient_coverage", "no_valid_weight"}
+                else None,
+                sample_refs,
+                member_memory,
+            )
+            values.append(result.effective)
+            refs.extend(result.input_refs)
+        raw = combine(values, minimum)
+        # Keep mathematical three-valued result separate from the quality gate.
+        effective = raw if first.quality == "fixture" else Truth.UNKNOWN
+        return NodeResult(
+            raw=raw,
+            effective=effective,
+            reason="member_condition",
+            input_refs=tuple(refs),
+            hits=values.count(Truth.TRUE),
+        ), Memory(members=memories if first.quality == "fixture" else {})
+    if not complete_snapshot(first):
+        return sample_condition(cfg, None, (), Memory())
+    assert first is not None
+    refs_tuple = snapshot_refs(first)
+    first_baselines = tuple(first.input_refs[k][1] for k in sorted(first.input_refs))
+    if isinstance(node, GroupCompareNode):
+        cc = node.config
+        second = group_snapshot(cc.benchmark, cc.freshness_seconds, groups, frames)
+        if not complete_snapshot(second):
+            return sample_condition(cc, None, (), Memory())
+        assert second is not None
+        value = relative_metric(first, second, cc.metric)
+        if value is None:
+            return sample_condition(cc, None, (), Memory())
+        second_baselines = tuple(second.input_refs[k][1] for k in sorted(second.input_refs))
+        return sample_condition(
+            cc,
+            value,
+            (*refs_tuple, *snapshot_refs(second)),
+            baseline_memory(old, (*first_baselines, *second_baselines)),
+        )
+    assert isinstance(node, GroupNode)
+    gc = node.config
+    old = baseline_memory(old, first_baselines)
+    if gc.metric == "GROUP_RETURN_SPEED":
+        # Use source timestamps, not evaluation frequency, and only distinct
+        # complete observations. Never move the baseline on an identical frame.
+        frame = frames[(gc.group_id, gc.group_version)]
+        stamp = max(s.source_event_at for s in frame.samples)
+        if refs_tuple == old.group_refs:
+            same_result = (
+                old.last_raw
+                if gc.trigger == "level"
+                else (Truth.FALSE if old.last_value is not None else Truth.UNKNOWN)
+            )
+            return NodeResult(
+                raw=same_result,
+                effective=same_result,
+                reason="same_group_frame",
+                input_refs=refs_tuple,
+                value=old.last_value,
+            ), old
+        previous = old.group_snapshot
+        value = None
+        if previous is not None:
+            value = return_speed(first, previous)
+        result, memory = sample_condition(gc, value, refs_tuple, old)
+        return result, memory.model_copy(
+            update={"group_snapshot": first, "group_refs": refs_tuple, "last_sample_at": stamp}
+        )
+    return sample_condition(gc, first.metrics[gc.metric], refs_tuple, old)
+
+
 def evaluate(
     graph: Graph,
     state: RunState,
@@ -596,7 +821,13 @@ def evaluate(
     if epoch != state.reset_epoch or (state.cycle is None and state.evaluation_at is not None):
         # Legacy runs with no cycle cannot safely inherit pre-cycle condition state.
         state = state.model_copy(
-            update={"memory": {}, "children": {}, "pending": {}, "refresh_attempted": ()}
+            update={
+                "memory": {},
+                "children": {},
+                "pending": {},
+                "refresh_attempted": (),
+                "watermarks": {},
+            }
         )
     state = state.model_copy(update={"cycle": cycle, "reset_epoch": epoch})
     if not session_active:
@@ -621,6 +852,7 @@ def evaluate(
         )
     memory, pending = dict(state.memory), dict(state.pending)
     children = dict(state.children)
+    child_quality: dict[str, bool] = {}
     emitted = list(state.emitted)
     attempted = set(state.refresh_attempted)
     results: dict[str, NodeResult] = {}
@@ -642,7 +874,56 @@ def evaluate(
     workflow_defs = workflows or {}
     referenced = validate_dependencies(graph, workflow_defs)
     stopped, stop_reason = state.stopped, state.stop_reason
-    group_sets: dict[tuple[str, int], tuple[str, ...]] = {}
+    watermarks = dict(state.watermarks)
+    all_nodes = tuple(n for g in (graph, *referenced) for n in g.nodes)
+    series = {
+        n.config.series_id if isinstance(n, IndicatorNode) else n.config.price_series_id
+        for n in all_nodes
+        if isinstance(n, (IndicatorNode, IntentNode))
+    }
+    allowed_groups = {(pin.group_id, pin.group_version) for n in all_nodes for pin in group_pins(n)}
+
+    def accept(key: str, at: datetime, ref: str) -> bool:
+        old_mark = watermarks.get(key)
+        if old_mark and (at < old_mark[0] or (at == old_mark[0] and ref != old_mark[1])):
+            return False
+        watermarks[key] = (at, ref)
+        return True
+
+    obs = {
+        key: o
+        for key, o in obs.items()
+        if key in series
+        and o.source_event_at is not None
+        and o.available_at <= now
+        and accept(canonical_sha256(["series", key]), o.source_event_at, o.observation_id)
+    }
+    # Atomic per-frame watermark update: reject any regressions without
+    # advancing other constituent marks from a rejected frame.
+    for frame_key, frame in tuple(frames.items()):
+        group_def = group_defs.get(frame_key)
+        if frame_key not in allowed_groups or group_def is None:
+            del frames[frame_key]
+            continue
+        ids = {m.instrument_id for m in group_def.members}
+        if (
+            len({s.instrument_id for s in frame.samples}) != len(frame.samples)
+            or not {s.instrument_id for s in frame.samples} <= ids
+        ):
+            raise ValueError("duplicate or unexpected sample")
+        before = dict(watermarks)
+        if not all(
+            s.available_at <= now
+            and s.baseline_available_at <= now
+            and accept(
+                canonical_sha256(["group", *frame_key, s.instrument_id]),
+                s.source_event_at,
+                s.observation_id,
+            )
+            for s in frame.samples
+        ):
+            watermarks = before
+            del frames[frame_key]
 
     def output(edge: Edge) -> Truth:
         value = results[edge.source_node_id].effective
@@ -695,33 +976,24 @@ def evaluate(
             if observation and fresh(observation, now, c.unit, c.freshness_seconds):
                 value, source_refs = observation.value, (observation.observation_id,)
             results[i], memory[i] = sample_condition(c, value, source_refs, old)
-        elif isinstance(node, GroupNode):
-            gc = node.config
-            group_key = (gc.group_id, gc.group_version)
-            group, frame = group_defs.get(group_key), frames.get(group_key)
-            value = None
-            source_refs = ()
-            if (
-                group
-                and group.checksum() == gc.group_checksum
-                and frame
-                and frame.policy.checksum() == gc.policy_checksum
-                and frame.policy.max_age_seconds <= gc.freshness_seconds
-            ):
-                snapshot = aggregate(group, frame.policy, frame.samples)
-                # Partial sets are deliberately not eligible as stateful trigger inputs.
-                if snapshot.quality == "fixture" and snapshot.valid_count == snapshot.total_count:
-                    value = snapshot.metrics[gc.metric]
-                    source_refs = tuple(x for ref in snapshot.input_refs.values() for x in ref)
-                    group_sets[group_key] = source_refs
-            results[i], memory[i] = sample_condition(gc, value, source_refs, old)
+        elif isinstance(node, (GroupNode, GroupMemberNode, GroupCompareNode)):
+            results[i], memory[i] = evaluate_group(node, old, group_defs, frames)
         elif isinstance(node, WorkflowConditionNode):
             child = workflow_defs[(node.config.workflow_id, node.config.workflow_version)]
             child_state = children.get(i) or RunState(
                 run_id=canonical_sha256([state.run_id, i]), reset_epoch=state.reset_epoch
             )
-            evaluated = evaluate(child, child_state, event, group_defs, workflow_defs)
+            evaluated = evaluate(
+                child,
+                child_state,
+                event.model_copy(
+                    update={"observations": tuple(obs.values()), "groups": tuple(frames.values())}
+                ),
+                group_defs,
+                workflow_defs,
+            )
             children[i] = evaluated.state
+            child_quality[i] = evaluated.source_quality_ok
             result_id = next(n.node_id for n in child.nodes if n.node_type == "condition_result")
             result = evaluated.nodes[result_id]
             results[i] = result.model_copy(update={"reason": "child:" + result.reason})
@@ -828,6 +1100,30 @@ def evaluate(
     stop_uncertain = any(
         results[n.node_id].effective != Truth.FALSE for n in graph.nodes if n.node_type == "stop"
     )
+    # Check each source in its own invocation. Descendants propagate readiness
+    # separately from the truth of their selected ConditionResult.
+    source_quality_ok = True
+    for source in graph.nodes:
+        if isinstance(source, IndicatorNode):
+            sc = source.config
+            source_quality_ok &= fresh(obs.get(sc.series_id), now, sc.unit, sc.freshness_seconds)
+        elif isinstance(source, WorkflowConditionNode):
+            source_quality_ok &= child_quality.get(source.node_id, False)
+        elif isinstance(source, (GroupNode, GroupMemberNode, GroupCompareNode)):
+            for pin in group_pins(source):
+                snapshot = group_snapshot(pin, source.config.freshness_seconds, group_defs, frames)
+                source_quality_ok &= complete_snapshot(snapshot)
+                if isinstance(source, GroupNode) and source.config.metric != "GROUP_RETURN_SPEED":
+                    source_quality_ok &= bool(
+                        snapshot and snapshot.metrics[source.config.metric] is not None
+                    )
+            if isinstance(source, (GroupMemberNode, GroupCompareNode)) or (
+                isinstance(source, GroupNode) and source.config.metric == "GROUP_RETURN_SPEED"
+            ):
+                source_quality_ok &= results[source.node_id].effective in {Truth.TRUE, Truth.FALSE}
+    dependency_ids = {n.config.series_id for n in all_nodes if isinstance(n, IndicatorNode)} | {
+        f"group:{p.group_id}:{p.group_version}" for n in all_nodes for p in group_pins(n)
+    }
     for n in graph.nodes:
         if not isinstance(n, IntentNode):
             continue
@@ -852,43 +1148,11 @@ def evaluate(
         price = obs.get(cfg.price_series_id)
         # Conservatively require all graph source inputs to be valid for this
         # first fixture barrier; no UNKNOWN branch can waive risk data.
-        sources = [
-            n2
-            for g in (graph, *referenced)
-            for n2 in g.nodes
-            if isinstance(n2, (IndicatorNode, GroupNode))
-        ]
-        deps = {cfg.price_series_id}
-        quality_ok = True
-        for source in sources:
-            if isinstance(source, IndicatorNode):
-                sc = source.config
-                deps.add(sc.series_id)
-                quality_ok &= fresh(obs.get(sc.series_id), now, sc.unit, sc.freshness_seconds)
-            else:
-                gc = source.config
-                deps.add(f"group:{gc.group_id}:{gc.group_version}")
-                group_key = (gc.group_id, gc.group_version)
-                group, frame = group_defs.get(group_key), frames.get(group_key)
-                if (
-                    group is None
-                    or frame is None
-                    or group.checksum() != gc.group_checksum
-                    or frame.policy.checksum() != gc.policy_checksum
-                    or frame.policy.max_age_seconds > gc.freshness_seconds
-                ):
-                    quality_ok = False
-                else:
-                    snapshot = aggregate(group, frame.policy, frame.samples)
-                    quality_ok &= (
-                        snapshot.quality == "fixture"
-                        and snapshot.valid_count == snapshot.total_count
-                        and snapshot.metrics[gc.metric] is not None
-                    )
+        deps = dependency_ids | {cfg.price_series_id}
         if (
             not price
             or not fresh(price, now, "USD", risk.price_freshness_seconds)
-            or not quality_ok
+            or not source_quality_ok
             or cfg.instrument_id not in risk.instrument_ids
             or len(emitted) >= risk.max_intents
             or Decimal(cfg.quantity) > Decimal(risk.max_quantity)
@@ -974,6 +1238,7 @@ def evaluate(
                 "pending": pending,
                 "emitted": tuple(emitted),
                 "refresh_attempted": tuple(sorted(attempted)),
+                "watermarks": watermarks,
                 "stopped": stopped,
                 "stop_reason": stop_reason,
             }
@@ -981,6 +1246,7 @@ def evaluate(
         nodes=results,
         refresh_requests=tuple(requests),
         new_intents=tuple(intents),
+        source_quality_ok=source_quality_ok,
     )
 
 

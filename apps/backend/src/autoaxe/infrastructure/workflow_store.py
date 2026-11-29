@@ -11,11 +11,12 @@ from autoaxe.domain.workflow_core import (
     Evaluation,
     EvaluationResult,
     Graph,
-    GroupNode,
+    GroupMemberNode,
     RefreshAck,
     RunState,
     WorkflowConditionNode,
     evaluate,
+    group_pins,
     validate_dependencies,
 )
 
@@ -185,20 +186,22 @@ def save_definition[D: (StockGroup, Graph)](
         }
         # Serialize group deletion with graph reference reservation. All group
         # locks are sorted; no group operation acquires workflow locks.
-        refs = {
-            (n.config.group_id, n.config.group_version)
-            for n in definition.nodes
-            if isinstance(n, GroupNode)
-        }
+        pins = [pin for n in definition.nodes for pin in group_pins(n)]
+        refs = {(pin.group_id, pin.group_version) for pin in pins}
         for gid in sorted({ref[0] for ref in refs}):
             _lock(conn, "group", gid)
         for gid, gv in sorted(refs):
             groups[(gid, gv)] = cast(StockGroup, get_definition(conn, owner, "group", gid, gv))
+        for pin in pins:
+            if groups[(pin.group_id, pin.group_version)].checksum() != pin.group_checksum:
+                raise Conflict("group reference checksum mismatch")
         for node in definition.nodes:
-            if isinstance(node, GroupNode):
+            if isinstance(node, GroupMemberNode):
                 c = node.config
-                if groups[(c.group_id, c.group_version)].checksum() != c.group_checksum:
-                    raise Conflict("group reference checksum mismatch")
+                if c.aggregation == "N_OF_M" and c.minimum > len(
+                    groups[(c.group_id, c.group_version)].members
+                ):
+                    raise Conflict("member condition minimum exceeds group size")
     if row is None:
         conn.execute(
             sql.SQL("INSERT INTO {} ({},owner_ref,latest_version) VALUES (%s,%s,%s)").format(
@@ -307,10 +310,10 @@ def reserve_run(
         raise Conflict("run approval hash mismatch")
     children = _children(conn, owner, graph)
     refs = {
-        (n.config.group_id, n.config.group_version)
+        (pin.group_id, pin.group_version)
         for g in (graph, *children)
         for n in g.nodes
-        if isinstance(n, GroupNode)
+        for pin in group_pins(n)
     }
     groups = tuple(
         cast(StockGroup, get_definition(conn, owner, "group", gid, gv)) for gid, gv in sorted(refs)

@@ -804,6 +804,11 @@ export interface components {
             };
             /** Refresh Requests */
             refresh_requests: components["schemas"]["RefreshRequest"][];
+            /**
+             * Source Quality Ok
+             * @default false
+             */
+            source_quality_ok: boolean;
             state: components["schemas"]["RunState"];
         };
         /** EventMeta */
@@ -1058,7 +1063,7 @@ export interface components {
             /** Name */
             name: string;
             /** Nodes */
-            nodes: (components["schemas"]["IndicatorNode"] | components["schemas"]["GroupNode"] | components["schemas"]["WorkflowConditionNode"] | components["schemas"]["LogicNode"] | components["schemas"]["LatchNode"] | components["schemas"]["ControlNode"] | components["schemas"]["JoinNode"] | components["schemas"]["TimerNode"] | components["schemas"]["IntentNode"])[];
+            nodes: (components["schemas"]["IndicatorNode"] | components["schemas"]["GroupNode"] | components["schemas"]["GroupMemberNode"] | components["schemas"]["GroupCompareNode"] | components["schemas"]["WorkflowConditionNode"] | components["schemas"]["LogicNode"] | components["schemas"]["LatchNode"] | components["schemas"]["ControlNode"] | components["schemas"]["JoinNode"] | components["schemas"]["TimerNode"] | components["schemas"]["IntentNode"])[];
             /** Presentation */
             presentation?: {
                 [key: string]: components["schemas"]["Position"];
@@ -1099,6 +1104,63 @@ export interface components {
             definition: components["schemas"]["Graph"];
             /** Expected Version */
             expected_version: number;
+        };
+        /** GroupCompareConfig */
+        GroupCompareConfig: {
+            benchmark: components["schemas"]["GroupPin"];
+            /**
+             * Freshness Seconds
+             * @default 60
+             */
+            freshness_seconds: number;
+            /** Group Checksum */
+            group_checksum: string;
+            /** Group Id */
+            group_id: string;
+            /** Group Version */
+            group_version: number;
+            /**
+             * Metric
+             * @enum {string}
+             */
+            metric: "GROUP_AVG_RETURN" | "GROUP_WEIGHTED_RETURN" | "GROUP_NET_BREADTH";
+            /**
+             * Operator
+             * @default GTE
+             * @enum {string}
+             */
+            operator: "GTE" | "LTE" | "GT" | "LT" | "EQ" | "BETWEEN";
+            /** Policy Checksum */
+            policy_checksum: string;
+            /** Reversal */
+            reversal?: string | null;
+            /** Threshold */
+            threshold: string;
+            /**
+             * Trigger
+             * @default level
+             * @enum {string}
+             */
+            trigger: "level" | "cross_up" | "cross_down" | "change_pct" | "reverse_down" | "reverse_up";
+            /** Upper */
+            upper?: string | null;
+        };
+        /** GroupCompareNode */
+        GroupCompareNode: {
+            config: components["schemas"]["GroupCompareConfig"];
+            /** Node Id */
+            node_id: string;
+            /**
+             * Node Schema Version
+             * @default 1
+             * @constant
+             */
+            node_schema_version: 1;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            node_type: "group_comparison";
         };
         /** GroupConfig */
         GroupConfig: {
@@ -1148,11 +1210,86 @@ export interface components {
         };
         /** GroupInput */
         GroupInput: {
+            benchmark?: components["schemas"]["GroupFrame"] | null;
+            /**
+             * Benchmark Metric
+             * @default GROUP_AVG_RETURN
+             * @enum {string}
+             */
+            benchmark_metric: "GROUP_AVG_RETURN" | "GROUP_WEIGHTED_RETURN";
             policy: components["schemas"]["GroupPolicy-Input"];
+            previous?: components["schemas"]["GroupFrame"] | null;
             /** Samples */
             samples: components["schemas"]["PriceSample"][];
             /** Version */
             version: number;
+        };
+        /** GroupMemberConfig */
+        GroupMemberConfig: {
+            /**
+             * Aggregation
+             * @default ALL
+             * @enum {string}
+             */
+            aggregation: "ALL" | "ANY" | "N_OF_M" | "PERCENT";
+            /**
+             * Freshness Seconds
+             * @default 60
+             */
+            freshness_seconds: number;
+            /** Group Checksum */
+            group_checksum: string;
+            /** Group Id */
+            group_id: string;
+            /** Group Version */
+            group_version: number;
+            /**
+             * Minimum
+             * @default 1
+             */
+            minimum: number;
+            /**
+             * Operator
+             * @default GTE
+             * @enum {string}
+             */
+            operator: "GTE" | "LTE" | "GT" | "LT" | "EQ" | "BETWEEN";
+            /**
+             * Percentage
+             * @default 100
+             */
+            percentage: string;
+            /** Policy Checksum */
+            policy_checksum: string;
+            /** Reversal */
+            reversal?: string | null;
+            /** Threshold */
+            threshold: string;
+            /**
+             * Trigger
+             * @default level
+             * @enum {string}
+             */
+            trigger: "level" | "cross_up" | "cross_down" | "change_pct" | "reverse_down" | "reverse_up";
+            /** Upper */
+            upper?: string | null;
+        };
+        /** GroupMemberNode */
+        GroupMemberNode: {
+            config: components["schemas"]["GroupMemberConfig"];
+            /** Node Id */
+            node_id: string;
+            /**
+             * Node Schema Version
+             * @default 1
+             * @constant
+             */
+            node_schema_version: 1;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            node_type: "group_member_condition";
         };
         /** GroupNode */
         GroupNode: {
@@ -1177,6 +1314,17 @@ export interface components {
             data: components["schemas"]["GroupRecord"][];
             /** Next Cursor */
             next_cursor: string | null;
+        };
+        /** GroupPin */
+        GroupPin: {
+            /** Group Checksum */
+            group_checksum: string;
+            /** Group Id */
+            group_id: string;
+            /** Group Version */
+            group_version: number;
+            /** Policy Checksum */
+            policy_checksum: string;
         };
         /** GroupPolicy */
         "GroupPolicy-Input": {
@@ -1322,6 +1470,10 @@ export interface components {
         GroupSnapshot: {
             /** Coverage */
             coverage: string;
+            /** Derived Inputs */
+            derived_inputs?: {
+                [key: string]: components["schemas"]["MetricInput"];
+            };
             /** Excluded */
             excluded: {
                 [key: string]: string;
@@ -1353,6 +1505,10 @@ export interface components {
             reason: string | null;
             /** Returns */
             returns: {
+                [key: string]: string;
+            };
+            /** Source Times */
+            source_times?: {
                 [key: string]: string;
             };
             /** Total Count */
@@ -1755,10 +1911,21 @@ export interface components {
             armed: boolean;
             /** Baseline */
             baseline?: string | null;
+            /**
+             * Baseline Refs
+             * @default []
+             */
+            baseline_refs: string[];
             /** Expires */
             expires?: string | null;
             /** Extreme */
             extreme?: string | null;
+            /**
+             * Group Refs
+             * @default []
+             */
+            group_refs: string[];
+            group_snapshot?: components["schemas"]["GroupSnapshot"] | null;
             /**
              * Hits
              * @default 0
@@ -1768,8 +1935,14 @@ export interface components {
             last_raw: components["schemas"]["Truth"];
             /** Last Ref */
             last_ref?: string | null;
+            /** Last Sample At */
+            last_sample_at?: string | null;
             /** Last Value */
             last_value?: string | null;
+            /** Members */
+            members?: {
+                [key: string]: components["schemas"]["Memory"];
+            };
             /** Since */
             since?: string | null;
             /**
@@ -1800,6 +1973,26 @@ export interface components {
              * @constant
              */
             source: "synthetic_fixture";
+        };
+        /** MetricInput */
+        MetricInput: {
+            /** As Of */
+            as_of: string;
+            /** Group Checksum */
+            group_checksum: string;
+            /** Group Id */
+            group_id: string;
+            /** Input Refs */
+            input_refs: {
+                [key: string]: [
+                    string,
+                    string
+                ];
+            };
+            /** Policy Checksum */
+            policy_checksum: string;
+            /** Version */
+            version: number;
         };
         /** MutationResponse */
         MutationResponse: {
@@ -2232,6 +2425,13 @@ export interface components {
              * @default false
              */
             stopped: boolean;
+            /** Watermarks */
+            watermarks?: {
+                [key: string]: [
+                    string,
+                    string
+                ];
+            };
         };
         /** SeibroMeta */
         SeibroMeta: {

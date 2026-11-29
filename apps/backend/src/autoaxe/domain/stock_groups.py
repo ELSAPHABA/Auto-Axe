@@ -159,6 +159,84 @@ class GroupSnapshot(Model):
     input_refs: dict[str, tuple[str, str]]
     returns: dict[str, Number]
     metrics: dict[str, Number | None]
+    source_times: dict[Id, Time] = Field(default_factory=dict)
+    derived_inputs: dict[str, "MetricInput"] = Field(default_factory=dict)
+
+
+class MetricInput(Model):
+    group_id: Id
+    version: Version
+    group_checksum: str
+    policy_checksum: str
+    as_of: Time
+    input_refs: dict[str, tuple[str, str]]
+
+
+def metric_input(snapshot: GroupSnapshot) -> MetricInput:
+    return MetricInput(
+        group_id=snapshot.group_id,
+        version=snapshot.version,
+        group_checksum=snapshot.group_checksum,
+        policy_checksum=snapshot.policy_checksum,
+        as_of=snapshot.policy.as_of,
+        input_refs=snapshot.input_refs,
+    )
+
+
+def complete(snapshot: GroupSnapshot) -> bool:
+    return (
+        snapshot.quality == "fixture"
+        and snapshot.valid_count == snapshot.total_count
+        and bool(snapshot.source_times)
+        and snapshot.source_times.keys() == snapshot.input_refs.keys()
+    )
+
+
+def return_speed(current: GroupSnapshot, previous: GroupSnapshot) -> str | None:
+    if not (
+        complete(current)
+        and complete(previous)
+        and current.group_checksum == previous.group_checksum
+        and current.policy_checksum == previous.policy_checksum
+        and current.policy.as_of > previous.policy.as_of
+        and current.source_times.keys() == previous.source_times.keys()
+    ):
+        return None
+    for key, stamp in current.source_times.items():
+        old_stamp = previous.source_times[key]
+        if (
+            stamp < old_stamp
+            or current.input_refs[key][1] != previous.input_refs[key][1]
+            or (stamp == old_stamp and current.input_refs[key][0] != previous.input_refs[key][0])
+        ):
+            return None
+    elapsed = (
+        max(current.source_times.values()) - max(previous.source_times.values())
+    ).total_seconds()
+    left, right = current.metrics["GROUP_AVG_RETURN"], previous.metrics["GROUP_AVG_RETURN"]
+    if elapsed <= 0 or left is None or right is None:
+        return None
+    return decimal_string((Decimal(left) - Decimal(right)) / (Decimal(str(elapsed)) / 60))
+
+
+def relative_metric(current: GroupSnapshot, benchmark: GroupSnapshot, metric: str) -> str | None:
+    if not (complete(current) and complete(benchmark)):
+        return None
+    a, b = current.policy, benchmark.policy
+    times = (*current.source_times.values(), *benchmark.source_times.values())
+    if (
+        (a.as_of, a.reference_at, a.session_id, a.adjustment)
+        != (b.as_of, b.reference_at, b.session_id, b.adjustment)
+        or (max(times) - min(times)).total_seconds() > min(a.max_skew_seconds, b.max_skew_seconds)
+        or (metric == "GROUP_NET_BREADTH" and a.epsilon != b.epsilon)
+    ):
+        return None
+    left, right = current.metrics.get(metric), benchmark.metrics.get(metric)
+    return (
+        decimal_string(Decimal(left) - Decimal(right))
+        if left is not None and right is not None
+        else None
+    )
 
 
 METRICS = (
@@ -192,7 +270,8 @@ def aggregate(
     samples: tuple[PriceSample, ...],
     *,
     previous: GroupSnapshot | None = None,
-    benchmark_return: str | None = None,
+    benchmark: GroupSnapshot | None = None,
+    benchmark_metric: Literal["GROUP_AVG_RETURN", "GROUP_WEIGHTED_RETURN"] = "GROUP_AVG_RETURN",
 ) -> GroupSnapshot:
     """Only comparable, available fixture observations; UNKNOWN never becomes zero."""
     by_id = {s.instrument_id: s for s in samples}
@@ -277,32 +356,13 @@ def aggregate(
                 "GROUP_THRESHOLD_COUNT": hits,
                 "GROUP_THRESHOLD_PCT": Decimal(hits) * 100 / n,
             }
-            if benchmark_return is not None:
-                calculated["GROUP_RELATIVE_RETURN"] = avg - Decimal(
-                    decimal_string(benchmark_return)
-                )
-            if (
-                previous is not None
-                and previous.quality == "fixture"
-                and previous.group_checksum == group.checksum()
-                and previous.policy.model_dump(exclude={"as_of"})
-                == policy.model_dump(exclude={"as_of"})
-                and set(previous.returns) == set(values)
-                and previous.policy.as_of < policy.as_of
-            ):
-                old = previous.metrics.get("GROUP_AVG_RETURN")
-                if old is not None:
-                    elapsed = (
-                        Decimal(str((policy.as_of - previous.policy.as_of).total_seconds())) / 60
-                    )
-                    calculated["GROUP_RETURN_SPEED"] = (avg - Decimal(old)) / elapsed
             metrics.update(
                 {
                     k: decimal_string(Decimal(v)) if v is not None else None
                     for k, v in calculated.items()
                 }
             )
-        return GroupSnapshot(
+        snapshot = GroupSnapshot(
             group_id=group.group_id,
             version=group.version,
             group_checksum=group.checksum(),
@@ -318,4 +378,15 @@ def aggregate(
             input_refs=refs,
             returns={i: decimal_string(v) for i, v in values.items()},
             metrics=metrics,
+            source_times={i: s.source_event_at for i, s in valid.items()},
         )
+        inputs: dict[str, MetricInput] = {}
+        if previous is not None:
+            metrics["GROUP_RETURN_SPEED"] = return_speed(snapshot, previous)
+            inputs["GROUP_RETURN_SPEED"] = metric_input(previous)
+        if benchmark is not None:
+            metrics["GROUP_RELATIVE_RETURN"] = relative_metric(
+                snapshot, benchmark, benchmark_metric
+            )
+            inputs["GROUP_RELATIVE_RETURN"] = metric_input(benchmark)
+        return snapshot.model_copy(update={"metrics": metrics, "derived_inputs": inputs})

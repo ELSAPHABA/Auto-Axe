@@ -6,10 +6,10 @@
 
 | 작업 | 현재 구현 | 남은 수용 조건 |
 |---|---|---|
-| P3.1 | 버전 고정 그룹, CRUD/search/clone/import/export, 동일·고정 가중치, Decimal 수익률/평균/중앙값/breadth/분산/coverage, PIT 및 결측 검사 | 실데이터 adapter, intensity/relative-return 전체 입력 계약·UI, 시장가중 등 명세 잔여 범위 |
+| P3.1 | 버전 고정 그룹, CRUD/search/clone/import/export, 동일·고정 가중치, Decimal 수익률/평균/중앙값/breadth/분산/coverage, 이전·벤치마크 합성 frame의 변화속도·상대수익률, PIT 및 결측 검사, 종목별 관측시각/비율 UI | 실데이터 adapter, 실제 시가총액 가중(권한 미확보 시 비활성), 기간/기준가 자동 정렬·집계 추이 등 명세 잔여 범위 |
 | P3.2 | v2 typed graph, 포트·arity·cycle 검사, approval hash, immutable version, control→mode 예약·import·ack, 삭제 차단 | v1→v2 draft migration, 참조 해제/예약 정리·복구 운영 정책, 완전한 노드 계약 |
 | P3.3 | 순수 평가, row lock 단일 writer, evaluation_seq, AND/OR/NOT/N-of-M, sequence/branch/fork/join/wait/timeout/cooldown | worker lease/fencing, committed market snapshot, switch/controlled loop, 전체 경로 활성화·분기 의미 검증 |
-| P3.4 | threshold/cross/change/reversal, latch count/rearm/expiry, group aggregate 조건, 검수 XNYS 1/5/20/N 세션 및 경계/late-epoch 차단, 명시 repeat_per_cycle | 독립 scheduler tick, 동일 주기 안의 과거 관측 재생 검증, 모든 그룹 구성원 비교·intensity, 복수 activation/action ordinal |
+| P3.4 | threshold/cross/change/reversal, latch count/rearm/expiry, group aggregate·member ALL/ANY/N-of-M/비율·relative comparator·return speed 조건, 동일 주기 source watermark, 검수 XNYS 1/5/20/N 세션 및 경계/late-epoch 차단, 명시 repeat_per_cycle | 독립 scheduler tick, 레거시 실행 watermark 복원, 가격 외 종목별 지표 및 실제 data adapter, 복수 activation/action ordinal |
 | P3.5 | 하위 workflow version/hash pin, condition-only 결과, 경로별 상태, 참조 삭제 차단, 깊이·확장량·cycle 제한 | invocation/activation/timeout 및 release/reconciliation 정책 전체 검증 |
 | P3.6 | 합성 refresh generation/timeout/ack, TTL·risk 재평가, 독립 Stop 우선, immutable snapshot 선행 commit 및 재평가/재시도/Stop race | 실제 공급자 RefreshCoordinator, source rate limit/single-flight, committed market snapshot·권한/출처 검증, 운영 worker 경합 |
 | P3.7 | React Flow canvas/palette/inspector/minimap, undo/redo, node/edge 편집, 저장/가져오기/복제, 수동 fixture 결과·이력, reset/반복 설정 및 갱신 제어 | 정확한 활성 top-level count, 연결 조건 요약, branch highlight, 전체 상태·템플릿 UI |
@@ -25,10 +25,14 @@
 
 합성 갱신은 `POST /api/v1/strategy/dry-runs/{run_id}/refresh/{generation}`에 별도 status와 ACK 없는 Evaluation을 제출한다. 서버는 exact immutable snapshot을 먼저 별도 transaction에 확정하고 다시 읽어 평가한다. 임의 ACK는 거부한다. 재평가 시 기존 fresh data/quality/risk/Stop/epoch를 다시 확인하며 외부 I/O나 실제 공급자 확인을 수행하지 않는다. staging 후 Stop 또는 다른 평가가 먼저 commit되면 소비 시 차단된다.
 
+Session 03: `group_member_condition`은 종목별 수익률에 level/cross/reversal을 적용하고 3값 ALL/ANY/N_OF_M/PERCENT를 계산한다. 엄격 coverage 실패는 raw와 별도로 effective UNKNOWN; 명시 partial의 판정 분모는 전체 구성종목 수. 주문 의도 게이트는 전체 유효 구성과 하위 호출별 품질까지 보수적으로 요구한다. `group_comparison`은 양 그룹 version/checksum/policy checksum을 고정하고 동일 기준/시각/세션/조정 및 그룹 간 source skew 검증 후 %p 차이를 계산한다. 단일 ETF는 한 종목의 벤치마크 그룹으로 구성할 수 있으나 실제 시장 데이터는 연결하지 않는다. 기준가 ID 변경은 stateful crossing/reversal 기준을 재설정한다.
+
+`GROUP_RETURN_SPEED`는 두 유효 완전 frame의 평균 수익률 변화와 실제 source 시각 차를 사용하며 동일 frame 재조회는 새 달성 사건이 아니다. 그룹 aggregate API는 optional previous/benchmark frame을 저장 버전으로 다시 계산하고 input ID 불변성 및 비교 조건을 검사한다. 임의 benchmark 수치나 이미 계산된 metrics를 외부 입력으로 신뢰하지 않는다. `derived_inputs`와 source_times로 입력 근거를 표시한다. RunState의 watermark는 등록된 source 및 그룹 구성원만 추적하며 이전 source_event_at 또는 같은 시각의 다른 ID를 UNKNOWN 처리한다. 과거 eval 결과는 수정하지 않는다. 기존 저장된 watermark 미포함 run은 이후 입력부터 추적하며 과거 원장 전체의 watermark backfill은 아직 수행하지 않는다. 같은 시각 정정은 보수적으로 보류한다.
+
 `workflow_store.py`는 DB principal/owner 확인, immutable observation ID/hash 및 event ID/hash 중복 검사, row lock 아래 state/evaluation/intent atomic commit을 담당한다. `workflow_api.py`의 `/api/v1/strategy` 라우트는 기존 세션/Origin/CSRF 및 별도 groups/workflows scopes를 검사한다. 실행에는 `AUTOAXE_DRY_RUN_RUNTIME_DSN`이 명시적으로 필요하다. 미구성 시 503. 기존 운영 배포 설정이나 사용자 권한을 자동 변경하지 않는다. UI는 `/groups`, `/workflows`에서 JSON 및 canvas 편집을 제공하며 실제 시장 데이터나 실제 주문이 아니라 수동 합성 검증이라고 표시한다. 기존 v1 workflow schema는 유지하고 v2, stock-group v1 및 OpenAPI/TS를 생성한다.
 
 ## 운영 안전 및 후속 작업
 
 합성 DRY_RUN 전용이며 broker, 주문 credential, 실거래/외부 MCP, 실수집 권한은 추가하지 않았다. Phase 2 운영 검증 미완료(실제 provider 권한/수집, 운영 OIDC/DNS/egress 및 soak 등)는 그대로 보류한다. Phase 4~8 미착수. 독립 worker/scheduler 및 승인형 market snapshot/coordinator, 그래프/stateful 잔여 기능, monitoring 및 전체 수용 기준을 우선 보강한 뒤 exit를 다시 평가한다.
 
-재현/시험 근거: [Phase 3 세션 01](../../.ai-context/phases/phase-03/2026-11-29-01.md), [세션 02](../../.ai-context/phases/phase-03/2026-11-29-02.md), [트러블슈팅](../troubleshooting/phase-03.md).
+재현/시험 근거: [Phase 3 세션 01](../../.ai-context/phases/phase-03/2026-11-29-01.md), [세션 02](../../.ai-context/phases/phase-03/2026-11-29-02.md), [세션 03](../../.ai-context/phases/phase-03/2026-11-29-03.md), [트러블슈팅](../troubleshooting/phase-03.md).
