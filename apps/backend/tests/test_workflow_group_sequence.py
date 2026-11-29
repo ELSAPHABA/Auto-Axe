@@ -330,6 +330,19 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
                 owner.post(mixed_path, json={"policies": mixed_body["policies"][:1]}).status_code
                 == 409
             )
+            sequence_path = ROOT + "/dry-runs/mixed-run/mixed-sequence/"
+            first_response = owner.post(sequence_path + "r1", json=mixed_body)
+            assert first_response.status_code == 200, first_response.text
+            first = first_response.json()
+            assert first["ordinal"] == 1 and first["source_quality_ok"]
+            assert first["execution_allowed"] is False
+            assert owner.get(sequence_path + "r1").json() == first
+            assert owner.post(sequence_path + "r1", json=reversed_body).json() == first
+            assert owner.get(ROOT + "/dry-runs/mixed-run/detail").json()["committed_enrolled"]
+            assert owner.get(ROOT + "/dry-runs/mixed-run/live-view").json()["committed_enrolled"]
+            assert other.get(sequence_path + "r1").status_code in (401, 403, 404)
+            simulated += timedelta(milliseconds=10)
+            assert owner.post(sequence_path + "duplicate", json=mixed_body).status_code == 409
             with psycopg.connect(admin, dbname="autoaxe_market") as c:
                 scalar_hash = c.execute(
                     "SELECT payload_hash FROM market.source_events WHERE series_id='UST_10Y'"
@@ -339,6 +352,7 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
                     ("f" * 64,),
                 )
             assert owner.post(mixed_path, json=mixed_body).status_code == 409
+            assert owner.get(sequence_path + "r1").status_code == 409
             with psycopg.connect(admin, dbname="autoaxe_market") as c:
                 c.execute(
                     "UPDATE market.source_events SET payload_hash=%s WHERE series_id='UST_10Y'",
@@ -350,6 +364,27 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
             unknown = owner.post(mixed_path, json=mixed_body).json()
             assert not unknown["source_quality_ok"]
             assert all(n["effective"] == "UNKNOWN" for n in unknown["nodes"].values())
+            gap_response = owner.post(sequence_path + "r2", json=mixed_body)
+            assert gap_response.status_code == 200, gap_response.text
+            assert gap_response.json()["reason"] == "unknown"
+            assert not gap_response.json()["source_quality_ok"]
+            assert owner.get(sequence_path + "r1").json() == first
+            assert owner.get(sequence_path + "r2").json() == gap_response.json()
+            with psycopg.connect(dry) as c:
+                stored = c.execute(
+                    "SELECT frame FROM workflow.committed_mixed_history "
+                    "WHERE run_id='mixed-run' ORDER BY ordinal"
+                ).fetchall()
+                assert len(stored) == 2
+                assert stored[1][0]["scalars"] == {} and stored[1][0]["groups"] == []
+                assert "value" not in stored[0][0]["scalars"]["UST_10Y"]
+                with pytest.raises(InsufficientPrivilege), c.transaction():
+                    c.execute("UPDATE workflow.committed_mixed_history SET frame=frame WHERE false")
+                with pytest.raises(store.Conflict):
+                    store.require_fixture_lane(c, "mixed-run")
+            assert owner.post(ROOT + "/dry-runs/mixed-run/stop").status_code == 200
+            assert owner.post(sequence_path + "r3", json=mixed_body).status_code == 409
+            assert owner.get(sequence_path + "r1").json() == first
         with psycopg.connect(dry) as c:
             assert c.execute(
                 "SELECT evaluation_seq FROM workflow.runs WHERE run_id='mixed-run'"

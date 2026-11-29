@@ -3,6 +3,7 @@
 Read-only, fresh evaluation: no market input or state is written to a mode DB.
 """
 
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
@@ -11,7 +12,7 @@ from pydantic import Field
 
 from autoaxe.domain.canonical import canonical_sha256
 from autoaxe.domain.catalog import catalog
-from autoaxe.domain.stock_groups import GroupPolicy, Id, Model, Time, Version
+from autoaxe.domain.stock_groups import GroupPolicy, Id, Model, StockGroup, Time, Version
 from autoaxe.domain.types import decimal_string, utc_string
 from autoaxe.domain.volume import NEW_YORK
 from autoaxe.domain.workflow_calendar import XNYS_VERSION
@@ -135,12 +136,14 @@ def read_scalar(
     return observation, evidence
 
 
-def preview(
-    market: Connection[Any],
+def contracts(
     payload: store.Imported,
-    run_id: str,
     body: MixedPreviewInput,
-) -> MixedPreview:
+) -> tuple[
+    dict[tuple[str, int], GroupPolicy],
+    dict[tuple[str, int], StockGroup],
+    dict[str, tuple[str, int]],
+]:
     graph = payload.graph
     if (
         payload.children
@@ -195,7 +198,27 @@ def preview(
                     raise store.Conflict("unsupported or unpinned mixed group policy")
     if len(deps) > 32:
         raise store.Conflict("mixed scalar capacity")
-    now = ingress.market_snapshot(market)
+    return policies, definitions, deps
+
+
+@dataclass
+class Capture:
+    evidence: list[dict[str, Any]]
+    observations: list[CommittedObservation]
+    snapshots: list[CommittedGroupSnapshot]
+    scalar_status: dict[str, str]
+    group_status: list[dict[str, str]]
+
+
+def capture(
+    market: Connection[Any],
+    payload: store.Imported,
+    run_id: str,
+    body: MixedPreviewInput,
+    now: datetime,
+) -> Capture:
+    graph = payload.graph
+    policies, definitions, deps = contracts(payload, body)
     observations = []
     evidence = []
     scalar_status = {}
@@ -255,6 +278,26 @@ def preview(
         except PermissionDenied:
             status = "source_permission_denied"
         group_status.append({"group_id": key[0], "version": str(key[1]), "status": status})
+    return Capture(evidence, observations, snapshots, scalar_status, group_status)
+
+
+def preview(
+    market: Connection[Any],
+    payload: store.Imported,
+    run_id: str,
+    body: MixedPreviewInput,
+) -> MixedPreview:
+    graph = payload.graph
+    policies, definitions, _ = contracts(payload, body)
+    now = ingress.market_snapshot(market)
+    captured = capture(market, payload, run_id, body, now)
+    evidence, observations, snapshots, scalar_status, group_status = (
+        captured.evidence,
+        captured.observations,
+        captured.snapshots,
+        captured.scalar_status,
+        captured.group_status,
+    )
     digest = canonical_sha256(
         {
             "run_id": run_id,

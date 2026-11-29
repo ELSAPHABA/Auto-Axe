@@ -17,6 +17,8 @@
 
 ## 현재 구조
 
+Session 29: 0049 mixed reference-only history max32 frames, 기존 mixed snapshot contracts/capture 재사용, immutable scalar/group refs 및 current authority/policy/hash full replay, skipped version continuity reset, owner POST/GET 및 다른 실행 lane과 상호 배타, Stop/overview/lane flag. 기존 원장 호환. mixed checkpoint/clock/worker/monitor/Intent 후속. [Session 29](../../.ai-context/phases/phase-03/2026-11-30-29.md).
+
 Session 28: 내부 CommittedMixedEvaluation은 단일 스냅샷의 scalar+다중 group 및 relative 조건을 기존 condition-only evaluator에서 함께 처리한다. current/baseline skew, pinned policy, complete coverage, stale/gap/correction continuity 검증. owner POST mixed-market-preview는 동일 Market DB read-only snapshot의 original scalar/outbox/payload 및 group price refs로 fresh RunState 평가, 실행 불허 및 raw value 미노출. 기존 원장 변경 없음. durable mixed replay/checkpoint/worker/child/speed/Intent는 후속. [Session 28](../../.ai-context/phases/phase-03/2026-11-30-28.md).
 
 Session 27: 그룹 화면의 읽기 전용 장중 비교 UI를 기존 0045 owner GET API에 연결. explicit timezone reference, version/checksum/time/price basis/execution_allowed 응답 검증, count/weight coverage 및 원본 가격/refs/제외 사유 표시. 실제 공급원 승인/수집 및 실행 경로 미변경. [Session 27](../../.ai-context/phases/phase-03/2026-11-30-27.md).

@@ -554,6 +554,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/strategy/dry-runs/{run_id}/mixed-sequence/{request_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Mixed Sequence */
+        get: operations["getCommittedMixedSequence"];
+        put?: never;
+        /** Append Mixed Sequence */
+        post: operations["appendCommittedMixedSequence"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/strategy/dry-runs/{run_id}/refresh/{generation}": {
         parameters: {
             query?: never;
@@ -3073,6 +3091,41 @@ export interface components {
         MixedPreviewInput: {
             /** Policies */
             policies: components["schemas"]["PinnedPolicy"][];
+        };
+        /** MixedSequenceResult */
+        MixedSequenceResult: {
+            /** As Of */
+            as_of: string;
+            /**
+             * Execution Allowed
+             * @default false
+             * @constant
+             */
+            execution_allowed: false;
+            /** Frame Hash */
+            frame_hash: string;
+            /**
+             * Mode
+             * @default committed_mixed_condition_sequence
+             * @constant
+             */
+            mode: "committed_mixed_condition_sequence";
+            /** Nodes */
+            nodes: {
+                [key: string]: components["schemas"]["NodeResult"];
+            };
+            /** Ordinal */
+            ordinal: number;
+            /** Reason */
+            reason: string;
+            /** Request Id */
+            request_id: string;
+            /** Result Hash */
+            result_hash: string;
+            /** Run Id */
+            run_id: string;
+            /** Source Quality Ok */
+            source_quality_ok: boolean;
         };
         /** MutationResponse */
         MutationResponse: {
@@ -5716,6 +5769,81 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["MixedPreview"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    getCommittedMixedSequence: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+                request_id: string;
+            };
+            cookie?: {
+                "__Host-autoaxe-sid"?: string | null;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MixedSequenceResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    appendCommittedMixedSequence: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-CSRF-Token"?: string | null;
+            };
+            path: {
+                run_id: string;
+                request_id: string;
+            };
+            cookie?: {
+                "__Host-autoaxe-sid"?: string | null;
+                "__Host-autoaxe-csrf"?: string | null;
+            };
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MixedPreviewInput"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MixedSequenceResult"];
                 };
             };
             /** @description Validation Error */

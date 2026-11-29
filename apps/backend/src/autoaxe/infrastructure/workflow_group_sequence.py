@@ -475,8 +475,9 @@ def replay(
         "SELECT 1 FROM workflow.market_ingress_runs WHERE run_id=%s "
         "UNION ALL SELECT 1 FROM workflow.event_inbox WHERE run_id=%s "
         "UNION ALL SELECT 1 FROM workflow.clock_schedules WHERE run_id=%s "
-        "UNION ALL SELECT 1 FROM workflow.market_captures WHERE run_id=%s LIMIT 1",
-        (run_id, run_id, run_id, run_id),
+        "UNION ALL SELECT 1 FROM workflow.market_captures WHERE run_id=%s "
+        "UNION ALL SELECT 1 FROM workflow.committed_mixed_history WHERE run_id=%s LIMIT 1",
+        (run_id, run_id, run_id, run_id, run_id),
     ).fetchone():
         raise store.Conflict("mixed group evaluation lane")
     if policy is not None:

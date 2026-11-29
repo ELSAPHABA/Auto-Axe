@@ -1,5 +1,9 @@
 # Phase 3 트러블슈팅
 
+## TS-03-25 — 혼합 참조 원장 및 계약 모델명
+
+- 0049 mixed sequence는 원본 refs만 저장하고 현재 권한 및 원본 재생/result hash 검증. 불완전 snapshot은 empty UNKNOWN, source version gap은 memory reset. 다른 평가 lane 혼용 금지. 신규 응답 SequenceResult가 기존 OpenAPI schema와 충돌하여 MixedSequenceResult로 변경 후 TS 계약 재생성/typecheck 통과. 32-frame bound, mixed checkpoint/clock/worker/UI는 후속. [Session 29](../../.ai-context/phases/phase-03/2026-11-30-29.md).
+
 ## TS-03-24 — scalar/group 혼합 입력 정합성
 
 - 기존 scalar 및 group 전용 원장을 무리하게 병합하지 않는다. 별도 internal CommittedMixedEvaluation 및 명시 read-only preview. missing/stale/invalid 입력 하나라도 전체 UNKNOWN 및 상태 연속성 초기화, relative current/baseline skew 및 동일 reference/session/adjustment 검사, baseline correction 시 downstream latch 초기화. source head/outbox/original payload hash 및 현재 권한 검사.

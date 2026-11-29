@@ -64,6 +64,7 @@ from autoaxe.infrastructure import workflow_intraday_market as intraday_market
 from autoaxe.infrastructure import workflow_lifecycle as lifecycle
 from autoaxe.infrastructure import workflow_market as workflow_market
 from autoaxe.infrastructure import workflow_mixed_preview as mixed_preview
+from autoaxe.infrastructure import workflow_mixed_sequence as mixed_sequence
 from autoaxe.infrastructure import workflow_monitor as monitor
 from autoaxe.infrastructure import workflow_store as store
 from autoaxe.infrastructure.market_store import PermissionDenied
@@ -764,8 +765,9 @@ def run_detail(run_id: Id, sid: Sid = None) -> RunDetail:
                 committed_enrolled=mode.execute(
                     "SELECT 1 FROM workflow.market_ingress_runs WHERE run_id=%s "
                     "UNION ALL SELECT 1 FROM workflow.committed_group_history "
+                    "WHERE run_id=%s UNION ALL SELECT 1 FROM workflow.committed_mixed_history "
                     "WHERE run_id=%s LIMIT 1",
-                    (run_id, run_id),
+                    (run_id, run_id, run_id),
                 ).fetchone()
                 is not None,
             )
@@ -821,7 +823,10 @@ def read_run_view(sid: str | None, run_id: str) -> stream.View:
             committed_enrolled = (
                 group_monitor.exists(mode, run_id)
                 or mode.execute(
-                    "SELECT 1 FROM workflow.market_ingress_runs WHERE run_id=%s", (run_id,)
+                    "SELECT 1 FROM workflow.market_ingress_runs WHERE run_id=%s "
+                    "UNION ALL SELECT 1 FROM workflow.committed_mixed_history "
+                    "WHERE run_id=%s LIMIT 1",
+                    (run_id, run_id),
                 ).fetchone()
                 is not None
             )
@@ -917,6 +922,73 @@ def preview_mixed_conditions(
                 return mixed_preview.preview(market, payload, run_id, body)
         except PermissionDenied as exc:
             raise HTTPException(403, "mixed market authority denied") from exc
+
+
+def _mixed_sequence_result(
+    app: psycopg.Connection[Any],
+    grant: SessionGrant,
+    run_id: str,
+    request_id: str,
+    body: mixed_preview.MixedPreviewInput | None,
+) -> mixed_sequence.MixedSequenceResult:
+    if (
+        not is_configured_owner(grant.subject_ref)
+        or not {
+            "workflows:read",
+            "groups:read",
+            "indicators:read",
+        }
+        <= grant.scopes
+    ):
+        raise PermissionError("private mixed sequence denied")
+    digest = store.check_import(app, grant.subject_ref, run_id, writable=body is not None)
+    dsn = os.getenv("AUTOAXE_MARKET_READ_DSN")
+    if not dsn:
+        raise HTTPException(503, "market read not configured")
+    try:
+        with dry() as mode, psycopg.connect(dsn, connect_timeout=3) as market:
+            mode.execute("SET LOCAL transaction_timeout='15s'")
+            return mixed_sequence.replay(
+                mode,
+                market,
+                grant.subject_ref,
+                run_id,
+                digest,
+                grant.auth_version,
+                request_id,
+                body=body,
+            )
+    except PermissionDenied as exc:
+        raise HTTPException(403, "mixed source authority denied") from exc
+
+
+@router.post(
+    "/dry-runs/{run_id}/mixed-sequence/{request_id}",
+    operation_id="appendCommittedMixedSequence",
+    dependencies=[BodyCheck],
+)
+def append_mixed_sequence(
+    run_id: Id,
+    request_id: Id,
+    body: mixed_preview.MixedPreviewInput,
+    request: Request,
+    sid: Sid = None,
+    cookie: CsrfCookie = None,
+    header: CsrfHeader = None,
+) -> mixed_sequence.MixedSequenceResult:
+    with authority(sid, "workflows:run", csrf(request, cookie, header), RUN_ROLES) as (app, grant):
+        return _mixed_sequence_result(app, grant, run_id, request_id, body)
+
+
+@router.get(
+    "/dry-runs/{run_id}/mixed-sequence/{request_id}",
+    operation_id="getCommittedMixedSequence",
+)
+def get_mixed_sequence(
+    run_id: Id, request_id: Id, sid: Sid = None
+) -> mixed_sequence.MixedSequenceResult:
+    with authority(sid, "workflows:read", touch=False) as (app, grant):
+        return _mixed_sequence_result(app, grant, run_id, request_id, None)
 
 
 @router.post("/dry-runs/{run_id}/market-captures/{request_id}", operation_id="requestMarketCapture")

@@ -181,3 +181,7 @@ apps/backend/.venv/Scripts/python.exe -m pytest apps/backend/tests/test_workflow
 
 - pinned condition-only Workflow를 DRY_RUN에 import하고 owner workflows:read/groups:read/indicators:read 및 CSRF로 `POST /api/v1/strategy/dry-runs/{run_id}/mixed-market-preview`. body는 `{"policies":[{"group_id":"...","version":1,"policy":{...}}]}` 형식(모든 pinned 그룹의 실제 GroupPolicy). as_of는 서버 시각, 정책 checksum 일치 필수. 최대 8 groups/64 total members/32 scalar dependencies.
 - 동일 repeatable read Market DB snapshot에서 scalar 및 group references 검증, relative reference/session/adjustment와 current/baseline skew 검사. 하나라도 불완전하면 전체 UNKNOWN. 기존 fixture/group/scalar 원장에 기록하지 않고 매번 fresh evaluation을 반환한다. 과거 stateful crossing/latch를 증명하는 API가 아니며 `execution_allowed=false`. UI/자동 worker/장기 mixed 원장 및 실제 공급원 수집은 후속.
+
+## 혼합 참조 원장 (Session 29)
+
+- 0049 이후 owner `POST /api/v1/strategy/dry-runs/{run_id}/mixed-sequence/{request_id}` 및 동일 경로 GET. POST body는 mixed preview와 동일한 pinned policies, workflows:run 및 CSRF 추가. 기존 fixture/clock/capture/scalar/group 실행과 혼용 금지. 최대 32 frames; 현재 권한 및 원본/해시 검증 후 전체 상태 재생. 새 ID의 동일 관측 거절, gap UNKNOWN 및 version skip 상태 초기화. Stop 이후 append 불가. 실행 불허, 실제 원본 가격/수익률 및 numeric state 복제 없음. 자동 worker/독립 clock/checkpoint/상세 UI는 후속.
