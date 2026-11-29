@@ -1,6 +1,32 @@
 {
   "components": {
     "schemas": {
+      "ActionActivation": {
+        "additionalProperties": false,
+        "properties": {
+          "activation_id": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Activation Id",
+            "type": "string"
+          },
+          "armed": {
+            "default": false,
+            "title": "Armed",
+            "type": "boolean"
+          },
+          "trigger_refs_hash": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Trigger Refs Hash",
+            "type": "string"
+          }
+        },
+        "required": [
+          "activation_id",
+          "trigger_refs_hash"
+        ],
+        "title": "ActionActivation",
+        "type": "object"
+      },
       "AuthorizedMeta": {
         "additionalProperties": false,
         "properties": {
@@ -2425,7 +2451,8 @@
               {
                 "enum": [
                   "once",
-                  "repeat_per_cycle"
+                  "repeat_per_cycle",
+                  "repeat_per_activation"
                 ],
                 "type": "string"
               },
@@ -4179,6 +4206,30 @@
       "Intent": {
         "additionalProperties": false,
         "properties": {
+          "action_ordinal": {
+            "anyOf": [
+              {
+                "const": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Action Ordinal"
+          },
+          "activation_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Activation Id"
+          },
           "external_order_allowed": {
             "const": false,
             "default": false,
@@ -6569,6 +6620,30 @@
       "RefreshRequest": {
         "additionalProperties": false,
         "properties": {
+          "action_ordinal": {
+            "anyOf": [
+              {
+                "const": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Action Ordinal"
+          },
+          "activation_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Activation Id"
+          },
           "created_at": {
             "title": "Created At",
             "type": "string"
@@ -7116,6 +7191,19 @@
       "RunState": {
         "additionalProperties": false,
         "properties": {
+          "action_activations": {
+            "patternProperties": {
+              "^[A-Za-z0-9_.:-]+$": {
+                "$ref": "#/components/schemas/ActionActivation"
+              }
+            },
+            "propertyNames": {
+              "maxLength": 128,
+              "minLength": 1
+            },
+            "title": "Action Activations",
+            "type": "object"
+          },
           "children": {
             "additionalProperties": {
               "$ref": "#/components/schemas/RunState"

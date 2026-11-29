@@ -8,7 +8,8 @@ from pathlib import Path
 import psycopg
 import pytest
 from fastapi.testclient import TestClient
-from psycopg.errors import InsufficientPrivilege
+from psycopg.errors import InsufficientPrivilege, UniqueViolation
+from test_workflow_activations import activation_graph
 from test_workflow_core import (
     child_graph,
     edge,
@@ -20,6 +21,7 @@ from test_workflow_core import (
 )
 from testcontainers.postgres import PostgresContainer
 
+from autoaxe.domain.canonical import canonical_sha256
 from autoaxe.domain.workflow_core import Evaluation, Graph
 from autoaxe.entrypoints.api import create_app
 from autoaxe.infrastructure import workflow_store as store
@@ -341,6 +343,79 @@ def test_phase3_versioned_registry_and_durable_dry_run(monkeypatch):
             assert [r[0] for r in rows] == [0, 1] and rows[0][1] != rows[1][1]
             with pytest.raises(InsufficientPrivilege):
                 c.execute("UPDATE workflow.refresh_snapshots SET input=input WHERE false")
+
+        # Explicit repeat within an epoch; duplicate concurrent acknowledgements.
+        activation = activation_graph().model_copy(update={"workflow_id": "activation-wf"})
+        assert (
+            owner.put(
+                ROOT + "/workflows/activation-wf",
+                json={"expected_version": 0, "definition": activation.model_dump(mode="json")},
+            ).status_code
+            == 200
+        )
+        assert (
+            owner.post(
+                ROOT + "/dry-runs",
+                json={
+                    "run_id": "activation-run",
+                    "workflow_id": activation.workflow_id,
+                    "workflow_version": 1,
+                    "approval_hash": activation.approval_hash(),
+                },
+            ).status_code
+            == 200
+        )
+        activation_url = ROOT + "/dry-runs/activation-run"
+        committed = []
+        for offset in (0, 3):
+            req = owner.post(
+                activation_url + "/evaluate", json=event(offset).model_dump(mode="json")
+            )
+            assert req.status_code == 200, req.json()
+            pending = req.json()["refresh_requests"][0]
+            generation = pending["generation"]
+            refresh_body = {
+                "status": "completed",
+                "event": event(offset + 1).model_dump(mode="json"),
+            }
+
+            def finish_activation(args):
+                gen, body = args
+                with client(OWNER) as c:
+                    r = c.post(activation_url + "/refresh/" + gen, json=body)
+                    return r.status_code, r.json()
+
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                answers = list(pool.map(finish_activation, [(generation, refresh_body)] * 2))
+            assert answers[0] == answers[1] and answers[0][0] == 200, answers
+            intent = answers[0][1]["new_intents"][0]
+            assert intent["activation_id"] == pending["activation_id"]
+            assert intent["action_ordinal"] == intent["reset_epoch"] == 0
+            committed.append(intent)
+            if offset == 0:
+                rearm = owner.post(
+                    activation_url + "/evaluate",
+                    json=event(2, signal="0").model_dump(mode="json"),
+                )
+                assert rearm.status_code == 200
+                assert rearm.json()["state"]["action_activations"]["intent"]["armed"]
+        assert committed[0]["activation_id"] != committed[1]["activation_id"]
+        assert committed[0]["intent_id"] != committed[1]["intent_id"]
+        with psycopg.connect(dry) as c:
+            rows = c.execute(
+                "SELECT activation_id,action_ordinal,payload_hash,payload FROM workflow.intents "
+                "WHERE run_id='activation-run' ORDER BY evaluation_seq"
+            ).fetchall()
+            assert rows == [(i["activation_id"], 0, canonical_sha256(i), i) for i in committed]
+            with pytest.raises(UniqueViolation), c.transaction():
+                c.execute(
+                    "INSERT INTO workflow.intents(run_id,intent_id,node_id,evaluation_seq,payload,"
+                    "reset_epoch,activation_id,action_ordinal,payload_hash) "
+                    "SELECT run_id,%s,node_id,evaluation_seq,payload,reset_epoch,activation_id,"
+                    "action_ordinal,payload_hash FROM workflow.intents "
+                    "WHERE run_id='activation-run' AND activation_id=%s",
+                    ("a" * 64, committed[0]["activation_id"]),
+                )
 
         # A two-group comparison reserves both immutable versions.
         bench = group.model_copy(update={"group_id": "fixture-benchmark", "name": "Benchmark"})
@@ -699,7 +774,6 @@ def test_phase3_versioned_registry_and_durable_dry_run(monkeypatch):
         assert owner.get(ROOT + "/run-reservations?limit=1").json()["next_cursor"] is not None
         # Market preview reads committed, permission-pinned scalar inputs only.
         # These grants and observations exist solely in this disposable PG17.
-        from autoaxe.domain.canonical import canonical_sha256
         from autoaxe.domain.equity_samples import history_candidates
         from autoaxe.domain.market import Candidate
         from autoaxe.domain.stock_groups import StockGroup
@@ -1046,7 +1120,18 @@ def test_phase3_versioned_registry_and_durable_dry_run(monkeypatch):
         assert one["manifest"]["points"][0]["observation_id"] != oid
         assert owner.get(first_path).json()["evaluation_seq"] == 0
         # Durable condition replay uses the original ordered captures, not fixture state.
-        assert owner.post(capture_url + "second").status_code == 200
+        # Do not rely on unrelated tests taking at least five seconds on CI.
+        # Wait on the same database clock as capture.enqueue without modifying
+        # a capture timestamp or weakening the admission guard.
+        with psycopg.connect(dry) as c:
+            c.execute(
+                "SELECT pg_sleep(GREATEST(0, EXTRACT(EPOCH FROM "
+                "max(requested_at)+interval '5 seconds'-clock_timestamp()))"
+                "::double precision+0.05) FROM workflow.market_captures "
+                "WHERE run_id='market-preview-run'"
+            )
+        second_capture = owner.post(capture_url + "second")
+        assert second_capture.status_code == 200, second_capture.text
         assert capture_once(app, dry, market_read, "sequence") == "captured"
         assert owner.post(capture_url + "second/sequence").status_code == 409
         first = owner.post(sequence_url)

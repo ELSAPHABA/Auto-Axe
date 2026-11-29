@@ -971,7 +971,24 @@ def commit_evaluation(
     if old:
         if old[0] != key:
             raise Conflict("event idempotency payload mismatch")
-        return EvaluationResult.model_validate(old[1])
+        replay = EvaluationResult.model_validate(old[1])
+        for intent in replay.new_intents:
+            if intent.activation_id is None:
+                continue  # Legacy records have no separate activation payload hash.
+            saved = conn.execute(
+                "SELECT activation_id,action_ordinal,payload_hash,payload FROM workflow.intents "
+                "WHERE run_id=%s AND intent_id=%s",
+                (run_id, intent.intent_id),
+            ).fetchone()
+            payload_json = intent.model_dump(mode="json")
+            if saved != (
+                intent.activation_id,
+                intent.action_ordinal,
+                canonical_sha256(payload_json),
+                payload_json,
+            ):
+                raise Conflict("activation intent replay integrity mismatch")
+        return replay
     if state.stopped:
         raise Conflict("run stopped")
     if state.evaluation_seq >= 10000:
@@ -1063,17 +1080,22 @@ def _persist_result(
         (run_id, event.event_id, seq, key, Jsonb(raw), Jsonb(result.model_dump(mode="json"))),
     )
     for intent in result.new_intents:
+        intent_payload = intent.model_dump(mode="json")
         conn.execute(
             "INSERT INTO workflow.intents"
-            "(run_id,intent_id,node_id,evaluation_seq,payload,reset_epoch) "
-            "VALUES (%s,%s,%s,%s,%s,%s)",
+            "(run_id,intent_id,node_id,evaluation_seq,payload,reset_epoch,"
+            "activation_id,action_ordinal,payload_hash) "
+            "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)",
             (
                 run_id,
                 intent.intent_id,
                 intent.node_id,
                 seq,
-                Jsonb(intent.model_dump(mode="json")),
+                Jsonb(intent_payload),
                 intent.reset_epoch,
+                intent.activation_id,
+                intent.action_ordinal,
+                canonical_sha256(intent_payload) if intent.activation_id else None,
             ),
         )
     _finish_refresh(conn, state, result, event)

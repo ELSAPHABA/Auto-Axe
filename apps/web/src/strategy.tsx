@@ -1294,15 +1294,20 @@ export function WorkflowsPage() {
                 edit({
                   ...draft,
                   execution_policy:
-                    e.target.value === "repeat_per_cycle"
-                      ? "repeat_per_cycle"
-                      : "once",
+                    e.target.value === "repeat_per_activation"
+                      ? "repeat_per_activation"
+                      : e.target.value === "repeat_per_cycle"
+                        ? "repeat_per_cycle"
+                        : "once",
                 })
               }
             >
               <option value="once">노드당 1회</option>
               <option value="repeat_per_cycle">
                 리셋 주기당 1회 (누적 한도 유지)
+              </option>
+              <option value="repeat_per_activation">
+                유효 FALSE 후 재활성화 (합성 DRY_RUN, 누적 한도 유지)
               </option>
             </select>
           </label>

@@ -200,6 +200,9 @@ def test_populated_workflow_0028_upgrade(monkeypatch):
                 "SELECT run_id,status FROM workflow.refresh_generations ORDER BY run_id"
             ).fetchall() == [("legacy-completed", "legacy_closed"), ("legacy-pending", "pending")]
             assert conn.execute("SELECT reset_epoch FROM workflow.intents").fetchone() == (0,)
+            assert conn.execute(
+                "SELECT activation_id,action_ordinal,payload_hash FROM workflow.intents"
+            ).fetchone() == (None, None, None)
             assert conn.execute("SELECT count(*) FROM workflow.clock_schedules").fetchone() == (0,)
         with psycopg.connect(app) as conn:
             digest = store.check_import(conn, OWNER, "legacy-pending")

@@ -818,6 +818,18 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** ActionActivation */
+        ActionActivation: {
+            /** Activation Id */
+            activation_id: string;
+            /**
+             * Armed
+             * @default false
+             */
+            armed: boolean;
+            /** Trigger Refs Hash */
+            trigger_refs_hash: string;
+        };
         /** AuthorizedMeta */
         AuthorizedMeta: {
             /**
@@ -1669,7 +1681,7 @@ export interface components {
              */
             edges: components["schemas"]["Edge"][];
             /** Execution Policy */
-            execution_policy?: ("once" | "repeat_per_cycle") | null;
+            execution_policy?: ("once" | "repeat_per_cycle" | "repeat_per_activation") | null;
             /**
              * Fixture Only
              * @default true
@@ -2350,6 +2362,10 @@ export interface components {
         };
         /** Intent */
         Intent: {
+            /** Action Ordinal */
+            action_ordinal?: 0 | null;
+            /** Activation Id */
+            activation_id?: string | null;
             /**
              * External Order Allowed
              * @default false
@@ -3178,6 +3194,10 @@ export interface components {
         };
         /** RefreshRequest */
         RefreshRequest: {
+            /** Action Ordinal */
+            action_ordinal?: 0 | null;
+            /** Activation Id */
+            activation_id?: string | null;
             /** Created At */
             created_at: string;
             /** Deadline At */
@@ -3376,6 +3396,10 @@ export interface components {
         };
         /** RunState */
         RunState: {
+            /** Action Activations */
+            action_activations?: {
+                [key: string]: components["schemas"]["ActionActivation"];
+            };
             /** Children */
             children?: {
                 [key: string]: components["schemas"]["RunState"];

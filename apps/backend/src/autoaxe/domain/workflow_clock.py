@@ -45,7 +45,9 @@ def clock_transition(graph: Graph, state: RunState, at: datetime) -> EvaluationR
         evaluation_seq=state.evaluation_seq + 1,
     )
     if reset:
-        update.update(memory={}, children={}, refresh_attempted=(), watermarks={})
+        update.update(
+            memory={}, children={}, refresh_attempted=(), watermarks={}, action_activations={}
+        )
     nodes = {
         n.node_id: NodeResult(
             raw=Truth.UNEVALUATED,

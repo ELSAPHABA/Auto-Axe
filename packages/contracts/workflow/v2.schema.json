@@ -1347,7 +1347,8 @@
         {
           "enum": [
             "once",
-            "repeat_per_cycle"
+            "repeat_per_cycle",
+            "repeat_per_activation"
           ],
           "type": "string"
         },

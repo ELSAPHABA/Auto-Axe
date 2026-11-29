@@ -20,6 +20,11 @@ test("Phase 3 group and graph editing fixture UI", async ({ page }) => {
   await expect(
     page.getByRole("heading", { name: "워크플로", exact: true }),
   ).toBeVisible();
+  await expect(page.getByLabel("실행 정책")).toHaveValue("once");
+  await page.getByLabel("실행 정책").selectOption("repeat_per_activation");
+  await expect(page.getByLabel("실행 정책")).toHaveValue(
+    "repeat_per_activation",
+  );
   const nodes = page.locator(".react-flow__node");
   const count = await nodes.count();
   await page.getByLabel("노드 종류").selectOption("workflow_condition");

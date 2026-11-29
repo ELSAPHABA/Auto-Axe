@@ -339,7 +339,7 @@ class Graph(Model):
     priority: Annotated[int, Field(strict=True, ge=0, le=9007199254740991)] = 50
     reset_policy: ResetPolicy
     # Omit the absent field from canonical serialization for existing v2 pins.
-    execution_policy: Literal["once", "repeat_per_cycle"] | None = Field(
+    execution_policy: Literal["once", "repeat_per_cycle", "repeat_per_activation"] | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
     risk: RiskPolicy = Field(default_factory=RiskPolicy)
@@ -626,6 +626,14 @@ class RefreshRequest(Model):
     created_at: Time
     deadline_at: Time
     dependencies: tuple[str, ...]
+    activation_id: Hash | None = Field(default=None, exclude_if=lambda value: value is None)
+    action_ordinal: Literal[0] | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
+class ActionActivation(Model):
+    activation_id: Hash
+    trigger_refs_hash: Hash
+    armed: bool = False
 
 
 class Intent(Model):
@@ -640,6 +648,8 @@ class Intent(Model):
     observation_id: Id
     refresh_generation: Hash
     reset_epoch: int = 0
+    activation_id: Hash | None = Field(default=None, exclude_if=lambda value: value is None)
+    action_ordinal: Literal[0] | None = Field(default=None, exclude_if=lambda value: value is None)
     external_order_allowed: Literal[False] = False
 
 
@@ -657,6 +667,9 @@ class RunState(Model):
     emitted: tuple[Intent, ...] = ()
     refresh_attempted: tuple[str, ...] = ()
     watermarks: dict[str, tuple[Time, Id]] = Field(default_factory=dict)
+    action_activations: dict[Id, ActionActivation] = Field(
+        default_factory=dict, exclude_if=lambda value: not value
+    )
 
 
 class NodeResult(Model):
@@ -938,6 +951,7 @@ def evaluate(
         or state.emitted
         or state.pending
         or state.refresh_attempted
+        or state.action_activations
         or state.stopped
         or event.groups
         or any(not isinstance(o, CommittedObservation) for o in event.observations)
@@ -986,6 +1000,7 @@ def evaluate(
                 "pending": {},
                 "refresh_attempted": (),
                 "watermarks": {},
+                "action_activations": {},
             }
         )
     state = state.model_copy(update={"cycle": cycle, "reset_epoch": epoch})
@@ -1014,6 +1029,8 @@ def evaluate(
     child_quality: dict[str, bool] = {}
     emitted = list(state.emitted)
     attempted = set(state.refresh_attempted)
+    activations = dict(state.action_activations)
+    repeat_activation = graph.execution_policy == "repeat_per_activation"
     results: dict[str, NodeResult] = {}
     requests: list[RefreshRequest] = []
     intents: list[Intent] = []
@@ -1392,12 +1409,31 @@ def evaluate(
             continue
         if prior.effective != Truth.TRUE:
             pending.pop(i, None)
-            attempted.discard(i)
+            if not repeat_activation:
+                attempted.discard(i)
+            elif (
+                prior.effective == Truth.FALSE
+                and prior.input_refs
+                and source_quality_ok
+                and event.refresh is None
+                and i in activations
+            ):
+                activations[i] = activations[i].model_copy(update={"armed": True})
+                attempted.discard(i)
             continue
-        if any(
-            x.node_id == i
-            and (graph.execution_policy != "repeat_per_cycle" or x.reset_epoch == epoch)
-            for x in emitted
+        activation = activations.get(i) if repeat_activation else None
+        if (
+            repeat_activation
+            and activation is not None
+            and not activation.armed
+            and any(x.activation_id == activation.activation_id for x in emitted)
+        ) or (
+            not repeat_activation
+            and any(
+                x.node_id == i
+                and (graph.execution_policy != "repeat_per_cycle" or x.reset_epoch == epoch)
+                for x in emitted
+            )
         ):
             record(i, Truth.SKIPPED, "intent_already_emitted", prior.input_refs)
             continue
@@ -1426,6 +1462,13 @@ def evaluate(
             continue
         request = pending.get(i)
         if request:
+            if repeat_activation and (
+                activation is None
+                or activation.armed
+                or request.activation_id != activation.activation_id
+                or request.action_ordinal != 0
+            ):
+                raise ValueError("pending action activation mismatch")
             if now >= request.deadline_at or (
                 event.refresh
                 and event.refresh.generation == request.generation
@@ -1440,7 +1483,19 @@ def evaluate(
             ):
                 intent = Intent(
                     intent_id=canonical_sha256(
-                        [state.run_id, graph.approval_hash(), i]
+                        [
+                            "DRY_RUN",
+                            None,
+                            graph.workflow_id,
+                            graph.workflow_version,
+                            state.run_id,
+                            epoch,
+                            request.activation_id,
+                            i,
+                            request.action_ordinal,
+                        ]
+                        if repeat_activation
+                        else [state.run_id, graph.approval_hash(), i]
                         if graph.execution_policy != "repeat_per_cycle"
                         else [
                             "DRY_RUN",
@@ -1462,6 +1517,8 @@ def evaluate(
                     observation_id=price.observation_id,
                     refresh_generation=request.generation,
                     reset_epoch=epoch,
+                    activation_id=request.activation_id,
+                    action_ordinal=request.action_ordinal,
                 )
                 pending.pop(i)
                 emitted.append(intent)
@@ -1470,12 +1527,35 @@ def evaluate(
             else:
                 record(i, Truth.UNKNOWN, "refresh_pending", prior.input_refs)
         elif i not in attempted and event.refresh is None:
+            if repeat_activation:
+                # A response, repeated TRUE, stale input or UNKNOWN recovery
+                # cannot mint another activation. Only a verified FALSE rearms.
+                refs_hash = canonical_sha256(sorted(set(prior.input_refs)))
+                if not prior.input_refs or (
+                    activation is not None
+                    and (not activation.armed or activation.trigger_refs_hash == refs_hash)
+                ):
+                    record(i, Truth.UNKNOWN, "activation_rearm_required", prior.input_refs)
+                    continue
+                activation = ActionActivation(
+                    activation_id=canonical_sha256(
+                        [state.run_id, graph.approval_hash(), epoch, i, event.event_id]
+                    ),
+                    trigger_refs_hash=refs_hash,
+                )
+                activations[i] = activation
             request = RefreshRequest(
-                generation=canonical_sha256([state.run_id, state.reset_epoch, i, event.event_id]),
+                generation=canonical_sha256(
+                    [state.run_id, activation.activation_id, epoch, event.event_id, i]
+                    if activation is not None
+                    else [state.run_id, state.reset_epoch, i, event.event_id]
+                ),
                 node_id=i,
                 created_at=now,
                 deadline_at=now + timedelta(seconds=risk.refresh_timeout_seconds),
                 dependencies=tuple(sorted(deps)),
+                activation_id=activation.activation_id if activation else None,
+                action_ordinal=0 if activation else None,
             )
             pending[i] = request
             attempted.add(i)
@@ -1496,6 +1576,7 @@ def evaluate(
                 "emitted": tuple(emitted),
                 "refresh_attempted": tuple(sorted(attempted)),
                 "watermarks": watermarks,
+                "action_activations": activations,
                 "stopped": stopped,
                 "stop_reason": stop_reason,
             }

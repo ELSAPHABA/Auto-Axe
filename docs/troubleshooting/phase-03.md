@@ -1,5 +1,12 @@
 # Phase 3 트러블슈팅
 
+## TS-03-10 — activation 원장과 capture admission CI timing
+
+- 0037의 신규 metadata는 기존 intent JSON에 소급 추가하지 않는다. legacy unique index와 activation/ordinal unique index를 분리하고, activation payload hash를 duplicate event replay에서 확인한다.
+- 개발 초기 upgrade test 들여쓰기 및 B023 loop closure 경고 수정. PG17 최초 실패의 원인은 함수 후반 local canonical_sha256 import의 shadowing; module import만 유지 후 PG17/API 및 populated upgrade 2 passed.
+- 이전 CI run 46276626552의 second market capture POST 409: 5초 admission을 다른 작업의 실행시간에 의존하던 fixture 문제로 판단(응답 detail은 원격 기록에 없어 확정 불가). 생산 정책 변경 없이 DB clock과 requested_at 기반 남은 구간만 대기하도록 수정. 최종 실제 PG17 회귀 1 passed, 120.49s. 새로운 CI 결과는 별도 확인.
+- 상세 [Session 13](../../.ai-context/phases/phase-03/2026-11-30-13.md).
+
 ## TS-03-09 — 연결 조건식 요약 및 Windows 검증
 
 - 증상: 기존 상세 노드 나열만으로는 nested AND/OR 입력이 독립 조건인지 구분하기 어렵고 진행도를 중복 해석할 위험이 있다. FR-530 기준으로 pinned graph의 최종 predicate root와 내부 입력/edge를 server projection으로 분리. 브라우저에서 별도 논리 평가나 새 그룹 정의를 만들지 않는다. raw/effective 차이와 Stop/미평가를 보존. 실제 branch traversal과 운영 대규모 부하는 별도.
