@@ -1,0 +1,1301 @@
+import { useEffect, useState } from "react";
+import {
+  Background,
+  Controls,
+  Handle,
+  MiniMap,
+  Position,
+  ReactFlow,
+  type Connection,
+  type EdgeChange,
+  type Node,
+  type NodeChange,
+  type NodeProps,
+} from "@xyflow/react";
+import "@xyflow/react/dist/style.css";
+import {
+  newId,
+  strategyRequest,
+  type Evaluation,
+  type EvaluationPage,
+  type EvaluationResult,
+  type Graph,
+  type GraphEdge,
+  type GraphNode,
+  type GraphPage,
+  type GraphRecord,
+  type GroupPage,
+  type GroupRecord,
+  type GroupSnapshot,
+  type RunState,
+  type StockGroup,
+} from "./strategy-api";
+
+function message(error: unknown): string {
+  return error instanceof Error ? error.message : "요청 실패";
+}
+
+const pretty = (value: unknown) => JSON.stringify(value, null, 2);
+const enc = encodeURIComponent;
+
+function initialGroup(): StockGroup {
+  return {
+    schema_version: 1,
+    group_id: newId("group"),
+    version: 1,
+    name: "새 주식 그룹",
+    description: "",
+    tags: [],
+    weighting_method: "equal",
+    members: [
+      {
+        instrument_id: "fixture:A:equity",
+        exchange: "XNYS",
+        currency: "USD",
+        instrument_type: "equity",
+        weight: "1",
+      },
+    ],
+  };
+}
+
+export function GroupsPage() {
+  const [items, setItems] = useState<GroupRecord[]>([]);
+  const [search, setSearch] = useState("");
+  const [cursor, setCursor] = useState<string | null>(null);
+  const [draft, setDraft] = useState<StockGroup>(initialGroup);
+  const [saved, setSaved] = useState<GroupRecord | null>(null);
+  const [json, setJson] = useState("");
+  const [sample, setSample] = useState("");
+  const [metrics, setMetrics] = useState<GroupSnapshot | null>(null);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  async function list(after = "") {
+    const page = await strategyRequest<GroupPage>(
+      "/groups?" + new URLSearchParams({ search, after }),
+    );
+    setItems((old) => (after ? [...old, ...page.data] : page.data));
+    setCursor(page.next_cursor);
+  }
+  useEffect(() => {
+    let active = true;
+    strategyRequest<GroupPage>("/groups")
+      .then((page) => {
+        if (active) {
+          setItems(page.data);
+          setCursor(page.next_cursor);
+        }
+      })
+      .catch((e: unknown) => {
+        if (active) setError(message(e));
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+  async function act(fn: () => Promise<void>) {
+    setBusy(true);
+    setError("");
+    try {
+      await fn();
+    } catch (e) {
+      setError(message(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  function load(record: GroupRecord) {
+    setSaved(record);
+    setDraft(record.data);
+    setMetrics(null);
+    setSample("");
+  }
+  function fresh() {
+    setSaved(null);
+    setDraft(initialGroup());
+    setMetrics(null);
+    setSample("");
+  }
+  function clone() {
+    setDraft({
+      ...draft,
+      group_id: newId("group"),
+      version: 1,
+      name: draft.name + " 복제",
+    });
+    setSaved(null);
+    setMetrics(null);
+    setSample("");
+  }
+  function updateMember(
+    index: number,
+    patch: Partial<StockGroup["members"][number]>,
+  ) {
+    setDraft({
+      ...draft,
+      members: draft.members.map((m, i) =>
+        i === index ? { ...m, ...patch } : m,
+      ),
+    });
+  }
+  function exampleSamples() {
+    if (!saved) return;
+    const asof = "2026-11-27T15:00:00Z",
+      baseline = "2026-11-27T14:00:00Z";
+    setSample(
+      pretty({
+        version: saved.data.version,
+        policy: {
+          as_of: asof,
+          reference_at: baseline,
+          session_id: "fixture-session",
+        },
+        samples: saved.data.members.map((m, i) => ({
+          instrument_id: m.instrument_id,
+          observation_id: "fixture-p" + i,
+          baseline_id: "fixture-b" + i,
+          price: ["102", "101", "97", "100", "105"][i % 5],
+          baseline: "100",
+          source_event_at: asof,
+          available_at: asof,
+          baseline_at: baseline,
+          baseline_available_at: baseline,
+          session_id: "fixture-session",
+          adjustment: "unadjusted",
+          quality: "fixture",
+        })),
+      }),
+    );
+  }
+  return (
+    <div className="dashboard-view">
+      <div className="page-heading">
+        <div>
+          <p className="eyebrow">PHASE 3 / FIXTURE</p>
+          <h1>주식 그룹</h1>
+          <p>불변 구성 버전과 가중치 · 실제 증권 주문 기능 없음</p>
+        </div>
+      </div>
+      {error && (
+        <p role="alert" className="strategy-error">
+          {error}
+        </p>
+      )}
+      <div className="strategy-layout">
+        <section className="panel strategy-stack">
+          <h2>저장된 그룹</h2>
+          <div className="strategy-toolbar">
+            <input
+              aria-label="그룹 검색"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+            <button disabled={busy} onClick={() => void act(() => list())}>
+              검색
+            </button>
+            <button onClick={fresh}>새 그룹</button>
+          </div>
+          {items.map((record) => (
+            <button
+              className="strategy-list-item"
+              key={record.data.group_id}
+              onClick={() => load(record)}
+            >
+              {record.data.name} · v{record.data.version}
+              <small>{record.data.members.length}개 종목</small>
+            </button>
+          ))}
+          {cursor && (
+            <button
+              disabled={busy}
+              onClick={() => void act(() => list(cursor))}
+            >
+              더 보기
+            </button>
+          )}
+          {!items.length && <p>저장된 그룹이 없거나 조회 권한이 없습니다.</p>}
+        </section>
+        <section className="panel strategy-stack">
+          <h2>
+            구성 편집{" "}
+            {saved ? "(v" + saved.data.version + " 기반)" : "(새 그룹)"}
+          </h2>
+          <label>
+            그룹 이름
+            <input
+              value={draft.name}
+              onChange={(e) => setDraft({ ...draft, name: e.target.value })}
+            />
+          </label>
+          <label>
+            설명
+            <input
+              value={draft.description}
+              onChange={(e) =>
+                setDraft({ ...draft, description: e.target.value })
+              }
+            />
+          </label>
+          <label>
+            태그 (쉼표 구분)
+            <input
+              value={draft.tags.join(",")}
+              onChange={(e) =>
+                setDraft({
+                  ...draft,
+                  tags: e.target.value.split(",").filter(Boolean),
+                })
+              }
+            />
+          </label>
+          <label>
+            가중치 방식
+            <select
+              value={draft.weighting_method}
+              onChange={(e) =>
+                setDraft({
+                  ...draft,
+                  weighting_method:
+                    e.target.value === "fixed" ? "fixed" : "equal",
+                  members:
+                    e.target.value === "equal"
+                      ? draft.members.map((m) => ({ ...m, weight: "1" }))
+                      : draft.members,
+                })
+              }
+            >
+              <option value="equal">동일</option>
+              <option value="fixed">고정</option>
+            </select>
+          </label>
+          {draft.members.map((member, i) => (
+            <div className="strategy-member" key={i}>
+              <input
+                aria-label={"종목 ID " + (i + 1)}
+                value={member.instrument_id}
+                onChange={(e) =>
+                  updateMember(i, { instrument_id: e.target.value })
+                }
+              />
+              <select
+                aria-label={"거래소 " + (i + 1)}
+                value={member.exchange}
+                onChange={(e) =>
+                  updateMember(i, {
+                    exchange: e.target.value === "XNAS" ? "XNAS" : "XNYS",
+                  })
+                }
+              >
+                <option>XNYS</option>
+                <option>XNAS</option>
+              </select>
+              <select
+                aria-label={"상품 유형 " + (i + 1)}
+                value={member.instrument_type}
+                onChange={(e) =>
+                  updateMember(i, {
+                    instrument_type:
+                      e.target.value === "etf" ? "etf" : "equity",
+                  })
+                }
+              >
+                <option value="equity">주식</option>
+                <option value="etf">ETF</option>
+              </select>
+              <input
+                aria-label={"가중치 " + (i + 1)}
+                value={member.weight}
+                disabled={draft.weighting_method === "equal"}
+                onChange={(e) => updateMember(i, { weight: e.target.value })}
+              />
+              <button
+                aria-label={"종목 삭제 " + (i + 1)}
+                onClick={() =>
+                  setDraft({
+                    ...draft,
+                    members: draft.members.filter((_, j) => i !== j),
+                  })
+                }
+              >
+                ×
+              </button>
+            </div>
+          ))}
+          <div className="strategy-toolbar">
+            <button
+              onClick={() =>
+                setDraft({
+                  ...draft,
+                  members: [
+                    ...draft.members,
+                    {
+                      instrument_id: "fixture:NEW:equity",
+                      exchange: "XNYS",
+                      currency: "USD",
+                      instrument_type: "equity",
+                      weight: "1",
+                    },
+                  ],
+                })
+              }
+            >
+              종목 추가
+            </button>
+            <button onClick={clone}>복제</button>
+            <button
+              disabled={busy}
+              onClick={() =>
+                void act(async () => {
+                  const expected = saved?.data.version ?? 0;
+                  const result = await strategyRequest<GroupRecord>(
+                    "/groups/" + enc(draft.group_id),
+                    "PUT",
+                    {
+                      expected_version: expected,
+                      definition: { ...draft, version: expected + 1 },
+                    },
+                  );
+                  load(result);
+                  await list();
+                })
+              }
+            >
+              버전 저장
+            </button>
+            <button
+              disabled={!saved || busy}
+              onClick={() =>
+                void act(async () => {
+                  if (
+                    !saved ||
+                    !window.confirm(
+                      "이 그룹을 보관 처리하시겠습니까? 참조 중이면 거부됩니다.",
+                    )
+                  )
+                    return;
+                  await strategyRequest(
+                    "/groups/" +
+                      enc(saved.data.group_id) +
+                      "?expected_version=" +
+                      saved.data.version,
+                    "DELETE",
+                  );
+                  fresh();
+                  await list();
+                })
+              }
+            >
+              보관
+            </button>
+          </div>
+          <label>
+            JSON 가져오기 / 내보내기
+            <textarea
+              rows={5}
+              value={json}
+              onChange={(e) => setJson(e.target.value)}
+            />
+          </label>
+          <div className="strategy-toolbar">
+            <button onClick={() => setJson(pretty(draft))}>
+              JSON 내보내기
+            </button>
+            <button
+              onClick={() => {
+                try {
+                  const parsed = JSON.parse(json) as StockGroup;
+                  if (
+                    parsed.schema_version !== 1 ||
+                    typeof parsed.name !== "string" ||
+                    !Array.isArray(parsed.members) ||
+                    !Array.isArray(parsed.tags) ||
+                    parsed.members.some(
+                      (m) =>
+                        !m ||
+                        typeof m.instrument_id !== "string" ||
+                        typeof m.weight !== "string",
+                    )
+                  )
+                    throw Error("그룹 JSON 구조 오류");
+                  setDraft({ ...parsed, group_id: newId("group"), version: 1 });
+                  setSaved(null);
+                  setMetrics(null);
+                } catch (e) {
+                  setError(message(e));
+                }
+              }}
+            >
+              새 그룹으로 가져오기
+            </button>
+          </div>
+        </section>
+      </div>
+      <section className="panel strategy-stack">
+        <h2>합성 그룹 계산</h2>
+        <p>
+          저장된 버전과 명시적으로 제공한 합성 가격만 사용합니다. 실제 시장
+          데이터가 아닙니다.
+        </p>
+        <div className="strategy-toolbar">
+          <button disabled={!saved} onClick={exampleSamples}>
+            예제 입력 생성
+          </button>
+          <button
+            disabled={!saved || busy || !sample}
+            onClick={() =>
+              void act(async () => {
+                if (saved)
+                  setMetrics(
+                    await strategyRequest<GroupSnapshot>(
+                      "/groups/" + enc(saved.data.group_id) + "/aggregate",
+                      "POST",
+                      JSON.parse(sample),
+                    ),
+                  );
+              })
+            }
+          >
+            계산
+          </button>
+        </div>
+        <textarea
+          aria-label="합성 그룹 입력 JSON"
+          rows={6}
+          value={sample}
+          onChange={(e) => setSample(e.target.value)}
+        />
+        {metrics && (
+          <>
+            <p>
+              품질: {metrics.quality} · {metrics.valid_count}/
+              {metrics.total_count} · coverage {metrics.coverage}% ·{" "}
+              {metrics.reason ?? "유효"}
+            </p>
+            <div className="strategy-metrics">
+              {Object.entries(metrics.metrics).map(([key, value]) => (
+                <div key={key}>
+                  <small>{key}</small>
+                  <strong>{value ?? "UNKNOWN"}</strong>
+                </div>
+              ))}
+            </div>
+            <p>
+              그룹 정책 체크섬: <code>{metrics.policy_checksum}</code>
+            </p>
+            <pre>{pretty(metrics.excluded)}</pre>
+          </>
+        )}
+      </section>
+    </div>
+  );
+}
+
+type CanvasNode = Node<
+  { title: string; kind: string; result?: string },
+  "workflow"
+>;
+const sourceKinds = ["indicator", "group_condition", "workflow_condition"];
+const terminalKinds = ["condition_result", "stop", "intent"];
+const activationKinds = [
+  ...sourceKinds,
+  "latch",
+  "wait",
+  "timeout",
+  "cooldown",
+];
+function WorkflowBlock({ data }: NodeProps<CanvasNode>) {
+  return (
+    <div
+      className={
+        "workflow-block " +
+        (data.result === "TRUE"
+          ? "workflow-true"
+          : data.result === "UNKNOWN"
+            ? "workflow-unknown"
+            : "")
+      }
+    >
+      {!sourceKinds.includes(data.kind) && (
+        <Handle type="target" position={Position.Left} id="condition" />
+      )}
+      {activationKinds.includes(data.kind) && (
+        <Handle type="target" position={Position.Top} id="activation" />
+      )}
+      <small>{data.kind}</small>
+      <strong>{data.title}</strong>
+      <span>{data.result ?? "UNEVALUATED"}</span>
+      {!terminalKinds.includes(data.kind) && (
+        <Handle type="source" position={Position.Right} id="result" />
+      )}
+      {data.kind === "branch" &&
+        (["true", "false", "unknown"] as const).map((id, i) => (
+          <Handle
+            key={id}
+            type="source"
+            position={Position.Bottom}
+            id={id}
+            style={{ left: (i + 1) * 25 + "%" }}
+          />
+        ))}
+    </div>
+  );
+}
+const nodeTypes = { workflow: WorkflowBlock };
+const palette = [
+  "indicator",
+  "group_condition",
+  "workflow_condition",
+  "logic",
+  "latch",
+  "sequence",
+  "branch",
+  "fork",
+  "join",
+  "wait",
+  "timeout",
+  "cooldown",
+  "condition_result",
+  "stop",
+  "intent",
+] as const;
+type Kind = (typeof palette)[number];
+function createNode(kind: Kind): GraphNode {
+  const base = {
+    node_id: newId("n"),
+    node_schema_version: 1 as const,
+    node_type: kind,
+  };
+  const defaults: Record<Kind, unknown> = {
+    indicator: { series_id: "fixture-signal", unit: "index", threshold: "10" },
+    group_condition: {
+      group_id: "choose-saved-group",
+      group_version: 1,
+      group_checksum: "0".repeat(64),
+      policy_checksum: "0".repeat(64),
+      metric: "GROUP_AVG_RETURN",
+      threshold: "1",
+    },
+    workflow_condition: {
+      workflow_id: "choose-saved-workflow",
+      workflow_version: 1,
+      approval_hash: "0".repeat(64),
+    },
+    logic: { operator: "AND", minimum: 1 },
+    latch: { hits: 1, expires_seconds: 60 },
+    sequence: {},
+    branch: {},
+    fork: {},
+    join: { policy: "ALL" },
+    wait: { seconds: 5 },
+    timeout: { seconds: 30 },
+    cooldown: { seconds: 10 },
+    condition_result: {},
+    stop: {},
+    intent: {
+      instrument_id: "fixture:A:equity",
+      price_series_id: "fixture-price",
+      side: "BUY",
+      quantity: "1",
+    },
+  };
+  return { ...base, config: defaults[kind] } as GraphNode;
+}
+function initialGraph(): Graph {
+  const a = createNode("indicator"),
+    b = createNode("condition_result");
+  return {
+    schema_version: 2,
+    workflow_id: newId("workflow"),
+    workflow_version: 1,
+    name: "새 Workflow",
+    mode: "DRY_RUN",
+    fixture_only: true,
+    priority: 50,
+    reset_policy: {
+      business_days: 5,
+      calendar_id: "XNYS",
+      calendar_version: "fixture-1",
+      timezone: "America/New_York",
+    },
+    nodes: [a, b],
+    edges: [
+      {
+        edge_id: newId("edge"),
+        source_node_id: a.node_id,
+        target_node_id: b.node_id,
+        source_port: "result",
+        target_port: "condition",
+      },
+    ],
+    presentation: {
+      [a.node_id]: { x: 30, y: 70 },
+      [b.node_id]: { x: 310, y: 70 },
+    },
+  };
+}
+
+export function WorkflowsPage() {
+  const [draft, setDraft] = useState<Graph>(initialGraph);
+  const [saved, setSaved] = useState<GraphRecord | null>(null);
+  const [items, setItems] = useState<GraphRecord[]>([]);
+  const [cursor, setCursor] = useState<string | null>(null);
+  const [search, setSearch] = useState("");
+  const [kind, setKind] = useState<Kind>("indicator");
+  const [selected, setSelected] = useState<string | null>(null);
+  const [config, setConfig] = useState("");
+  const [risk, setRisk] = useState("{}");
+  const [json, setJson] = useState("");
+  const [past, setPast] = useState<Graph[]>([]);
+  const [future, setFuture] = useState<Graph[]>([]);
+  const [run, setRun] = useState<RunState | null>(null);
+  const [runId, setRunId] = useState("");
+  const [evaluation, setEvaluation] = useState("");
+  const [result, setResult] = useState<EvaluationResult | null>(null);
+  const [history, setHistory] = useState<EvaluationResult[]>([]);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    let active = true;
+    strategyRequest<GraphPage>("/workflows")
+      .then((p) => {
+        if (active) {
+          setItems(p.data);
+          setCursor(p.next_cursor);
+        }
+      })
+      .catch((e: unknown) => {
+        if (active) setError(message(e));
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+  async function list(after = "") {
+    const page = await strategyRequest<GraphPage>(
+      "/workflows?" + new URLSearchParams({ search, after }),
+    );
+    setItems((old) => (after ? [...old, ...page.data] : page.data));
+    setCursor(page.next_cursor);
+  }
+  async function act(fn: () => Promise<void>) {
+    setBusy(true);
+    setError("");
+    try {
+      await fn();
+    } catch (e) {
+      setError(message(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  function edit(next: Graph) {
+    setPast((p) => [...p.slice(-49), draft]);
+    setFuture([]);
+    setDraft(next);
+  }
+  function load(next: Graph, record: GraphRecord | null) {
+    setDraft(next);
+    setSaved(record);
+    setSelected(null);
+    setConfig("");
+    setRisk(pretty(next.risk ?? {}));
+    setPast([]);
+    setFuture([]);
+    setResult(null);
+    setRun(null);
+    setRunId("");
+    setHistory([]);
+  }
+  function pick(id: string | null) {
+    setSelected(id);
+    setConfig(pretty(draft.nodes.find((n) => n.node_id === id)?.config ?? {}));
+  }
+  function removeNode(id: string) {
+    const presentation = { ...draft.presentation };
+    delete presentation[id];
+    edit({
+      ...draft,
+      nodes: draft.nodes.filter((n) => n.node_id !== id),
+      edges: draft.edges.filter(
+        (e) => e.source_node_id !== id && e.target_node_id !== id,
+      ),
+      presentation,
+    });
+    if (selected === id) pick(null);
+  }
+  function onNodesChange(changes: NodeChange<CanvasNode>[]) {
+    const removal = changes.find((c) => c.type === "remove");
+    if (removal?.type === "remove") {
+      removeNode(removal.id);
+      return;
+    }
+    const position = changes.find(
+      (c) => c.type === "position" && c.position && c.dragging === false,
+    );
+    if (position?.type === "position" && position.position)
+      edit({
+        ...draft,
+        presentation: {
+          ...draft.presentation,
+          [position.id]: position.position,
+        },
+      });
+    else {
+      const movement = changes.find((c) => c.type === "position" && c.position);
+      if (movement?.type === "position" && movement.position)
+        setDraft((d) => ({
+          ...d,
+          presentation: {
+            ...d.presentation,
+            [movement.id]: movement.position!,
+          },
+        }));
+    }
+  }
+  function onEdgesChange(changes: EdgeChange[]) {
+    const removed = new Set(
+      changes.filter((c) => c.type === "remove").map((c) => c.id),
+    );
+    if (removed.size)
+      edit({
+        ...draft,
+        edges: draft.edges.filter((e) => !removed.has(e.edge_id)),
+      });
+  }
+  function connect(c: Connection) {
+    if (!c.source || !c.target || c.source === c.target) return;
+    const source = c.sourceHandle ?? "result",
+      target = c.targetHandle ?? "condition";
+    if (
+      !["result", "true", "false", "unknown"].includes(source) ||
+      !["condition", "activation"].includes(target)
+    )
+      return;
+    if (
+      draft.edges.some(
+        (e) =>
+          e.source_node_id === c.source &&
+          e.target_node_id === c.target &&
+          e.source_port === source &&
+          e.target_port === target,
+      )
+    )
+      return;
+    const edge: GraphEdge = {
+      edge_id: newId("edge"),
+      source_node_id: c.source,
+      target_node_id: c.target,
+      source_port: source as GraphEdge["source_port"],
+      target_port: target as GraphEdge["target_port"],
+    };
+    edit({ ...draft, edges: [...draft.edges, edge] });
+  }
+  function add(kind: Kind, copy?: GraphNode) {
+    const n = copy ? { ...copy, node_id: newId("n") } : createNode(kind);
+    edit({
+      ...draft,
+      nodes: [...draft.nodes, n],
+      presentation: {
+        ...draft.presentation,
+        [n.node_id]: {
+          x: 50 + (draft.nodes.length % 3) * 210,
+          y: 50 + Math.floor(draft.nodes.length / 3) * 120,
+        },
+      },
+    });
+    setSelected(n.node_id);
+    setConfig(pretty(n.config));
+  }
+  function exampleEvaluation() {
+    if (!saved || !run) return;
+    const at = new Date(
+      run.evaluation_at ? Date.parse(run.evaluation_at) + 1000 : Date.now(),
+    ).toISOString();
+    const values = new Map<string, { unit: string; value: string }>();
+    for (const n of saved.data.nodes) {
+      if (n.node_type === "indicator")
+        values.set(n.config.series_id, {
+          unit: n.config.unit,
+          value: n.config.threshold,
+        });
+      if (n.node_type === "intent")
+        values.set(n.config.price_series_id, { unit: "USD", value: "100" });
+    }
+    setEvaluation(
+      pretty({
+        event_id: newId("event"),
+        evaluation_at: at,
+        observations: [...values].map(([series_id, v]) => ({
+          series_id,
+          observation_id: newId("obs"),
+          ...v,
+          source_event_at: at,
+          available_at: at,
+          quality: "fixture",
+        })),
+        groups: [],
+        refresh: null,
+      }),
+    );
+  }
+  async function evaluateEvent() {
+    if (!run) return;
+    const data = JSON.parse(evaluation) as Evaluation;
+    const answer = await strategyRequest<EvaluationResult>(
+      "/dry-runs/" + enc(run.run_id) + "/evaluate",
+      "POST",
+      data,
+    );
+    setResult(answer);
+    setRun(answer.state);
+    setHistory((h) =>
+      [
+        ...h.filter(
+          (x) => x.state.evaluation_seq !== answer.state.evaluation_seq,
+        ),
+        answer,
+      ].sort((a, b) => a.state.evaluation_seq - b.state.evaluation_seq),
+    );
+  }
+  const flowNodes: CanvasNode[] = draft.nodes.map((n, i) => ({
+    id: n.node_id,
+    type: "workflow",
+    position: draft.presentation?.[n.node_id] ?? { x: i * 180, y: 50 },
+    data: {
+      title: n.node_id.slice(0, 12),
+      kind: n.node_type,
+      result: result?.nodes?.[n.node_id]?.effective,
+    },
+  }));
+  return (
+    <div className="dashboard-view">
+      <div className="page-heading">
+        <div>
+          <p className="eyebrow">PHASE 3 / DRY_RUN</p>
+          <h1>워크플로</h1>
+          <p>버전 정의 · 합성 평가 · 실제 매수/매도 호출 없음</p>
+        </div>
+      </div>
+      {error && (
+        <p role="alert" className="strategy-error">
+          {error}
+        </p>
+      )}
+      <section className="panel strategy-stack">
+        <div className="strategy-toolbar">
+          <input
+            aria-label="Workflow 검색"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+          />
+          <button disabled={busy} onClick={() => void act(() => list())}>
+            검색
+          </button>
+          <button onClick={() => load(initialGraph(), null)}>
+            새 Workflow
+          </button>
+          {items.map((r) => (
+            <button key={r.data.workflow_id} onClick={() => load(r.data, r)}>
+              {r.data.name} v{r.data.workflow_version}
+            </button>
+          ))}
+          {cursor && (
+            <button
+              disabled={busy}
+              onClick={() => void act(() => list(cursor))}
+            >
+              더 보기
+            </button>
+          )}
+        </div>
+        <label>
+          Workflow 이름
+          <input
+            value={draft.name}
+            onChange={(e) => edit({ ...draft, name: e.target.value })}
+          />
+        </label>
+        <div className="strategy-toolbar">
+          <select
+            aria-label="노드 종류"
+            value={kind}
+            onChange={(e) => setKind(e.target.value as Kind)}
+          >
+            {palette.map((k) => (
+              <option key={k}>{k}</option>
+            ))}
+          </select>
+          <button onClick={() => add(kind)}>노드 추가</button>
+          <button
+            disabled={!past.length}
+            onClick={() => {
+              const prev = past.at(-1);
+              if (prev) {
+                setFuture((f) => [draft, ...f]);
+                setDraft(prev);
+                setPast((p) => p.slice(0, -1));
+                pick(null);
+              }
+            }}
+          >
+            실행 취소
+          </button>
+          <button
+            disabled={!future.length}
+            onClick={() => {
+              const next = future[0];
+              if (next) {
+                setPast((p) => [...p, draft]);
+                setDraft(next);
+                setFuture((f) => f.slice(1));
+                pick(null);
+              }
+            }}
+          >
+            다시 실행
+          </button>
+          <button
+            disabled={!selected}
+            onClick={() => {
+              const n = draft.nodes.find((n) => n.node_id === selected);
+              if (n) add(n.node_type, n);
+            }}
+          >
+            노드 복제
+          </button>
+          <button
+            disabled={!selected}
+            onClick={() => selected && removeNode(selected)}
+          >
+            노드 삭제
+          </button>
+          <button
+            onClick={() =>
+              load(
+                {
+                  ...draft,
+                  workflow_id: newId("workflow"),
+                  workflow_version: 1,
+                  name: draft.name + " 복제",
+                },
+                null,
+              )
+            }
+          >
+            Workflow 복제
+          </button>
+          <button
+            disabled={busy}
+            onClick={() =>
+              void act(async () => {
+                const expected = saved?.data.workflow_version ?? 0;
+                const record = await strategyRequest<GraphRecord>(
+                  "/workflows/" + enc(draft.workflow_id),
+                  "PUT",
+                  {
+                    expected_version: expected,
+                    definition: { ...draft, workflow_version: expected + 1 },
+                  },
+                );
+                load(record.data, record);
+                await list();
+              })
+            }
+          >
+            버전 저장
+          </button>
+          <button
+            disabled={!saved || busy}
+            onClick={() =>
+              void act(async () => {
+                if (
+                  !saved ||
+                  !window.confirm("Workflow를 보관 처리하시겠습니까?")
+                )
+                  return;
+                await strategyRequest(
+                  "/workflows/" +
+                    enc(saved.data.workflow_id) +
+                    "?expected_version=" +
+                    saved.data.workflow_version,
+                  "DELETE",
+                );
+                load(initialGraph(), null);
+                await list();
+              })
+            }
+          >
+            보관
+          </button>
+        </div>
+        <div className="workflow-editor">
+          <div className="workflow-canvas">
+            <ReactFlow<CanvasNode>
+              nodes={flowNodes}
+              edges={draft.edges.map((e) => ({
+                id: e.edge_id,
+                source: e.source_node_id,
+                target: e.target_node_id,
+                sourceHandle: e.source_port,
+                targetHandle: e.target_port,
+                label: e.source_port === "result" ? undefined : e.source_port,
+              }))}
+              nodeTypes={nodeTypes}
+              onNodesChange={onNodesChange}
+              onEdgesChange={onEdgesChange}
+              onConnect={connect}
+              onNodeClick={(_, n) => pick(n.id)}
+              fitView
+              colorMode="dark"
+              deleteKeyCode={["Backspace", "Delete"]}
+            >
+              <Background />
+              <Controls />
+              <MiniMap />
+            </ReactFlow>
+          </div>
+          <div className="strategy-stack">
+            <h3>노드 설정</h3>
+            <p>{selected ?? "노드 선택"}</p>
+            <textarea
+              aria-label="노드 설정 JSON"
+              rows={9}
+              value={config}
+              onChange={(e) => setConfig(e.target.value)}
+              disabled={!selected}
+            />
+            <button
+              disabled={!selected}
+              onClick={() => {
+                try {
+                  const value = JSON.parse(config) as GraphNode["config"];
+                  edit({
+                    ...draft,
+                    nodes: draft.nodes.map((n) =>
+                      n.node_id === selected
+                        ? ({ ...n, config: value } as GraphNode)
+                        : n,
+                    ),
+                  });
+                } catch (e) {
+                  setError(message(e));
+                }
+              }}
+            >
+              설정 적용
+            </button>
+            <label>
+              위험 정책 JSON
+              <textarea
+                rows={6}
+                value={risk}
+                onChange={(e) => setRisk(e.target.value)}
+              />
+            </label>
+            <button
+              onClick={() => {
+                try {
+                  edit({ ...draft, risk: JSON.parse(risk) as Graph["risk"] });
+                } catch (e) {
+                  setError(message(e));
+                }
+              }}
+            >
+              위험 정책 적용
+            </button>
+          </div>
+        </div>
+        <label>
+          Workflow JSON 가져오기 / 내보내기
+          <textarea
+            rows={5}
+            value={json}
+            onChange={(e) => setJson(e.target.value)}
+          />
+        </label>
+        <div className="strategy-toolbar">
+          <button onClick={() => setJson(pretty(draft))}>JSON 내보내기</button>
+          <button
+            onClick={() => {
+              try {
+                const next = JSON.parse(json) as Graph;
+                if (
+                  next.schema_version !== 2 ||
+                  next.mode !== "DRY_RUN" ||
+                  next.fixture_only !== true ||
+                  typeof next.name !== "string" ||
+                  !Array.isArray(next.nodes) ||
+                  !Array.isArray(next.edges) ||
+                  next.nodes.some(
+                    (n) =>
+                      !n ||
+                      typeof n.node_id !== "string" ||
+                      !palette.includes(n.node_type),
+                  )
+                )
+                  throw Error("Workflow v2 합성 계약 필요");
+                load(
+                  {
+                    ...next,
+                    workflow_id: newId("workflow"),
+                    workflow_version: 1,
+                  },
+                  null,
+                );
+              } catch (e) {
+                setError(message(e));
+              }
+            }}
+          >
+            새 Workflow로 가져오기
+          </button>
+        </div>
+      </section>
+      <section className="panel strategy-stack">
+        <h2>DRY_RUN 실행 및 이력</h2>
+        <p>
+          저장된 버전만 실행합니다. 명시적 합성 이벤트와 갱신 응답을 사용하며
+          외부 주문을 제출하지 않습니다.
+        </p>
+        {saved && (
+          <p>
+            고정 버전 v{saved.data.workflow_version} · {saved.approval_hash}
+          </p>
+        )}
+        <div className="strategy-toolbar">
+          <button
+            disabled={!saved || busy}
+            onClick={() =>
+              void act(async () => {
+                if (!saved) return;
+                const id = newId("run");
+                setRunId(id);
+                const value = await strategyRequest<RunState>(
+                  "/dry-runs",
+                  "POST",
+                  {
+                    run_id: id,
+                    workflow_id: saved.data.workflow_id,
+                    workflow_version: saved.data.workflow_version,
+                    approval_hash: saved.approval_hash,
+                  },
+                );
+                setRun(value);
+                setResult(null);
+                setHistory([]);
+              })
+            }
+          >
+            합성 실행 시작
+          </button>
+          <input
+            aria-label="실행 ID"
+            value={runId}
+            onChange={(e) => setRunId(e.target.value)}
+          />
+          <button
+            disabled={busy || !runId}
+            onClick={() =>
+              void act(async () => {
+                const value = await strategyRequest<RunState>(
+                  "/dry-runs/" + enc(runId),
+                );
+                setRun(value);
+                setResult(null);
+                setHistory([]);
+              })
+            }
+          >
+            실행 조회
+          </button>
+          <button
+            disabled={!run || busy || run.stopped}
+            onClick={() =>
+              void act(async () => {
+                if (run)
+                  setRun(
+                    await strategyRequest<RunState>(
+                      "/dry-runs/" + enc(run.run_id) + "/stop",
+                      "POST",
+                    ),
+                  );
+              })
+            }
+          >
+            Stop
+          </button>
+        </div>
+        {run && (
+          <p>
+            실행 {run.run_id} · {run.stopped ? "STOPPED" : "MANUAL FIXTURE"} ·
+            평가 #{run.evaluation_seq} · 의도 {run.emitted.length}개
+          </p>
+        )}
+        <div className="strategy-toolbar">
+          <button
+            disabled={!run || !saved || run.stopped}
+            onClick={exampleEvaluation}
+          >
+            합성 이벤트 예제
+          </button>
+          <button
+            disabled={!run || run.stopped || !evaluation || busy}
+            onClick={() => void act(evaluateEvent)}
+          >
+            평가
+          </button>
+          <button
+            disabled={!run || busy}
+            onClick={() =>
+              void act(async () => {
+                if (!run) return;
+                const p = await strategyRequest<EvaluationPage>(
+                  "/dry-runs/" + enc(run.run_id) + "/evaluations",
+                );
+                setHistory(p.data);
+              })
+            }
+          >
+            이력 조회
+          </button>
+        </div>
+        <textarea
+          aria-label="합성 평가 입력 JSON"
+          rows={7}
+          value={evaluation}
+          onChange={(e) => setEvaluation(e.target.value)}
+        />
+        {result && (
+          <>
+            <div className="strategy-metrics">
+              {Object.entries(result.nodes ?? {}).map(([id, n]) => (
+                <div key={id}>
+                  <small>{id}</small>
+                  <strong>
+                    {n.raw} / {n.effective}
+                  </strong>
+                  <span>
+                    {n.reason} · hit {n.hits}
+                  </span>
+                </div>
+              ))}
+            </div>
+            {result.refresh_requests.map((r) => (
+              <p key={r.generation}>
+                갱신 요청 {r.generation} · 만료 {r.deadline_at}
+              </p>
+            ))}
+            <pre>{pretty(result.new_intents)}</pre>
+          </>
+        )}
+        {history.length > 0 && (
+          <details>
+            <summary>실행 이력 ({history.length})</summary>
+            <pre>{pretty(history)}</pre>
+          </details>
+        )}
+      </section>
+    </div>
+  );
+}

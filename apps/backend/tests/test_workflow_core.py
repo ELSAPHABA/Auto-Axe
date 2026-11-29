@@ -1,0 +1,381 @@
+"""Phase 3 fixture-only group and deterministic evaluation acceptance."""
+
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from itertools import product
+
+import pytest
+from jsonschema import Draft202012Validator
+from pydantic import ValidationError
+
+from autoaxe.adapters.schema import documents
+from autoaxe.domain.stock_groups import GroupPolicy, PriceSample, StockGroup, aggregate
+from autoaxe.domain.workflow_core import Evaluation, Graph, RunState, Truth, combine, evaluate
+
+NOW = datetime(2026, 11, 27, 15, 0, tzinfo=UTC)
+BASE = NOW - timedelta(hours=1)
+
+
+def group_definition():
+    return StockGroup.model_validate(
+        {
+            "group_id": "fixture-group",
+            "version": 1,
+            "name": "Five stocks",
+            "members": [
+                {"instrument_id": f"fixture:{x}:equity", "exchange": "XNYS"}
+                for x in ["A", "B", "C", "D", "E"]
+            ],
+        }
+    )
+
+
+def group_inputs(group):
+    policy = GroupPolicy(as_of=NOW, reference_at=BASE, session_id="fixture-session")
+    samples = tuple(
+        PriceSample(
+            instrument_id=m.instrument_id,
+            observation_id=f"p{i}",
+            baseline_id=f"b{i}",
+            price=str(p),
+            baseline="100",
+            source_event_at=NOW,
+            available_at=NOW,
+            baseline_at=BASE,
+            baseline_available_at=BASE,
+            session_id="fixture-session",
+            adjustment="unadjusted",
+            quality="fixture",
+        )
+        for i, (m, p) in enumerate(zip(group.members, [102, 101, 97, 100, 105], strict=True))
+    )
+    return policy, samples
+
+
+def node(id_, type_, **config):
+    return {"node_id": id_, "node_type": type_, "config": config}
+
+
+def edge(source, target, source_port="result", target_port="condition"):
+    return {
+        "edge_id": f"{source}-{target}-{source_port}-{target_port}",
+        "source_node_id": source,
+        "target_node_id": target,
+        "source_port": source_port,
+        "target_port": target_port,
+    }
+
+
+def graph_data():
+    return {
+        "workflow_id": "fixture-wf",
+        "workflow_version": 1,
+        "name": "Fixture",
+        "reset_policy": {"calendar_version": "fixture-1"},
+        "nodes": [
+            node("c", "indicator", series_id="signal", unit="index", threshold="10"),
+            node("stop-c", "indicator", series_id="halt", unit="index", threshold="1"),
+            node("stop", "stop"),
+            node(
+                "intent",
+                "intent",
+                instrument_id="fixture:A:equity",
+                price_series_id="price",
+                side="BUY",
+                quantity="2",
+            ),
+        ],
+        "edges": [edge("c", "intent"), edge("stop-c", "stop")],
+        "risk": {
+            "instrument_ids": ["fixture:A:equity"],
+            "max_quantity": "2",
+            "max_notional_usd": "1000",
+            "max_intents": 1,
+        },
+    }
+
+
+def child_graph():
+    return Graph.model_validate(
+        {
+            **graph_data(),
+            "workflow_id": "child-wf",
+            "nodes": [
+                node("c", "indicator", series_id="signal", unit="index", threshold="10"),
+                node("out", "condition_result"),
+            ],
+            "edges": [edge("c", "out")],
+        }
+    )
+
+
+def test_pinned_child_condition():
+    child = child_graph()
+    ref = dict(
+        workflow_id=child.workflow_id,
+        workflow_version=child.workflow_version,
+        approval_hash=child.approval_hash(),
+    )
+    data = {
+        **graph_data(),
+        "nodes": [
+            node("a", "workflow_condition", **ref),
+            node("b", "workflow_condition", **ref),
+            node("both", "logic", operator="AND"),
+            node("out", "condition_result"),
+        ],
+        "edges": [edge("a", "both"), edge("b", "both"), edge("both", "out")],
+    }
+    parent = Graph.model_validate(data)
+    refs = {(child.workflow_id, child.workflow_version): child}
+    first = evaluate(parent, RunState(run_id="root"), event(1), workflows=refs)
+    assert first.nodes["out"].effective == Truth.TRUE
+    assert first.state.children["a"].run_id != first.state.children["b"].run_id
+    replay = RunState.model_validate(first.state.model_dump(mode="json"))
+    second = evaluate(parent, replay, event(2, signal="0"), workflows=refs)
+    assert second.nodes["out"].effective == Truth.FALSE
+    assert second.state.children["a"].evaluation_seq == 2
+    assert not second.new_intents
+    with pytest.raises(ValueError, match="missing or mismatched"):
+        evaluate(parent, RunState(run_id="root"), event(1))
+    unsafe = Graph.model_validate(graph_data())
+    with pytest.raises(ValidationError, match="self workflow reference"):
+        Graph.model_validate({**data, "workflow_id": child.workflow_id})
+    bad = Graph.model_validate(
+        {
+            **data,
+            "workflow_id": "another-parent",
+            "nodes": [
+                node(
+                    "a",
+                    "workflow_condition",
+                    workflow_id=unsafe.workflow_id,
+                    workflow_version=1,
+                    approval_hash=unsafe.approval_hash(),
+                ),
+                node("out", "condition_result"),
+            ],
+            "edges": [edge("a", "out")],
+        }
+    )
+    with pytest.raises(ValueError, match="condition-only"):
+        evaluate(
+            bad, RunState(run_id="root"), event(1), workflows={(unsafe.workflow_id, 1): unsafe}
+        )
+
+
+def event(i, *, signal="11", halt="0", refresh=None, stamp=None, old_price=False):
+    at = NOW + timedelta(seconds=i)
+    stamp = stamp if stamp is not None else i
+    seen = NOW + timedelta(seconds=stamp)
+    return Evaluation.model_validate(
+        {
+            "event_id": f"e{i}",
+            "evaluation_at": at,
+            "observations": [
+                {
+                    "series_id": k,
+                    "observation_id": f"{k}-{stamp}",
+                    "unit": u,
+                    "value": v,
+                    "source_event_at": seen
+                    if not (old_price and k == "price")
+                    else NOW - timedelta(seconds=30),
+                    "available_at": seen,
+                    "quality": "fixture",
+                }
+                for k, u, v in [
+                    ("signal", "index", signal),
+                    ("halt", "index", halt),
+                    ("price", "USD", "100"),
+                ]
+            ],
+            "refresh": refresh,
+        }
+    )
+
+
+def test_group_math_and_quality():
+    group = group_definition()
+    policy, samples = group_inputs(group)
+    out = aggregate(group, policy, samples)
+    assert out.quality == "fixture" and out.valid_count == 5
+    expected = {
+        "GROUP_AVG_RETURN": "1",
+        "GROUP_MEDIAN_RETURN": "1",
+        "GROUP_UP_PCT": "60",
+        "GROUP_DOWN_PCT": "20",
+        "GROUP_FLAT_PCT": "20",
+        "GROUP_NET_BREADTH": "40",
+        "GROUP_AVG_DOWN_RETURN": "-3",
+        "GROUP_WEIGHTED_RETURN": "1",
+    }
+    assert {k: out.metrics[k] for k in expected} == expected
+    assert abs(Decimal(out.metrics["GROUP_AVG_UP_RETURN"]) - Decimal(8) / 3) < Decimal("1e-25")
+    missing = aggregate(group, policy, samples[:-1])
+    assert missing.quality == "UNKNOWN" and missing.metrics["GROUP_AVG_RETURN"] is None
+    assert missing.coverage == "80" and missing.excluded["fixture:E:equity"] == "missing"
+    partial = policy.model_copy(
+        update={"partial": True, "min_coverage": "80", "min_weight_coverage": "80"}
+    )
+    assert aggregate(group, partial, samples[:-1]).metrics["GROUP_AVG_RETURN"] == "0"
+    assert (
+        aggregate(
+            group, policy.model_copy(update={"as_of": NOW + timedelta(seconds=61)}), samples
+        ).quality
+        == "UNKNOWN"
+    )
+    with pytest.raises(ValueError):
+        aggregate(group, policy, samples + (samples[0],))
+    invalid = group.model_dump(mode="json")
+    invalid["members"].append(invalid["members"][0])
+    with pytest.raises(ValidationError):
+        StockGroup.model_validate(invalid)
+    Draft202012Validator(documents()["stock-group/v1.schema.json"]).validate(
+        group.model_dump(mode="json")
+    )
+
+
+def test_fixed_weights_and_asof():
+    group = group_definition()
+    policy, samples = group_inputs(group)
+    data = group.model_dump(mode="json")
+    data["weighting_method"] = "fixed"
+    for m, w in zip(data["members"], ["2", "0", "1", "1", "1"], strict=True):
+        m["weight"] = w
+    weighted = StockGroup.model_validate(data)
+    assert aggregate(weighted, policy, samples).metrics["GROUP_WEIGHTED_RETURN"] == "1.2"
+    future = samples[0].model_copy(update={"available_at": NOW + timedelta(seconds=1)})
+    bad = aggregate(group, policy, (future, *samples[1:]))
+    assert bad.quality == "UNKNOWN" and bad.excluded[samples[0].instrument_id] == "not_available"
+    skew = samples[0].model_copy(update={"source_event_at": NOW - timedelta(seconds=6)})
+    assert aggregate(group, policy, (skew, *samples[1:])).reason == "observation_skew"
+
+
+def test_logic_exhaustive():
+    for values in product([Truth.TRUE, Truth.FALSE, Truth.UNKNOWN], repeat=3):
+        possibilities = [[True, False] if v == Truth.UNKNOWN else [v == Truth.TRUE] for v in values]
+        for n in range(1, 4):
+            outcomes = {sum(p) >= n for p in product(*possibilities)}
+            expect = (
+                Truth.TRUE
+                if outcomes == {True}
+                else Truth.FALSE
+                if outcomes == {False}
+                else Truth.UNKNOWN
+            )
+            assert combine(values, n) == expect
+
+
+def test_graph_schema_hash_and_validation():
+    data = graph_data()
+    graph = Graph.model_validate(data)
+    Draft202012Validator(documents()["workflow/v2.schema.json"]).validate(
+        graph.model_dump(mode="json")
+    )
+    assert (
+        Graph.model_validate({**data, "presentation": {"c": {"x": 1, "y": 2}}}).approval_hash()
+        == graph.approval_hash()
+    )
+    assert Graph.model_validate({**data, "priority": 51}).approval_hash() != graph.approval_hash()
+    with pytest.raises(ValidationError):
+        Graph.model_validate({**data, "mode": "LIVE"})
+    with pytest.raises(ValidationError):
+        Graph.model_validate(
+            {**data, "edges": [*data["edges"], edge("intent", "c", target_port="activation")]}
+        )
+    cycle = {
+        "nodes": [node("a", "fork"), node("b", "fork"), node("r", "condition_result")],
+        "edges": [edge("a", "b"), edge("b", "a"), edge("a", "r")],
+    }
+    with pytest.raises(ValidationError, match="cycle"):
+        Graph.model_validate({**data, **cycle})
+
+
+def test_refresh_barrier_risk_stop_and_restart():
+    graph = Graph.model_validate(graph_data())
+    first = evaluate(graph, RunState(run_id="run"), event(0))
+    assert not first.new_intents and first.nodes["intent"].reason == "refresh_requested"
+    request = first.refresh_requests[0]
+    persisted = RunState.model_validate_json(first.state.model_dump_json())
+    waiting = evaluate(graph, persisted, event(1, stamp=0))
+    assert not waiting.new_intents and not waiting.refresh_requests
+    ack = {"generation": request.generation, "status": "completed"}
+    complete = evaluate(graph, waiting.state, event(2, refresh=ack))
+    assert len(complete.new_intents) == 1
+    intent = complete.new_intents[0]
+    assert intent.notional_usd == "200" and intent.external_order_allowed is False
+    repeated = evaluate(graph, complete.state, event(3, refresh=ack))
+    assert not repeated.new_intents
+    stop = evaluate(graph, first.state, event(1, halt="1", refresh=ack))
+    assert stop.state.stopped and not stop.new_intents and not stop.state.pending
+    stale = evaluate(graph, first.state, event(1, old_price=True, refresh=ack))
+    assert not stale.new_intents and stale.nodes["intent"].reason == "risk_or_quality"
+    unknown = evaluate(graph, first.state, event(1, halt=None, refresh=ack))
+    assert not unknown.new_intents and unknown.nodes["intent"].reason == "stop_gate"
+    timeout = evaluate(graph, first.state, event(11, refresh=ack))
+    assert not timeout.new_intents and not timeout.state.pending
+
+
+def test_latch_counts_distinct_rearmed_events():
+    data = graph_data()
+    data["nodes"] = [
+        node("c", "indicator", series_id="signal", unit="index", threshold="10"),
+        node("l", "latch", hits=2, expires_seconds=30),
+        node("r", "condition_result"),
+    ]
+    data["edges"] = [edge("c", "l"), edge("l", "r")]
+    graph = Graph.model_validate(data)
+    s = RunState(run_id="run")
+    for i, val, stamp, hits in [
+        (0, "11", 0, 1),
+        (1, "11", 0, 1),
+        (2, "11", 2, 1),
+        (3, None, 3, 1),
+        (4, "11", 4, 1),
+        (5, "9", 5, 1),
+        (6, "11", 6, 2),
+    ]:
+        result = evaluate(graph, s, event(i, signal=val, stamp=stamp))
+        s = result.state
+        assert result.nodes["l"].hits == hits
+    assert result.nodes["r"].effective == Truth.TRUE
+    expiry = evaluate(graph, s, event(31))
+    assert expiry.nodes["l"].effective == Truth.FALSE
+
+
+def test_group_condition_pins_both_group_and_policy():
+    group = group_definition()
+    policy, samples = group_inputs(group)
+    data = graph_data()
+    data["nodes"] = [
+        node(
+            "g",
+            "group_condition",
+            group_id=group.group_id,
+            group_version=1,
+            group_checksum=group.checksum(),
+            policy_checksum=policy.checksum(),
+            metric="GROUP_AVG_RETURN",
+            threshold="1",
+        ),
+        node("r", "condition_result"),
+    ]
+    data["edges"] = [edge("g", "r")]
+    graph = Graph.model_validate(data)
+    frame = {"group_id": group.group_id, "version": 1, "policy": policy, "samples": samples}
+    e = Evaluation.model_validate({"event_id": "g1", "evaluation_at": NOW, "groups": [frame]})
+    assert (
+        evaluate(graph, RunState(run_id="run"), e, {(group.group_id, 1): group})
+        .nodes["r"]
+        .effective
+        == Truth.TRUE
+    )
+    frame["policy"] = policy.model_copy(update={"epsilon": "1"})
+    e = Evaluation.model_validate({"event_id": "g2", "evaluation_at": NOW, "groups": [frame]})
+    assert (
+        evaluate(graph, RunState(run_id="run"), e, {(group.group_id, 1): group})
+        .nodes["r"]
+        .effective
+        == Truth.UNKNOWN
+    )

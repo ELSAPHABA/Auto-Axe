@@ -1,0 +1,124 @@
+{
+  "$defs": {
+    "Member": {
+      "additionalProperties": false,
+      "properties": {
+        "currency": {
+          "const": "USD",
+          "default": "USD",
+          "title": "Currency",
+          "type": "string"
+        },
+        "exchange": {
+          "enum": [
+            "XNYS",
+            "XNAS"
+          ],
+          "title": "Exchange",
+          "type": "string"
+        },
+        "instrument_id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_.:-]+$",
+          "title": "Instrument Id",
+          "type": "string"
+        },
+        "instrument_type": {
+          "default": "equity",
+          "enum": [
+            "equity",
+            "etf"
+          ],
+          "title": "Instrument Type",
+          "type": "string"
+        },
+        "weight": {
+          "default": "1",
+          "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$",
+          "title": "Weight",
+          "type": "string"
+        }
+      },
+      "required": [
+        "instrument_id",
+        "exchange"
+      ],
+      "title": "Member",
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "description": {
+      "default": "",
+      "maxLength": 2000,
+      "title": "Description",
+      "type": "string"
+    },
+    "group_id": {
+      "maxLength": 128,
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9_.:-]+$",
+      "title": "Group Id",
+      "type": "string"
+    },
+    "members": {
+      "items": {
+        "$ref": "#/$defs/Member"
+      },
+      "maxItems": 100,
+      "minItems": 1,
+      "title": "Members",
+      "type": "array"
+    },
+    "name": {
+      "maxLength": 128,
+      "minLength": 1,
+      "title": "Name",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "tags": {
+      "default": [],
+      "items": {
+        "maxLength": 128,
+        "minLength": 1,
+        "pattern": "^[A-Za-z0-9_.:-]+$",
+        "type": "string"
+      },
+      "maxItems": 20,
+      "title": "Tags",
+      "type": "array"
+    },
+    "version": {
+      "maximum": 9007199254740991,
+      "minimum": 1,
+      "title": "Version",
+      "type": "integer"
+    },
+    "weighting_method": {
+      "default": "equal",
+      "enum": [
+        "equal",
+        "fixed"
+      ],
+      "title": "Weighting Method",
+      "type": "string"
+    }
+  },
+  "required": [
+    "group_id",
+    "version",
+    "name",
+    "members"
+  ],
+  "title": "StockGroup",
+  "type": "object"
+}

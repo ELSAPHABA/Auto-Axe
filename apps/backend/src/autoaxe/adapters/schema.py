@@ -8,6 +8,8 @@ from typing import Any
 from pydantic import TypeAdapter
 
 from autoaxe.adapters.contracts import Event, Workflow
+from autoaxe.domain.stock_groups import StockGroup
+from autoaxe.domain.workflow_core import Graph
 from autoaxe.entrypoints.api import create_app
 
 
@@ -18,6 +20,8 @@ def documents() -> dict[str, Any]:
     return {
         "openapi.json": create_app().openapi(),
         "workflow/v1.schema.json": draft(Workflow.model_json_schema(mode="serialization")),
+        "workflow/v2.schema.json": draft(Graph.model_json_schema(mode="serialization")),
+        "stock-group/v1.schema.json": draft(StockGroup.model_json_schema(mode="serialization")),
         "events/v1.schema.json": draft(TypeAdapter(Event).json_schema(mode="serialization")),
     }
 

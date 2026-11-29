@@ -32,6 +32,7 @@ from autoaxe.adapters.expiry_api import router as expiry_router
 from autoaxe.adapters.guidance_api import router as guidance_router
 from autoaxe.adapters.market_api import router as market_router
 from autoaxe.adapters.official_events_api import router as official_events_router
+from autoaxe.adapters.workflow_api import router as workflow_router
 from autoaxe.application.fixtures import get_quote
 from autoaxe.domain.canonical import canonical_sha256
 from autoaxe.entrypoints.auth import router as auth_router
@@ -176,6 +177,7 @@ def create_app() -> FastAPI:
     api.include_router(authorized_seibro_router)
     api.include_router(authorized_dashboard_router)
     api.include_router(auth_router)
+    api.include_router(workflow_router)
     return api
 
 

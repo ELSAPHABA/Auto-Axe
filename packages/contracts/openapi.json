@@ -440,6 +440,45 @@
         "title": "CnnReading",
         "type": "object"
       },
+      "ControlNode": {
+        "additionalProperties": false,
+        "properties": {
+          "config": {
+            "$ref": "#/components/schemas/Empty"
+          },
+          "node_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_.:-]+$",
+            "title": "Node Id",
+            "type": "string"
+          },
+          "node_schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Node Schema Version",
+            "type": "integer"
+          },
+          "node_type": {
+            "enum": [
+              "sequence",
+              "branch",
+              "fork",
+              "condition_result",
+              "stop"
+            ],
+            "title": "Node Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "node_id",
+          "node_type",
+          "config"
+        ],
+        "title": "ControlNode",
+        "type": "object"
+      },
       "DailyBar": {
         "additionalProperties": false,
         "properties": {
@@ -586,6 +625,65 @@
         "title": "DashboardPage",
         "type": "object"
       },
+      "Edge": {
+        "additionalProperties": false,
+        "properties": {
+          "edge_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_.:-]+$",
+            "title": "Edge Id",
+            "type": "string"
+          },
+          "source_node_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_.:-]+$",
+            "title": "Source Node Id",
+            "type": "string"
+          },
+          "source_port": {
+            "default": "result",
+            "enum": [
+              "result",
+              "true",
+              "false",
+              "unknown"
+            ],
+            "title": "Source Port",
+            "type": "string"
+          },
+          "target_node_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_.:-]+$",
+            "title": "Target Node Id",
+            "type": "string"
+          },
+          "target_port": {
+            "default": "condition",
+            "enum": [
+              "condition",
+              "activation"
+            ],
+            "title": "Target Port",
+            "type": "string"
+          }
+        },
+        "required": [
+          "edge_id",
+          "source_node_id",
+          "target_node_id"
+        ],
+        "title": "Edge",
+        "type": "object"
+      },
+      "Empty": {
+        "additionalProperties": false,
+        "properties": {},
+        "title": "Empty",
+        "type": "object"
+      },
       "ErrorDetail": {
         "additionalProperties": false,
         "properties": {
@@ -635,6 +733,123 @@
           "error"
         ],
         "title": "ErrorEnvelope",
+        "type": "object"
+      },
+      "Evaluation": {
+        "additionalProperties": false,
+        "properties": {
+          "evaluation_at": {
+            "format": "date-time",
+            "title": "Evaluation At",
+            "type": "string"
+          },
+          "event_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_.:-]+$",
+            "title": "Event Id",
+            "type": "string"
+          },
+          "groups": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/GroupFrame"
+            },
+            "maxItems": 20,
+            "title": "Groups",
+            "type": "array"
+          },
+          "observations": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/Observation"
+            },
+            "maxItems": 200,
+            "title": "Observations",
+            "type": "array"
+          },
+          "refresh": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RefreshAck"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "event_id",
+          "evaluation_at"
+        ],
+        "title": "Evaluation",
+        "type": "object"
+      },
+      "EvaluationPage": {
+        "additionalProperties": false,
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/EvaluationResult"
+            },
+            "title": "Data",
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          }
+        },
+        "required": [
+          "data",
+          "next_cursor"
+        ],
+        "title": "EvaluationPage",
+        "type": "object"
+      },
+      "EvaluationResult": {
+        "additionalProperties": false,
+        "properties": {
+          "new_intents": {
+            "items": {
+              "$ref": "#/components/schemas/Intent"
+            },
+            "title": "New Intents",
+            "type": "array"
+          },
+          "nodes": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/NodeResult"
+            },
+            "title": "Nodes",
+            "type": "object"
+          },
+          "refresh_requests": {
+            "items": {
+              "$ref": "#/components/schemas/RefreshRequest"
+            },
+            "title": "Refresh Requests",
+            "type": "array"
+          },
+          "state": {
+            "$ref": "#/components/schemas/RunState"
+          }
+        },
+        "required": [
+          "state",
+          "nodes",
+          "refresh_requests",
+          "new_intents"
+        ],
+        "title": "EvaluationResult",
         "type": "object"
       },
       "EventMeta": {
@@ -1314,6 +1529,812 @@
         "title": "FixturePageMeta",
         "type": "object"
       },
+      "Graph": {
+        "additionalProperties": false,
+        "properties": {
+          "edges": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/Edge"
+            },
+            "maxItems": 300,
+            "title": "Edges",
+            "type": "array"
+          },
+          "fixture_only": {
+            "const": true,
+            "default": true,
+            "title": "Fixture Only",
+            "type": "boolean"
+          },
+          "mode": {
+            "const": "DRY_RUN",
+            "default": "DRY_RUN",
+            "title": "Mode",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "nodes": {
+            "items": {
+              "discriminator": {
+                "mapping": {
+                  "branch": "#/components/schemas/ControlNode",
+                  "condition_result": "#/components/schemas/ControlNode",
+                  "cooldown": "#/components/schemas/TimerNode",
+                  "fork": "#/components/schemas/ControlNode",
+                  "group_condition": "#/components/schemas/GroupNode",
+                  "indicator": "#/components/schemas/IndicatorNode",
+                  "intent": "#/components/schemas/IntentNode",
+                  "join": "#/components/schemas/JoinNode",
+                  "latch": "#/components/schemas/LatchNode",
+                  "logic": "#/components/schemas/LogicNode",
+                  "sequence": "#/components/schemas/ControlNode",
+                  "stop": "#/components/schemas/ControlNode",
+                  "timeout": "#/components/schemas/TimerNode",
+                  "wait": "#/components/schemas/TimerNode",
+                  "workflow_condition": "#/components/schemas/WorkflowConditionNode"
+                },
+                "propertyName": "node_type"
+              },
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/IndicatorNode"
+                },
+                {
+                  "$ref": "#/components/schemas/GroupNode"
+                },
+                {
+                  "$ref": "#/components/schemas/WorkflowConditionNode"
+                },
+                {
+                  "$ref": "#/components/schemas/LogicNode"
+                },
+                {
+                  "$ref": "#/components/schemas/LatchNode"
+                },
+                {
+                  "$ref": "#/components/schemas/ControlNode"
+                },
+                {
+                  "$ref": "#/components/schemas/JoinNode"
+                },
+                {
+                  "$ref": "#/components/schemas/TimerNode"
+                },
+                {
+                  "$ref": "#/components/schemas/IntentNode"
+                }
+              ]
+            },
+            "maxItems": 100,
+            "minItems": 1,
+            "title": "Nodes",
+            "type": "array"
+          },
+          "presentation": {
+            "patternProperties": {
+              "^[A-Za-z0-9_.:-]+$": {
+                "$ref": "#/components/schemas/Position"
+              }
+            },
+            "propertyNames": {
+              "maxLength": 128,
+              "minLength": 1
+            },
+            "title": "Presentation",
+            "type": "object"
+          },
+          "priority": {
+            "default": 50,
+            "maximum": 9007199254740991.0,
+            "minimum": 0.0,
+            "title": "Priority",
+            "type": "integer"
+          },
+          "reset_policy": {
+            "$ref": "#/components/schemas/ResetPolicy"
+          },
+          "risk": {
+            "$ref": "#/components/schemas/RiskPolicy"
+          },
+          "schema_version": {
+            "const": 2,
+            "default": 2,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "workflow_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_.:-]+$",
+            "title": "Workflow Id",
+            "type": "string"
+          },
+          "workflow_version": {
+            "maximum": 9007199254740991.0,
+            "minimum": 1.0,
+            "title": "Workflow Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "workflow_id",
+          "workflow_version",
+          "name",
+          "reset_policy",
+          "nodes"
+        ],
+        "title": "Graph",
+        "type": "object"
+      },
+      "GraphPage": {
+        "additionalProperties": false,
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/GraphRecord"
+            },
+            "title": "Data",
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          }
+        },
+        "required": [
+          "data",
+          "next_cursor"
+        ],
+        "title": "GraphPage",
+        "type": "object"
+      },
+      "GraphRecord": {
+        "additionalProperties": false,
+        "properties": {
+          "approval_hash": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Approval Hash",
+            "type": "string"
+          },
+          "data": {
+            "$ref": "#/components/schemas/Graph"
+          }
+        },
+        "required": [
+          "data",
+          "approval_hash"
+        ],
+        "title": "GraphRecord",
+        "type": "object"
+      },
+      "GraphSave": {
+        "additionalProperties": false,
+        "properties": {
+          "definition": {
+            "$ref": "#/components/schemas/Graph"
+          },
+          "expected_version": {
+            "maximum": 9007199254740990.0,
+            "minimum": 0.0,
+            "title": "Expected Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "expected_version",
+          "definition"
+        ],
+        "title": "GraphSave",
+        "type": "object"
+      },
+      "GroupConfig": {
+        "additionalProperties": false,
+        "properties": {
+          "freshness_seconds": {
+            "default": 60,
+            "maximum": 86400.0,
+            "minimum": 1.0,
+            "title": "Freshness Seconds",
+            "type": "integer"
+          },
+          "group_checksum": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Group Checksum",
+            "type": "string"
+          },
+          "group_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_.:-]+$",
+            "title": "Group Id",
+            "type": "string"
+          },
+          "group_version": {
+            "maximum": 9007199254740991.0,
+            "minimum": 1.0,
+            "title": "Group Version",
+            "type": "integer"
+          },
+          "metric": {
+            "title": "Metric",
+            "type": "string"
+          },
+          "operator": {
+            "default": "GTE",
+            "enum": [
+              "GTE",
+              "LTE",
+              "GT",
+              "LT",
+              "EQ",
+              "BETWEEN"
+            ],
+            "title": "Operator",
+            "type": "string"
+          },
+          "policy_checksum": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Policy Checksum",
+            "type": "string"
+          },
+          "reversal": {
+            "anyOf": [
+              {
+                "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reversal"
+          },
+          "threshold": {
+            "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$",
+            "title": "Threshold",
+            "type": "string"
+          },
+          "trigger": {
+            "default": "level",
+            "enum": [
+              "level",
+              "cross_up",
+              "cross_down",
+              "change_pct",
+              "reverse_down",
+              "reverse_up"
+            ],
+            "title": "Trigger",
+            "type": "string"
+          },
+          "upper": {
+            "anyOf": [
+              {
+                "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Upper"
+          }
+        },
+        "required": [
+          "threshold",
+          "group_id",
+          "group_version",
+          "group_checksum",
+          "policy_checksum",
+          "metric"
+        ],
+        "title": "GroupConfig",
+        "type": "object"
+      },
+      "GroupFrame": {
+        "additionalProperties": false,
+        "properties": {
+          "group_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_.:-]+$",
+            "title": "Group Id",
+            "type": "string"
+          },
+          "policy": {
+            "$ref": "#/components/schemas/GroupPolicy-Input"
+          },
+          "samples": {
+            "items": {
+              "$ref": "#/components/schemas/PriceSample"
+            },
+            "maxItems": 100,
+            "title": "Samples",
+            "type": "array"
+          },
+          "version": {
+            "maximum": 9007199254740991.0,
+            "minimum": 1.0,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "group_id",
+          "version",
+          "policy",
+          "samples"
+        ],
+        "title": "GroupFrame",
+        "type": "object"
+      },
+      "GroupInput": {
+        "additionalProperties": false,
+        "properties": {
+          "policy": {
+            "$ref": "#/components/schemas/GroupPolicy-Input"
+          },
+          "samples": {
+            "items": {
+              "$ref": "#/components/schemas/PriceSample"
+            },
+            "maxItems": 100,
+            "title": "Samples",
+            "type": "array"
+          },
+          "version": {
+            "maximum": 9007199254740991.0,
+            "minimum": 1.0,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version",
+          "policy",
+          "samples"
+        ],
+        "title": "GroupInput",
+        "type": "object"
+      },
+      "GroupNode": {
+        "additionalProperties": false,
+        "properties": {
+          "config": {
+            "$ref": "#/components/schemas/GroupConfig"
+          },
+          "node_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_.:-]+$",
+            "title": "Node Id",
+            "type": "string"
+          },
+          "node_schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Node Schema Version",
+            "type": "integer"
+          },
+          "node_type": {
+            "const": "group_condition",
+            "title": "Node Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "node_id",
+          "node_type",
+          "config"
+        ],
+        "title": "GroupNode",
+        "type": "object"
+      },
+      "GroupPage": {
+        "additionalProperties": false,
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/GroupRecord"
+            },
+            "title": "Data",
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          }
+        },
+        "required": [
+          "data",
+          "next_cursor"
+        ],
+        "title": "GroupPage",
+        "type": "object"
+      },
+      "GroupPolicy-Input": {
+        "additionalProperties": false,
+        "properties": {
+          "adjustment": {
+            "default": "unadjusted",
+            "enum": [
+              "unadjusted",
+              "split_adjusted"
+            ],
+            "title": "Adjustment",
+            "type": "string"
+          },
+          "as_of": {
+            "format": "date-time",
+            "title": "As Of",
+            "type": "string"
+          },
+          "epsilon": {
+            "default": "0",
+            "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$",
+            "title": "Epsilon",
+            "type": "string"
+          },
+          "max_age_seconds": {
+            "default": 60,
+            "maximum": 86400.0,
+            "minimum": 1.0,
+            "title": "Max Age Seconds",
+            "type": "integer"
+          },
+          "max_skew_seconds": {
+            "default": 5,
+            "maximum": 86400.0,
+            "minimum": 0.0,
+            "title": "Max Skew Seconds",
+            "type": "integer"
+          },
+          "min_count": {
+            "default": 1,
+            "maximum": 100.0,
+            "minimum": 1.0,
+            "title": "Min Count",
+            "type": "integer"
+          },
+          "min_coverage": {
+            "default": "100",
+            "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$",
+            "title": "Min Coverage",
+            "type": "string"
+          },
+          "min_weight_coverage": {
+            "default": "100",
+            "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$",
+            "title": "Min Weight Coverage",
+            "type": "string"
+          },
+          "partial": {
+            "default": false,
+            "title": "Partial",
+            "type": "boolean"
+          },
+          "reference_at": {
+            "format": "date-time",
+            "title": "Reference At",
+            "type": "string"
+          },
+          "session_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_.:-]+$",
+            "title": "Session Id",
+            "type": "string"
+          },
+          "threshold": {
+            "default": "0",
+            "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$",
+            "title": "Threshold",
+            "type": "string"
+          },
+          "threshold_operator": {
+            "default": "GTE",
+            "enum": [
+              "GTE",
+              "LTE"
+            ],
+            "title": "Threshold Operator",
+            "type": "string"
+          }
+        },
+        "required": [
+          "as_of",
+          "reference_at",
+          "session_id"
+        ],
+        "title": "GroupPolicy",
+        "type": "object"
+      },
+      "GroupPolicy-Output": {
+        "additionalProperties": false,
+        "properties": {
+          "adjustment": {
+            "default": "unadjusted",
+            "enum": [
+              "unadjusted",
+              "split_adjusted"
+            ],
+            "title": "Adjustment",
+            "type": "string"
+          },
+          "as_of": {
+            "title": "As Of",
+            "type": "string"
+          },
+          "epsilon": {
+            "default": "0",
+            "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$",
+            "title": "Epsilon",
+            "type": "string"
+          },
+          "max_age_seconds": {
+            "default": 60,
+            "maximum": 86400.0,
+            "minimum": 1.0,
+            "title": "Max Age Seconds",
+            "type": "integer"
+          },
+          "max_skew_seconds": {
+            "default": 5,
+            "maximum": 86400.0,
+            "minimum": 0.0,
+            "title": "Max Skew Seconds",
+            "type": "integer"
+          },
+          "min_count": {
+            "default": 1,
+            "maximum": 100.0,
+            "minimum": 1.0,
+            "title": "Min Count",
+            "type": "integer"
+          },
+          "min_coverage": {
+            "default": "100",
+            "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$",
+            "title": "Min Coverage",
+            "type": "string"
+          },
+          "min_weight_coverage": {
+            "default": "100",
+            "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$",
+            "title": "Min Weight Coverage",
+            "type": "string"
+          },
+          "partial": {
+            "default": false,
+            "title": "Partial",
+            "type": "boolean"
+          },
+          "reference_at": {
+            "title": "Reference At",
+            "type": "string"
+          },
+          "session_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_.:-]+$",
+            "title": "Session Id",
+            "type": "string"
+          },
+          "threshold": {
+            "default": "0",
+            "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$",
+            "title": "Threshold",
+            "type": "string"
+          },
+          "threshold_operator": {
+            "default": "GTE",
+            "enum": [
+              "GTE",
+              "LTE"
+            ],
+            "title": "Threshold Operator",
+            "type": "string"
+          }
+        },
+        "required": [
+          "as_of",
+          "reference_at",
+          "session_id"
+        ],
+        "title": "GroupPolicy",
+        "type": "object"
+      },
+      "GroupRecord": {
+        "additionalProperties": false,
+        "properties": {
+          "checksum": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Checksum",
+            "type": "string"
+          },
+          "data": {
+            "$ref": "#/components/schemas/StockGroup"
+          }
+        },
+        "required": [
+          "data",
+          "checksum"
+        ],
+        "title": "GroupRecord",
+        "type": "object"
+      },
+      "GroupSave": {
+        "additionalProperties": false,
+        "properties": {
+          "definition": {
+            "$ref": "#/components/schemas/StockGroup"
+          },
+          "expected_version": {
+            "maximum": 9007199254740990.0,
+            "minimum": 0.0,
+            "title": "Expected Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "expected_version",
+          "definition"
+        ],
+        "title": "GroupSave",
+        "type": "object"
+      },
+      "GroupSnapshot": {
+        "additionalProperties": false,
+        "properties": {
+          "coverage": {
+            "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$",
+            "title": "Coverage",
+            "type": "string"
+          },
+          "excluded": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Excluded",
+            "type": "object"
+          },
+          "group_checksum": {
+            "title": "Group Checksum",
+            "type": "string"
+          },
+          "group_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_.:-]+$",
+            "title": "Group Id",
+            "type": "string"
+          },
+          "input_refs": {
+            "additionalProperties": {
+              "maxItems": 2,
+              "minItems": 2,
+              "prefixItems": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "string"
+                }
+              ],
+              "type": "array"
+            },
+            "title": "Input Refs",
+            "type": "object"
+          },
+          "metrics": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "title": "Metrics",
+            "type": "object"
+          },
+          "policy": {
+            "$ref": "#/components/schemas/GroupPolicy-Output"
+          },
+          "policy_checksum": {
+            "title": "Policy Checksum",
+            "type": "string"
+          },
+          "quality": {
+            "enum": [
+              "fixture",
+              "UNKNOWN"
+            ],
+            "title": "Quality",
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "returns": {
+            "additionalProperties": {
+              "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$",
+              "type": "string"
+            },
+            "title": "Returns",
+            "type": "object"
+          },
+          "total_count": {
+            "title": "Total Count",
+            "type": "integer"
+          },
+          "valid_count": {
+            "title": "Valid Count",
+            "type": "integer"
+          },
+          "version": {
+            "maximum": 9007199254740991.0,
+            "minimum": 1.0,
+            "title": "Version",
+            "type": "integer"
+          },
+          "weight_coverage": {
+            "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$",
+            "title": "Weight Coverage",
+            "type": "string"
+          }
+        },
+        "required": [
+          "group_id",
+          "version",
+          "group_checksum",
+          "policy_checksum",
+          "policy",
+          "quality",
+          "reason",
+          "valid_count",
+          "total_count",
+          "coverage",
+          "weight_coverage",
+          "excluded",
+          "input_refs",
+          "returns",
+          "metrics"
+        ],
+        "title": "GroupSnapshot",
+        "type": "object"
+      },
       "GuidanceMeta": {
         "additionalProperties": false,
         "properties": {
@@ -1513,6 +2534,127 @@
         "title": "HealthResponse",
         "type": "object"
       },
+      "IndicatorConfig": {
+        "additionalProperties": false,
+        "properties": {
+          "freshness_seconds": {
+            "default": 60,
+            "maximum": 86400.0,
+            "minimum": 1.0,
+            "title": "Freshness Seconds",
+            "type": "integer"
+          },
+          "operator": {
+            "default": "GTE",
+            "enum": [
+              "GTE",
+              "LTE",
+              "GT",
+              "LT",
+              "EQ",
+              "BETWEEN"
+            ],
+            "title": "Operator",
+            "type": "string"
+          },
+          "reversal": {
+            "anyOf": [
+              {
+                "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reversal"
+          },
+          "series_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_.:-]+$",
+            "title": "Series Id",
+            "type": "string"
+          },
+          "threshold": {
+            "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$",
+            "title": "Threshold",
+            "type": "string"
+          },
+          "trigger": {
+            "default": "level",
+            "enum": [
+              "level",
+              "cross_up",
+              "cross_down",
+              "change_pct",
+              "reverse_down",
+              "reverse_up"
+            ],
+            "title": "Trigger",
+            "type": "string"
+          },
+          "unit": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_.:-]+$",
+            "title": "Unit",
+            "type": "string"
+          },
+          "upper": {
+            "anyOf": [
+              {
+                "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Upper"
+          }
+        },
+        "required": [
+          "threshold",
+          "series_id",
+          "unit"
+        ],
+        "title": "IndicatorConfig",
+        "type": "object"
+      },
+      "IndicatorNode": {
+        "additionalProperties": false,
+        "properties": {
+          "config": {
+            "$ref": "#/components/schemas/IndicatorConfig"
+          },
+          "node_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_.:-]+$",
+            "title": "Node Id",
+            "type": "string"
+          },
+          "node_schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Node Schema Version",
+            "type": "integer"
+          },
+          "node_type": {
+            "const": "indicator",
+            "title": "Node Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "node_id",
+          "node_type",
+          "config"
+        ],
+        "title": "IndicatorNode",
+        "type": "object"
+      },
       "IndicatorView": {
         "additionalProperties": false,
         "properties": {
@@ -1631,6 +2773,330 @@
         "title": "IndicatorView",
         "type": "object"
       },
+      "Intent": {
+        "additionalProperties": false,
+        "properties": {
+          "external_order_allowed": {
+            "const": false,
+            "default": false,
+            "title": "External Order Allowed",
+            "type": "boolean"
+          },
+          "instrument_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_.:-]+$",
+            "title": "Instrument Id",
+            "type": "string"
+          },
+          "intent_id": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Intent Id",
+            "type": "string"
+          },
+          "mode": {
+            "const": "DRY_RUN",
+            "default": "DRY_RUN",
+            "title": "Mode",
+            "type": "string"
+          },
+          "node_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_.:-]+$",
+            "title": "Node Id",
+            "type": "string"
+          },
+          "notional_usd": {
+            "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$",
+            "title": "Notional Usd",
+            "type": "string"
+          },
+          "observation_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_.:-]+$",
+            "title": "Observation Id",
+            "type": "string"
+          },
+          "price": {
+            "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$",
+            "title": "Price",
+            "type": "string"
+          },
+          "quantity": {
+            "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$",
+            "title": "Quantity",
+            "type": "string"
+          },
+          "refresh_generation": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Refresh Generation",
+            "type": "string"
+          },
+          "side": {
+            "enum": [
+              "BUY",
+              "SELL"
+            ],
+            "title": "Side",
+            "type": "string"
+          }
+        },
+        "required": [
+          "intent_id",
+          "node_id",
+          "instrument_id",
+          "side",
+          "quantity",
+          "price",
+          "notional_usd",
+          "observation_id",
+          "refresh_generation"
+        ],
+        "title": "Intent",
+        "type": "object"
+      },
+      "IntentConfig": {
+        "additionalProperties": false,
+        "properties": {
+          "instrument_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_.:-]+$",
+            "title": "Instrument Id",
+            "type": "string"
+          },
+          "price_series_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_.:-]+$",
+            "title": "Price Series Id",
+            "type": "string"
+          },
+          "quantity": {
+            "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$",
+            "title": "Quantity",
+            "type": "string"
+          },
+          "side": {
+            "enum": [
+              "BUY",
+              "SELL"
+            ],
+            "title": "Side",
+            "type": "string"
+          }
+        },
+        "required": [
+          "instrument_id",
+          "price_series_id",
+          "side",
+          "quantity"
+        ],
+        "title": "IntentConfig",
+        "type": "object"
+      },
+      "IntentNode": {
+        "additionalProperties": false,
+        "properties": {
+          "config": {
+            "$ref": "#/components/schemas/IntentConfig"
+          },
+          "node_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_.:-]+$",
+            "title": "Node Id",
+            "type": "string"
+          },
+          "node_schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Node Schema Version",
+            "type": "integer"
+          },
+          "node_type": {
+            "const": "intent",
+            "title": "Node Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "node_id",
+          "node_type",
+          "config"
+        ],
+        "title": "IntentNode",
+        "type": "object"
+      },
+      "JoinConfig": {
+        "additionalProperties": false,
+        "properties": {
+          "policy": {
+            "enum": [
+              "ALL",
+              "ANY"
+            ],
+            "title": "Policy",
+            "type": "string"
+          }
+        },
+        "required": [
+          "policy"
+        ],
+        "title": "JoinConfig",
+        "type": "object"
+      },
+      "JoinNode": {
+        "additionalProperties": false,
+        "properties": {
+          "config": {
+            "$ref": "#/components/schemas/JoinConfig"
+          },
+          "node_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_.:-]+$",
+            "title": "Node Id",
+            "type": "string"
+          },
+          "node_schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Node Schema Version",
+            "type": "integer"
+          },
+          "node_type": {
+            "const": "join",
+            "title": "Node Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "node_id",
+          "node_type",
+          "config"
+        ],
+        "title": "JoinNode",
+        "type": "object"
+      },
+      "LatchConfig": {
+        "additionalProperties": false,
+        "properties": {
+          "expires_seconds": {
+            "maximum": 86400.0,
+            "minimum": 1.0,
+            "title": "Expires Seconds",
+            "type": "integer"
+          },
+          "hits": {
+            "default": 1,
+            "maximum": 100.0,
+            "minimum": 1.0,
+            "title": "Hits",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "expires_seconds"
+        ],
+        "title": "LatchConfig",
+        "type": "object"
+      },
+      "LatchNode": {
+        "additionalProperties": false,
+        "properties": {
+          "config": {
+            "$ref": "#/components/schemas/LatchConfig"
+          },
+          "node_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_.:-]+$",
+            "title": "Node Id",
+            "type": "string"
+          },
+          "node_schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Node Schema Version",
+            "type": "integer"
+          },
+          "node_type": {
+            "const": "latch",
+            "title": "Node Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "node_id",
+          "node_type",
+          "config"
+        ],
+        "title": "LatchNode",
+        "type": "object"
+      },
+      "LogicConfig": {
+        "additionalProperties": false,
+        "properties": {
+          "minimum": {
+            "default": 1,
+            "maximum": 100.0,
+            "minimum": 1.0,
+            "title": "Minimum",
+            "type": "integer"
+          },
+          "operator": {
+            "enum": [
+              "AND",
+              "OR",
+              "NOT",
+              "N_OF_M"
+            ],
+            "title": "Operator",
+            "type": "string"
+          }
+        },
+        "required": [
+          "operator"
+        ],
+        "title": "LogicConfig",
+        "type": "object"
+      },
+      "LogicNode": {
+        "additionalProperties": false,
+        "properties": {
+          "config": {
+            "$ref": "#/components/schemas/LogicConfig"
+          },
+          "node_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_.:-]+$",
+            "title": "Node Id",
+            "type": "string"
+          },
+          "node_schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Node Schema Version",
+            "type": "integer"
+          },
+          "node_type": {
+            "const": "logic",
+            "title": "Node Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "node_id",
+          "node_type",
+          "config"
+        ],
+        "title": "LogicNode",
+        "type": "object"
+      },
       "MarketMeta": {
         "additionalProperties": false,
         "properties": {
@@ -1688,6 +3154,148 @@
         "title": "MarketMeta",
         "type": "object"
       },
+      "Member": {
+        "additionalProperties": false,
+        "properties": {
+          "currency": {
+            "const": "USD",
+            "default": "USD",
+            "title": "Currency",
+            "type": "string"
+          },
+          "exchange": {
+            "enum": [
+              "XNYS",
+              "XNAS"
+            ],
+            "title": "Exchange",
+            "type": "string"
+          },
+          "instrument_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_.:-]+$",
+            "title": "Instrument Id",
+            "type": "string"
+          },
+          "instrument_type": {
+            "default": "equity",
+            "enum": [
+              "equity",
+              "etf"
+            ],
+            "title": "Instrument Type",
+            "type": "string"
+          },
+          "weight": {
+            "default": "1",
+            "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$",
+            "title": "Weight",
+            "type": "string"
+          }
+        },
+        "required": [
+          "instrument_id",
+          "exchange"
+        ],
+        "title": "Member",
+        "type": "object"
+      },
+      "Memory": {
+        "additionalProperties": false,
+        "properties": {
+          "armed": {
+            "default": true,
+            "title": "Armed",
+            "type": "boolean"
+          },
+          "baseline": {
+            "anyOf": [
+              {
+                "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Baseline"
+          },
+          "expires": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires"
+          },
+          "extreme": {
+            "anyOf": [
+              {
+                "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Extreme"
+          },
+          "hits": {
+            "default": 0,
+            "title": "Hits",
+            "type": "integer"
+          },
+          "last_raw": {
+            "$ref": "#/components/schemas/Truth",
+            "default": "UNKNOWN"
+          },
+          "last_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Ref"
+          },
+          "last_value": {
+            "anyOf": [
+              {
+                "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Value"
+          },
+          "since": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Since"
+          },
+          "stage": {
+            "default": 0,
+            "title": "Stage",
+            "type": "integer"
+          }
+        },
+        "title": "Memory",
+        "type": "object"
+      },
       "Meta": {
         "additionalProperties": false,
         "properties": {
@@ -1737,6 +3345,130 @@
           "meta"
         ],
         "title": "MutationResponse",
+        "type": "object"
+      },
+      "NodeResult": {
+        "additionalProperties": false,
+        "properties": {
+          "effective": {
+            "$ref": "#/components/schemas/Truth"
+          },
+          "hits": {
+            "default": 0,
+            "title": "Hits",
+            "type": "integer"
+          },
+          "input_refs": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Input Refs",
+            "type": "array"
+          },
+          "raw": {
+            "$ref": "#/components/schemas/Truth"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value"
+          }
+        },
+        "required": [
+          "raw",
+          "effective",
+          "reason"
+        ],
+        "title": "NodeResult",
+        "type": "object"
+      },
+      "Observation": {
+        "additionalProperties": false,
+        "properties": {
+          "available_at": {
+            "format": "date-time",
+            "title": "Available At",
+            "type": "string"
+          },
+          "observation_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_.:-]+$",
+            "title": "Observation Id",
+            "type": "string"
+          },
+          "quality": {
+            "enum": [
+              "fixture",
+              "missing",
+              "stale",
+              "unapproved",
+              "halted"
+            ],
+            "title": "Quality",
+            "type": "string"
+          },
+          "series_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_.:-]+$",
+            "title": "Series Id",
+            "type": "string"
+          },
+          "source_event_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Event At"
+          },
+          "unit": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_.:-]+$",
+            "title": "Unit",
+            "type": "string"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value"
+          }
+        },
+        "required": [
+          "series_id",
+          "observation_id",
+          "unit",
+          "value",
+          "source_event_at",
+          "available_at",
+          "quality"
+        ],
+        "title": "Observation",
         "type": "object"
       },
       "ObservationDTO": {
@@ -2208,6 +3940,123 @@
         "title": "OfficialPeriodMatch",
         "type": "object"
       },
+      "Position": {
+        "additionalProperties": false,
+        "properties": {
+          "x": {
+            "title": "X",
+            "type": "number"
+          },
+          "y": {
+            "title": "Y",
+            "type": "number"
+          }
+        },
+        "required": [
+          "x",
+          "y"
+        ],
+        "title": "Position",
+        "type": "object"
+      },
+      "PriceSample": {
+        "additionalProperties": false,
+        "properties": {
+          "adjustment": {
+            "enum": [
+              "unadjusted",
+              "split_adjusted"
+            ],
+            "title": "Adjustment",
+            "type": "string"
+          },
+          "available_at": {
+            "format": "date-time",
+            "title": "Available At",
+            "type": "string"
+          },
+          "baseline": {
+            "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$",
+            "title": "Baseline",
+            "type": "string"
+          },
+          "baseline_at": {
+            "format": "date-time",
+            "title": "Baseline At",
+            "type": "string"
+          },
+          "baseline_available_at": {
+            "format": "date-time",
+            "title": "Baseline Available At",
+            "type": "string"
+          },
+          "baseline_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_.:-]+$",
+            "title": "Baseline Id",
+            "type": "string"
+          },
+          "instrument_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_.:-]+$",
+            "title": "Instrument Id",
+            "type": "string"
+          },
+          "observation_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_.:-]+$",
+            "title": "Observation Id",
+            "type": "string"
+          },
+          "price": {
+            "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$",
+            "title": "Price",
+            "type": "string"
+          },
+          "quality": {
+            "enum": [
+              "fixture",
+              "missing",
+              "stale",
+              "halted",
+              "unapproved"
+            ],
+            "title": "Quality",
+            "type": "string"
+          },
+          "session_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_.:-]+$",
+            "title": "Session Id",
+            "type": "string"
+          },
+          "source_event_at": {
+            "format": "date-time",
+            "title": "Source Event At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "instrument_id",
+          "observation_id",
+          "baseline_id",
+          "price",
+          "baseline",
+          "source_event_at",
+          "available_at",
+          "baseline_at",
+          "baseline_available_at",
+          "session_id",
+          "adjustment",
+          "quality"
+        ],
+        "title": "PriceSample",
+        "type": "object"
+      },
       "Quality": {
         "enum": [
           "valid",
@@ -2319,6 +4168,107 @@
         "title": "QuoteResponse",
         "type": "object"
       },
+      "RefreshAck": {
+        "additionalProperties": false,
+        "properties": {
+          "generation": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Generation",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "completed",
+              "failed"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "generation",
+          "status"
+        ],
+        "title": "RefreshAck",
+        "type": "object"
+      },
+      "RefreshRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "deadline_at": {
+            "title": "Deadline At",
+            "type": "string"
+          },
+          "dependencies": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Dependencies",
+            "type": "array"
+          },
+          "generation": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Generation",
+            "type": "string"
+          },
+          "node_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_.:-]+$",
+            "title": "Node Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "generation",
+          "node_id",
+          "created_at",
+          "deadline_at",
+          "dependencies"
+        ],
+        "title": "RefreshRequest",
+        "type": "object"
+      },
+      "ResetPolicy": {
+        "additionalProperties": false,
+        "properties": {
+          "business_days": {
+            "default": 5,
+            "maximum": 250.0,
+            "minimum": 1.0,
+            "title": "Business Days",
+            "type": "integer"
+          },
+          "calendar_id": {
+            "const": "XNYS",
+            "default": "XNYS",
+            "title": "Calendar Id",
+            "type": "string"
+          },
+          "calendar_version": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_.:-]+$",
+            "title": "Calendar Version",
+            "type": "string"
+          },
+          "timezone": {
+            "const": "America/New_York",
+            "default": "America/New_York",
+            "title": "Timezone",
+            "type": "string"
+          }
+        },
+        "required": [
+          "calendar_version"
+        ],
+        "title": "ResetPolicy",
+        "type": "object"
+      },
       "ReviewedExpiryView": {
         "additionalProperties": false,
         "properties": {
@@ -2376,6 +4326,187 @@
           "permission_version"
         ],
         "title": "ReviewedExpiryView",
+        "type": "object"
+      },
+      "RiskPolicy": {
+        "additionalProperties": false,
+        "properties": {
+          "instrument_ids": {
+            "default": [],
+            "items": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9_.:-]+$",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Instrument Ids",
+            "type": "array"
+          },
+          "max_intents": {
+            "default": 0,
+            "maximum": 100.0,
+            "minimum": 0.0,
+            "title": "Max Intents",
+            "type": "integer"
+          },
+          "max_notional_usd": {
+            "default": "0",
+            "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$",
+            "title": "Max Notional Usd",
+            "type": "string"
+          },
+          "max_quantity": {
+            "default": "0",
+            "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$",
+            "title": "Max Quantity",
+            "type": "string"
+          },
+          "price_freshness_seconds": {
+            "default": 10,
+            "maximum": 86400.0,
+            "minimum": 1.0,
+            "title": "Price Freshness Seconds",
+            "type": "integer"
+          },
+          "refresh_timeout_seconds": {
+            "default": 10,
+            "maximum": 300.0,
+            "minimum": 1.0,
+            "title": "Refresh Timeout Seconds",
+            "type": "integer"
+          }
+        },
+        "title": "RiskPolicy",
+        "type": "object"
+      },
+      "RunStart": {
+        "additionalProperties": false,
+        "properties": {
+          "approval_hash": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Approval Hash",
+            "type": "string"
+          },
+          "run_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_.:-]+$",
+            "title": "Run Id",
+            "type": "string"
+          },
+          "workflow_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_.:-]+$",
+            "title": "Workflow Id",
+            "type": "string"
+          },
+          "workflow_version": {
+            "maximum": 9007199254740991.0,
+            "minimum": 1.0,
+            "title": "Workflow Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "run_id",
+          "workflow_id",
+          "workflow_version",
+          "approval_hash"
+        ],
+        "title": "RunStart",
+        "type": "object"
+      },
+      "RunState": {
+        "additionalProperties": false,
+        "properties": {
+          "children": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/RunState"
+            },
+            "title": "Children",
+            "type": "object"
+          },
+          "emitted": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/Intent"
+            },
+            "title": "Emitted",
+            "type": "array"
+          },
+          "evaluation_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evaluation At"
+          },
+          "evaluation_seq": {
+            "default": 0,
+            "title": "Evaluation Seq",
+            "type": "integer"
+          },
+          "memory": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/Memory"
+            },
+            "title": "Memory",
+            "type": "object"
+          },
+          "pending": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/RefreshRequest"
+            },
+            "title": "Pending",
+            "type": "object"
+          },
+          "refresh_attempted": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Refresh Attempted",
+            "type": "array"
+          },
+          "reset_epoch": {
+            "default": 0,
+            "title": "Reset Epoch",
+            "type": "integer"
+          },
+          "run_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_.:-]+$",
+            "title": "Run Id",
+            "type": "string"
+          },
+          "stop_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stop Reason"
+          },
+          "stopped": {
+            "default": false,
+            "title": "Stopped",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "run_id"
+        ],
+        "title": "RunState",
         "type": "object"
       },
       "SeibroMeta": {
@@ -3020,6 +5151,144 @@
         "title": "SnapshotPoint",
         "type": "object"
       },
+      "StockGroup": {
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "default": "",
+            "maxLength": 2000,
+            "title": "Description",
+            "type": "string"
+          },
+          "group_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_.:-]+$",
+            "title": "Group Id",
+            "type": "string"
+          },
+          "members": {
+            "items": {
+              "$ref": "#/components/schemas/Member"
+            },
+            "maxItems": 100,
+            "minItems": 1,
+            "title": "Members",
+            "type": "array"
+          },
+          "name": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "tags": {
+            "default": [],
+            "items": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9_.:-]+$",
+              "type": "string"
+            },
+            "maxItems": 20,
+            "title": "Tags",
+            "type": "array"
+          },
+          "version": {
+            "maximum": 9007199254740991.0,
+            "minimum": 1.0,
+            "title": "Version",
+            "type": "integer"
+          },
+          "weighting_method": {
+            "default": "equal",
+            "enum": [
+              "equal",
+              "fixed"
+            ],
+            "title": "Weighting Method",
+            "type": "string"
+          }
+        },
+        "required": [
+          "group_id",
+          "version",
+          "name",
+          "members"
+        ],
+        "title": "StockGroup",
+        "type": "object"
+      },
+      "TimerConfig": {
+        "additionalProperties": false,
+        "properties": {
+          "seconds": {
+            "maximum": 86400.0,
+            "minimum": 1.0,
+            "title": "Seconds",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "seconds"
+        ],
+        "title": "TimerConfig",
+        "type": "object"
+      },
+      "TimerNode": {
+        "additionalProperties": false,
+        "properties": {
+          "config": {
+            "$ref": "#/components/schemas/TimerConfig"
+          },
+          "node_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_.:-]+$",
+            "title": "Node Id",
+            "type": "string"
+          },
+          "node_schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Node Schema Version",
+            "type": "integer"
+          },
+          "node_type": {
+            "enum": [
+              "wait",
+              "timeout",
+              "cooldown"
+            ],
+            "title": "Node Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "node_id",
+          "node_type",
+          "config"
+        ],
+        "title": "TimerNode",
+        "type": "object"
+      },
+      "Truth": {
+        "enum": [
+          "TRUE",
+          "FALSE",
+          "UNKNOWN",
+          "SKIPPED",
+          "UNEVALUATED"
+        ],
+        "title": "Truth",
+        "type": "string"
+      },
       "ValidationError": {
         "properties": {
           "ctx": {
@@ -3069,6 +5338,69 @@
         ],
         "title": "Witching",
         "type": "string"
+      },
+      "WorkflowConditionConfig": {
+        "additionalProperties": false,
+        "properties": {
+          "approval_hash": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Approval Hash",
+            "type": "string"
+          },
+          "workflow_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_.:-]+$",
+            "title": "Workflow Id",
+            "type": "string"
+          },
+          "workflow_version": {
+            "maximum": 9007199254740991.0,
+            "minimum": 1.0,
+            "title": "Workflow Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "workflow_id",
+          "workflow_version",
+          "approval_hash"
+        ],
+        "title": "WorkflowConditionConfig",
+        "type": "object"
+      },
+      "WorkflowConditionNode": {
+        "additionalProperties": false,
+        "properties": {
+          "config": {
+            "$ref": "#/components/schemas/WorkflowConditionConfig"
+          },
+          "node_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_.:-]+$",
+            "title": "Node Id",
+            "type": "string"
+          },
+          "node_schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Node Schema Version",
+            "type": "integer"
+          },
+          "node_type": {
+            "const": "workflow_condition",
+            "title": "Node Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "node_id",
+          "node_type",
+          "config"
+        ],
+        "title": "WorkflowConditionNode",
+        "type": "object"
       }
     }
   },
@@ -4417,6 +6749,1253 @@
           }
         },
         "summary": "List Series"
+      }
+    },
+    "/api/v1/strategy/dry-runs": {
+      "post": {
+        "operationId": "startFixtureDryRun",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "X-CSRF-Token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Csrf-Token"
+            }
+          },
+          {
+            "in": "cookie",
+            "name": "__Host-autoaxe-sid",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "  Host-Autoaxe-Sid"
+            }
+          },
+          {
+            "in": "cookie",
+            "name": "__Host-autoaxe-csrf",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "  Host-Autoaxe-Csrf"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RunStart"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunState"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Start Run",
+        "tags": [
+          "strategy-fixture"
+        ]
+      }
+    },
+    "/api/v1/strategy/dry-runs/{run_id}": {
+      "get": {
+        "operationId": "getFixtureDryRun",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9_.:-]+$",
+              "title": "Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "cookie",
+            "name": "__Host-autoaxe-sid",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "  Host-Autoaxe-Sid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunState"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Run",
+        "tags": [
+          "strategy-fixture"
+        ]
+      }
+    },
+    "/api/v1/strategy/dry-runs/{run_id}/evaluate": {
+      "post": {
+        "operationId": "evaluateFixtureDryRun",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9_.:-]+$",
+              "title": "Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-CSRF-Token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Csrf-Token"
+            }
+          },
+          {
+            "in": "cookie",
+            "name": "__Host-autoaxe-sid",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "  Host-Autoaxe-Sid"
+            }
+          },
+          {
+            "in": "cookie",
+            "name": "__Host-autoaxe-csrf",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "  Host-Autoaxe-Csrf"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Evaluation"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EvaluationResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Run Evaluate",
+        "tags": [
+          "strategy-fixture"
+        ]
+      }
+    },
+    "/api/v1/strategy/dry-runs/{run_id}/evaluations": {
+      "get": {
+        "operationId": "listFixtureEvaluations",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9_.:-]+$",
+              "title": "Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "after",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "title": "After",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "maximum": 50,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "cookie",
+            "name": "__Host-autoaxe-sid",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "  Host-Autoaxe-Sid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EvaluationPage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Run History",
+        "tags": [
+          "strategy-fixture"
+        ]
+      }
+    },
+    "/api/v1/strategy/dry-runs/{run_id}/stop": {
+      "post": {
+        "operationId": "stopFixtureDryRun",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9_.:-]+$",
+              "title": "Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-CSRF-Token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Csrf-Token"
+            }
+          },
+          {
+            "in": "cookie",
+            "name": "__Host-autoaxe-sid",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "  Host-Autoaxe-Sid"
+            }
+          },
+          {
+            "in": "cookie",
+            "name": "__Host-autoaxe-csrf",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "  Host-Autoaxe-Csrf"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunState"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Run Stop",
+        "tags": [
+          "strategy-fixture"
+        ]
+      }
+    },
+    "/api/v1/strategy/groups": {
+      "get": {
+        "operationId": "listStockGroups",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "after",
+            "required": false,
+            "schema": {
+              "default": "",
+              "maxLength": 128,
+              "title": "After",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "search",
+            "required": false,
+            "schema": {
+              "default": "",
+              "maxLength": 128,
+              "title": "Search",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "cookie",
+            "name": "__Host-autoaxe-sid",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "  Host-Autoaxe-Sid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GroupPage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Groups",
+        "tags": [
+          "strategy-fixture"
+        ]
+      }
+    },
+    "/api/v1/strategy/groups/{group_id}": {
+      "delete": {
+        "operationId": "retireStockGroup",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "group_id",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9_.:-]+$",
+              "title": "Group Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "expected_version",
+            "required": true,
+            "schema": {
+              "minimum": 1,
+              "title": "Expected Version",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-CSRF-Token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Csrf-Token"
+            }
+          },
+          {
+            "in": "cookie",
+            "name": "__Host-autoaxe-sid",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "  Host-Autoaxe-Sid"
+            }
+          },
+          {
+            "in": "cookie",
+            "name": "__Host-autoaxe-csrf",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "  Host-Autoaxe-Csrf"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Retire Group",
+        "tags": [
+          "strategy-fixture"
+        ]
+      },
+      "get": {
+        "operationId": "getStockGroup",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "group_id",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9_.:-]+$",
+              "title": "Group Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "version",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Version"
+            }
+          },
+          {
+            "in": "cookie",
+            "name": "__Host-autoaxe-sid",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "  Host-Autoaxe-Sid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GroupRecord"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Group",
+        "tags": [
+          "strategy-fixture"
+        ]
+      },
+      "put": {
+        "operationId": "saveStockGroup",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "group_id",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9_.:-]+$",
+              "title": "Group Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-CSRF-Token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Csrf-Token"
+            }
+          },
+          {
+            "in": "cookie",
+            "name": "__Host-autoaxe-sid",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "  Host-Autoaxe-Sid"
+            }
+          },
+          {
+            "in": "cookie",
+            "name": "__Host-autoaxe-csrf",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "  Host-Autoaxe-Csrf"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GroupSave"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GroupRecord"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Save Group",
+        "tags": [
+          "strategy-fixture"
+        ]
+      }
+    },
+    "/api/v1/strategy/groups/{group_id}/aggregate": {
+      "post": {
+        "operationId": "aggregateFixtureStockGroup",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "group_id",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9_.:-]+$",
+              "title": "Group Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-CSRF-Token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Csrf-Token"
+            }
+          },
+          {
+            "in": "cookie",
+            "name": "__Host-autoaxe-sid",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "  Host-Autoaxe-Sid"
+            }
+          },
+          {
+            "in": "cookie",
+            "name": "__Host-autoaxe-csrf",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "  Host-Autoaxe-Csrf"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GroupInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GroupSnapshot"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Group Metrics",
+        "tags": [
+          "strategy-fixture"
+        ]
+      }
+    },
+    "/api/v1/strategy/workflows": {
+      "get": {
+        "operationId": "listWorkflows",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "after",
+            "required": false,
+            "schema": {
+              "default": "",
+              "maxLength": 128,
+              "title": "After",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "search",
+            "required": false,
+            "schema": {
+              "default": "",
+              "maxLength": 128,
+              "title": "Search",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "cookie",
+            "name": "__Host-autoaxe-sid",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "  Host-Autoaxe-Sid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GraphPage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Workflows",
+        "tags": [
+          "strategy-fixture"
+        ]
+      }
+    },
+    "/api/v1/strategy/workflows/{workflow_id}": {
+      "delete": {
+        "operationId": "retireWorkflow",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workflow_id",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9_.:-]+$",
+              "title": "Workflow Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "expected_version",
+            "required": true,
+            "schema": {
+              "minimum": 1,
+              "title": "Expected Version",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-CSRF-Token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Csrf-Token"
+            }
+          },
+          {
+            "in": "cookie",
+            "name": "__Host-autoaxe-sid",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "  Host-Autoaxe-Sid"
+            }
+          },
+          {
+            "in": "cookie",
+            "name": "__Host-autoaxe-csrf",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "  Host-Autoaxe-Csrf"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Retire Workflow",
+        "tags": [
+          "strategy-fixture"
+        ]
+      },
+      "get": {
+        "operationId": "getWorkflow",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workflow_id",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9_.:-]+$",
+              "title": "Workflow Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "version",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Version"
+            }
+          },
+          {
+            "in": "cookie",
+            "name": "__Host-autoaxe-sid",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "  Host-Autoaxe-Sid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GraphRecord"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Workflow",
+        "tags": [
+          "strategy-fixture"
+        ]
+      },
+      "put": {
+        "operationId": "saveWorkflow",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "workflow_id",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9_.:-]+$",
+              "title": "Workflow Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-CSRF-Token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Csrf-Token"
+            }
+          },
+          {
+            "in": "cookie",
+            "name": "__Host-autoaxe-sid",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "  Host-Autoaxe-Sid"
+            }
+          },
+          {
+            "in": "cookie",
+            "name": "__Host-autoaxe-csrf",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "  Host-Autoaxe-Csrf"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GraphSave"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GraphRecord"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Save Workflow",
+        "tags": [
+          "strategy-fixture"
+        ]
       }
     },
     "/api/v1/system/health": {

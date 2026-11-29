@@ -669,3 +669,133 @@ a {
   font-size: 9px;
   letter-spacing: 0.04em;
 }
+
+.strategy-layout,
+.workflow-editor {
+  display: grid;
+  grid-template-columns: minmax(210px, 1fr) minmax(0, 2fr);
+  gap: 16px;
+}
+.workflow-editor {
+  grid-template-columns: minmax(0, 3fr) minmax(200px, 1fr);
+}
+.strategy-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+.strategy-stack label {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.strategy-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.strategy-stack input,
+.strategy-stack select,
+.strategy-stack textarea {
+  min-width: 0;
+  border: 1px solid #2d425e;
+  border-radius: 6px;
+  background: #0d1829;
+  color: inherit;
+  padding: 8px;
+}
+.strategy-stack textarea {
+  width: 100%;
+  font:
+    12px ui-monospace,
+    monospace;
+}
+.strategy-stack button {
+  border: 1px solid #345478;
+  border-radius: 6px;
+  background: #172b48;
+  padding: 7px 12px;
+}
+.strategy-stack button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.strategy-member {
+  display: grid;
+  grid-template-columns: minmax(90px, 2fr) repeat(3, minmax(65px, 1fr)) auto;
+  gap: 6px;
+}
+.strategy-list-item {
+  display: flex;
+  text-align: left;
+  flex-direction: column;
+}
+.strategy-list-item small,
+.strategy-metrics small {
+  color: #8da4bf;
+}
+.strategy-error {
+  color: #f3b6b6;
+  padding: 10px;
+  overflow-wrap: anywhere;
+}
+.strategy-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 8px;
+}
+.strategy-metrics div {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  border: 1px solid #24364e;
+  padding: 10px;
+  border-radius: 6px;
+  overflow-wrap: anywhere;
+}
+.strategy-stack pre,
+.strategy-stack code {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-width: 100%;
+}
+.workflow-canvas {
+  min-height: 440px;
+  border: 1px solid #24364e;
+  border-radius: 8px;
+  overflow: hidden;
+}
+.workflow-block {
+  min-width: 150px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  border: 1px solid #54749c;
+  border-radius: 7px;
+  background: #142338;
+  padding: 12px 16px;
+  font-size: 12px;
+}
+.workflow-block small {
+  color: #8da4bf;
+}
+.workflow-block span {
+  font-size: 10px;
+}
+.workflow-true {
+  border-color: #47ad8e;
+}
+.workflow-unknown {
+  border-color: #d1a453;
+}
+@media (max-width: 900px) {
+  .strategy-layout,
+  .workflow-editor {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .strategy-member {
+    grid-template-columns: minmax(90px, 1fr) minmax(65px, 1fr);
+  }
+}

@@ -276,6 +276,180 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/strategy/dry-runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Start Run */
+        post: operations["startFixtureDryRun"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/strategy/dry-runs/{run_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Run */
+        get: operations["getFixtureDryRun"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/strategy/dry-runs/{run_id}/evaluate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Run Evaluate */
+        post: operations["evaluateFixtureDryRun"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/strategy/dry-runs/{run_id}/evaluations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Run History */
+        get: operations["listFixtureEvaluations"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/strategy/dry-runs/{run_id}/stop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Run Stop */
+        post: operations["stopFixtureDryRun"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/strategy/groups": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Groups */
+        get: operations["listStockGroups"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/strategy/groups/{group_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Group */
+        get: operations["getStockGroup"];
+        /** Save Group */
+        put: operations["saveStockGroup"];
+        post?: never;
+        /** Retire Group */
+        delete: operations["retireStockGroup"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/strategy/groups/{group_id}/aggregate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Group Metrics */
+        post: operations["aggregateFixtureStockGroup"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/strategy/workflows": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Workflows */
+        get: operations["listWorkflows"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/strategy/workflows/{workflow_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Workflow */
+        get: operations["getWorkflow"];
+        /** Save Workflow */
+        put: operations["saveWorkflow"];
+        post?: never;
+        /** Retire Workflow */
+        delete: operations["retireWorkflow"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/system/health": {
         parameters: {
             query?: never;
@@ -439,6 +613,23 @@ export interface components {
              */
             timestamp: string;
         };
+        /** ControlNode */
+        ControlNode: {
+            config: components["schemas"]["Empty"];
+            /** Node Id */
+            node_id: string;
+            /**
+             * Node Schema Version
+             * @default 1
+             * @constant
+             */
+            node_schema_version: 1;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            node_type: "branch" | "condition_result" | "fork" | "sequence" | "stop";
+        };
         /** DailyBar */
         DailyBar: {
             /** Close */
@@ -508,6 +699,29 @@ export interface components {
             data: components["schemas"]["IndicatorView"][];
             meta: components["schemas"]["DashboardMeta"];
         };
+        /** Edge */
+        Edge: {
+            /** Edge Id */
+            edge_id: string;
+            /** Source Node Id */
+            source_node_id: string;
+            /**
+             * Source Port
+             * @default result
+             * @enum {string}
+             */
+            source_port: "result" | "true" | "false" | "unknown";
+            /** Target Node Id */
+            target_node_id: string;
+            /**
+             * Target Port
+             * @default condition
+             * @enum {string}
+             */
+            target_port: "condition" | "activation";
+        };
+        /** Empty */
+        Empty: Record<string, never>;
         /** ErrorDetail */
         ErrorDetail: {
             /** Code */
@@ -527,6 +741,46 @@ export interface components {
         /** ErrorEnvelope */
         ErrorEnvelope: {
             error: components["schemas"]["ErrorDetail"];
+        };
+        /** Evaluation */
+        Evaluation: {
+            /**
+             * Evaluation At
+             * Format: date-time
+             */
+            evaluation_at: string;
+            /** Event Id */
+            event_id: string;
+            /**
+             * Groups
+             * @default []
+             */
+            groups: components["schemas"]["GroupFrame"][];
+            /**
+             * Observations
+             * @default []
+             */
+            observations: components["schemas"]["Observation"][];
+            refresh?: components["schemas"]["RefreshAck"] | null;
+        };
+        /** EvaluationPage */
+        EvaluationPage: {
+            /** Data */
+            data: components["schemas"]["EvaluationResult"][];
+            /** Next Cursor */
+            next_cursor: number | null;
+        };
+        /** EvaluationResult */
+        EvaluationResult: {
+            /** New Intents */
+            new_intents: components["schemas"]["Intent"][];
+            /** Nodes */
+            nodes: {
+                [key: string]: components["schemas"]["NodeResult"];
+            };
+            /** Refresh Requests */
+            refresh_requests: components["schemas"]["RefreshRequest"][];
+            state: components["schemas"]["RunState"];
         };
         /** EventMeta */
         EventMeta: {
@@ -747,6 +1001,334 @@ export interface components {
              */
             source: "synthetic_fixture";
         };
+        /** Graph */
+        Graph: {
+            /**
+             * Edges
+             * @default []
+             */
+            edges: components["schemas"]["Edge"][];
+            /**
+             * Fixture Only
+             * @default true
+             * @constant
+             */
+            fixture_only: true;
+            /**
+             * Mode
+             * @default DRY_RUN
+             * @constant
+             */
+            mode: "DRY_RUN";
+            /** Name */
+            name: string;
+            /** Nodes */
+            nodes: (components["schemas"]["IndicatorNode"] | components["schemas"]["GroupNode"] | components["schemas"]["WorkflowConditionNode"] | components["schemas"]["LogicNode"] | components["schemas"]["LatchNode"] | components["schemas"]["ControlNode"] | components["schemas"]["JoinNode"] | components["schemas"]["TimerNode"] | components["schemas"]["IntentNode"])[];
+            /** Presentation */
+            presentation?: {
+                [key: string]: components["schemas"]["Position"];
+            };
+            /**
+             * Priority
+             * @default 50
+             */
+            priority: number;
+            reset_policy: components["schemas"]["ResetPolicy"];
+            risk?: components["schemas"]["RiskPolicy"];
+            /**
+             * Schema Version
+             * @default 2
+             * @constant
+             */
+            schema_version: 2;
+            /** Workflow Id */
+            workflow_id: string;
+            /** Workflow Version */
+            workflow_version: number;
+        };
+        /** GraphPage */
+        GraphPage: {
+            /** Data */
+            data: components["schemas"]["GraphRecord"][];
+            /** Next Cursor */
+            next_cursor: string | null;
+        };
+        /** GraphRecord */
+        GraphRecord: {
+            /** Approval Hash */
+            approval_hash: string;
+            data: components["schemas"]["Graph"];
+        };
+        /** GraphSave */
+        GraphSave: {
+            definition: components["schemas"]["Graph"];
+            /** Expected Version */
+            expected_version: number;
+        };
+        /** GroupConfig */
+        GroupConfig: {
+            /**
+             * Freshness Seconds
+             * @default 60
+             */
+            freshness_seconds: number;
+            /** Group Checksum */
+            group_checksum: string;
+            /** Group Id */
+            group_id: string;
+            /** Group Version */
+            group_version: number;
+            /** Metric */
+            metric: string;
+            /**
+             * Operator
+             * @default GTE
+             * @enum {string}
+             */
+            operator: "GTE" | "LTE" | "GT" | "LT" | "EQ" | "BETWEEN";
+            /** Policy Checksum */
+            policy_checksum: string;
+            /** Reversal */
+            reversal?: string | null;
+            /** Threshold */
+            threshold: string;
+            /**
+             * Trigger
+             * @default level
+             * @enum {string}
+             */
+            trigger: "level" | "cross_up" | "cross_down" | "change_pct" | "reverse_down" | "reverse_up";
+            /** Upper */
+            upper?: string | null;
+        };
+        /** GroupFrame */
+        GroupFrame: {
+            /** Group Id */
+            group_id: string;
+            policy: components["schemas"]["GroupPolicy-Input"];
+            /** Samples */
+            samples: components["schemas"]["PriceSample"][];
+            /** Version */
+            version: number;
+        };
+        /** GroupInput */
+        GroupInput: {
+            policy: components["schemas"]["GroupPolicy-Input"];
+            /** Samples */
+            samples: components["schemas"]["PriceSample"][];
+            /** Version */
+            version: number;
+        };
+        /** GroupNode */
+        GroupNode: {
+            config: components["schemas"]["GroupConfig"];
+            /** Node Id */
+            node_id: string;
+            /**
+             * Node Schema Version
+             * @default 1
+             * @constant
+             */
+            node_schema_version: 1;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            node_type: "group_condition";
+        };
+        /** GroupPage */
+        GroupPage: {
+            /** Data */
+            data: components["schemas"]["GroupRecord"][];
+            /** Next Cursor */
+            next_cursor: string | null;
+        };
+        /** GroupPolicy */
+        "GroupPolicy-Input": {
+            /**
+             * Adjustment
+             * @default unadjusted
+             * @enum {string}
+             */
+            adjustment: "unadjusted" | "split_adjusted";
+            /**
+             * As Of
+             * Format: date-time
+             */
+            as_of: string;
+            /**
+             * Epsilon
+             * @default 0
+             */
+            epsilon: string;
+            /**
+             * Max Age Seconds
+             * @default 60
+             */
+            max_age_seconds: number;
+            /**
+             * Max Skew Seconds
+             * @default 5
+             */
+            max_skew_seconds: number;
+            /**
+             * Min Count
+             * @default 1
+             */
+            min_count: number;
+            /**
+             * Min Coverage
+             * @default 100
+             */
+            min_coverage: string;
+            /**
+             * Min Weight Coverage
+             * @default 100
+             */
+            min_weight_coverage: string;
+            /**
+             * Partial
+             * @default false
+             */
+            partial: boolean;
+            /**
+             * Reference At
+             * Format: date-time
+             */
+            reference_at: string;
+            /** Session Id */
+            session_id: string;
+            /**
+             * Threshold
+             * @default 0
+             */
+            threshold: string;
+            /**
+             * Threshold Operator
+             * @default GTE
+             * @enum {string}
+             */
+            threshold_operator: "GTE" | "LTE";
+        };
+        /** GroupPolicy */
+        "GroupPolicy-Output": {
+            /**
+             * Adjustment
+             * @default unadjusted
+             * @enum {string}
+             */
+            adjustment: "unadjusted" | "split_adjusted";
+            /** As Of */
+            as_of: string;
+            /**
+             * Epsilon
+             * @default 0
+             */
+            epsilon: string;
+            /**
+             * Max Age Seconds
+             * @default 60
+             */
+            max_age_seconds: number;
+            /**
+             * Max Skew Seconds
+             * @default 5
+             */
+            max_skew_seconds: number;
+            /**
+             * Min Count
+             * @default 1
+             */
+            min_count: number;
+            /**
+             * Min Coverage
+             * @default 100
+             */
+            min_coverage: string;
+            /**
+             * Min Weight Coverage
+             * @default 100
+             */
+            min_weight_coverage: string;
+            /**
+             * Partial
+             * @default false
+             */
+            partial: boolean;
+            /** Reference At */
+            reference_at: string;
+            /** Session Id */
+            session_id: string;
+            /**
+             * Threshold
+             * @default 0
+             */
+            threshold: string;
+            /**
+             * Threshold Operator
+             * @default GTE
+             * @enum {string}
+             */
+            threshold_operator: "GTE" | "LTE";
+        };
+        /** GroupRecord */
+        GroupRecord: {
+            /** Checksum */
+            checksum: string;
+            data: components["schemas"]["StockGroup"];
+        };
+        /** GroupSave */
+        GroupSave: {
+            definition: components["schemas"]["StockGroup"];
+            /** Expected Version */
+            expected_version: number;
+        };
+        /** GroupSnapshot */
+        GroupSnapshot: {
+            /** Coverage */
+            coverage: string;
+            /** Excluded */
+            excluded: {
+                [key: string]: string;
+            };
+            /** Group Checksum */
+            group_checksum: string;
+            /** Group Id */
+            group_id: string;
+            /** Input Refs */
+            input_refs: {
+                [key: string]: [
+                    string,
+                    string
+                ];
+            };
+            /** Metrics */
+            metrics: {
+                [key: string]: string | null;
+            };
+            policy: components["schemas"]["GroupPolicy-Output"];
+            /** Policy Checksum */
+            policy_checksum: string;
+            /**
+             * Quality
+             * @enum {string}
+             */
+            quality: "fixture" | "UNKNOWN";
+            /** Reason */
+            reason: string | null;
+            /** Returns */
+            returns: {
+                [key: string]: string;
+            };
+            /** Total Count */
+            total_count: number;
+            /** Valid Count */
+            valid_count: number;
+            /** Version */
+            version: number;
+            /** Weight Coverage */
+            weight_coverage: string;
+        };
         /** GuidanceMeta */
         GuidanceMeta: {
             /**
@@ -842,6 +1424,53 @@ export interface components {
             data: components["schemas"]["Health"];
             meta: components["schemas"]["Meta"];
         };
+        /** IndicatorConfig */
+        IndicatorConfig: {
+            /**
+             * Freshness Seconds
+             * @default 60
+             */
+            freshness_seconds: number;
+            /**
+             * Operator
+             * @default GTE
+             * @enum {string}
+             */
+            operator: "GTE" | "LTE" | "GT" | "LT" | "EQ" | "BETWEEN";
+            /** Reversal */
+            reversal?: string | null;
+            /** Series Id */
+            series_id: string;
+            /** Threshold */
+            threshold: string;
+            /**
+             * Trigger
+             * @default level
+             * @enum {string}
+             */
+            trigger: "level" | "cross_up" | "cross_down" | "change_pct" | "reverse_down" | "reverse_up";
+            /** Unit */
+            unit: string;
+            /** Upper */
+            upper?: string | null;
+        };
+        /** IndicatorNode */
+        IndicatorNode: {
+            config: components["schemas"]["IndicatorConfig"];
+            /** Node Id */
+            node_id: string;
+            /**
+             * Node Schema Version
+             * @default 1
+             * @constant
+             */
+            node_schema_version: 1;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            node_type: "indicator";
+        };
         /** IndicatorView */
         IndicatorView: {
             /** Available At */
@@ -877,6 +1506,155 @@ export interface components {
             /** Value */
             value: string | null;
         };
+        /** Intent */
+        Intent: {
+            /**
+             * External Order Allowed
+             * @default false
+             * @constant
+             */
+            external_order_allowed: false;
+            /** Instrument Id */
+            instrument_id: string;
+            /** Intent Id */
+            intent_id: string;
+            /**
+             * Mode
+             * @default DRY_RUN
+             * @constant
+             */
+            mode: "DRY_RUN";
+            /** Node Id */
+            node_id: string;
+            /** Notional Usd */
+            notional_usd: string;
+            /** Observation Id */
+            observation_id: string;
+            /** Price */
+            price: string;
+            /** Quantity */
+            quantity: string;
+            /** Refresh Generation */
+            refresh_generation: string;
+            /**
+             * Side
+             * @enum {string}
+             */
+            side: "BUY" | "SELL";
+        };
+        /** IntentConfig */
+        IntentConfig: {
+            /** Instrument Id */
+            instrument_id: string;
+            /** Price Series Id */
+            price_series_id: string;
+            /** Quantity */
+            quantity: string;
+            /**
+             * Side
+             * @enum {string}
+             */
+            side: "BUY" | "SELL";
+        };
+        /** IntentNode */
+        IntentNode: {
+            config: components["schemas"]["IntentConfig"];
+            /** Node Id */
+            node_id: string;
+            /**
+             * Node Schema Version
+             * @default 1
+             * @constant
+             */
+            node_schema_version: 1;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            node_type: "intent";
+        };
+        /** JoinConfig */
+        JoinConfig: {
+            /**
+             * Policy
+             * @enum {string}
+             */
+            policy: "ALL" | "ANY";
+        };
+        /** JoinNode */
+        JoinNode: {
+            config: components["schemas"]["JoinConfig"];
+            /** Node Id */
+            node_id: string;
+            /**
+             * Node Schema Version
+             * @default 1
+             * @constant
+             */
+            node_schema_version: 1;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            node_type: "join";
+        };
+        /** LatchConfig */
+        LatchConfig: {
+            /** Expires Seconds */
+            expires_seconds: number;
+            /**
+             * Hits
+             * @default 1
+             */
+            hits: number;
+        };
+        /** LatchNode */
+        LatchNode: {
+            config: components["schemas"]["LatchConfig"];
+            /** Node Id */
+            node_id: string;
+            /**
+             * Node Schema Version
+             * @default 1
+             * @constant
+             */
+            node_schema_version: 1;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            node_type: "latch";
+        };
+        /** LogicConfig */
+        LogicConfig: {
+            /**
+             * Minimum
+             * @default 1
+             */
+            minimum: number;
+            /**
+             * Operator
+             * @enum {string}
+             */
+            operator: "AND" | "OR" | "NOT" | "N_OF_M";
+        };
+        /** LogicNode */
+        LogicNode: {
+            config: components["schemas"]["LogicConfig"];
+            /** Node Id */
+            node_id: string;
+            /**
+             * Node Schema Version
+             * @default 1
+             * @constant
+             */
+            node_schema_version: 1;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            node_type: "logic";
+        };
         /** MarketMeta */
         MarketMeta: {
             /**
@@ -900,6 +1678,65 @@ export interface components {
             schema_version: number;
             /** Snapshot Version */
             snapshot_version?: number | null;
+        };
+        /** Member */
+        Member: {
+            /**
+             * Currency
+             * @default USD
+             * @constant
+             */
+            currency: "USD";
+            /**
+             * Exchange
+             * @enum {string}
+             */
+            exchange: "XNYS" | "XNAS";
+            /** Instrument Id */
+            instrument_id: string;
+            /**
+             * Instrument Type
+             * @default equity
+             * @enum {string}
+             */
+            instrument_type: "equity" | "etf";
+            /**
+             * Weight
+             * @default 1
+             */
+            weight: string;
+        };
+        /** Memory */
+        Memory: {
+            /**
+             * Armed
+             * @default true
+             */
+            armed: boolean;
+            /** Baseline */
+            baseline?: string | null;
+            /** Expires */
+            expires?: string | null;
+            /** Extreme */
+            extreme?: string | null;
+            /**
+             * Hits
+             * @default 0
+             */
+            hits: number;
+            /** @default UNKNOWN */
+            last_raw: components["schemas"]["Truth"];
+            /** Last Ref */
+            last_ref?: string | null;
+            /** Last Value */
+            last_value?: string | null;
+            /** Since */
+            since?: string | null;
+            /**
+             * Stage
+             * @default 0
+             */
+            stage: number;
         };
         /** Meta */
         Meta: {
@@ -928,6 +1765,48 @@ export interface components {
         MutationResponse: {
             data: components["schemas"]["FixtureMutation"];
             meta: components["schemas"]["Meta"];
+        };
+        /** NodeResult */
+        NodeResult: {
+            effective: components["schemas"]["Truth"];
+            /**
+             * Hits
+             * @default 0
+             */
+            hits: number;
+            /**
+             * Input Refs
+             * @default []
+             */
+            input_refs: string[];
+            raw: components["schemas"]["Truth"];
+            /** Reason */
+            reason: string;
+            /** Value */
+            value?: string | null;
+        };
+        /** Observation */
+        Observation: {
+            /**
+             * Available At
+             * Format: date-time
+             */
+            available_at: string;
+            /** Observation Id */
+            observation_id: string;
+            /**
+             * Quality
+             * @enum {string}
+             */
+            quality: "fixture" | "missing" | "stale" | "unapproved" | "halted";
+            /** Series Id */
+            series_id: string;
+            /** Source Event At */
+            source_event_at: string | null;
+            /** Unit */
+            unit: string;
+            /** Value */
+            value: string | null;
         };
         /** ObservationDTO */
         ObservationDTO: {
@@ -1069,6 +1948,58 @@ export interface components {
             /** Title */
             title: string | null;
         };
+        /** Position */
+        Position: {
+            /** X */
+            x: number;
+            /** Y */
+            y: number;
+        };
+        /** PriceSample */
+        PriceSample: {
+            /**
+             * Adjustment
+             * @enum {string}
+             */
+            adjustment: "unadjusted" | "split_adjusted";
+            /**
+             * Available At
+             * Format: date-time
+             */
+            available_at: string;
+            /** Baseline */
+            baseline: string;
+            /**
+             * Baseline At
+             * Format: date-time
+             */
+            baseline_at: string;
+            /**
+             * Baseline Available At
+             * Format: date-time
+             */
+            baseline_available_at: string;
+            /** Baseline Id */
+            baseline_id: string;
+            /** Instrument Id */
+            instrument_id: string;
+            /** Observation Id */
+            observation_id: string;
+            /** Price */
+            price: string;
+            /**
+             * Quality
+             * @enum {string}
+             */
+            quality: "fixture" | "missing" | "stale" | "halted" | "unapproved";
+            /** Session Id */
+            session_id: string;
+            /**
+             * Source Event At
+             * Format: date-time
+             */
+            source_event_at: string;
+        };
         /**
          * Quality
          * @enum {string}
@@ -1104,6 +2035,51 @@ export interface components {
             data: components["schemas"]["Quote"];
             meta: components["schemas"]["Meta"];
         };
+        /** RefreshAck */
+        RefreshAck: {
+            /** Generation */
+            generation: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "completed" | "failed";
+        };
+        /** RefreshRequest */
+        RefreshRequest: {
+            /** Created At */
+            created_at: string;
+            /** Deadline At */
+            deadline_at: string;
+            /** Dependencies */
+            dependencies: string[];
+            /** Generation */
+            generation: string;
+            /** Node Id */
+            node_id: string;
+        };
+        /** ResetPolicy */
+        ResetPolicy: {
+            /**
+             * Business Days
+             * @default 5
+             */
+            business_days: number;
+            /**
+             * Calendar Id
+             * @default XNYS
+             * @constant
+             */
+            calendar_id: "XNYS";
+            /** Calendar Version */
+            calendar_version: string;
+            /**
+             * Timezone
+             * @default America/New_York
+             * @constant
+             */
+            timezone: "America/New_York";
+        };
         /** ReviewedExpiryView */
         ReviewedExpiryView: {
             /**
@@ -1125,6 +2101,96 @@ export interface components {
             revision: number;
             /** Trading Days To Expiry */
             trading_days_to_expiry?: number | null;
+        };
+        /** RiskPolicy */
+        RiskPolicy: {
+            /**
+             * Instrument Ids
+             * @default []
+             */
+            instrument_ids: string[];
+            /**
+             * Max Intents
+             * @default 0
+             */
+            max_intents: number;
+            /**
+             * Max Notional Usd
+             * @default 0
+             */
+            max_notional_usd: string;
+            /**
+             * Max Quantity
+             * @default 0
+             */
+            max_quantity: string;
+            /**
+             * Price Freshness Seconds
+             * @default 10
+             */
+            price_freshness_seconds: number;
+            /**
+             * Refresh Timeout Seconds
+             * @default 10
+             */
+            refresh_timeout_seconds: number;
+        };
+        /** RunStart */
+        RunStart: {
+            /** Approval Hash */
+            approval_hash: string;
+            /** Run Id */
+            run_id: string;
+            /** Workflow Id */
+            workflow_id: string;
+            /** Workflow Version */
+            workflow_version: number;
+        };
+        /** RunState */
+        RunState: {
+            /** Children */
+            children?: {
+                [key: string]: components["schemas"]["RunState"];
+            };
+            /**
+             * Emitted
+             * @default []
+             */
+            emitted: components["schemas"]["Intent"][];
+            /** Evaluation At */
+            evaluation_at?: string | null;
+            /**
+             * Evaluation Seq
+             * @default 0
+             */
+            evaluation_seq: number;
+            /** Memory */
+            memory?: {
+                [key: string]: components["schemas"]["Memory"];
+            };
+            /** Pending */
+            pending?: {
+                [key: string]: components["schemas"]["RefreshRequest"];
+            };
+            /**
+             * Refresh Attempted
+             * @default []
+             */
+            refresh_attempted: string[];
+            /**
+             * Reset Epoch
+             * @default 0
+             */
+            reset_epoch: number;
+            /** Run Id */
+            run_id: string;
+            /** Stop Reason */
+            stop_reason?: string | null;
+            /**
+             * Stopped
+             * @default false
+             */
+            stopped: boolean;
         };
         /** SeibroMeta */
         SeibroMeta: {
@@ -1349,6 +2415,66 @@ export interface components {
             /** Version */
             version: number;
         };
+        /** StockGroup */
+        StockGroup: {
+            /**
+             * Description
+             * @default
+             */
+            description: string;
+            /** Group Id */
+            group_id: string;
+            /** Members */
+            members: components["schemas"]["Member"][];
+            /** Name */
+            name: string;
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /**
+             * Tags
+             * @default []
+             */
+            tags: string[];
+            /** Version */
+            version: number;
+            /**
+             * Weighting Method
+             * @default equal
+             * @enum {string}
+             */
+            weighting_method: "equal" | "fixed";
+        };
+        /** TimerConfig */
+        TimerConfig: {
+            /** Seconds */
+            seconds: number;
+        };
+        /** TimerNode */
+        TimerNode: {
+            config: components["schemas"]["TimerConfig"];
+            /** Node Id */
+            node_id: string;
+            /**
+             * Node Schema Version
+             * @default 1
+             * @constant
+             */
+            node_schema_version: 1;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            node_type: "cooldown" | "timeout" | "wait";
+        };
+        /**
+         * Truth
+         * @enum {string}
+         */
+        Truth: "TRUE" | "FALSE" | "UNKNOWN" | "SKIPPED" | "UNEVALUATED";
         /** ValidationError */
         ValidationError: {
             /** Context */
@@ -1367,6 +2493,32 @@ export interface components {
          * @enum {string}
          */
         Witching: "TRIPLE_WITCHING" | "QUADRUPLE_WITCHING" | "PENDING_VERIFICATION" | "NONE";
+        /** WorkflowConditionConfig */
+        WorkflowConditionConfig: {
+            /** Approval Hash */
+            approval_hash: string;
+            /** Workflow Id */
+            workflow_id: string;
+            /** Workflow Version */
+            workflow_version: number;
+        };
+        /** WorkflowConditionNode */
+        WorkflowConditionNode: {
+            config: components["schemas"]["WorkflowConditionConfig"];
+            /** Node Id */
+            node_id: string;
+            /**
+             * Node Schema Version
+             * @default 1
+             * @constant
+             */
+            node_schema_version: 1;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            node_type: "workflow_condition";
+        };
     };
     responses: never;
     parameters: never;
@@ -2012,6 +3164,521 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["CatalogResponse"];
                 };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    startFixtureDryRun: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-CSRF-Token"?: string | null;
+            };
+            path?: never;
+            cookie?: {
+                "__Host-autoaxe-sid"?: string | null;
+                "__Host-autoaxe-csrf"?: string | null;
+            };
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RunStart"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunState"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    getFixtureDryRun: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: {
+                "__Host-autoaxe-sid"?: string | null;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunState"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    evaluateFixtureDryRun: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-CSRF-Token"?: string | null;
+            };
+            path: {
+                run_id: string;
+            };
+            cookie?: {
+                "__Host-autoaxe-sid"?: string | null;
+                "__Host-autoaxe-csrf"?: string | null;
+            };
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Evaluation"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EvaluationResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    listFixtureEvaluations: {
+        parameters: {
+            query?: {
+                after?: number;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: {
+                "__Host-autoaxe-sid"?: string | null;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EvaluationPage"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    stopFixtureDryRun: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-CSRF-Token"?: string | null;
+            };
+            path: {
+                run_id: string;
+            };
+            cookie?: {
+                "__Host-autoaxe-sid"?: string | null;
+                "__Host-autoaxe-csrf"?: string | null;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunState"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    listStockGroups: {
+        parameters: {
+            query?: {
+                after?: string;
+                search?: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: {
+                "__Host-autoaxe-sid"?: string | null;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GroupPage"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    getStockGroup: {
+        parameters: {
+            query?: {
+                version?: number | null;
+            };
+            header?: never;
+            path: {
+                group_id: string;
+            };
+            cookie?: {
+                "__Host-autoaxe-sid"?: string | null;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GroupRecord"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    saveStockGroup: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-CSRF-Token"?: string | null;
+            };
+            path: {
+                group_id: string;
+            };
+            cookie?: {
+                "__Host-autoaxe-sid"?: string | null;
+                "__Host-autoaxe-csrf"?: string | null;
+            };
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GroupSave"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GroupRecord"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    retireStockGroup: {
+        parameters: {
+            query: {
+                expected_version: number;
+            };
+            header?: {
+                "X-CSRF-Token"?: string | null;
+            };
+            path: {
+                group_id: string;
+            };
+            cookie?: {
+                "__Host-autoaxe-sid"?: string | null;
+                "__Host-autoaxe-csrf"?: string | null;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    aggregateFixtureStockGroup: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-CSRF-Token"?: string | null;
+            };
+            path: {
+                group_id: string;
+            };
+            cookie?: {
+                "__Host-autoaxe-sid"?: string | null;
+                "__Host-autoaxe-csrf"?: string | null;
+            };
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GroupInput"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GroupSnapshot"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    listWorkflows: {
+        parameters: {
+            query?: {
+                after?: string;
+                search?: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: {
+                "__Host-autoaxe-sid"?: string | null;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GraphPage"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    getWorkflow: {
+        parameters: {
+            query?: {
+                version?: number | null;
+            };
+            header?: never;
+            path: {
+                workflow_id: string;
+            };
+            cookie?: {
+                "__Host-autoaxe-sid"?: string | null;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GraphRecord"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    saveWorkflow: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-CSRF-Token"?: string | null;
+            };
+            path: {
+                workflow_id: string;
+            };
+            cookie?: {
+                "__Host-autoaxe-sid"?: string | null;
+                "__Host-autoaxe-csrf"?: string | null;
+            };
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GraphSave"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GraphRecord"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    retireWorkflow: {
+        parameters: {
+            query: {
+                expected_version: number;
+            };
+            header?: {
+                "X-CSRF-Token"?: string | null;
+            };
+            path: {
+                workflow_id: string;
+            };
+            cookie?: {
+                "__Host-autoaxe-sid"?: string | null;
+                "__Host-autoaxe-csrf"?: string | null;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {

@@ -1,0 +1,969 @@
+{
+  "$defs": {
+    "ControlNode": {
+      "additionalProperties": false,
+      "properties": {
+        "config": {
+          "$ref": "#/$defs/Empty"
+        },
+        "node_id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_.:-]+$",
+          "title": "Node Id",
+          "type": "string"
+        },
+        "node_schema_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Node Schema Version",
+          "type": "integer"
+        },
+        "node_type": {
+          "enum": [
+            "sequence",
+            "branch",
+            "fork",
+            "condition_result",
+            "stop"
+          ],
+          "title": "Node Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "node_id",
+        "node_type",
+        "config"
+      ],
+      "title": "ControlNode",
+      "type": "object"
+    },
+    "Edge": {
+      "additionalProperties": false,
+      "properties": {
+        "edge_id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_.:-]+$",
+          "title": "Edge Id",
+          "type": "string"
+        },
+        "source_node_id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_.:-]+$",
+          "title": "Source Node Id",
+          "type": "string"
+        },
+        "source_port": {
+          "default": "result",
+          "enum": [
+            "result",
+            "true",
+            "false",
+            "unknown"
+          ],
+          "title": "Source Port",
+          "type": "string"
+        },
+        "target_node_id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_.:-]+$",
+          "title": "Target Node Id",
+          "type": "string"
+        },
+        "target_port": {
+          "default": "condition",
+          "enum": [
+            "condition",
+            "activation"
+          ],
+          "title": "Target Port",
+          "type": "string"
+        }
+      },
+      "required": [
+        "edge_id",
+        "source_node_id",
+        "target_node_id"
+      ],
+      "title": "Edge",
+      "type": "object"
+    },
+    "Empty": {
+      "additionalProperties": false,
+      "properties": {},
+      "title": "Empty",
+      "type": "object"
+    },
+    "GroupConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "freshness_seconds": {
+          "default": 60,
+          "maximum": 86400,
+          "minimum": 1,
+          "title": "Freshness Seconds",
+          "type": "integer"
+        },
+        "group_checksum": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Group Checksum",
+          "type": "string"
+        },
+        "group_id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_.:-]+$",
+          "title": "Group Id",
+          "type": "string"
+        },
+        "group_version": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "title": "Group Version",
+          "type": "integer"
+        },
+        "metric": {
+          "title": "Metric",
+          "type": "string"
+        },
+        "operator": {
+          "default": "GTE",
+          "enum": [
+            "GTE",
+            "LTE",
+            "GT",
+            "LT",
+            "EQ",
+            "BETWEEN"
+          ],
+          "title": "Operator",
+          "type": "string"
+        },
+        "policy_checksum": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Policy Checksum",
+          "type": "string"
+        },
+        "reversal": {
+          "anyOf": [
+            {
+              "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reversal"
+        },
+        "threshold": {
+          "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$",
+          "title": "Threshold",
+          "type": "string"
+        },
+        "trigger": {
+          "default": "level",
+          "enum": [
+            "level",
+            "cross_up",
+            "cross_down",
+            "change_pct",
+            "reverse_down",
+            "reverse_up"
+          ],
+          "title": "Trigger",
+          "type": "string"
+        },
+        "upper": {
+          "anyOf": [
+            {
+              "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Upper"
+        }
+      },
+      "required": [
+        "threshold",
+        "group_id",
+        "group_version",
+        "group_checksum",
+        "policy_checksum",
+        "metric"
+      ],
+      "title": "GroupConfig",
+      "type": "object"
+    },
+    "GroupNode": {
+      "additionalProperties": false,
+      "properties": {
+        "config": {
+          "$ref": "#/$defs/GroupConfig"
+        },
+        "node_id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_.:-]+$",
+          "title": "Node Id",
+          "type": "string"
+        },
+        "node_schema_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Node Schema Version",
+          "type": "integer"
+        },
+        "node_type": {
+          "const": "group_condition",
+          "title": "Node Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "node_id",
+        "node_type",
+        "config"
+      ],
+      "title": "GroupNode",
+      "type": "object"
+    },
+    "IndicatorConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "freshness_seconds": {
+          "default": 60,
+          "maximum": 86400,
+          "minimum": 1,
+          "title": "Freshness Seconds",
+          "type": "integer"
+        },
+        "operator": {
+          "default": "GTE",
+          "enum": [
+            "GTE",
+            "LTE",
+            "GT",
+            "LT",
+            "EQ",
+            "BETWEEN"
+          ],
+          "title": "Operator",
+          "type": "string"
+        },
+        "reversal": {
+          "anyOf": [
+            {
+              "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reversal"
+        },
+        "series_id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_.:-]+$",
+          "title": "Series Id",
+          "type": "string"
+        },
+        "threshold": {
+          "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$",
+          "title": "Threshold",
+          "type": "string"
+        },
+        "trigger": {
+          "default": "level",
+          "enum": [
+            "level",
+            "cross_up",
+            "cross_down",
+            "change_pct",
+            "reverse_down",
+            "reverse_up"
+          ],
+          "title": "Trigger",
+          "type": "string"
+        },
+        "unit": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_.:-]+$",
+          "title": "Unit",
+          "type": "string"
+        },
+        "upper": {
+          "anyOf": [
+            {
+              "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Upper"
+        }
+      },
+      "required": [
+        "threshold",
+        "series_id",
+        "unit"
+      ],
+      "title": "IndicatorConfig",
+      "type": "object"
+    },
+    "IndicatorNode": {
+      "additionalProperties": false,
+      "properties": {
+        "config": {
+          "$ref": "#/$defs/IndicatorConfig"
+        },
+        "node_id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_.:-]+$",
+          "title": "Node Id",
+          "type": "string"
+        },
+        "node_schema_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Node Schema Version",
+          "type": "integer"
+        },
+        "node_type": {
+          "const": "indicator",
+          "title": "Node Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "node_id",
+        "node_type",
+        "config"
+      ],
+      "title": "IndicatorNode",
+      "type": "object"
+    },
+    "IntentConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "instrument_id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_.:-]+$",
+          "title": "Instrument Id",
+          "type": "string"
+        },
+        "price_series_id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_.:-]+$",
+          "title": "Price Series Id",
+          "type": "string"
+        },
+        "quantity": {
+          "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$",
+          "title": "Quantity",
+          "type": "string"
+        },
+        "side": {
+          "enum": [
+            "BUY",
+            "SELL"
+          ],
+          "title": "Side",
+          "type": "string"
+        }
+      },
+      "required": [
+        "instrument_id",
+        "price_series_id",
+        "side",
+        "quantity"
+      ],
+      "title": "IntentConfig",
+      "type": "object"
+    },
+    "IntentNode": {
+      "additionalProperties": false,
+      "properties": {
+        "config": {
+          "$ref": "#/$defs/IntentConfig"
+        },
+        "node_id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_.:-]+$",
+          "title": "Node Id",
+          "type": "string"
+        },
+        "node_schema_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Node Schema Version",
+          "type": "integer"
+        },
+        "node_type": {
+          "const": "intent",
+          "title": "Node Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "node_id",
+        "node_type",
+        "config"
+      ],
+      "title": "IntentNode",
+      "type": "object"
+    },
+    "JoinConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "policy": {
+          "enum": [
+            "ALL",
+            "ANY"
+          ],
+          "title": "Policy",
+          "type": "string"
+        }
+      },
+      "required": [
+        "policy"
+      ],
+      "title": "JoinConfig",
+      "type": "object"
+    },
+    "JoinNode": {
+      "additionalProperties": false,
+      "properties": {
+        "config": {
+          "$ref": "#/$defs/JoinConfig"
+        },
+        "node_id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_.:-]+$",
+          "title": "Node Id",
+          "type": "string"
+        },
+        "node_schema_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Node Schema Version",
+          "type": "integer"
+        },
+        "node_type": {
+          "const": "join",
+          "title": "Node Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "node_id",
+        "node_type",
+        "config"
+      ],
+      "title": "JoinNode",
+      "type": "object"
+    },
+    "LatchConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "expires_seconds": {
+          "maximum": 86400,
+          "minimum": 1,
+          "title": "Expires Seconds",
+          "type": "integer"
+        },
+        "hits": {
+          "default": 1,
+          "maximum": 100,
+          "minimum": 1,
+          "title": "Hits",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "expires_seconds"
+      ],
+      "title": "LatchConfig",
+      "type": "object"
+    },
+    "LatchNode": {
+      "additionalProperties": false,
+      "properties": {
+        "config": {
+          "$ref": "#/$defs/LatchConfig"
+        },
+        "node_id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_.:-]+$",
+          "title": "Node Id",
+          "type": "string"
+        },
+        "node_schema_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Node Schema Version",
+          "type": "integer"
+        },
+        "node_type": {
+          "const": "latch",
+          "title": "Node Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "node_id",
+        "node_type",
+        "config"
+      ],
+      "title": "LatchNode",
+      "type": "object"
+    },
+    "LogicConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "minimum": {
+          "default": 1,
+          "maximum": 100,
+          "minimum": 1,
+          "title": "Minimum",
+          "type": "integer"
+        },
+        "operator": {
+          "enum": [
+            "AND",
+            "OR",
+            "NOT",
+            "N_OF_M"
+          ],
+          "title": "Operator",
+          "type": "string"
+        }
+      },
+      "required": [
+        "operator"
+      ],
+      "title": "LogicConfig",
+      "type": "object"
+    },
+    "LogicNode": {
+      "additionalProperties": false,
+      "properties": {
+        "config": {
+          "$ref": "#/$defs/LogicConfig"
+        },
+        "node_id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_.:-]+$",
+          "title": "Node Id",
+          "type": "string"
+        },
+        "node_schema_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Node Schema Version",
+          "type": "integer"
+        },
+        "node_type": {
+          "const": "logic",
+          "title": "Node Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "node_id",
+        "node_type",
+        "config"
+      ],
+      "title": "LogicNode",
+      "type": "object"
+    },
+    "Position": {
+      "additionalProperties": false,
+      "properties": {
+        "x": {
+          "title": "X",
+          "type": "number"
+        },
+        "y": {
+          "title": "Y",
+          "type": "number"
+        }
+      },
+      "required": [
+        "x",
+        "y"
+      ],
+      "title": "Position",
+      "type": "object"
+    },
+    "ResetPolicy": {
+      "additionalProperties": false,
+      "properties": {
+        "business_days": {
+          "default": 5,
+          "maximum": 250,
+          "minimum": 1,
+          "title": "Business Days",
+          "type": "integer"
+        },
+        "calendar_id": {
+          "const": "XNYS",
+          "default": "XNYS",
+          "title": "Calendar Id",
+          "type": "string"
+        },
+        "calendar_version": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_.:-]+$",
+          "title": "Calendar Version",
+          "type": "string"
+        },
+        "timezone": {
+          "const": "America/New_York",
+          "default": "America/New_York",
+          "title": "Timezone",
+          "type": "string"
+        }
+      },
+      "required": [
+        "calendar_version"
+      ],
+      "title": "ResetPolicy",
+      "type": "object"
+    },
+    "RiskPolicy": {
+      "additionalProperties": false,
+      "properties": {
+        "instrument_ids": {
+          "default": [],
+          "items": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_.:-]+$",
+            "type": "string"
+          },
+          "maxItems": 100,
+          "title": "Instrument Ids",
+          "type": "array"
+        },
+        "max_intents": {
+          "default": 0,
+          "maximum": 100,
+          "minimum": 0,
+          "title": "Max Intents",
+          "type": "integer"
+        },
+        "max_notional_usd": {
+          "default": "0",
+          "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$",
+          "title": "Max Notional Usd",
+          "type": "string"
+        },
+        "max_quantity": {
+          "default": "0",
+          "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$",
+          "title": "Max Quantity",
+          "type": "string"
+        },
+        "price_freshness_seconds": {
+          "default": 10,
+          "maximum": 86400,
+          "minimum": 1,
+          "title": "Price Freshness Seconds",
+          "type": "integer"
+        },
+        "refresh_timeout_seconds": {
+          "default": 10,
+          "maximum": 300,
+          "minimum": 1,
+          "title": "Refresh Timeout Seconds",
+          "type": "integer"
+        }
+      },
+      "title": "RiskPolicy",
+      "type": "object"
+    },
+    "TimerConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "seconds": {
+          "maximum": 86400,
+          "minimum": 1,
+          "title": "Seconds",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "seconds"
+      ],
+      "title": "TimerConfig",
+      "type": "object"
+    },
+    "TimerNode": {
+      "additionalProperties": false,
+      "properties": {
+        "config": {
+          "$ref": "#/$defs/TimerConfig"
+        },
+        "node_id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_.:-]+$",
+          "title": "Node Id",
+          "type": "string"
+        },
+        "node_schema_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Node Schema Version",
+          "type": "integer"
+        },
+        "node_type": {
+          "enum": [
+            "wait",
+            "timeout",
+            "cooldown"
+          ],
+          "title": "Node Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "node_id",
+        "node_type",
+        "config"
+      ],
+      "title": "TimerNode",
+      "type": "object"
+    },
+    "WorkflowConditionConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "approval_hash": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Approval Hash",
+          "type": "string"
+        },
+        "workflow_id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_.:-]+$",
+          "title": "Workflow Id",
+          "type": "string"
+        },
+        "workflow_version": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "title": "Workflow Version",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "workflow_id",
+        "workflow_version",
+        "approval_hash"
+      ],
+      "title": "WorkflowConditionConfig",
+      "type": "object"
+    },
+    "WorkflowConditionNode": {
+      "additionalProperties": false,
+      "properties": {
+        "config": {
+          "$ref": "#/$defs/WorkflowConditionConfig"
+        },
+        "node_id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_.:-]+$",
+          "title": "Node Id",
+          "type": "string"
+        },
+        "node_schema_version": {
+          "const": 1,
+          "default": 1,
+          "title": "Node Schema Version",
+          "type": "integer"
+        },
+        "node_type": {
+          "const": "workflow_condition",
+          "title": "Node Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "node_id",
+        "node_type",
+        "config"
+      ],
+      "title": "WorkflowConditionNode",
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "edges": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/Edge"
+      },
+      "maxItems": 300,
+      "title": "Edges",
+      "type": "array"
+    },
+    "fixture_only": {
+      "const": true,
+      "default": true,
+      "title": "Fixture Only",
+      "type": "boolean"
+    },
+    "mode": {
+      "const": "DRY_RUN",
+      "default": "DRY_RUN",
+      "title": "Mode",
+      "type": "string"
+    },
+    "name": {
+      "maxLength": 128,
+      "minLength": 1,
+      "title": "Name",
+      "type": "string"
+    },
+    "nodes": {
+      "items": {
+        "discriminator": {
+          "mapping": {
+            "branch": "#/$defs/ControlNode",
+            "condition_result": "#/$defs/ControlNode",
+            "cooldown": "#/$defs/TimerNode",
+            "fork": "#/$defs/ControlNode",
+            "group_condition": "#/$defs/GroupNode",
+            "indicator": "#/$defs/IndicatorNode",
+            "intent": "#/$defs/IntentNode",
+            "join": "#/$defs/JoinNode",
+            "latch": "#/$defs/LatchNode",
+            "logic": "#/$defs/LogicNode",
+            "sequence": "#/$defs/ControlNode",
+            "stop": "#/$defs/ControlNode",
+            "timeout": "#/$defs/TimerNode",
+            "wait": "#/$defs/TimerNode",
+            "workflow_condition": "#/$defs/WorkflowConditionNode"
+          },
+          "propertyName": "node_type"
+        },
+        "oneOf": [
+          {
+            "$ref": "#/$defs/IndicatorNode"
+          },
+          {
+            "$ref": "#/$defs/GroupNode"
+          },
+          {
+            "$ref": "#/$defs/WorkflowConditionNode"
+          },
+          {
+            "$ref": "#/$defs/LogicNode"
+          },
+          {
+            "$ref": "#/$defs/LatchNode"
+          },
+          {
+            "$ref": "#/$defs/ControlNode"
+          },
+          {
+            "$ref": "#/$defs/JoinNode"
+          },
+          {
+            "$ref": "#/$defs/TimerNode"
+          },
+          {
+            "$ref": "#/$defs/IntentNode"
+          }
+        ]
+      },
+      "maxItems": 100,
+      "minItems": 1,
+      "title": "Nodes",
+      "type": "array"
+    },
+    "presentation": {
+      "patternProperties": {
+        "^[A-Za-z0-9_.:-]+$": {
+          "$ref": "#/$defs/Position"
+        }
+      },
+      "propertyNames": {
+        "maxLength": 128,
+        "minLength": 1
+      },
+      "title": "Presentation",
+      "type": "object"
+    },
+    "priority": {
+      "default": 50,
+      "maximum": 9007199254740991,
+      "minimum": 0,
+      "title": "Priority",
+      "type": "integer"
+    },
+    "reset_policy": {
+      "$ref": "#/$defs/ResetPolicy"
+    },
+    "risk": {
+      "$ref": "#/$defs/RiskPolicy"
+    },
+    "schema_version": {
+      "const": 2,
+      "default": 2,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "workflow_id": {
+      "maxLength": 128,
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9_.:-]+$",
+      "title": "Workflow Id",
+      "type": "string"
+    },
+    "workflow_version": {
+      "maximum": 9007199254740991,
+      "minimum": 1,
+      "title": "Workflow Version",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "workflow_id",
+    "workflow_version",
+    "name",
+    "reset_policy",
+    "nodes"
+  ],
+  "title": "Graph",
+  "type": "object"
+}

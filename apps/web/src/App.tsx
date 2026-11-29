@@ -1,6 +1,7 @@
 import { Link, NavLink, Route, Routes } from "react-router";
 import { DashboardHome, IndicatorsPage, MarketDetailPage } from "./dashboard";
 import { useAuthorizedStream, useAuthorizedSnapshot } from "./authorized-live";
+import { GroupsPage, WorkflowsPage } from "./strategy";
 
 const NAV = [
   { to: "/", label: "시장 대시보드", icon: "◫" },
@@ -95,11 +96,8 @@ function Shell() {
               path="/market/:instrumentId"
               element={<MarketDetailPage />}
             />
-            <Route path="/groups" element={<Placeholder name="주식 그룹" />} />
-            <Route
-              path="/workflows"
-              element={<Placeholder name="Workflow" />}
-            />
+            <Route path="/groups" element={<GroupsPage />} />
+            <Route path="/workflows" element={<WorkflowsPage />} />
             <Route
               path="/strategies/friday-close"
               element={<Placeholder name="금요일 종가 전략" />}

@@ -4,6 +4,8 @@
 
 ## METADATA (메타데이터)
 
+- **최신 Phase 3 Session 01 (2026-11-29):** 사용자가 "Phase 3을 진행해 주세요."라고 명시 승인. [세션 기록](phases/phase-03/2026-11-29-01.md), [구현 및 잔여 수용 조건](../docs/development/PHASE_03_IMPLEMENTATION.md), [트러블슈팅](../docs/troubleshooting/phase-03.md). Phase 3 **IN_PROGRESS**, 첫 단면(버전 그룹, graph v2, child 참조, 수동 fixture evaluator, PG17 DRY_RUN ledger, React Flow 편집기) 구현/검증. Phase 2의 구현과 운영 exit를 분리하여 운영 미검증 유지(IMPLEMENTED_UNVERIFIED / 운영 exit BLOCKED); 과거 "Phase 3 미착수" 기록은 당시 상태이며 현재 이 항목이 우선. 실제 공급자/주문/외부 MCP 승인 없음. Phase 4~8 미착수. 우선 후속: calendar reset/committed RefreshCoordinator 및 잔여 P3.1~P3.8 수용 검증.
+
 - **최신 Session 51 (2026-11-29):** [실제 OIDC/HTTPS 및 FedWatch 결합 통합](phases/phase-02/2026-11-29-51.md). 시작 949f8b4 clean, origin/main 938f48e. 실제 Keycloak26.4.7/Caddy2.10.2 고정 이미지·fixture CA/realm/owner, 실제 PKCE/JWT/쿠키/CSRF/logout, Caddy private 404/정적 Host 및 명시 CA 지원. --oidc 및 --oidc --fedwatch exit0; 실제 인증 세션·HTTPS 양 source 조회/재시작/SSE/폐기까지 검증. 공급자 응답 합성·IdP dev mode, 공개 DNS/운영 계정/실수집/soak 미검증, Phase2 VALIDATION_PENDING.
 
 - **최신 Session 50 (2026-11-29):** [FedWatch 운영 Compose 전체 통합](phases/phase-02/2026-11-29-50.md). 사용자 운영 환경 통합 지시. 시작 35288ce clean, origin/main 938f48e. 실제 운영 Compose API/Web/PG17/mTLS broker/두 scheduler/두 worker 이미지 연결, 전용 internal network, 임시 인증서 자동 구성. Windows 보호 temp ACL Docker bind 오류 수정, 합성 429→archive→CME 8회의/검수 복구→두 receipt/BFF→서비스 재시작 및 SSE/폐기 검증 exit0. 임시 자원 정리 확인. 실제 OIDC/HTTPS edge, 공급자 수집/승인/운영 배포/soak 미검증; Phase2 VALIDATION_PENDING.

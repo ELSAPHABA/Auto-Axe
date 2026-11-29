@@ -1,0 +1,390 @@
+"""Authenticated, fixture-only Phase 3 control and DRY_RUN endpoints."""
+
+import hmac
+import os
+from collections.abc import Iterator
+from contextlib import contextmanager
+from typing import Annotated, Any, cast
+
+import psycopg
+from fastapi import APIRouter, Cookie, Depends, Header, HTTPException, Query, Request, Response
+from pydantic import Field
+
+from autoaxe.domain.canonical import strict_json
+from autoaxe.domain.stock_groups import (
+    GroupPolicy,
+    GroupSnapshot,
+    Id,
+    Model,
+    PriceSample,
+    StockGroup,
+    Version,
+    aggregate,
+)
+from autoaxe.domain.workflow_core import Evaluation, EvaluationResult, Graph, Hash, RunState
+from autoaxe.entrypoints.auth import CSRF_COOKIE, SESSION_COOKIE, _dsn, _trusted_origin
+from autoaxe.infrastructure import workflow_store as store
+from autoaxe.infrastructure.sessions import SessionGrant, authorize
+
+router = APIRouter(prefix="/api/v1/strategy", tags=["strategy-fixture"])
+Sid = Annotated[str | None, Cookie(alias=SESSION_COOKIE)]
+CsrfCookie = Annotated[str | None, Cookie(alias=CSRF_COOKIE)]
+CsrfHeader = Annotated[str | None, Header(alias="X-CSRF-Token")]
+Expected = Annotated[int, Field(strict=True, ge=0, le=9007199254740990)]
+WRITE_ROLES = {"analyst", "strategy_editor"}
+RUN_ROLES = {"strategy_editor", "operator"}
+
+
+class GroupSave(Model):
+    expected_version: Expected
+    definition: StockGroup
+
+
+class GraphSave(Model):
+    expected_version: Expected
+    definition: Graph
+
+
+class GroupRecord(Model):
+    data: StockGroup
+    checksum: Hash
+
+
+class GraphRecord(Model):
+    data: Graph
+    approval_hash: Hash
+
+
+class GroupPage(Model):
+    data: list[GroupRecord]
+    next_cursor: str | None
+
+
+class GraphPage(Model):
+    data: list[GraphRecord]
+    next_cursor: str | None
+
+
+class GroupInput(Model):
+    version: Version
+    policy: GroupPolicy
+    samples: Annotated[tuple[PriceSample, ...], Field(max_length=100)]
+
+
+class RunStart(Model):
+    run_id: Id
+    workflow_id: Id
+    workflow_version: Version
+    approval_hash: Hash
+
+
+class EvaluationPage(Model):
+    data: list[EvaluationResult]
+    next_cursor: int | None
+
+
+async def strict_body(request: Request) -> None:
+    # FastAPI's normal parser accepts duplicate keys. Reject them before any
+    # durable mutation; size ceiling is additional to the edge request limit.
+    raw = await request.body()
+    if len(raw) > 512 * 1024:
+        raise HTTPException(413, "strategy payload too large")
+    try:
+        strict_json(raw.decode("utf-8"))
+    except (ValueError, RecursionError) as exc:
+        raise HTTPException(422, "invalid strategy JSON") from exc
+
+
+BodyCheck = Depends(strict_body)
+
+
+def csrf(request: Request, cookie: str | None, header: str | None) -> str:
+    _trusted_origin(request, mutation=True)
+    if not cookie or not header or not hmac.compare_digest(cookie, header):
+        raise HTTPException(403, "CSRF mismatch")
+    return header
+
+
+@contextmanager
+def authority(
+    sid: str | None, scope: str, token: str | None = None, roles: set[str] | None = None
+) -> Iterator[tuple[psycopg.Connection[Any], SessionGrant]]:
+    try:
+        with psycopg.connect(_dsn(), connect_timeout=3) as conn:
+            conn.execute("SET LOCAL statement_timeout='5s'")
+            grant = authorize(conn, sid, required_scope=scope, csrf=token)
+            if roles is not None and grant.role not in roles:
+                raise PermissionError("role does not permit action")
+            # Serialize the current grant with revocation during fixture
+            # mutations; no external provider call in this transaction.
+            if token is not None:
+                row = conn.execute(
+                    "SELECT auth_version,revoked_at FROM identity.user_grants "
+                    "WHERE subject_ref=%s FOR SHARE",
+                    (grant.subject_ref,),
+                ).fetchone()
+                if row != (grant.auth_version, None):
+                    raise PermissionError("grant changed")
+            yield conn, grant
+    except PermissionError as exc:
+        raise HTTPException(403 if token else 401, "strategy authority denied") from exc
+    except store.Conflict as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except KeyError as exc:
+        raise HTTPException(404, "strategy resource not found") from exc
+    except ValueError as exc:
+        raise HTTPException(422, "invalid strategy state or input") from exc
+    except psycopg.Error as exc:
+        raise HTTPException(503, "strategy store unavailable") from exc
+
+
+@contextmanager
+def dry() -> Iterator[psycopg.Connection[Any]]:
+    dsn = os.getenv("AUTOAXE_DRY_RUN_RUNTIME_DSN")
+    if not dsn:
+        raise HTTPException(503, "DRY_RUN ledger not configured")
+    try:
+        with psycopg.connect(dsn, connect_timeout=3) as conn:
+            conn.execute("SET LOCAL statement_timeout='5s'")
+            yield conn
+    except psycopg.Error as exc:
+        raise HTTPException(503, "DRY_RUN store unavailable") from exc
+
+
+def group_record(group: StockGroup) -> GroupRecord:
+    return GroupRecord(data=group, checksum=group.checksum())
+
+
+def graph_record(graph: Graph) -> GraphRecord:
+    return GraphRecord(data=graph, approval_hash=graph.approval_hash())
+
+
+@router.get("/groups", operation_id="listStockGroups")
+def groups(
+    sid: Sid = None,
+    after: str = Query("", max_length=128),
+    search: str = Query("", max_length=128),
+    limit: int = Query(50, ge=1, le=100),
+) -> GroupPage:
+    with authority(sid, "groups:read") as (conn, grant):
+        items = store.list_definitions(
+            conn, grant.subject_ref, "group", after=after, search=search, limit=limit + 1
+        )
+        rows = [group_record(cast(StockGroup, item)) for item in items[:limit]]
+        return GroupPage(
+            data=rows, next_cursor=rows[-1].data.group_id if len(items) > limit else None
+        )
+
+
+@router.get("/groups/{group_id}", operation_id="getStockGroup")
+def group(group_id: Id, sid: Sid = None, version: int | None = Query(None, ge=1)) -> GroupRecord:
+    with authority(sid, "groups:read") as (conn, grant):
+        return group_record(
+            cast(
+                StockGroup,
+                store.get_definition(conn, grant.subject_ref, "group", group_id, version),
+            )
+        )
+
+
+@router.put("/groups/{group_id}", operation_id="saveStockGroup", dependencies=[BodyCheck])
+def save_group(
+    group_id: Id,
+    body: GroupSave,
+    request: Request,
+    sid: Sid = None,
+    cookie: CsrfCookie = None,
+    header: CsrfHeader = None,
+) -> GroupRecord:
+    token = csrf(request, cookie, header)
+    if body.definition.group_id != group_id:
+        raise HTTPException(422, "group id mismatch")
+    with authority(sid, "groups:write", token, WRITE_ROLES) as (conn, grant):
+        return group_record(
+            store.save_definition(conn, grant.subject_ref, body.definition, body.expected_version)
+        )
+
+
+@router.delete("/groups/{group_id}", operation_id="retireStockGroup", status_code=204)
+def retire_group(
+    group_id: Id,
+    request: Request,
+    expected_version: int = Query(ge=1),
+    sid: Sid = None,
+    cookie: CsrfCookie = None,
+    header: CsrfHeader = None,
+) -> Response:
+    with authority(sid, "groups:write", csrf(request, cookie, header), WRITE_ROLES) as (
+        conn,
+        grant,
+    ):
+        store.retire_definition(conn, grant.subject_ref, "group", group_id, expected_version)
+    return Response(status_code=204)
+
+
+@router.post(
+    "/groups/{group_id}/aggregate",
+    operation_id="aggregateFixtureStockGroup",
+    dependencies=[BodyCheck],
+)
+def group_metrics(
+    group_id: Id,
+    body: GroupInput,
+    request: Request,
+    sid: Sid = None,
+    cookie: CsrfCookie = None,
+    header: CsrfHeader = None,
+) -> GroupSnapshot:
+    with authority(sid, "groups:read", csrf(request, cookie, header)) as (conn, grant):
+        definition = cast(
+            StockGroup,
+            store.get_definition(conn, grant.subject_ref, "group", group_id, body.version),
+        )
+        return aggregate(definition, body.policy, body.samples)
+
+
+@router.get("/workflows", operation_id="listWorkflows")
+def workflows(
+    sid: Sid = None,
+    after: str = Query("", max_length=128),
+    search: str = Query("", max_length=128),
+    limit: int = Query(50, ge=1, le=100),
+) -> GraphPage:
+    with authority(sid, "workflows:read") as (conn, grant):
+        items = store.list_definitions(
+            conn, grant.subject_ref, "workflow", after=after, search=search, limit=limit + 1
+        )
+        rows = [graph_record(cast(Graph, item)) for item in items[:limit]]
+        return GraphPage(
+            data=rows, next_cursor=rows[-1].data.workflow_id if len(items) > limit else None
+        )
+
+
+@router.get("/workflows/{workflow_id}", operation_id="getWorkflow")
+def workflow(
+    workflow_id: Id, sid: Sid = None, version: int | None = Query(None, ge=1)
+) -> GraphRecord:
+    with authority(sid, "workflows:read") as (conn, grant):
+        return graph_record(
+            cast(
+                Graph,
+                store.get_definition(conn, grant.subject_ref, "workflow", workflow_id, version),
+            )
+        )
+
+
+@router.put("/workflows/{workflow_id}", operation_id="saveWorkflow", dependencies=[BodyCheck])
+def save_workflow(
+    workflow_id: Id,
+    body: GraphSave,
+    request: Request,
+    sid: Sid = None,
+    cookie: CsrfCookie = None,
+    header: CsrfHeader = None,
+) -> GraphRecord:
+    token = csrf(request, cookie, header)
+    if body.definition.workflow_id != workflow_id:
+        raise HTTPException(422, "workflow id mismatch")
+    with authority(sid, "workflows:write", token, {"strategy_editor"}) as (conn, grant):
+        return graph_record(
+            store.save_definition(conn, grant.subject_ref, body.definition, body.expected_version)
+        )
+
+
+@router.delete("/workflows/{workflow_id}", operation_id="retireWorkflow", status_code=204)
+def retire_workflow(
+    workflow_id: Id,
+    request: Request,
+    expected_version: int = Query(ge=1),
+    sid: Sid = None,
+    cookie: CsrfCookie = None,
+    header: CsrfHeader = None,
+) -> Response:
+    with authority(sid, "workflows:write", csrf(request, cookie, header), {"strategy_editor"}) as (
+        conn,
+        grant,
+    ):
+        store.retire_definition(conn, grant.subject_ref, "workflow", workflow_id, expected_version)
+    return Response(status_code=204)
+
+
+@router.post("/dry-runs", operation_id="startFixtureDryRun", dependencies=[BodyCheck])
+def start_run(
+    body: RunStart,
+    request: Request,
+    sid: Sid = None,
+    cookie: CsrfCookie = None,
+    header: CsrfHeader = None,
+) -> RunState:
+    token = csrf(request, cookie, header)
+    # Avoid a pointless reservation when the ledger is explicitly disabled.
+    if not os.getenv("AUTOAXE_DRY_RUN_RUNTIME_DSN"):
+        raise HTTPException(503, "DRY_RUN ledger not configured")
+    with authority(sid, "workflows:run", token, RUN_ROLES) as (app, grant):
+        payload = store.reserve_run(
+            app,
+            grant.subject_ref,
+            body.run_id,
+            body.workflow_id,
+            body.workflow_version,
+            body.approval_hash,
+        )
+    # Reservation commits before import; same run_id safely retries a crash.
+    with authority(sid, "workflows:run", token, RUN_ROLES) as (app, grant):
+        with dry() as mode:
+            state = store.import_run(mode, grant.subject_ref, body.run_id, payload)
+        store.acknowledge_run(app, grant.subject_ref, body.run_id, payload)
+    return state
+
+
+@router.get("/dry-runs/{run_id}", operation_id="getFixtureDryRun")
+def get_run(run_id: Id, sid: Sid = None) -> RunState:
+    with authority(sid, "workflows:read") as (app, grant):
+        digest = store.check_import(app, grant.subject_ref, run_id)
+        with dry() as mode:
+            return store.read_run(mode, grant.subject_ref, run_id, digest)
+
+
+@router.post(
+    "/dry-runs/{run_id}/evaluate", operation_id="evaluateFixtureDryRun", dependencies=[BodyCheck]
+)
+def run_evaluate(
+    run_id: Id,
+    body: Evaluation,
+    request: Request,
+    sid: Sid = None,
+    cookie: CsrfCookie = None,
+    header: CsrfHeader = None,
+) -> EvaluationResult:
+    with authority(sid, "workflows:run", csrf(request, cookie, header), RUN_ROLES) as (app, grant):
+        digest = store.check_import(app, grant.subject_ref, run_id)
+        with dry() as mode:
+            return store.commit_evaluation(mode, grant.subject_ref, run_id, digest, body)
+
+
+@router.post("/dry-runs/{run_id}/stop", operation_id="stopFixtureDryRun")
+def run_stop(
+    run_id: Id,
+    request: Request,
+    sid: Sid = None,
+    cookie: CsrfCookie = None,
+    header: CsrfHeader = None,
+) -> RunState:
+    with authority(sid, "workflows:run", csrf(request, cookie, header), RUN_ROLES) as (app, grant):
+        digest = store.check_import(app, grant.subject_ref, run_id)
+        with dry() as mode:
+            return store.stop_run(mode, grant.subject_ref, run_id, digest)
+
+
+@router.get("/dry-runs/{run_id}/evaluations", operation_id="listFixtureEvaluations")
+def run_history(
+    run_id: Id, sid: Sid = None, after: int = Query(0, ge=0), limit: int = Query(20, ge=1, le=50)
+) -> EvaluationPage:
+    with authority(sid, "workflows:read") as (app, grant):
+        digest = store.check_import(app, grant.subject_ref, run_id)
+        with dry() as mode:
+            rows = store.evaluations(mode, grant.subject_ref, run_id, digest, after, limit + 1)
+    return EvaluationPage(
+        data=rows[:limit],
+        next_cursor=rows[limit - 1].state.evaluation_seq if len(rows) > limit else None,
+    )

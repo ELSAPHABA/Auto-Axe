@@ -5,3 +5,4 @@
 - [Phase 0](phase-00.md): 기존 검증 기록에서 이관한 장애 사례
 - [Phase 1](phase-01.md): 데이터 수집·저장 개발 문제
 - [Phase 2](phase-02.md): 지표·스크래퍼·대시보드 및 보안 계약의 구현 문제
+- [Phase 3](phase-03.md): 그룹·Workflow 및 DRY_RUN 원장

@@ -1,0 +1,521 @@
+"""Control registry + separate DRY_RUN ledger. No cross-DB atomicity assumed."""
+
+from typing import Any, Literal, cast
+
+from psycopg import Connection, sql
+from psycopg.types.json import Jsonb
+
+from autoaxe.domain.canonical import canonical_sha256
+from autoaxe.domain.stock_groups import Model, StockGroup
+from autoaxe.domain.workflow_core import (
+    Evaluation,
+    EvaluationResult,
+    Graph,
+    GroupNode,
+    RunState,
+    WorkflowConditionNode,
+    evaluate,
+    validate_dependencies,
+)
+
+Kind = Literal["group", "workflow"]
+Definition = StockGroup | Graph
+
+
+class Conflict(ValueError):
+    pass
+
+
+def _principal(conn: Connection[Any], db: str, role: str = "runtime") -> None:
+    if conn.execute("SELECT current_database(),current_user").fetchone() != (db, db + "_" + role):
+        raise PermissionError("wrong workflow database principal")
+
+
+def _app(conn: Connection[Any]) -> None:
+    _principal(conn, "autoaxe_app")
+
+
+def _dry(conn: Connection[Any]) -> None:
+    _principal(conn, "autoaxe_dry_run")
+
+
+def _tables(kind: Kind) -> tuple[sql.Identifier, sql.Identifier, sql.Identifier]:
+    if kind == "group":
+        return (
+            sql.Identifier("control", "stock_groups"),
+            sql.Identifier("control", "stock_group_versions"),
+            sql.Identifier("group_id"),
+        )
+    if kind == "workflow":
+        return (
+            sql.Identifier("control", "workflows"),
+            sql.Identifier("control", "workflow_versions"),
+            sql.Identifier("workflow_id"),
+        )
+    raise ValueError("unknown definition kind")
+
+
+def _lock(conn: Connection[Any], kind: Kind, id_: str) -> None:
+    conn.execute(
+        "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("definition:" + kind + ":" + id_,)
+    )
+
+
+def _workflow_registry_lock(conn: Connection[Any]) -> None:
+    # Serialize workflow saves, retirement and reservation before per-definition locks.
+    conn.execute("SELECT pg_advisory_xact_lock(hashtextextended('workflow-registry',0))")
+
+
+def _children(conn: Connection[Any], owner: str, graph: Graph) -> tuple[Graph, ...]:
+    definitions: dict[tuple[str, int], Graph] = {}
+    todo = [graph]
+    while todo:
+        current = todo.pop()
+        for n in current.nodes:
+            if not isinstance(n, WorkflowConditionNode):
+                continue
+            key = (n.config.workflow_id, n.config.workflow_version)
+            if key not in definitions:
+                if len(definitions) >= 300:
+                    raise Conflict("workflow dependency limit")
+                child = cast(Graph, get_definition(conn, owner, "workflow", *key))
+                definitions[key] = child
+                todo.append(child)
+    return validate_dependencies(graph, definitions)
+
+
+def _parse(kind: Kind, value: dict[str, Any]) -> Definition:
+    return StockGroup.model_validate(value) if kind == "group" else Graph.model_validate(value)
+
+
+def get_definition(
+    conn: Connection[Any],
+    owner: str,
+    kind: Kind,
+    id_: str,
+    version: int | None = None,
+    *,
+    allow_retired: bool = False,
+) -> Definition:
+    _app(conn)
+    table, versions, col = _tables(kind)
+    row = conn.execute(
+        sql.SQL("""SELECT v.definition,v.checksum FROM {} d JOIN {} v USING({})
+          WHERE d.{}=%s AND d.owner_ref=%s AND (d.retired_at IS NULL OR %s)
+          AND v.version=COALESCE(%s,d.latest_version)""").format(table, versions, col, col),
+        (id_, owner, allow_retired, version),
+    ).fetchone()
+    if row is None:
+        raise KeyError("definition not found")
+    definition = _parse(kind, row[0])
+    digest = (
+        definition.checksum() if isinstance(definition, StockGroup) else definition.approval_hash()
+    )
+    if digest != row[1]:
+        raise Conflict("definition integrity mismatch")
+    return definition
+
+
+def list_definitions(
+    conn: Connection[Any],
+    owner: str,
+    kind: Kind,
+    *,
+    after: str = "",
+    search: str = "",
+    limit: int = 50,
+) -> list[Definition]:
+    _app(conn)
+    table, versions, col = _tables(kind)
+    rows = conn.execute(
+        sql.SQL("""SELECT d.{} FROM {} d JOIN {} v USING({})
+          WHERE d.owner_ref=%s AND d.retired_at IS NULL AND d.{}>%s
+          AND v.version=d.latest_version AND strpos(lower(v.definition->>'name'),lower(%s))>0
+          ORDER BY d.{} LIMIT %s""").format(col, table, versions, col, col, col),
+        (owner, after, search, limit),
+    ).fetchall()
+    return [get_definition(conn, owner, kind, row[0]) for row in rows]
+
+
+def save_definition[D: (StockGroup, Graph)](
+    conn: Connection[Any], owner: str, definition: D, expected: int
+) -> D:
+    _app(conn)
+    # Revalidate to guard against model_copy(update=...) bypass and mutable nested values.
+    kind: Kind = "group" if isinstance(definition, StockGroup) else "workflow"
+    definition = cast(D, _parse(kind, definition.model_dump(mode="json")))
+    if isinstance(definition, StockGroup):
+        id_, version, digest = definition.group_id, definition.version, definition.checksum()
+    else:
+        id_, version, digest = (
+            definition.workflow_id,
+            definition.workflow_version,
+            definition.approval_hash(),
+        )
+    if expected < 0 or version != expected + 1:
+        raise Conflict("expected version mismatch")
+    table, versions, col = _tables(kind)
+    if kind == "workflow":
+        _workflow_registry_lock(conn)
+    _lock(conn, kind, id_)
+    row = conn.execute(
+        sql.SQL("SELECT owner_ref,latest_version,retired_at FROM {} WHERE {}=%s FOR UPDATE").format(
+            table, col
+        ),
+        (id_,),
+    ).fetchone()
+    if row is not None and (row[0] != owner or row[2] is not None):
+        raise Conflict("definition unavailable")
+    if row and row[1] == version:
+        existing = get_definition(conn, owner, kind, id_, version)
+        if existing.model_dump(mode="json") == definition.model_dump(mode="json"):
+            return cast(D, existing)
+        raise Conflict("version already exists")
+    if (row[1] if row else 0) != expected:
+        raise Conflict("concurrent definition change")
+    groups: dict[tuple[str, int], StockGroup] = {}
+    child_refs: set[tuple[str, int]] = set()
+    if isinstance(definition, Graph):
+        _children(conn, owner, definition)
+        child_refs = {
+            (n.config.workflow_id, n.config.workflow_version)
+            for n in definition.nodes
+            if isinstance(n, WorkflowConditionNode)
+        }
+        # Serialize group deletion with graph reference reservation. All group
+        # locks are sorted; no group operation acquires workflow locks.
+        refs = {
+            (n.config.group_id, n.config.group_version)
+            for n in definition.nodes
+            if isinstance(n, GroupNode)
+        }
+        for gid in sorted({ref[0] for ref in refs}):
+            _lock(conn, "group", gid)
+        for gid, gv in sorted(refs):
+            groups[(gid, gv)] = cast(StockGroup, get_definition(conn, owner, "group", gid, gv))
+        for node in definition.nodes:
+            if isinstance(node, GroupNode):
+                c = node.config
+                if groups[(c.group_id, c.group_version)].checksum() != c.group_checksum:
+                    raise Conflict("group reference checksum mismatch")
+    if row is None:
+        conn.execute(
+            sql.SQL("INSERT INTO {} ({},owner_ref,latest_version) VALUES (%s,%s,%s)").format(
+                table, col
+            ),
+            (id_, owner, version),
+        )
+    else:
+        conn.execute(
+            sql.SQL("UPDATE {} SET latest_version=%s WHERE {}=%s").format(table, col),
+            (version, id_),
+        )
+    conn.execute(
+        sql.SQL("INSERT INTO {} ({},version,definition,checksum) VALUES (%s,%s,%s,%s)").format(
+            versions, col
+        ),
+        (id_, version, Jsonb(definition.model_dump(mode="json")), digest),
+    )
+    for gid, gv in groups:
+        conn.execute(
+            "INSERT INTO control.group_references VALUES (%s,%s,%s,%s)", (id_, version, gid, gv)
+        )
+    for cid, cv in sorted(child_refs):
+        conn.execute(
+            "INSERT INTO control.workflow_references VALUES (%s,%s,%s,%s)", (id_, version, cid, cv)
+        )
+    return definition
+
+
+def retire_definition(
+    conn: Connection[Any], owner: str, kind: Kind, id_: str, expected: int
+) -> None:
+    _app(conn)
+    if kind == "workflow":
+        _workflow_registry_lock(conn)
+    _lock(conn, kind, id_)
+    table, _, col = _tables(kind)
+    row = conn.execute(
+        sql.SQL(
+            "SELECT latest_version,retired_at FROM {} WHERE {}=%s AND owner_ref=%s FOR UPDATE"
+        ).format(table, col),
+        (id_, owner),
+    ).fetchone()
+    if row is None:
+        raise KeyError("definition not found")
+    if row[0] != expected:
+        raise Conflict("concurrent definition change")
+    if row[1] is not None:
+        return
+    if kind == "group":
+        referenced = conn.execute(
+            "SELECT 1 FROM control.group_references WHERE group_id=%s LIMIT 1", (id_,)
+        ).fetchone()
+    else:
+        referenced = conn.execute(
+            "SELECT 1 FROM control.run_imports WHERE workflow_id=%s LIMIT 1", (id_,)
+        ).fetchone()
+        referenced = (
+            referenced
+            or conn.execute(
+                "SELECT 1 FROM control.workflow_references WHERE child_id=%s LIMIT 1", (id_,)
+            ).fetchone()
+        )
+    if referenced:
+        raise Conflict("definition has pinned references")
+    conn.execute(
+        sql.SQL("UPDATE {} SET retired_at=clock_timestamp() WHERE {}=%s").format(table, col), (id_,)
+    )
+
+
+class Imported(Model):
+    graph: Graph
+    groups: tuple[StockGroup, ...]
+    children: tuple[Graph, ...] = ()
+
+
+def reserve_run(
+    conn: Connection[Any],
+    owner: str,
+    run_id: str,
+    workflow_id: str,
+    version: int,
+    approval_hash: str,
+) -> Imported:
+    """Commit this durable reservation before opening the mode DB transaction."""
+    _app(conn)
+    _workflow_registry_lock(conn)
+    conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("dry-run:" + run_id,))
+    _lock(conn, "workflow", workflow_id)
+    old = conn.execute(
+        "SELECT owner_ref,workflow_id,workflow_version,payload,payload_hash "
+        "FROM control.run_imports WHERE run_id=%s",
+        (run_id,),
+    ).fetchone()
+    if old:
+        if old[:3] != (owner, workflow_id, version):
+            raise Conflict("run id already reserved")
+        payload = Imported.model_validate(old[3])
+        if canonical_sha256(payload.model_dump(mode="json")) != old[4]:
+            raise Conflict("reservation integrity mismatch")
+        if payload.graph.approval_hash() != approval_hash:
+            raise Conflict("run approval hash mismatch")
+        return payload
+    graph = cast(Graph, get_definition(conn, owner, "workflow", workflow_id, version))
+    if graph.approval_hash() != approval_hash:
+        raise Conflict("run approval hash mismatch")
+    children = _children(conn, owner, graph)
+    refs = {
+        (n.config.group_id, n.config.group_version)
+        for g in (graph, *children)
+        for n in g.nodes
+        if isinstance(n, GroupNode)
+    }
+    groups = tuple(
+        cast(StockGroup, get_definition(conn, owner, "group", gid, gv)) for gid, gv in sorted(refs)
+    )
+    payload = Imported(graph=graph, groups=groups, children=children)
+    value = payload.model_dump(mode="json")
+    conn.execute(
+        """INSERT INTO control.run_imports
+        (run_id,owner_ref,workflow_id,workflow_version,payload,payload_hash,status)
+        VALUES (%s,%s,%s,%s,%s,%s,'reserved')""",
+        (run_id, owner, workflow_id, version, Jsonb(value), canonical_sha256(value)),
+    )
+    return payload
+
+
+def import_run(conn: Connection[Any], owner: str, run_id: str, payload: Imported) -> RunState:
+    _dry(conn)
+    value = payload.model_dump(mode="json")
+    digest = canonical_sha256(value)
+    state = RunState(run_id=run_id)
+    conn.execute(
+        """INSERT INTO workflow.runs
+       (run_id,owner_ref,workflow_id,workflow_version,payload_hash,definition,state)
+       VALUES (%s,%s,%s,%s,%s,%s,%s) ON CONFLICT (run_id) DO NOTHING""",
+        (
+            run_id,
+            owner,
+            payload.graph.workflow_id,
+            payload.graph.workflow_version,
+            digest,
+            Jsonb(value),
+            Jsonb(state.model_dump(mode="json")),
+        ),
+    )
+    row = conn.execute(
+        "SELECT owner_ref,payload_hash,state FROM workflow.runs WHERE run_id=%s FOR UPDATE",
+        (run_id,),
+    ).fetchone()
+    if row is None or row[:2] != (owner, digest):
+        raise Conflict("mode run import mismatch")
+    return RunState.model_validate(row[2])
+
+
+def acknowledge_run(conn: Connection[Any], owner: str, run_id: str, payload: Imported) -> None:
+    _app(conn)
+    result = conn.execute(
+        """UPDATE control.run_imports SET status='imported',
+      imported_at=COALESCE(imported_at,clock_timestamp())
+      WHERE run_id=%s AND owner_ref=%s AND payload_hash=%s""",
+        (run_id, owner, canonical_sha256(payload.model_dump(mode="json"))),
+    )
+    if result.rowcount != 1:
+        raise Conflict("run acknowledgement mismatch")
+
+
+def check_import(conn: Connection[Any], owner: str, run_id: str) -> str:
+    _app(conn)
+    row = conn.execute(
+        "SELECT payload_hash FROM control.run_imports "
+        "WHERE run_id=%s AND owner_ref=%s AND status='imported'",
+        (run_id, owner),
+    ).fetchone()
+    if row is None:
+        raise KeyError("imported run not found")
+    return str(row[0])
+
+
+def _run(conn: Connection[Any], owner: str, run_id: str, digest: str) -> tuple[Imported, RunState]:
+    _dry(conn)
+    row = conn.execute(
+        """SELECT definition,state,evaluation_seq,stopped FROM workflow.runs
+      WHERE run_id=%s AND owner_ref=%s AND payload_hash=%s FOR UPDATE""",
+        (run_id, owner, digest),
+    ).fetchone()
+    if row is None:
+        raise KeyError("run not found")
+    payload, state = Imported.model_validate(row[0]), RunState.model_validate(row[1])
+    if (
+        canonical_sha256(payload.model_dump(mode="json")) != digest
+        or state.run_id != run_id
+        or state.evaluation_seq != row[2]
+        or state.stopped != row[3]
+    ):
+        raise Conflict("mode ledger integrity mismatch")
+    return payload, state
+
+
+def read_run(conn: Connection[Any], owner: str, run_id: str, digest: str) -> RunState:
+    return _run(conn, owner, run_id, digest)[1]
+
+
+def _reference(conn: Connection[Any], run_id: str, id_: str, value: dict[str, Any]) -> None:
+    digest = canonical_sha256(value)
+    conn.execute(
+        "INSERT INTO workflow.observation_refs VALUES (%s,%s,%s) ON CONFLICT DO NOTHING",
+        (run_id, id_, digest),
+    )
+    row = conn.execute(
+        "SELECT content_hash FROM workflow.observation_refs WHERE run_id=%s AND observation_id=%s",
+        (run_id, id_),
+    ).fetchone()
+    if row is None or row[0] != digest:
+        raise Conflict("immutable observation ID reused with different data")
+
+
+def commit_evaluation(
+    conn: Connection[Any], owner: str, run_id: str, digest: str, event: Evaluation
+) -> EvaluationResult:
+    payload, state = _run(conn, owner, run_id, digest)
+    raw = event.model_dump(mode="json")
+    key = canonical_sha256(raw)
+    old = conn.execute(
+        "SELECT input_hash,result FROM workflow.evaluations WHERE run_id=%s AND event_id=%s",
+        (run_id, event.event_id),
+    ).fetchone()
+    if old:
+        if old[0] != key:
+            raise Conflict("event idempotency payload mismatch")
+        return EvaluationResult.model_validate(old[1])
+    if state.stopped:
+        raise Conflict("run stopped")
+    if state.evaluation_seq >= 10000:
+        raise Conflict("fixture run evaluation capacity reached")
+    for observation in event.observations:
+        _reference(conn, run_id, observation.observation_id, observation.model_dump(mode="json"))
+    for frame in event.groups:
+        for sample in frame.samples:
+            s = sample.model_dump(mode="json")
+            _reference(
+                conn,
+                run_id,
+                sample.observation_id,
+                {
+                    k: v
+                    for k, v in s.items()
+                    if k not in {"baseline", "baseline_id", "baseline_at", "baseline_available_at"}
+                },
+            )
+            _reference(
+                conn,
+                run_id,
+                sample.baseline_id,
+                {
+                    k: v
+                    for k, v in s.items()
+                    if k
+                    in {
+                        "instrument_id",
+                        "baseline",
+                        "baseline_id",
+                        "baseline_at",
+                        "baseline_available_at",
+                        "adjustment",
+                    }
+                },
+            )
+    result = evaluate(
+        payload.graph,
+        state,
+        event,
+        {(g.group_id, g.version): g for g in payload.groups},
+        {(g.workflow_id, g.workflow_version): g for g in payload.children},
+    )
+    seq = result.state.evaluation_seq
+    conn.execute(
+        """INSERT INTO workflow.evaluations
+      (run_id,event_id,evaluation_seq,input_hash,input,result) VALUES (%s,%s,%s,%s,%s,%s)""",
+        (run_id, event.event_id, seq, key, Jsonb(raw), Jsonb(result.model_dump(mode="json"))),
+    )
+    for intent in result.new_intents:
+        conn.execute(
+            "INSERT INTO workflow.intents VALUES (%s,%s,%s,%s,%s)",
+            (run_id, intent.intent_id, intent.node_id, seq, Jsonb(intent.model_dump(mode="json"))),
+        )
+    if result.state.stopped:
+        conn.execute(
+            "INSERT INTO workflow.stop_audit(run_id,reason) VALUES (%s,%s) ON CONFLICT DO NOTHING",
+            (run_id, result.state.stop_reason),
+        )
+    conn.execute(
+        "UPDATE workflow.runs SET state=%s,evaluation_seq=%s,stopped=%s WHERE run_id=%s",
+        (Jsonb(result.state.model_dump(mode="json")), seq, result.state.stopped, run_id),
+    )
+    return result
+
+
+def stop_run(conn: Connection[Any], owner: str, run_id: str, digest: str) -> RunState:
+    _, state = _run(conn, owner, run_id, digest)
+    if state.stopped:
+        return state
+    state = state.model_copy(update={"stopped": True, "stop_reason": "operator", "pending": {}})
+    conn.execute("INSERT INTO workflow.stop_audit(run_id,reason) VALUES (%s,'operator')", (run_id,))
+    conn.execute(
+        "UPDATE workflow.runs SET state=%s,stopped=true WHERE run_id=%s",
+        (Jsonb(state.model_dump(mode="json")), run_id),
+    )
+    return state
+
+
+def evaluations(
+    conn: Connection[Any], owner: str, run_id: str, digest: str, after: int, limit: int
+) -> list[EvaluationResult]:
+    _run(conn, owner, run_id, digest)
+    rows = conn.execute(
+        "SELECT result FROM workflow.evaluations WHERE run_id=%s AND evaluation_seq>%s "
+        "ORDER BY evaluation_seq LIMIT %s",
+        (run_id, after, limit),
+    ).fetchall()
+    return [EvaluationResult.model_validate(r[0]) for r in rows]

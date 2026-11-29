@@ -1,0 +1,931 @@
+"""Phase 3 deterministic fixture DRY_RUN graph contract and evaluator.
+
+No network, order submission, external code, or implicit market permission.
+All state transitions are returned for the mode-local transaction to commit.
+"""
+
+from collections.abc import Sequence
+from datetime import datetime, timedelta
+from decimal import Decimal
+from enum import StrEnum
+from graphlib import CycleError, TopologicalSorter
+from typing import Annotated, Literal
+
+from pydantic import Field, StringConstraints, model_validator
+
+from autoaxe.domain.canonical import canonical_sha256
+from autoaxe.domain.stock_groups import (
+    METRICS,
+    GroupPolicy,
+    Id,
+    Model,
+    Number,
+    PriceSample,
+    StockGroup,
+    Time,
+    Version,
+    aggregate,
+)
+from autoaxe.domain.types import decimal_string
+
+Hash = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
+PositiveSeconds = Annotated[int, Field(strict=True, ge=1, le=86400)]
+
+
+class Truth(StrEnum):
+    TRUE = "TRUE"
+    FALSE = "FALSE"
+    UNKNOWN = "UNKNOWN"
+    SKIPPED = "SKIPPED"
+    UNEVALUATED = "UNEVALUATED"
+
+
+def combine(values: Sequence[Truth], minimum: int) -> Truth:
+    if not values or not 1 <= minimum <= len(values):
+        raise ValueError("invalid logical arity")
+    if values.count(Truth.TRUE) >= minimum:
+        return Truth.TRUE
+    if len(values) - values.count(Truth.FALSE) < minimum:
+        return Truth.FALSE
+    return Truth.UNKNOWN
+
+
+class Comparison(Model):
+    operator: Literal["GTE", "LTE", "GT", "LT", "EQ", "BETWEEN"] = "GTE"
+    threshold: Number
+    upper: Number | None = None
+    freshness_seconds: PositiveSeconds = 60
+    trigger: Literal[
+        "level", "cross_up", "cross_down", "change_pct", "reverse_down", "reverse_up"
+    ] = "level"
+    reversal: Number | None = None
+
+    @model_validator(mode="after")
+    def check(self) -> "Comparison":
+        if self.operator == "BETWEEN":
+            if self.upper is None or Decimal(self.upper) < Decimal(self.threshold):
+                raise ValueError("invalid interval")
+        elif self.upper is not None:
+            raise ValueError("unexpected upper bound")
+        if self.trigger in {"reverse_down", "reverse_up"}:
+            if self.reversal is None or Decimal(self.reversal) <= 0:
+                raise ValueError("positive reversal required")
+        elif self.reversal is not None:
+            raise ValueError("unexpected reversal")
+        return self
+
+
+class IndicatorConfig(Comparison):
+    series_id: Id
+    unit: Id
+
+
+class GroupConfig(Comparison):
+    group_id: Id
+    group_version: Version
+    group_checksum: Hash
+    policy_checksum: Hash
+    metric: str
+
+    @model_validator(mode="after")
+    def metric_check(self) -> "GroupConfig":
+        if (
+            self.metric not in METRICS
+            or self.trigger == "change_pct"
+            or self.metric in {"GROUP_RETURN_SPEED", "GROUP_RELATIVE_RETURN"}
+        ):
+            raise ValueError("unsupported group metric or relative change of return")
+        return self
+
+
+class LogicConfig(Model):
+    operator: Literal["AND", "OR", "NOT", "N_OF_M"]
+    minimum: Annotated[int, Field(strict=True, ge=1, le=100)] = 1
+
+
+class LatchConfig(Model):
+    hits: Annotated[int, Field(strict=True, ge=1, le=100)] = 1
+    expires_seconds: PositiveSeconds
+
+
+class TimerConfig(Model):
+    seconds: PositiveSeconds
+
+
+class JoinConfig(Model):
+    policy: Literal["ALL", "ANY"]
+
+
+class IntentConfig(Model):
+    instrument_id: Id
+    price_series_id: Id
+    side: Literal["BUY", "SELL"]
+    quantity: Number
+
+    @model_validator(mode="after")
+    def positive(self) -> "IntentConfig":
+        if not 0 < Decimal(self.quantity) <= Decimal("1e9"):
+            raise ValueError("quantity outside supported bounds")
+        return self
+
+
+class Empty(Model):
+    pass
+
+
+class NodeBase(Model):
+    node_id: Id
+    node_schema_version: Literal[1] = 1
+
+
+class IndicatorNode(NodeBase):
+    node_type: Literal["indicator"]
+    config: IndicatorConfig
+
+
+class GroupNode(NodeBase):
+    node_type: Literal["group_condition"]
+    config: GroupConfig
+
+
+class WorkflowConditionConfig(Model):
+    workflow_id: Id
+    workflow_version: Version
+    approval_hash: Hash
+
+
+class WorkflowConditionNode(NodeBase):
+    node_type: Literal["workflow_condition"]
+    config: WorkflowConditionConfig
+
+
+class LogicNode(NodeBase):
+    node_type: Literal["logic"]
+    config: LogicConfig
+
+
+class LatchNode(NodeBase):
+    node_type: Literal["latch"]
+    config: LatchConfig
+
+
+class ControlNode(NodeBase):
+    node_type: Literal["sequence", "branch", "fork", "condition_result", "stop"]
+    config: Empty
+
+
+class JoinNode(NodeBase):
+    node_type: Literal["join"]
+    config: JoinConfig
+
+
+class TimerNode(NodeBase):
+    node_type: Literal["wait", "timeout", "cooldown"]
+    config: TimerConfig
+
+
+class IntentNode(NodeBase):
+    node_type: Literal["intent"]
+    config: IntentConfig
+
+
+Node = Annotated[
+    IndicatorNode
+    | GroupNode
+    | WorkflowConditionNode
+    | LogicNode
+    | LatchNode
+    | ControlNode
+    | JoinNode
+    | TimerNode
+    | IntentNode,
+    Field(discriminator="node_type"),
+]
+
+
+class Edge(Model):
+    edge_id: Id
+    source_node_id: Id
+    source_port: Literal["result", "true", "false", "unknown"] = "result"
+    target_node_id: Id
+    target_port: Literal["condition", "activation"] = "condition"
+
+
+class Position(Model):
+    x: float
+    y: float
+
+
+class RiskPolicy(Model):
+    instrument_ids: Annotated[tuple[Id, ...], Field(max_length=100)] = ()
+    max_quantity: Number = "0"
+    max_notional_usd: Number = "0"
+    max_intents: Annotated[int, Field(strict=True, ge=0, le=100)] = 0
+    price_freshness_seconds: PositiveSeconds = 10
+    refresh_timeout_seconds: Annotated[int, Field(strict=True, ge=1, le=300)] = 10
+
+    @model_validator(mode="after")
+    def bounds(self) -> "RiskPolicy":
+        if len(set(self.instrument_ids)) != len(self.instrument_ids):
+            raise ValueError("duplicate risk instrument")
+        if not 0 <= Decimal(self.max_quantity) <= Decimal("1e9"):
+            raise ValueError("invalid quantity limit")
+        if not 0 <= Decimal(self.max_notional_usd) <= Decimal("1e12"):
+            raise ValueError("invalid notional limit")
+        return self
+
+
+class ResetPolicy(Model):
+    business_days: Annotated[int, Field(strict=True, ge=1, le=250)] = 5
+    calendar_id: Literal["XNYS"] = "XNYS"
+    calendar_version: Id
+    timezone: Literal["America/New_York"] = "America/New_York"
+
+
+class Graph(Model):
+    schema_version: Literal[2] = 2
+    workflow_id: Id
+    workflow_version: Version
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=128)]
+    mode: Literal["DRY_RUN"] = "DRY_RUN"
+    fixture_only: Literal[True] = True
+    priority: Annotated[int, Field(strict=True, ge=0, le=9007199254740991)] = 50
+    reset_policy: ResetPolicy
+    risk: RiskPolicy = Field(default_factory=RiskPolicy)
+    nodes: Annotated[tuple[Node, ...], Field(min_length=1, max_length=100)]
+    edges: Annotated[tuple[Edge, ...], Field(max_length=300)] = ()
+    presentation: dict[Id, Position] = Field(default_factory=dict)
+
+    def order(self) -> tuple[str, ...]:
+        incoming: dict[str, set[str]] = {n.node_id: set() for n in self.nodes}
+        for e in self.edges:
+            incoming[e.target_node_id].add(e.source_node_id)
+        try:
+            return tuple(
+                TopologicalSorter({k: sorted(v) for k, v in incoming.items()}).static_order()
+            )
+        except CycleError as exc:
+            raise ValueError("graph cycle") from exc
+
+    @model_validator(mode="after")
+    def semantic(self) -> "Graph":
+        nodes = {n.node_id: n for n in self.nodes}
+        if len(nodes) != len(self.nodes) or len({e.edge_id for e in self.edges}) != len(self.edges):
+            raise ValueError("duplicate node or edge")
+        if not set(self.presentation) <= set(nodes):
+            raise ValueError("unknown presentation node")
+        incoming: dict[str, list[Edge]] = {i: [] for i in nodes}
+        seen = set()
+        for e in self.edges:
+            src, dst = nodes.get(e.source_node_id), nodes.get(e.target_node_id)
+            if src is None or dst is None or src is dst:
+                raise ValueError("invalid edge reference")
+            if src.node_type in {"intent", "stop", "condition_result"}:
+                raise ValueError("terminal node cannot have output edge")
+            if e.source_port != "result" and src.node_type != "branch":
+                raise ValueError("invalid branch port")
+            if e.target_port == "activation" and dst.node_type not in {
+                "indicator",
+                "group_condition",
+                "workflow_condition",
+                "latch",
+                "wait",
+                "timeout",
+                "cooldown",
+            }:
+                raise ValueError("unsupported activation port")
+            key = (e.source_node_id, e.source_port, e.target_node_id, e.target_port)
+            if key in seen:
+                raise ValueError("duplicate edge")
+            seen.add(key)
+            incoming[e.target_node_id].append(e)
+        for node in self.nodes:
+            edges = incoming[node.node_id]
+            count = sum(e.target_port == "condition" for e in edges)
+            if len(edges) - count > 1:
+                raise ValueError("multiple activation inputs")
+            if isinstance(node, (IndicatorNode, GroupNode, WorkflowConditionNode)):
+                valid = count == 0
+                if (
+                    isinstance(node, WorkflowConditionNode)
+                    and node.config.workflow_id == self.workflow_id
+                ):
+                    raise ValueError("self workflow reference")
+            elif isinstance(node, LogicNode):
+                valid = count == 1 if node.config.operator == "NOT" else count >= 2
+                if node.config.operator == "N_OF_M":
+                    valid = valid and node.config.minimum <= count
+            elif node.node_type in {"sequence", "join"}:
+                valid = count >= 2
+            else:
+                valid = count == 1
+            if not valid:
+                raise ValueError("invalid input arity")
+        self.order()
+        # Independent Stop paths cannot be branch-gated or action-dependent.
+        for node in self.nodes:
+            if node.node_type == "stop":
+                todo = [node.node_id]
+                visited: set[str] = set()
+                while todo:
+                    i = todo.pop()
+                    if i in visited:
+                        continue
+                    visited.add(i)
+                    for edge in incoming[i]:
+                        if edge.target_port != "condition" or edge.source_port != "result":
+                            raise ValueError("stop path must be independent")
+                        if nodes[edge.source_node_id].node_type in {"sequence", "branch", "join"}:
+                            raise ValueError("stop path cannot depend on execution branch")
+                        todo.append(edge.source_node_id)
+        if not any(n.node_type in {"condition_result", "intent", "stop"} for n in self.nodes):
+            raise ValueError("missing graph terminal")
+        return self
+
+    def approval_hash(self) -> str:
+        return canonical_sha256(self.model_dump(mode="json", exclude={"presentation"}))
+
+
+class Observation(Model):
+    series_id: Id
+    observation_id: Id
+    unit: Id
+    value: Number | None
+    source_event_at: Time | None
+    available_at: Time
+    quality: Literal["fixture", "missing", "stale", "unapproved", "halted"]
+
+    @model_validator(mode="after")
+    def time_order(self) -> "Observation":
+        if self.source_event_at is not None and self.source_event_at > self.available_at:
+            raise ValueError("availability precedes observation")
+        return self
+
+
+class GroupFrame(Model):
+    group_id: Id
+    version: Version
+    policy: GroupPolicy
+    samples: Annotated[tuple[PriceSample, ...], Field(max_length=100)]
+
+
+class RefreshAck(Model):
+    generation: Hash
+    status: Literal["completed", "failed"]
+
+
+class Evaluation(Model):
+    event_id: Id
+    evaluation_at: Time
+    observations: Annotated[tuple[Observation, ...], Field(max_length=200)] = ()
+    groups: Annotated[tuple[GroupFrame, ...], Field(max_length=20)] = ()
+    refresh: RefreshAck | None = None
+
+    @model_validator(mode="after")
+    def check(self) -> "Evaluation":
+        if len({x.series_id for x in self.observations}) != len(self.observations):
+            raise ValueError("duplicate series")
+        if len({(x.group_id, x.version) for x in self.groups}) != len(self.groups):
+            raise ValueError("duplicate group frame")
+        if any(x.policy.as_of != self.evaluation_at for x in self.groups):
+            raise ValueError("group as-of mismatch")
+        return self
+
+
+class Memory(Model):
+    last_ref: str | None = None
+    last_raw: Truth = Truth.UNKNOWN
+    last_value: Number | None = None
+    baseline: Number | None = None
+    extreme: Number | None = None
+    armed: bool = True
+    hits: int = 0
+    stage: int = 0
+    since: Time | None = None
+    expires: Time | None = None
+
+
+class RefreshRequest(Model):
+    generation: Hash
+    node_id: Id
+    created_at: Time
+    deadline_at: Time
+    dependencies: tuple[str, ...]
+
+
+class Intent(Model):
+    intent_id: Hash
+    node_id: Id
+    mode: Literal["DRY_RUN"] = "DRY_RUN"
+    instrument_id: Id
+    side: Literal["BUY", "SELL"]
+    quantity: Number
+    price: Number
+    notional_usd: Number
+    observation_id: Id
+    refresh_generation: Hash
+    external_order_allowed: Literal[False] = False
+
+
+class RunState(Model):
+    run_id: Id
+    evaluation_seq: int = 0
+    evaluation_at: Time | None = None
+    reset_epoch: int = 0
+    stopped: bool = False
+    stop_reason: str | None = None
+    memory: dict[str, Memory] = Field(default_factory=dict)
+    children: dict[str, "RunState"] = Field(default_factory=dict)
+    pending: dict[str, RefreshRequest] = Field(default_factory=dict)
+    emitted: tuple[Intent, ...] = ()
+    refresh_attempted: tuple[str, ...] = ()
+
+
+class NodeResult(Model):
+    raw: Truth
+    effective: Truth
+    reason: str
+    input_refs: tuple[str, ...] = ()
+    value: Number | None = None
+    hits: int = 0
+
+
+class EvaluationResult(Model):
+    state: RunState
+    nodes: dict[str, NodeResult]
+    refresh_requests: tuple[RefreshRequest, ...]
+    new_intents: tuple[Intent, ...]
+
+
+def truth(value: bool) -> Truth:
+    return Truth.TRUE if value else Truth.FALSE
+
+
+def compare(value: Decimal, cfg: Comparison) -> bool:
+    threshold = Decimal(cfg.threshold)
+    if cfg.operator == "BETWEEN":
+        assert cfg.upper is not None
+        return threshold <= value <= Decimal(cfg.upper)
+    return {
+        "GTE": value >= threshold,
+        "LTE": value <= threshold,
+        "GT": value > threshold,
+        "LT": value < threshold,
+        "EQ": value == threshold,
+    }[cfg.operator]
+
+
+def fresh(obs: Observation | None, now: datetime, unit: str, age: int) -> bool:
+    return bool(
+        obs
+        and obs.quality == "fixture"
+        and obs.unit == unit
+        and obs.value is not None
+        and obs.source_event_at is not None
+        and obs.available_at <= now
+        and 0 <= (now - obs.source_event_at).total_seconds() <= age
+    )
+
+
+def sample_condition(
+    cfg: Comparison, value: str | None, refs: tuple[str, ...], old: Memory
+) -> tuple[NodeResult, Memory]:
+    if value is None:
+        # A gap cannot prove a crossing or preserve a reversal extreme.
+        memory = old.model_copy(
+            update={"last_value": None, "last_raw": Truth.UNKNOWN, "extreme": None, "armed": True}
+        )
+        return NodeResult(
+            raw=Truth.UNKNOWN, effective=Truth.UNKNOWN, reason="invalid_input"
+        ), memory
+    v = Decimal(value)
+    key = canonical_sha256(refs)
+    if key == old.last_ref:
+        result = old.last_raw if cfg.trigger in {"level", "change_pct"} else Truth.FALSE
+        return NodeResult(
+            raw=result, effective=result, reason="same_observation", input_refs=refs, value=value
+        ), old
+    previous = Decimal(old.last_value) if old.last_value is not None else None
+    baseline = Decimal(old.baseline) if old.baseline is not None else v
+    extreme = Decimal(old.extreme) if old.extreme is not None else v
+    armed = old.armed
+    result = Truth.UNKNOWN
+    if cfg.trigger == "level":
+        result = truth(compare(v, cfg))
+    elif cfg.trigger == "cross_up" and previous is not None:
+        result = truth(previous < Decimal(cfg.threshold) <= v)
+    elif cfg.trigger == "cross_down" and previous is not None:
+        result = truth(previous > Decimal(cfg.threshold) >= v)
+    elif cfg.trigger == "change_pct" and baseline > 0:
+        result = truth(compare((v / baseline - 1) * 100, cfg))
+    elif cfg.trigger in {"reverse_down", "reverse_up"}:
+        # Threshold must be reached first; reversal is an absolute unit/%p.
+        assert cfg.reversal is not None
+        if armed:
+            reached = (
+                v >= Decimal(cfg.threshold)
+                if cfg.trigger == "reverse_down"
+                else v <= Decimal(cfg.threshold)
+            )
+            armed = not reached
+            extreme = v
+            result = Truth.FALSE
+        else:
+            extreme = max(v, extreme) if cfg.trigger == "reverse_down" else min(v, extreme)
+            delta = extreme - v if cfg.trigger == "reverse_down" else v - extreme
+            result = truth(delta >= Decimal(cfg.reversal))
+            if result == Truth.TRUE:
+                armed = True
+    memory = old.model_copy(
+        update={
+            "last_ref": key,
+            "last_value": value,
+            "last_raw": result,
+            "baseline": decimal_string(baseline),
+            "extreme": decimal_string(extreme),
+            "armed": armed,
+        }
+    )
+    return NodeResult(
+        raw=result, effective=result, reason="evaluated", input_refs=refs, value=value
+    ), memory
+
+
+def evaluate(
+    graph: Graph,
+    state: RunState,
+    event: Evaluation,
+    groups: dict[tuple[str, int], StockGroup] | None = None,
+    workflows: dict[tuple[str, int], Graph] | None = None,
+) -> EvaluationResult:
+    if state.evaluation_at is not None and event.evaluation_at <= state.evaluation_at:
+        raise ValueError("evaluation time must increase")
+    now = event.evaluation_at
+    memory, pending = dict(state.memory), dict(state.pending)
+    children = dict(state.children)
+    emitted = list(state.emitted)
+    attempted = set(state.refresh_attempted)
+    results: dict[str, NodeResult] = {}
+    requests: list[RefreshRequest] = []
+    intents: list[Intent] = []
+    nodes = {n.node_id: n for n in graph.nodes}
+    obs = {o.series_id: o for o in event.observations}
+    frames = {(f.group_id, f.version): f for f in event.groups}
+    group_defs = groups or {}
+    workflow_defs = workflows or {}
+    referenced = validate_dependencies(graph, workflow_defs)
+    stopped, stop_reason = state.stopped, state.stop_reason
+    group_sets: dict[tuple[str, int], tuple[str, ...]] = {}
+
+    def output(edge: Edge) -> Truth:
+        value = results[edge.source_node_id].effective
+        if edge.source_port == "result":
+            return value
+        if value in {Truth.SKIPPED, Truth.UNEVALUATED}:
+            return value
+        return Truth.TRUE if value.value.lower() == edge.source_port else Truth.SKIPPED
+
+    def record(
+        i: str,
+        value: Truth,
+        reason: str,
+        refs: tuple[str, ...] = (),
+        *,
+        raw: Truth | None = None,
+        hits: int = 0,
+    ) -> None:
+        results[i] = NodeResult(
+            raw=raw or value, effective=value, reason=reason, input_refs=refs, hits=hits
+        )
+
+    for i in graph.order():
+        node = nodes[i]
+        if stopped:
+            record(i, Truth.SKIPPED, "stopped")
+            continue
+        edges = [e for e in graph.edges if e.target_node_id == i]
+        active = [output(e) for e in edges if e.target_port == "activation"]
+        if active and active[0] != Truth.TRUE:
+            memory.pop(i, None)
+            children.pop(i, None)
+            record(
+                i,
+                Truth.SKIPPED if active[0] in {Truth.FALSE, Truth.SKIPPED} else Truth.UNEVALUATED,
+                "inactive",
+            )
+            continue
+        conditions = [e for e in edges if e.target_port == "condition"]
+        values = [output(e) for e in conditions]
+        refs = tuple(
+            dict.fromkeys(r for e in conditions for r in results[e.source_node_id].input_refs)
+        )
+        old = memory.get(i, Memory())
+        if isinstance(node, IndicatorNode):
+            c = node.config
+            observation = obs.get(c.series_id)
+            value = None
+            source_refs: tuple[str, ...] = ()
+            if observation and fresh(observation, now, c.unit, c.freshness_seconds):
+                value, source_refs = observation.value, (observation.observation_id,)
+            results[i], memory[i] = sample_condition(c, value, source_refs, old)
+        elif isinstance(node, GroupNode):
+            gc = node.config
+            group_key = (gc.group_id, gc.group_version)
+            group, frame = group_defs.get(group_key), frames.get(group_key)
+            value = None
+            source_refs = ()
+            if (
+                group
+                and group.checksum() == gc.group_checksum
+                and frame
+                and frame.policy.checksum() == gc.policy_checksum
+                and frame.policy.max_age_seconds <= gc.freshness_seconds
+            ):
+                snapshot = aggregate(group, frame.policy, frame.samples)
+                # Partial sets are deliberately not eligible as stateful trigger inputs.
+                if snapshot.quality == "fixture" and snapshot.valid_count == snapshot.total_count:
+                    value = snapshot.metrics[gc.metric]
+                    source_refs = tuple(x for ref in snapshot.input_refs.values() for x in ref)
+                    group_sets[group_key] = source_refs
+            results[i], memory[i] = sample_condition(gc, value, source_refs, old)
+        elif isinstance(node, WorkflowConditionNode):
+            child = workflow_defs[(node.config.workflow_id, node.config.workflow_version)]
+            child_state = children.get(i) or RunState(
+                run_id=canonical_sha256([state.run_id, i]), reset_epoch=state.reset_epoch
+            )
+            evaluated = evaluate(child, child_state, event, group_defs, workflow_defs)
+            children[i] = evaluated.state
+            result_id = next(n.node_id for n in child.nodes if n.node_type == "condition_result")
+            result = evaluated.nodes[result_id]
+            results[i] = result.model_copy(update={"reason": "child:" + result.reason})
+        elif isinstance(node, LogicNode):
+            op = node.config.operator
+            if op == "NOT":
+                v = {Truth.TRUE: Truth.FALSE, Truth.FALSE: Truth.TRUE}.get(values[0], Truth.UNKNOWN)
+            else:
+                v = combine(
+                    values,
+                    len(values) if op == "AND" else node.config.minimum if op == "N_OF_M" else 1,
+                )
+            record(i, v, "logic", refs)
+        elif isinstance(node, LatchNode):
+            raw = values[0]
+            if raw in {Truth.SKIPPED, Truth.UNEVALUATED}:
+                memory.pop(i, None)
+                record(i, raw, "inactive_latch", refs)
+                continue
+            hits, armed, expiry = old.hits, old.armed, old.expires
+            if expiry and now >= expiry:
+                hits, expiry = 0, None
+            key = canonical_sha256(refs)
+            if raw == Truth.FALSE:
+                armed = True
+            elif raw == Truth.TRUE and armed and refs and key != old.last_ref:
+                hits += 1
+                armed = False
+                if hits == 1:
+                    expiry = now + timedelta(seconds=node.config.expires_seconds)
+                old = old.model_copy(update={"last_ref": key})
+            memory[i] = old.model_copy(update={"hits": hits, "armed": armed, "expires": expiry})
+            v = (
+                Truth.TRUE
+                if hits >= node.config.hits
+                else Truth.UNKNOWN
+                if raw == Truth.UNKNOWN
+                else Truth.FALSE
+            )
+            record(i, v, "latched", refs, raw=raw, hits=hits)
+        elif isinstance(node, JoinNode):
+            selected = [v for v in values if v != Truth.SKIPPED]
+            v = (
+                combine(selected, len(selected) if node.config.policy == "ALL" else 1)
+                if selected
+                else Truth.SKIPPED
+            )
+            record(i, v, "join", refs)
+        elif isinstance(node, TimerNode):
+            raw = values[0]
+            if raw in {Truth.SKIPPED, Truth.UNEVALUATED}:
+                memory.pop(i, None)
+                record(i, raw, "inactive_timer", refs)
+                continue
+            since = old.since
+            if node.node_type == "wait":
+                since = (since or now) if raw == Truth.TRUE else None
+                v = truth((now - since).total_seconds() >= node.config.seconds) if since else raw
+            elif node.node_type == "timeout":
+                since = since or now
+                v = Truth.UNKNOWN if (now - since).total_seconds() >= node.config.seconds else raw
+            else:
+                v = raw
+                if raw == Truth.TRUE:
+                    if since and (now - since).total_seconds() < node.config.seconds:
+                        v = Truth.FALSE
+                    elif old.last_raw != Truth.TRUE:
+                        since = now
+                    else:
+                        v = Truth.FALSE
+            memory[i] = old.model_copy(update={"since": since, "last_raw": raw})
+            record(i, v, node.node_type, refs, raw=raw)
+        elif node.node_type == "sequence":
+            stage = old.stage
+            if stage < len(values) and values[stage] == Truth.TRUE:
+                stage_refs = results[conditions[stage].source_node_id].input_refs
+                key = canonical_sha256([stage, stage_refs])
+                if stage_refs and key != old.last_ref:
+                    stage += 1
+                    old = old.model_copy(update={"last_ref": key})
+            memory[i] = old.model_copy(update={"stage": stage})
+            v = (
+                Truth.TRUE
+                if stage == len(values)
+                else Truth.UNKNOWN
+                if values[stage] == Truth.UNKNOWN
+                else Truth.FALSE
+            )
+            record(i, v, f"sequence:{stage}/{len(values)}", refs)
+        else:
+            record(i, values[0], node.node_type, refs)
+
+    # All independent stop paths evaluated before ANY intent. Stop is durable.
+    if not stopped and any(
+        results[n.node_id].effective == Truth.TRUE for n in graph.nodes if n.node_type == "stop"
+    ):
+        stopped, stop_reason = True, "interrupt"
+    stop_uncertain = any(
+        results[n.node_id].effective != Truth.FALSE for n in graph.nodes if n.node_type == "stop"
+    )
+    for n in graph.nodes:
+        if not isinstance(n, IntentNode):
+            continue
+        i, cfg = n.node_id, n.config
+        prior = results[i]
+        if stopped or stop_uncertain:
+            pending.pop(i, None)
+            record(i, Truth.SKIPPED if stopped else Truth.UNKNOWN, "stop_gate", prior.input_refs)
+            continue
+        if prior.effective != Truth.TRUE:
+            pending.pop(i, None)
+            attempted.discard(i)
+            continue
+        if any(x.node_id == i for x in emitted):
+            record(i, Truth.SKIPPED, "intent_already_emitted", prior.input_refs)
+            continue
+        risk = graph.risk
+        price = obs.get(cfg.price_series_id)
+        # Conservatively require all graph source inputs to be valid for this
+        # first fixture barrier; no UNKNOWN branch can waive risk data.
+        sources = [
+            n2
+            for g in (graph, *referenced)
+            for n2 in g.nodes
+            if isinstance(n2, (IndicatorNode, GroupNode))
+        ]
+        deps = {cfg.price_series_id}
+        quality_ok = True
+        for source in sources:
+            if isinstance(source, IndicatorNode):
+                sc = source.config
+                deps.add(sc.series_id)
+                quality_ok &= fresh(obs.get(sc.series_id), now, sc.unit, sc.freshness_seconds)
+            else:
+                gc = source.config
+                deps.add(f"group:{gc.group_id}:{gc.group_version}")
+                group_key = (gc.group_id, gc.group_version)
+                group, frame = group_defs.get(group_key), frames.get(group_key)
+                if (
+                    group is None
+                    or frame is None
+                    or group.checksum() != gc.group_checksum
+                    or frame.policy.checksum() != gc.policy_checksum
+                    or frame.policy.max_age_seconds > gc.freshness_seconds
+                ):
+                    quality_ok = False
+                else:
+                    snapshot = aggregate(group, frame.policy, frame.samples)
+                    quality_ok &= (
+                        snapshot.quality == "fixture"
+                        and snapshot.valid_count == snapshot.total_count
+                        and snapshot.metrics[gc.metric] is not None
+                    )
+        if (
+            not price
+            or not fresh(price, now, "USD", risk.price_freshness_seconds)
+            or not quality_ok
+            or cfg.instrument_id not in risk.instrument_ids
+            or len(emitted) >= risk.max_intents
+            or Decimal(cfg.quantity) > Decimal(risk.max_quantity)
+        ):
+            pending.pop(i, None)
+            record(i, Truth.UNKNOWN, "risk_or_quality", prior.input_refs)
+            continue
+        assert price.value is not None
+        notional = Decimal(cfg.quantity) * Decimal(price.value)
+        total_notional = notional + sum((Decimal(x.notional_usd) for x in emitted), Decimal(0))
+        if not 0 < notional or total_notional > Decimal(risk.max_notional_usd):
+            record(i, Truth.UNKNOWN, "notional_limit", prior.input_refs)
+            pending.pop(i, None)
+            continue
+        request = pending.get(i)
+        if request:
+            if now >= request.deadline_at or (
+                event.refresh
+                and event.refresh.generation == request.generation
+                and event.refresh.status == "failed"
+            ):
+                pending.pop(i)
+                record(i, Truth.UNKNOWN, "refresh_failed_or_expired", prior.input_refs)
+            elif (
+                event.refresh
+                and event.refresh.generation == request.generation
+                and event.refresh.status == "completed"
+            ):
+                intent = Intent(
+                    intent_id=canonical_sha256([state.run_id, graph.approval_hash(), i]),
+                    node_id=i,
+                    instrument_id=cfg.instrument_id,
+                    side=cfg.side,
+                    quantity=cfg.quantity,
+                    price=price.value,
+                    notional_usd=decimal_string(notional),
+                    observation_id=price.observation_id,
+                    refresh_generation=request.generation,
+                )
+                pending.pop(i)
+                emitted.append(intent)
+                intents.append(intent)
+                record(i, Truth.TRUE, "dry_run_intent", prior.input_refs)
+            else:
+                record(i, Truth.UNKNOWN, "refresh_pending", prior.input_refs)
+        elif i not in attempted:
+            request = RefreshRequest(
+                generation=canonical_sha256([state.run_id, state.reset_epoch, i, event.event_id]),
+                node_id=i,
+                created_at=now,
+                deadline_at=now + timedelta(seconds=risk.refresh_timeout_seconds),
+                dependencies=tuple(sorted(deps)),
+            )
+            pending[i] = request
+            attempted.add(i)
+            requests.append(request)
+            record(i, Truth.UNKNOWN, "refresh_requested", prior.input_refs)
+        else:
+            record(i, Truth.UNKNOWN, "refresh_rearm_required", prior.input_refs)
+    if stopped:
+        pending.clear()
+    return EvaluationResult(
+        state=state.model_copy(
+            update={
+                "evaluation_seq": state.evaluation_seq + 1,
+                "evaluation_at": now,
+                "memory": memory,
+                "children": children,
+                "pending": pending,
+                "emitted": tuple(emitted),
+                "refresh_attempted": tuple(sorted(attempted)),
+                "stopped": stopped,
+                "stop_reason": stop_reason,
+            }
+        ),
+        nodes=results,
+        refresh_requests=tuple(requests),
+        new_intents=tuple(intents),
+    )
+
+
+def validate_dependencies(
+    graph: Graph, workflows: dict[tuple[str, int], Graph]
+) -> tuple[Graph, ...]:
+    """Bound expanded call tree; prohibit effects and cycles across versions."""
+    found: dict[tuple[str, int], Graph] = {}
+    count = 0
+
+    def walk(current: Graph, path: tuple[str, ...]) -> None:
+        nonlocal count
+        count += len(current.nodes)
+        if count > 300 or len(path) > 8:
+            raise ValueError("workflow dependency expansion limit")
+        for node in current.nodes:
+            if not isinstance(node, WorkflowConditionNode):
+                continue
+            cfg = node.config
+            key = (cfg.workflow_id, cfg.workflow_version)
+            child = workflows.get(key)
+            if cfg.workflow_id in path:
+                raise ValueError("cross-workflow cycle")
+            if (
+                child is None
+                or (child.workflow_id, child.workflow_version) != key
+                or child.approval_hash() != cfg.approval_hash
+            ):
+                raise ValueError("missing or mismatched child workflow")
+            if (
+                any(n.node_type in {"intent", "stop"} for n in child.nodes)
+                or sum(n.node_type == "condition_result" for n in child.nodes) != 1
+            ):
+                raise ValueError("child workflow must be condition-only")
+            found[key] = child
+            walk(child, (*path, child.workflow_id))
+
+    walk(graph, (graph.workflow_id,))
+    return tuple(found[k] for k in sorted(found))
