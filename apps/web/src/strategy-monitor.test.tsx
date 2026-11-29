@@ -1,10 +1,21 @@
 import "@testing-library/jest-dom/vitest";
-import { cleanup, render, screen, within } from "@testing-library/react";
-import { afterEach, expect, test } from "vitest";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
+import { afterEach, expect, test, vi } from "vitest";
 import type { RunLiveView } from "./strategy-api";
-import { CommittedMonitor, ConditionOverview } from "./strategy-monitor";
+import {
+  CommittedMonitor,
+  ConditionOverview,
+  GroupMonitor,
+} from "./strategy-monitor";
 
 afterEach(cleanup);
+afterEach(() => vi.unstubAllGlobals());
 
 type NodeView = RunLiveView["nodes"][number];
 type NodeResult = NonNullable<NodeView["result"]>;
@@ -109,4 +120,94 @@ test("shows historical clock records separately from recent poll evidence", () =
   expect(screen.getByText(/평가 대기 1/)).toBeInTheDocument();
   expect(screen.getByText("마지막 확정 평가 기록 (과거)")).toBeInTheDocument();
   expect(screen.getByText("UNKNOWN / UNKNOWN")).toBeInTheDocument();
+});
+
+test("group metadata is separate from permission-checked historical replay", async () => {
+  const view: NonNullable<RunLiveView["committed_group"]> = {
+    status: "managed",
+    ordinal: 34,
+    request_id: "r34",
+    frame_hash: "a".repeat(64),
+    evaluated_at: "2026-11-25T16:00:00Z",
+    frame_kind: "ready",
+    checkpoint_ordinal: 32,
+    execution_allowed: false,
+    poll_recent_seconds: 120,
+    polls: [
+      { kind: "clock", checked_at: null, result: "idle", recent: true },
+      {
+        kind: "event",
+        checked_at: null,
+        result: "waiting_clock_poll",
+        recent: false,
+      },
+    ],
+  };
+  const fetcher = vi
+    .fn()
+    .mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        run_id: "run",
+        request_id: "r34",
+        ordinal: 34,
+        frame_hash: view.frame_hash,
+        execution_allowed: false,
+        source_quality_ok: true,
+        nodes: {
+          cross: {
+            raw: "TRUE",
+            effective: "TRUE",
+            value: null,
+            reason: "cross",
+            hits: 1,
+          },
+        },
+      }),
+    })
+    .mockResolvedValueOnce({ ok: false, status: 403 });
+  vi.stubGlobal("fetch", fetcher);
+  const { rerender } = render(<GroupMonitor runId="run" view={view} />);
+  expect(screen.getByText(/그룹 평가 #34/)).toHaveTextContent("Checkpoint #32");
+  expect(
+    screen.getByText(/event Worker · 최근 정상 poll 미확인/),
+  ).toBeInTheDocument();
+  expect(fetcher).not.toHaveBeenCalled();
+  fireEvent.click(
+    screen.getByRole("button", { name: "원본 검증 및 상세 조건 조회" }),
+  );
+  expect(await screen.findByText("TRUE / TRUE")).toBeInTheDocument();
+  expect(fetcher.mock.calls[0]?.[0]).toBe(
+    "/api/v1/strategy/dry-runs/run/group-sequence/r34",
+  );
+  rerender(
+    <GroupMonitor
+      runId="run"
+      view={{
+        ...view,
+        ordinal: 35,
+        request_id: "r35",
+        frame_hash: "b".repeat(64),
+      }}
+    />,
+  );
+  expect(screen.queryByText("TRUE / TRUE")).not.toBeInTheDocument();
+  fireEvent.click(
+    screen.getByRole("button", { name: "원본 검증 및 상세 조건 조회" }),
+  );
+  expect(await screen.findByText(/상세 조회 불가/)).toBeInTheDocument();
+  rerender(
+    <GroupMonitor
+      runId="run"
+      view={{
+        ...view,
+        status: "authority_changed",
+        ordinal: 0,
+        request_id: null,
+        frame_hash: null,
+        polls: [],
+      }}
+    />,
+  );
+  expect(screen.queryByRole("button")).not.toBeInTheDocument();
 });

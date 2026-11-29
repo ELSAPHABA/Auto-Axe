@@ -24,12 +24,17 @@ from cryptography.x509.oid import NameOID
 from starlette.responses import FileResponse
 from starlette.staticfiles import StaticFiles
 from test_workflow_db import IMAGE, ISSUER, OWNER, SCOPES
+from test_workflow_group_sequence import pinned_graph
+from test_workflow_intraday_market import NOW, REFERENCE, group
 from test_workflow_market_ingress import market_graph
 from testcontainers.postgres import PostgresContainer
 
+from autoaxe.domain.equity_price import SOURCE
 from autoaxe.domain.market import Candidate
+from autoaxe.domain.stock_groups import GroupPolicy
 from autoaxe.entrypoints.api import create_app
 from autoaxe.entrypoints.workflow_market_ingress_cli import run_once
+from autoaxe.infrastructure import workflow_group_sequence as group_sequence
 from autoaxe.infrastructure import workflow_store as store
 from autoaxe.infrastructure.db_bootstrap import provision
 from autoaxe.infrastructure.market_store import ingest, set_permission
@@ -280,6 +285,85 @@ def test_real_browser_https_roundtrip(monkeypatch, tmp_path):
                 )
                 assert result.returncode == 0, (result.stderr or "")[:3000]
                 assert "committed monitor passed" in result.stdout
+                # Actual group reference ledger, with a controlled historical
+                # session and deliberately absent quotes. No mocked BFF data.
+                definition = group()
+                policy = GroupPolicy(
+                    as_of=NOW,
+                    reference_at=REFERENCE,
+                    session_id="2026-11-25",
+                    max_age_seconds=10,
+                    max_skew_seconds=5,
+                )
+                graph = pinned_graph(definition, policy)
+                group_run = "browser-group-committed"
+                with psycopg.connect(app_dsn) as c:
+                    store.save_definition(c, OWNER, definition, 0)
+                    store.save_definition(c, OWNER, graph, 0)
+                    payload = store.reserve_run(
+                        c, OWNER, group_run, graph.workflow_id, 1, graph.approval_hash()
+                    )
+                    auth_version = c.execute(
+                        "SELECT auth_version FROM identity.user_grants WHERE subject_ref=%s",
+                        (OWNER,),
+                    ).fetchone()[0]
+                with psycopg.connect(dry_dsn) as c:
+                    store.import_run(c, OWNER, group_run, payload)
+                with psycopg.connect(app_dsn) as c:
+                    store.acknowledge_run(c, OWNER, group_run, payload)
+                    digest = store.check_import(c, OWNER, group_run)
+                with psycopg.connect(admin, dbname="autoaxe_market") as c:
+                    set_permission(
+                        c,
+                        SOURCE,
+                        approved=True,
+                        evidence="disposable-browser-group",
+                        fetch=True,
+                        storage=True,
+                    )
+                original_snapshot = group_sequence.market_snapshot
+
+                def controlled_snapshot(c):
+                    original_snapshot(c)
+                    return NOW
+
+                with monkeypatch.context() as patch:
+                    patch.setattr(group_sequence, "market_snapshot", controlled_snapshot)
+                    with (
+                        psycopg.connect(dry_dsn) as mode,
+                        psycopg.connect(dsn("autoaxe_market", "read")) as market,
+                    ):
+                        group_result = group_sequence.replay(
+                            mode,
+                            market,
+                            OWNER,
+                            group_run,
+                            digest,
+                            auth_version,
+                            "browser-group-seed",
+                            policy=policy,
+                        )
+                        assert group_result is not None and group_result.reason == "unknown"
+                result = subprocess.run(
+                    ["node", "tests/strategy-real.mjs"],
+                    cwd=web,
+                    input=json.dumps(
+                        {
+                            "origin": origin,
+                            "sid": sid,
+                            "csrf": csrf,
+                            "spki": spki,
+                            "groupRun": group_run,
+                        }
+                    ),
+                    capture_output=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=45,
+                    check=False,
+                )
+                assert result.returncode == 0, (result.stderr or "")[:3000]
+                assert "group monitor passed" in result.stdout
             finally:
                 if capture_worker is not None:
                     capture_worker.terminate()

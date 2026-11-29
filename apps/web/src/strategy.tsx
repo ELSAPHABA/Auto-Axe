@@ -1762,7 +1762,11 @@ export function WorkflowsPage() {
           </p>
         )}
         {run && (
-          <RunLiveMonitor key={"live:" + run.run_id} runId={run.run_id} />
+          <RunLiveMonitor
+            key={"live:" + run.run_id}
+            runId={run.run_id}
+            onCommitted={setCommittedEnrolled}
+          />
         )}
         {run && !committedEnrolled && (
           <MarketCapture

@@ -237,6 +237,25 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
         assert recorded[3]["nodes"]["latch"]["hits"] == 2
         assert recorded[3]["nodes"]["out"]["effective"] == "TRUE"
         assert recorded[4]["nodes"]["members"]["effective"] == "TRUE"
+        live_path = ROOT + f"/dry-runs/{run_id}/live-view"
+
+        def monitor():
+            response = owner.get(live_path)
+            assert response.status_code == 200, response.text
+            view = response.json()
+            assert view["committed_enrolled"] and view["evaluation_seq"] == 0
+            assert view["committed"] is None
+            return view["committed_group"]
+
+        manual = monitor()
+        assert manual["status"] == "manual" and manual["ordinal"] == 5
+        assert manual["request_id"] == "r5" and manual["frame_hash"] == recorded[4]["frame_hash"]
+        assert "nodes" not in manual and "pairs" not in manual
+        assert owner.get(ROOT + f"/dry-runs/{run_id}/detail").json()["committed_enrolled"]
+        overview = owner.get(ROOT + "/dry-runs").json()
+        assert next(r for r in overview["data"] if r["run_id"] == run_id)["status"] == "COMMITTED"
+        assert overview["active_runs"] == 0
+        assert other.get(live_path).status_code in (401, 403, 404)
         assert owner.post(path + "r5", json=body).json() == recorded[4]
         simulated += timedelta(milliseconds=50)
         assert owner.post(path + "duplicate", json=body).status_code == 409
@@ -418,11 +437,16 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
         assert clock_once(*args, enroll=True) == "active"
         assert clock_once(*args, enroll=True) == "active"
         assert clock_once(*args, evaluate=True) == "waiting_clock_poll"
+        assert monitor()["status"] == "waiting_clock_poll"
+        assert monitor()["checkpoint_ordinal"] == 32
         assert clock_once(*args) == "waiting_clock_recovery"
         assert owner.post(path + "manual-after-enroll", json=body).status_code == 409
         simulated += timedelta(seconds=1)
         assert clock_once(*args) == "clocked"  # initial continuity fence
         assert clock_once(*args, evaluate=True) == "idle"
+        managed = monitor()
+        assert managed["status"] == "managed" and managed["frame_kind"] == "clock"
+        assert all(p["recent"] for p in managed["polls"])
 
         def latest():
             with psycopg.connect(dry) as c:
@@ -477,6 +501,7 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
         quotes("104", "52")
         assert clock_once(*args, evaluate=True) == "waiting_clock_poll"
         assert latest()[1]["ordinal"] == 40
+        assert monitor()["status"] == "waiting_clock_poll"
         from autoaxe.infrastructure import workflow_group_readiness as readiness
 
         with psycopg.connect(dry) as c, psycopg.connect(reader) as market:
@@ -512,6 +537,9 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
         reset = owner.get(path + reset_id).json()
         assert all(n["reason"] == "clock_reset" for n in reset["nodes"].values())
         assert owner.post(ROOT + f"/dry-runs/{run_id}/stop").status_code == 200
+        stopped = monitor()
+        assert stopped["status"] == "stopped" and stopped["ordinal"] == 43
+        assert not any(p["recent"] for p in stopped["polls"])
         assert clock_once(app, dry, reader, OWNER, run_id) == "stopped"
         assert owner.post(path + "stopped", json=body).status_code == 409
         assert owner.get(path + "r2").json() == recorded[1]
@@ -520,3 +548,28 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
                 c, SOURCE, approved=False, evidence="revoked", fetch=False, storage=False
             )
         assert owner.get(path + "r2").status_code == 403
+        # The metadata-only view cannot bypass current source permission checks.
+        assert "nodes" not in monitor()
+        with psycopg.connect(admin, dbname="autoaxe_app") as c:
+            c.execute(
+                "UPDATE identity.user_grants SET auth_version=auth_version+1 WHERE subject_ref=%s",
+                (OWNER,),
+            )
+        assert owner.get(live_path).status_code == 401
+        with psycopg.connect(app) as c:
+            new_sid, _ = create_session(c, OWNER, ISSUER, datetime.now(UTC) + timedelta(hours=1))
+        owner.cookies.set("__Host-autoaxe-sid", new_sid)
+        redacted = monitor()
+        assert redacted["status"] == "authority_changed" and redacted["ordinal"] == 0
+        assert redacted["request_id"] is None and redacted["frame_hash"] is None
+        assert redacted["polls"] == []
+        with psycopg.connect(admin, dbname="autoaxe_app") as c:
+            c.execute(
+                "UPDATE identity.user_grants SET scopes=%s::jsonb,auth_version=auth_version+1 "
+                "WHERE subject_ref=%s",
+                (SCOPES, OWNER),
+            )
+        with psycopg.connect(app) as c:
+            new_sid, _ = create_session(c, OWNER, ISSUER, datetime.now(UTC) + timedelta(hours=1))
+        owner.cookies.set("__Host-autoaxe-sid", new_sid)
+        assert monitor() is None

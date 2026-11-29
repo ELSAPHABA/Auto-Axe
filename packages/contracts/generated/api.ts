@@ -1992,6 +1992,48 @@ export interface components {
              */
             node_type: "group_member_condition";
         };
+        /** GroupMonitor */
+        GroupMonitor: {
+            /**
+             * Checkpoint Ordinal
+             * @default 0
+             */
+            checkpoint_ordinal: number;
+            /** Evaluated At */
+            evaluated_at?: string | null;
+            /**
+             * Execution Allowed
+             * @default false
+             * @constant
+             */
+            execution_allowed: false;
+            /** Frame Hash */
+            frame_hash?: string | null;
+            /** Frame Kind */
+            frame_kind?: ("ready" | "unknown" | "clock") | null;
+            /**
+             * Ordinal
+             * @default 0
+             */
+            ordinal: number;
+            /**
+             * Poll Recent Seconds
+             * @default 120
+             */
+            poll_recent_seconds: number;
+            /**
+             * Polls
+             * @default []
+             */
+            polls: components["schemas"]["GroupPoll"][];
+            /** Request Id */
+            request_id?: string | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "manual" | "managed" | "waiting_clock_poll" | "stopped" | "authority_changed";
+        };
         /** GroupNode */
         GroupNode: {
             config: components["schemas"]["GroupConfig"];
@@ -2154,6 +2196,20 @@ export interface components {
              * @enum {string}
              */
             threshold_operator: "GTE" | "LTE";
+        };
+        /** GroupPoll */
+        GroupPoll: {
+            /** Checked At */
+            checked_at: string | null;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "clock" | "event";
+            /** Recent */
+            recent: boolean;
+            /** Result */
+            result: string | null;
         };
         /** GroupRecord */
         GroupRecord: {
@@ -3555,6 +3611,12 @@ export interface components {
             as_of: string;
             clock: components["schemas"]["ClockStatus"];
             committed?: components["schemas"]["CommittedMonitor"] | null;
+            /**
+             * Committed Enrolled
+             * @default false
+             */
+            committed_enrolled: boolean;
+            committed_group?: components["schemas"]["GroupMonitor"] | null;
             /** Condition Summary */
             condition_summary: components["schemas"]["ConditionSummary"][];
             /** Evaluation At */

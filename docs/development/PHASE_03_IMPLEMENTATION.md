@@ -17,6 +17,8 @@
 
 ## 현재 구조
 
+Session 26: 기존 0048 group history/anchor/polls의 bounded metadata-only REST/SSE monitor, owner scopes/auth version 검증, COMMITTED overview 및 fixture lane UI guard. 상세 조건은 명시 원본 재생 GET으로 현재 source 권한/참조/hash 검증 후 과거 판정만 표시. 현재 source signal/uptime/주문 가능성 아님. 실제 Chromium HTTPS BFF/PG17 SSE 및 Stop 확인. [Session 26](../../.ai-context/phases/phase-03/2026-11-30-26.md).
+
 Session 25: 0048 managed group enrollment 및 poll evidence, 기존 seed history/auth/policy pin, clock freshness120초 및 recovery fence, 자동 latest-pair 평가(중간 version gap은 memory reset), manual append 차단, 원본 head/refs 및 기존 checkpoint replay 유지. 명시 CLI --enroll/--evaluate와 clock worker, 동일 transaction poll 기록. 그룹 모니터 REST/SSE/UI, 장기 운영/다중 그룹/Intent는 후속. [Session 25](../../.ai-context/phases/phase-03/2026-11-30-25.md).
 
 Session 24: group clock-only frame(reason=clock, optional invalidate)은 신규 price/ref/조건 달성 없이 input loss/정규장 경계/latch expiry/실제 epoch reset을 처리한다. 기존 frame/hash/anchor 포맷 유지, 별도 owner-authorized run-scoped workflow_group_clock_cli, run lock/Stop/원본 replay 및 frame+anchor 원자성. PG17 동시성/rollback/close, pure latch expiry 검증. group readiness/market evaluation worker/UI 및 실제 운영은 후속. [Session 24](../../.ai-context/phases/phase-03/2026-11-30-24.md).

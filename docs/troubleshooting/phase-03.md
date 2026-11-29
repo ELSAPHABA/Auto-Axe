@@ -1,5 +1,10 @@
 # Phase 3 트러블슈팅
 
+## TS-03-23 — 그룹 모니터와 상세 재생 분리
+
+- 자동 REST/SSE는 최신 원장 frame/checkpoint/poll metadata만 조회하고, 가격·수익률·판정·원본 refs를 전송하지 않는다. 그룹 상세는 명시 GET 재생 및 현재 source permission 검증. 기존 fixture 활성 집계와 분리. auth 변경 및 scope 누락은 redacted/null, fixture controls는 lane flag에 따라 숨김.
+- 초기 mypy RunState import/Ruff 길이/TS test index undefined 오류 수정. PG17/실제 HTTPS Chromium SSE 및 Stop 검증. 같은 frame에서 source permission만 바뀔 때 이미 조회한 과거 결과의 즉시 삭제를 보증하지 않음; 재조회 실패 시 제거. [Session 26](../../.ai-context/phases/phase-03/2026-11-30-26.md).
+
 ## TS-03-22 — 관리형 그룹 Worker readiness
 
 - 0048 이후 seed group sequence를 --enroll로 명시 등록. clock 120초 성공 poll 누락/만료 시 --evaluate waiting_clock_poll. clock recovery는 memory invalidation 후 같은 transaction에서 poll 기록; 시각 증가 불가 시 waiting_clock_recovery. rollback은 복구로 인정하지 않는다. 등록 후 신규 manual append 금지.

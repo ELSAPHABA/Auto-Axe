@@ -4,6 +4,8 @@
 
 ## METADATA (메타데이터)
 
+- **최신 Phase 3 Session 26 (2026-11-30):** [group REST/SSE monitor](phases/phase-03/2026-11-30-26.md). Session25 regression5 pass 및 6404eb4 push 성공. GroupMonitor metadata only/owner scopes/auth redact, overview COMMITTED, latest frame/checkpoint/poll, explicit original replay detail, SSE lane flag로 fixture UI 차단, generated API/TS. PG17 및 신규 build 실제 Chromium HTTPS/BFF/SSE/Stop, web27 tests. Phase3 IN_PROGRESS: multi-group/relative/speed/child/공통 workflow, Intent/risk/active refresh/activation/ordinal·editor/exit. 실제 provider/실거래/운영 배포 없음.
+
 - **최신 Phase 3 Session 25 (2026-11-30):** [managed group worker/readiness](phases/phase-03/2026-11-30-25.md). 시작 main 1072aa3 clean, Session23/24 CI success. 0048 opt-in enrollment/auth/policy pin + clock/event poll, 120s clock freshness 및 recovery invalidation, manual guard, DB-only latest pair automatic evaluation, head/continuity/discontinuity, old hash/anchor 유지. PG17 43 frames/rollback/recovery/skip/Stop 및 비통합 검증. Phase3 IN_PROGRESS: group monitor REST/SSE/UI, multiple group/child/relative/speed, Intent/risk/active refresh/activation/ordinal·exit. 실제 provider/실거래/운영 배포 없음.
 
 - **최신 Phase 3 Session 24 (2026-11-30):** [independent group clock](phases/phase-03/2026-11-30-24.md). Session23 2743a2a push 성공, CI 46292961049 in_progress 최초 확인. group clock-only frame reason=clock/optional invalidate, 기존 hash/anchor 호환, zero new refs/no achievement, input/session invalidation 및 latch expiry/epoch reset, 명시 run-scoped group clock CLI owner grant/Stop/transaction. PG17 rollback/concurrency/close/recovery 및 pure expiry 검증. Phase3 IN_PROGRESS: group readiness/evaluation worker/UI, multi-group/child/relative/speed, Intent/risk/active refresh/activation/ordinal·exit. 실제 provider/실거래/운영 배포 없음.

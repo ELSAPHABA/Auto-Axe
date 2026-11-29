@@ -1,10 +1,12 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link } from "react-router";
 import {
   type RunOverview,
   type RunSummary,
   type RunLiveView,
+  strategyRequest,
 } from "./strategy-api";
+import type { components } from "../../../packages/contracts/generated/api";
 import { useWorkflowStream } from "./strategy-stream";
 
 function overview(raw: unknown): RunOverview {
@@ -264,7 +266,126 @@ export function CommittedMonitor({
   );
 }
 
-export function RunLiveMonitor({ runId }: { runId: string }) {
+type GroupResult = components["schemas"]["GroupSequenceResult"];
+
+function GroupHistory({
+  runId,
+  view,
+}: {
+  runId: string;
+  view: NonNullable<RunLiveView["committed_group"]>;
+}) {
+  const [result, setResult] = useState<GroupResult | null>(null);
+  const [status, setStatus] = useState<"idle" | "loading" | "error">("idle");
+  async function load() {
+    if (!view.request_id) return;
+    setResult(null);
+    setStatus("loading");
+    try {
+      const data = await strategyRequest<GroupResult>(
+        "/dry-runs/" +
+          encodeURIComponent(runId) +
+          "/group-sequence/" +
+          encodeURIComponent(view.request_id),
+      );
+      if (
+        data.run_id !== runId ||
+        data.request_id !== view.request_id ||
+        data.ordinal !== view.ordinal ||
+        data.frame_hash !== view.frame_hash ||
+        data.execution_allowed !== false ||
+        Object.values(data.nodes).some((n) => n.value != null)
+      )
+        throw Error("invalid group history");
+      setResult(data);
+      setStatus("idle");
+    } catch {
+      setStatus("error");
+    }
+  }
+  return (
+    <>
+      <button
+        disabled={status === "loading" || !view.request_id}
+        onClick={() => void load()}
+      >
+        원본 검증 및 상세 조건 조회
+      </button>
+      {status === "error" && (
+        <small>상세 조회 불가 · 원본 또는 권한 확인 필요</small>
+      )}
+      {result && (
+        <div className="strategy-stack">
+          <small>
+            과거 평가 원본 재생 · 당시 입력 품질{" "}
+            {result.source_quality_ok ? "확인" : "불완전"}
+          </small>
+          <div className="strategy-metrics">
+            {Object.entries(result.nodes).map(([id, n]) => (
+              <div key={id}>
+                <small>{id}</small>
+                <strong>
+                  {n.raw} / {n.effective}
+                </strong>
+                <span>
+                  {n.reason} · hit {n.hits}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
+export function GroupMonitor({
+  runId,
+  view,
+}: {
+  runId: string;
+  view: NonNullable<RunLiveView["committed_group"]>;
+}) {
+  return (
+    <section aria-label="확정 그룹 조건 모니터링" className="strategy-stack">
+      <h4>확정 그룹 조건 모니터링</h4>
+      <p>
+        등록 상태 {view.status} · 그룹 평가 #{view.ordinal} ·{" "}
+        {view.frame_kind ?? "—"} · Checkpoint #{view.checkpoint_ordinal}
+      </p>
+      <small>
+        실행 불허 · 마지막 기록 {view.evaluated_at ?? "—"} · 현재 시장 신호가
+        아님
+      </small>
+      {view.polls.map((p) => (
+        <small key={p.kind}>
+          {p.kind} Worker ·{" "}
+          {p.recent ? "최근 정상 poll 확인" : "최근 정상 poll 미확인"} ·{" "}
+          {p.checked_at ?? "—"} · {p.result ?? "—"}
+        </small>
+      ))}
+      <small>
+        최근 poll 기준 {view.poll_recent_seconds}초 · 프로세스 가동 및 현재
+        공급원 권한을 보장하지 않음
+      </small>
+      {view.request_id && view.status !== "authority_changed" && (
+        <GroupHistory
+          key={runId + ":" + view.request_id + ":" + view.frame_hash}
+          runId={runId}
+          view={view}
+        />
+      )}
+    </section>
+  );
+}
+
+export function RunLiveMonitor({
+  runId,
+  onCommitted,
+}: {
+  runId: string;
+  onCommitted?: (committed: boolean) => void;
+}) {
   const path = "/dry-runs/" + encodeURIComponent(runId);
   const { data, status, asOf } = useWorkflowStream(
     path + "/stream",
@@ -272,6 +393,9 @@ export function RunLiveMonitor({ runId }: { runId: string }) {
     detail,
   );
   const v = data?.run_id === runId ? data : null;
+  useEffect(() => {
+    if (v?.committed_enrolled) onCommitted?.(true);
+  }, [v?.committed_enrolled, onCommitted]);
   return (
     <div className="strategy-stack" aria-label="실시간 실행 상태">
       <h3>실시간 실행 상태</h3>
@@ -288,7 +412,7 @@ export function RunLiveMonitor({ runId }: { runId: string }) {
       {v && (
         <>
           <p>
-            {v.committed ? "합성 원장 순번" : "서버 평가 순번"}{" "}
+            {v.committed_enrolled ? "합성 원장 순번" : "서버 평가 순번"}{" "}
             {v.evaluation_seq} · v{v.workflow_version} · 리셋 주기{" "}
             {v.reset_epoch} · {v.stopped ? "중단" : v.clock.status} · 대기{" "}
             {v.pending_count} · Intent {v.intent_count}
@@ -297,8 +421,12 @@ export function RunLiveMonitor({ runId }: { runId: string }) {
             평가 시각 {v.evaluation_at ?? "—"} · 다음 리셋{" "}
             {v.next_reset_at ?? "—"} · {v.approval_hash}
           </small>
-          {v.committed ? (
+          {v.committed_group ? (
+            <GroupMonitor runId={runId} view={v.committed_group} />
+          ) : v.committed ? (
             <CommittedMonitor view={v.committed} />
+          ) : v.committed_enrolled ? (
+            <small>확정 조건 전용 실행 · 상세 조회 권한 필요</small>
           ) : (
             <>
               <ConditionOverview view={v} />

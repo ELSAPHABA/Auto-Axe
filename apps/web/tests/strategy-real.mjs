@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import console from "node:console";
 import { chromium, expect } from "@playwright/test";
 
-const { origin, sid, csrf, spki, committedRun } = JSON.parse(
+const { origin, sid, csrf, spki, committedRun, groupRun } = JSON.parse(
   readFileSync(0, "utf8"),
 );
 if (!/^https:\/\/127\.0\.0\.1:\d+$/.test(origin))
@@ -33,7 +33,29 @@ try {
       ? route.continue()
       : route.abort(),
   );
-  if (committedRun) {
+  if (groupRun) {
+    await page.goto(origin + "/workflows");
+    await page.getByRole("button", { name: new RegExp(groupRun) }).click();
+    const monitor = page.getByRole("region", {
+      name: "확정 그룹 조건 모니터링",
+    });
+    await monitor.getByText(/등록 상태 manual · 그룹 평가 #1/).waitFor();
+    await page
+      .getByLabel("실시간 실행 상태")
+      .getByText(/SSE 연결/)
+      .waitFor();
+    await expect(
+      page.getByRole("button", { name: "합성 이벤트 예제" }),
+    ).toHaveCount(0);
+    await monitor
+      .getByRole("button", { name: "원본 검증 및 상세 조건 조회" })
+      .click();
+    await monitor.getByText(/과거 평가 원본 재생/).waitFor();
+    await expect(monitor.getByText("UNKNOWN / UNKNOWN").first()).toBeVisible();
+    await page.getByRole("button", { name: "Stop", exact: true }).click();
+    await monitor.getByText(/등록 상태 stopped/).waitFor();
+    console.log("Real browser group monitor passed");
+  } else if (committedRun) {
     await page.goto(origin + "/workflows");
     await page.getByRole("button", { name: new RegExp(committedRun) }).click();
     const monitor = page.getByRole("region", {

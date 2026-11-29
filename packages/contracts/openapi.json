@@ -3281,6 +3281,109 @@
         "title": "GroupMemberNode",
         "type": "object"
       },
+      "GroupMonitor": {
+        "additionalProperties": false,
+        "properties": {
+          "checkpoint_ordinal": {
+            "default": 0,
+            "title": "Checkpoint Ordinal",
+            "type": "integer"
+          },
+          "evaluated_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evaluated At"
+          },
+          "execution_allowed": {
+            "const": false,
+            "default": false,
+            "title": "Execution Allowed",
+            "type": "boolean"
+          },
+          "frame_hash": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Frame Hash"
+          },
+          "frame_kind": {
+            "anyOf": [
+              {
+                "enum": [
+                  "ready",
+                  "unknown",
+                  "clock"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Frame Kind"
+          },
+          "ordinal": {
+            "default": 0,
+            "title": "Ordinal",
+            "type": "integer"
+          },
+          "poll_recent_seconds": {
+            "default": 120,
+            "title": "Poll Recent Seconds",
+            "type": "integer"
+          },
+          "polls": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/GroupPoll"
+            },
+            "title": "Polls",
+            "type": "array"
+          },
+          "request_id": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9_.:-]+$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Request Id"
+          },
+          "status": {
+            "enum": [
+              "manual",
+              "managed",
+              "waiting_clock_poll",
+              "stopped",
+              "authority_changed"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "title": "GroupMonitor",
+        "type": "object"
+      },
       "GroupNode": {
         "additionalProperties": false,
         "properties": {
@@ -3569,6 +3672,53 @@
           "session_id"
         ],
         "title": "GroupPolicy",
+        "type": "object"
+      },
+      "GroupPoll": {
+        "additionalProperties": false,
+        "properties": {
+          "checked_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Checked At"
+          },
+          "kind": {
+            "enum": [
+              "clock",
+              "event"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "recent": {
+            "title": "Recent",
+            "type": "boolean"
+          },
+          "result": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Result"
+          }
+        },
+        "required": [
+          "kind",
+          "checked_at",
+          "result",
+          "recent"
+        ],
+        "title": "GroupPoll",
         "type": "object"
       },
       "GroupRecord": {
@@ -7482,6 +7632,21 @@
             "anyOf": [
               {
                 "$ref": "#/components/schemas/CommittedMonitor"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "committed_enrolled": {
+            "default": false,
+            "title": "Committed Enrolled",
+            "type": "boolean"
+          },
+          "committed_group": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GroupMonitor"
               },
               {
                 "type": "null"

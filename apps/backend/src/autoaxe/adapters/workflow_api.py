@@ -56,6 +56,7 @@ from autoaxe.infrastructure import workflow_committed_check as committed
 from autoaxe.infrastructure import workflow_committed_sequence as sequence
 from autoaxe.infrastructure import workflow_drafts as drafts
 from autoaxe.infrastructure import workflow_group_market as group_market
+from autoaxe.infrastructure import workflow_group_monitor as group_monitor
 from autoaxe.infrastructure import workflow_group_sequence as group_sequence
 from autoaxe.infrastructure import workflow_inbox as inbox
 from autoaxe.infrastructure import workflow_ingress_monitor as ingress_monitor
@@ -169,6 +170,8 @@ class RunLiveView(Model):
     nodes: list[NodeView]
     condition_summary: tuple[ConditionSummary, ...]
     committed: ingress_monitor.CommittedMonitor | None = None
+    committed_group: group_monitor.GroupMonitor | None = None
+    committed_enrolled: bool = False
 
 
 class FixtureRefreshInput(Model):
@@ -758,7 +761,10 @@ def run_detail(run_id: Id, sid: Sid = None) -> RunDetail:
                 clock=status,
                 latest=latest,
                 committed_enrolled=mode.execute(
-                    "SELECT 1 FROM workflow.market_ingress_runs WHERE run_id=%s", (run_id,)
+                    "SELECT 1 FROM workflow.market_ingress_runs WHERE run_id=%s "
+                    "UNION ALL SELECT 1 FROM workflow.committed_group_history "
+                    "WHERE run_id=%s LIMIT 1",
+                    (run_id, run_id),
                 ).fetchone()
                 is not None,
             )
@@ -805,6 +811,19 @@ def read_run_view(sid: str | None, run_id: str) -> stream.View:
                 if "indicators:read" in grant.scopes and is_configured_owner(grant.subject_ref)
                 else None
             )
+            group_view = (
+                group_monitor.read(mode, payload, state, grant.auth_version, now)
+                if {"groups:read", "indicators:read"} <= set(grant.scopes)
+                and is_configured_owner(grant.subject_ref)
+                else None
+            )
+            committed_enrolled = (
+                group_monitor.exists(mode, run_id)
+                or mode.execute(
+                    "SELECT 1 FROM workflow.market_ingress_runs WHERE run_id=%s", (run_id,)
+                ).fetchone()
+                is not None
+            )
             view = RunLiveView(
                 as_of=now,
                 run_id=run_id,
@@ -823,6 +842,8 @@ def read_run_view(sid: str | None, run_id: str) -> stream.View:
                 nodes=nodes,
                 condition_summary=condition_summary(payload.graph),
                 committed=committed_view,
+                committed_group=group_view,
+                committed_enrolled=committed_enrolled,
             )
         data = view.model_dump(mode="json")
         as_of = data.pop("as_of")
