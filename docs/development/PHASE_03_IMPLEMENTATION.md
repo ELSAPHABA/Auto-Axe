@@ -8,12 +8,12 @@
 |---|---|---|
 | P3.1 | 버전 고정 그룹, CRUD/search/clone/import/export, 동일·고정 가중치, Decimal 수익률/평균/중앙값/breadth/분산/coverage, 이전·벤치마크 합성 frame의 변화속도·상대수익률, PIT 및 결측 검사, 종목별 관측시각/비율 UI | 실데이터 adapter, 실제 시가총액 가중(권한 미확보 시 비활성), 기간/기준가 자동 정렬·집계 추이 등 명세 잔여 범위 |
 | P3.2 | v2 typed graph, 포트·arity·cycle 검사, approval hash, immutable version, control→mode 예약·import·ack, 삭제 차단 | v1→v2 draft migration, 참조 해제/예약 정리·복구 운영 정책, 완전한 노드 계약 |
-| P3.3 | 순수 평가, row lock 단일 writer, evaluation_seq, AND/OR/NOT/N-of-M, sequence/branch/fork/join/wait/timeout/cooldown | worker lease/fencing, committed market snapshot, switch/controlled loop, 전체 경로 활성화·분기 의미 검증 |
-| P3.4 | threshold/cross/change/reversal, latch count/rearm/expiry, group aggregate·member ALL/ANY/N-of-M/비율·relative comparator·return speed 조건, 동일 주기 source watermark, 검수 XNYS 1/5/20/N 세션 및 경계/late-epoch 차단, 명시 repeat_per_cycle | 독립 scheduler tick, 레거시 실행 watermark 복원, 가격 외 종목별 지표 및 실제 data adapter, 복수 activation/action ordinal |
+| P3.3 | 순수 평가, row lock 단일 writer, evaluation_seq, AND/OR/NOT/N-of-M, sequence/branch/fork/join/wait/timeout/cooldown, 독립 clock worker의 DB lease/fencing | 일반 시장 이벤트 inbox/worker, committed market snapshot, switch/controlled loop, 전체 경로 활성화·분기 의미 검증 |
+| P3.4 | threshold/cross/change/reversal, latch count/rearm/expiry, group aggregate·member ALL/ANY/N-of-M/비율·relative comparator·return speed 조건, 동일 주기 source watermark, 검수 XNYS 1/5/20/N 세션 및 경계/late-epoch 차단, 명시 repeat_per_cycle, opt-in 독립 clock tick 및 missed reset 복구 | 레거시 실행 watermark 복원, 가격 외 종목별 지표 및 실제 data adapter, 복수 activation/action ordinal |
 | P3.5 | 하위 workflow version/hash pin, condition-only 결과, 경로별 상태, 참조 삭제 차단, 깊이·확장량·cycle 제한 | invocation/activation/timeout 및 release/reconciliation 정책 전체 검증 |
 | P3.6 | 합성 refresh generation/timeout/ack, TTL·risk 재평가, 독립 Stop 우선, immutable snapshot 선행 commit 및 재평가/재시도/Stop race | 실제 공급자 RefreshCoordinator, source rate limit/single-flight, committed market snapshot·권한/출처 검증, 운영 worker 경합 |
-| P3.7 | React Flow canvas/palette/inspector/minimap, undo/redo, node/edge 편집, 저장/가져오기/복제, 수동 fixture 결과·이력, reset/반복 설정 및 갱신 제어 | 정확한 활성 top-level count, 연결 조건 요약, branch highlight, 전체 상태·템플릿 UI |
-| P3.8 | 별도 DRY_RUN DB, 합성 event/intent ledger, 재시도·동시성·Stop, API 권한/CSRF, 실제 Chromium→HTTPS BFF→PG17 기본 UI roundtrip | 전체 명세의 property/경계 시험, 실제 provider/worker integration, Phase 3 exit 검토 |
+| P3.7 | React Flow canvas/palette/inspector/minimap, undo/redo, node/edge 편집, 저장/가져오기/복제, 수동 fixture 결과·이력, reset/반복 설정 및 갱신 제어, clock 등록·상태/기한 조회 | 정확한 활성 top-level count, 연결 조건 요약, branch highlight, 전체 상태·템플릿 UI |
+| P3.8 | 별도 DRY_RUN DB, 합성 event/intent ledger, 재시도·동시성·Stop, API 권한/CSRF, 실제 Chromium→HTTPS BFF→PG17 기본 UI roundtrip, clock lease/복구 및 populated 0028→0030 upgrade | 전체 명세의 property/경계 시험, 실제 provider/일반 시장 이벤트 worker integration, Phase 3 exit 검토 |
 
 ## 현재 구조
 
@@ -21,7 +21,9 @@
 
 `stock_groups.py`는 명시적 합성 가격과 일치하는 세션/기준가/조정 기준/시각/coverage로 계산한다. `workflow_core.py`는 외부 I/O 없는 순수 evaluator다. 하위 호출은 정확한 version/hash와 단일 condition_result를 요구하며 intent/stop 포함 그래프를 거부한다. 최대 깊이 8 및 확장 노드 300으로 제한한다. 실행별 자식 상태는 별도 경로로 유지한다. 기본은 한 run/node당 한 번, 명시적 repeat_per_cycle은 한 epoch/node당 한 번이다. 누적 intent/금액 한도 및 Stop은 reset과 독립이다.
 
-`workflow_calendar.py`는 검수된 2024~2026 공통 미국 정규장 일정 및 [NYSE Group 공식 2027~2028 일정](https://ir.theice.com/press/news-details/2025/NYSE-Group-Announces-2026-2027-and-2028-Holiday-and-Early-Closings-Calendar/)을 바탕으로 XNYS 버전을 고정한다. legacy fixture-1과 기존 공통 일정 버전은 2024~2026만 허용. 1/5/20/직접 N개 세션, DST/휴장/조기 폐장, [open,close) 경계, 이벤트 도착 시 missed epoch catch-up, 과거 epoch의 source_event_at 거부. 별도 실시간 clock scheduler는 아직 없다. 검수 범위 밖은 실패 차단하고 평일로 추정하지 않는다. 0029는 refresh generation/snapshot 및 reset_epoch 기반 Intent uniqueness를 영속화한다. 이전 기록의 terminal status는 legacy_closed로 보존하며 성공으로 추정하지 않는다.
+`workflow_calendar.py`는 검수된 2024~2026 공통 미국 정규장 일정 및 [NYSE Group 공식 2027~2028 일정](https://ir.theice.com/press/news-details/2025/NYSE-Group-Announces-2026-2027-and-2028-Holiday-and-Early-Closings-Calendar/)을 바탕으로 XNYS 버전을 고정한다. legacy fixture-1과 기존 공통 일정 버전은 2024~2026만 허용. 1/5/20/직접 N개 세션, DST/휴장/조기 폐장, [open,close) 경계, 이벤트 도착 시 missed epoch catch-up, 과거 epoch의 source_event_at 거부. 검수 범위 밖은 실패 차단하고 평일로 추정하지 않는다. 0029는 refresh generation/snapshot 및 reset_epoch 기반 Intent uniqueness를 영속화한다. 이전 기록의 terminal status는 legacy_closed로 보존하며 성공으로 추정하지 않는다.
+
+Session 04: `0030_workflow_clock` 및 `workflow_clock.py` / `workflow_clock_cli.py`를 추가했다. 명시 등록된 합성 run의 DB UTC 시계만 처리하며 기존 수동 재생은 자동 등록하지 않는다. next_due는 cycle close, pending refresh deadline, pending이 존재할 때 현재 정규장 close 중 최소값. 짧은 SKIP LOCKED claim transaction에서 lease/fence를 할당하고 별도 transaction에서 run row→schedule row 순서로 잠근 후 owner/import/auth_version 및 fence/expiry/due를 재검사한다. 만료된 lease는 재획득 가능하고 이전 worker는 commit 불가. Stop 및 수동 전이는 임대를 무효화한다. clock event는 내부 예약 namespace `clock:`로 원장에 기록되며 일반 평가기 대신 clock_transition으로 처리해야 한다. 조건·시장 관측을 만들거나 Intent를 생성하지 않는다. 마감/만료 시 누적 위험 이력을 보존하고 누락 reset을 catch-up한다. 권한/달력 오류는 fail closed. 등록 상태 active는 실제 worker health 보증이 아니며 due_now이면 평가가 차단된다. [독립 시계 운영 및 재현](../user-guide/PHASE3_CLOCK.md) 참조. 일반 시장 이벤트 worker 및 실제 공급자 RefreshCoordinator는 아직 없다.
 
 합성 갱신은 `POST /api/v1/strategy/dry-runs/{run_id}/refresh/{generation}`에 별도 status와 ACK 없는 Evaluation을 제출한다. 서버는 exact immutable snapshot을 먼저 별도 transaction에 확정하고 다시 읽어 평가한다. 임의 ACK는 거부한다. 재평가 시 기존 fresh data/quality/risk/Stop/epoch를 다시 확인하며 외부 I/O나 실제 공급자 확인을 수행하지 않는다. staging 후 Stop 또는 다른 평가가 먼저 commit되면 소비 시 차단된다.
 
@@ -33,6 +35,6 @@ Session 03: `group_member_condition`은 종목별 수익률에 level/cross/rever
 
 ## 운영 안전 및 후속 작업
 
-합성 DRY_RUN 전용이며 broker, 주문 credential, 실거래/외부 MCP, 실수집 권한은 추가하지 않았다. Phase 2 운영 검증 미완료(실제 provider 권한/수집, 운영 OIDC/DNS/egress 및 soak 등)는 그대로 보류한다. Phase 4~8 미착수. 독립 worker/scheduler 및 승인형 market snapshot/coordinator, 그래프/stateful 잔여 기능, monitoring 및 전체 수용 기준을 우선 보강한 뒤 exit를 다시 평가한다.
+합성 DRY_RUN 전용이며 broker, 주문 credential, 실거래/외부 MCP, 실수집 권한은 추가하지 않았다. Phase 2 운영 검증 미완료(실제 provider 권한/수집, 운영 OIDC/DNS/egress 및 soak 등)는 그대로 보류한다. Phase 4~8 미착수. 일반 이벤트 inbox/worker 및 승인형 market snapshot/coordinator, 그래프/stateful 잔여 기능, monitoring 및 전체 수용 기준을 우선 보강한 뒤 exit를 다시 평가한다.
 
-재현/시험 근거: [Phase 3 세션 01](../../.ai-context/phases/phase-03/2026-11-29-01.md), [세션 02](../../.ai-context/phases/phase-03/2026-11-29-02.md), [세션 03](../../.ai-context/phases/phase-03/2026-11-29-03.md), [트러블슈팅](../troubleshooting/phase-03.md).
+재현/시험 근거: [Phase 3 세션 01](../../.ai-context/phases/phase-03/2026-11-29-01.md), [세션 02](../../.ai-context/phases/phase-03/2026-11-29-02.md), [세션 03](../../.ai-context/phases/phase-03/2026-11-29-03.md), [세션 04](../../.ai-context/phases/phase-03/2026-11-29-04.md), [트러블슈팅](../troubleshooting/phase-03.md).

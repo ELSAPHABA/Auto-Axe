@@ -1,0 +1,34 @@
+# Explicit overlay for authorized-bff.yaml. Existing migrated fixture databases only.
+# Not included in Phase 2/default deployment. No published worker port or provider secrets.
+services:
+  api:
+    environment:
+      AUTOAXE_DRY_RUN_RUNTIME_DSN: ${AUTOAXE_DRY_RUN_RUNTIME_DSN:?existing dry-run runtime DSN required}
+    networks: [app, identity, market, dry-run]
+  workflow-clock:
+    profiles: [workflow-clock]
+    build:
+      context: ../..
+      dockerfile: apps/backend/Dockerfile
+      target: backend
+    command: ["/app/.venv/bin/python", "-m", "autoaxe.entrypoints.workflow_clock_cli"]
+    environment:
+      AUTOAXE_ENVIRONMENT: fixture
+      AUTOAXE_LIVE_ENABLED: "false"
+      AUTOAXE_EXTERNAL_MCP_ENABLED: "false"
+      AUTOAXE_APP_RUNTIME_DSN: ${AUTOAXE_APP_RUNTIME_DSN:?existing app runtime DSN required}
+      AUTOAXE_DRY_RUN_RUNTIME_DSN: ${AUTOAXE_DRY_RUN_RUNTIME_DSN:?existing dry-run runtime DSN required}
+    networks: [identity, dry-run]
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    init: true
+    restart: unless-stopped
+    pids_limit: 64
+    mem_limit: 384m
+    cpus: 0.5
+networks:
+  dry-run:
+    external: true
+    name: ${AUTOAXE_DRY_RUN_NETWORK:?private dry-run DB network required}

@@ -222,6 +222,7 @@ __marimo__/
 # Auto-Axe local development (never commit credentials or tool caches)
 .env.phase0
 .env.phase2
+.env.phase3
 .venv-tools/
 .phase0-cache/
 node_modules/

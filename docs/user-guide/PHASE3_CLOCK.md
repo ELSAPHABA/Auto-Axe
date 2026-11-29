@@ -1,0 +1,35 @@
+# Phase 3 — DRY_RUN 독립 시계 Worker
+
+이 기능은 **합성 DRY_RUN의 거래일 리셋 및 갱신 만료만** 수행한다. 외부 시장 데이터 조회, 공급자 갱신, 조건 달성 횟수 증가, 주문 Intent 생성 및 실제 주문 제출은 하지 않는다. 독립 worker 없이 수동 합성 재생을 계속 사용할 수 있다.
+
+## 로컬 재현
+
+Docker가 실행 중이고 기존 backend venv가 준비된 저장소 루트의 PowerShell에서 다음을 실행한다. 테스트가 자체 disposable PG17과 임시 역할/세션을 생성하고 제거하므로 운영용 환경 파일 또는 비밀값을 작성할 필요가 없다.
+
+```powershell
+apps/backend/.venv/Scripts/python.exe -m pytest apps/backend/tests/test_workflow_clock.py apps/backend/tests/test_workflow_clock_db.py apps/backend/tests/test_workflow_upgrade.py -q
+```
+
+실제 인증 BFF의 Workflow 페이지에서 저장된 정의로 새 합성 실행을 시작하고 "시계 Worker 활성화"를 명시적으로 선택한다. 기존 과거 재생 실행은 등록할 수 없다(등록 시 기존 평가시각이 DB UTC 기준 최근 5분 이내여야 한다). 이후 수동 합성 입력도 동일한 시간 범위와 현재 권한, 거래 세션 및 기한 검사를 통과해야 한다. 등록 직후 최초 시계 이벤트가 처리되기 전에는 평가를 거부한다. 자동 복귀는 없으며 수동 재생을 다시 사용하려면 Stop 후 별도 run을 시작한다.
+
+시계 상태는 "시계 및 실행 상태 조회"에서 확인한다. `active`는 DB 등록 상태이지 Worker 프로세스가 살아있다는 보장이 아니다. `due_now=true`면 기한 처리 대기 중이므로 신규 평가를 차단한다. `failed` 또는 권한 변경 시 새 입력을 차단하며 자동 재등록하지 않는다. Stop은 기존 pending 및 임대를 무효화한다. 최초/마감/만료 이벤트는 평가 이력에 `clock:` prefix의 내부 event ID와 clock_only/clock_reset/clock_refresh_expired 결과로 기록된다. 수동 평가 API에서 이 ID namespace를 사용할 수 없다.
+
+## 명시적 기존 인프라 통합 (선택)
+
+아래는 운영 환경 변경 명령이 아니라 별도로 승인된 격리 fixture 환경에 적용하는 절차이다. Phase 2 배포에는 자동 포함되지 않는다.
+
+- PostgreSQL 17의 app/dry-run DB가 0030까지 별도 migration 역할로 갱신되어 있어야 한다. 기존 DB에 disposable bootstrap을 실행하지 않는다. 실제 적용 전에 백업 및 migration review가 필요하다.
+- 기존 BFF OIDC/HTTPS 및 role/scope 구성을 유지한다. app runtime과 dry-run runtime의 서로 다른 DSN을 사용하며 admin, 시장 writer, 증권사 자격증명을 Worker에 전달하지 않는다. 두 DB의 private network 및 외부 egress 차단은 운영자가 독립적으로 검증해야 한다. Compose overlay 자체는 외부 네트워크의 방화벽이나 ACL을 생성하지 않는다.
+- `docs/examples/phase3.env.example`을 별도 승인된 fixture 전용 설정의 참고로 사용한다. 값이 비어 있는 예제는 의도적으로 실행되지 않는다. `.env.phase3`는 Git에서 제외한다.
+
+```powershell
+docker compose --env-file .env.phase3 -f infra/compose/authorized-bff.yaml -f infra/compose/phase3-clock.yaml --profile workflow-clock config --quiet
+```
+
+검증된 환경에서 기존 BFF를 별도 승인 절차로 배포한 뒤, 같은 compose 파일 조합으로 `up -d --build workflow-clock`을 실행할 수 있다. worker의 포트는 공개하지 않는다. 단발 poll은 동일한 app/dry-run runtime DSN을 가진 환경에서 아래 명령으로 수행한다.
+
+```powershell
+apps/backend/.venv/Scripts/python.exe -m autoaxe.entrypoints.workflow_clock_cli --once
+```
+
+`idle`은 현재 due 작업이 없다는 의미, `active`는 tick 완료, `failed`는 영속화된 실패, `lease_lost`는 만료/Stop/다른 Worker에 의한 임대 무효화를 의미한다. `--once` 성공 종료는 poll 수행 결과이며 모든 등록 run의 정상 상태를 보장하지 않는다. daemon 기본 polling 2초, lease 30초. DB clock을 기준으로 claim 후 별도 transaction에서 fencing과 권한을 재확인한다. 재시작 후 만료된 임대를 재획득한다. 외부 provider RefreshCoordinator 또는 시장 이벤트 Worker는 아직 별도 구현이 필요하다.

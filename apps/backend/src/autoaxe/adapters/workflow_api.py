@@ -425,6 +425,28 @@ def get_run(run_id: Id, sid: Sid = None) -> RunState:
             return store.read_run(mode, grant.subject_ref, run_id, digest)
 
 
+@router.get("/dry-runs/{run_id}/clock", operation_id="getFixtureClock")
+def get_clock(run_id: Id, sid: Sid = None) -> store.ClockStatus:
+    with authority(sid, "workflows:read") as (app, grant):
+        digest = store.check_import(app, grant.subject_ref, run_id)
+        with dry() as mode:
+            return store.clock_status(mode, grant.subject_ref, run_id, digest)
+
+
+@router.post("/dry-runs/{run_id}/clock", operation_id="enableFixtureClock")
+def enable_clock(
+    run_id: Id,
+    request: Request,
+    sid: Sid = None,
+    cookie: CsrfCookie = None,
+    header: CsrfHeader = None,
+) -> store.ClockStatus:
+    with authority(sid, "workflows:run", csrf(request, cookie, header), RUN_ROLES) as (app, grant):
+        digest = store.check_import(app, grant.subject_ref, run_id)
+        with dry() as mode:
+            return store.enable_clock(mode, grant.subject_ref, run_id, digest, grant.auth_version)
+
+
 @router.post(
     "/dry-runs/{run_id}/evaluate", operation_id="evaluateFixtureDryRun", dependencies=[BodyCheck]
 )
@@ -439,7 +461,9 @@ def run_evaluate(
     with authority(sid, "workflows:run", csrf(request, cookie, header), RUN_ROLES) as (app, grant):
         digest = store.check_import(app, grant.subject_ref, run_id)
         with dry() as mode:
-            return store.commit_evaluation(mode, grant.subject_ref, run_id, digest, body)
+            return store.commit_evaluation(
+                mode, grant.subject_ref, run_id, digest, body, auth_version=grant.auth_version
+            )
 
 
 @router.post(
@@ -467,12 +491,13 @@ def run_refresh(
                 generation,
                 body.status,
                 body.event,
+                auth_version=grant.auth_version,
             )
         # The first transaction has committed; stop and state are checked again
         # under the run lock. A retry after a crash reuses the exact snapshot.
         with dry() as mode:
             return store.consume_fixture_refresh(
-                mode, grant.subject_ref, run_id, digest, generation
+                mode, grant.subject_ref, run_id, digest, generation, auth_version=grant.auth_version
             )
 
 

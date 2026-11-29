@@ -11,6 +11,7 @@ export type GraphPage = Schema["GraphPage"];
 export type GraphNode = Graph["nodes"][number];
 export type GraphEdge = Graph["edges"][number];
 export type RunState = Schema["RunState"];
+export type ClockStatus = Schema["ClockStatus"];
 export type Evaluation = Schema["Evaluation"];
 export type EvaluationResult = Schema["EvaluationResult"];
 export type EvaluationPage = Schema["EvaluationPage"];

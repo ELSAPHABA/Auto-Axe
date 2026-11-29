@@ -55,6 +55,14 @@ try {
   await page.getByText(/STOPPED/).waitFor();
   await page.getByRole("button", { name: "이력 조회" }).click();
   await page.getByText("실행 이력 (1)").waitFor();
+  await page.getByRole("button", { name: "합성 실행 시작" }).click();
+  await page.getByText(/평가 #0/).waitFor();
+  page.once("dialog", (dialog) => dialog.accept());
+  await page.getByRole("button", { name: "시계 Worker 활성화" }).click();
+  await page.getByText(/시계: active/).waitFor();
+  await page.getByText(/처리 대기\(Worker 동작 미확인\)/).waitFor();
+  await page.getByRole("button", { name: "Stop", exact: true }).click();
+  await page.getByText(/시계: stopped/).waitFor();
   console.log("Real browser HTTPS/BFF/PG group and workflow roundtrip passed");
 } finally {
   await browser.close();

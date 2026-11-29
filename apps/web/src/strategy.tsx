@@ -17,6 +17,7 @@ import {
   newId,
   strategyRequest,
   type Evaluation,
+  type ClockStatus,
   type EvaluationPage,
   type EvaluationResult,
   type Graph,
@@ -778,6 +779,7 @@ export function WorkflowsPage() {
   const [future, setFuture] = useState<Graph[]>([]);
   const [run, setRun] = useState<RunState | null>(null);
   const [runId, setRunId] = useState("");
+  const [clock, setClock] = useState<ClockStatus | null>(null);
   const [evaluation, setEvaluation] = useState("");
   const [result, setResult] = useState<EvaluationResult | null>(null);
   const [history, setHistory] = useState<EvaluationResult[]>([]);
@@ -832,6 +834,7 @@ export function WorkflowsPage() {
     setFuture([]);
     setResult(null);
     setRun(null);
+    setClock(null);
     setRunId("");
     setHistory([]);
   }
@@ -938,9 +941,11 @@ export function WorkflowsPage() {
   function exampleEvaluation() {
     if (!saved || !run) return;
     const at = new Date(
-      run.evaluation_at
-        ? Date.parse(run.evaluation_at) + 1000
-        : Date.parse("2026-11-27T15:00:00Z"),
+      clock?.status === "active"
+        ? Date.now()
+        : run.evaluation_at
+          ? Date.parse(run.evaluation_at) + 1000
+          : Date.parse("2026-11-27T15:00:00Z"),
     ).toISOString();
     const values = new Map<string, { unit: string; value: string }>();
     for (const n of saved.data.nodes) {
@@ -984,6 +989,11 @@ export function WorkflowsPage() {
     );
     setResult(answer);
     setRun(answer.state);
+    setClock(
+      await strategyRequest<ClockStatus>(
+        "/dry-runs/" + enc(run.run_id) + "/clock",
+      ),
+    );
     setHistory((h) =>
       [
         ...h.filter(
@@ -1380,6 +1390,7 @@ export function WorkflowsPage() {
                   },
                 );
                 setRun(value);
+                setClock(null);
                 setResult(null);
                 setHistory([]);
               })
@@ -1400,6 +1411,11 @@ export function WorkflowsPage() {
                   "/dry-runs/" + enc(runId),
                 );
                 setRun(value);
+                setClock(
+                  await strategyRequest<ClockStatus>(
+                    "/dry-runs/" + enc(value.run_id) + "/clock",
+                  ),
+                );
                 setResult(null);
                 setHistory([]);
               })
@@ -1411,13 +1427,19 @@ export function WorkflowsPage() {
             disabled={!run || busy || run.stopped}
             onClick={() =>
               void act(async () => {
-                if (run)
+                if (run) {
                   setRun(
                     await strategyRequest<RunState>(
                       "/dry-runs/" + enc(run.run_id) + "/stop",
                       "POST",
                     ),
                   );
+                  setClock(
+                    await strategyRequest<ClockStatus>(
+                      "/dry-runs/" + enc(run.run_id) + "/clock",
+                    ),
+                  );
+                }
               })
             }
           >
@@ -1426,8 +1448,15 @@ export function WorkflowsPage() {
         </div>
         {run && (
           <p>
-            실행 {run.run_id} · {run.stopped ? "STOPPED" : "MANUAL FIXTURE"} ·
-            평가 #{run.evaluation_seq} · 의도 {run.emitted.length}개 · 주기{" "}
+            실행 {run.run_id} ·{" "}
+            {run.stopped
+              ? "STOPPED"
+              : clock?.status === "active"
+                ? "WALL CLOCK FIXTURE"
+                : clock?.status === "failed"
+                  ? "CLOCK BLOCKED"
+                  : "MANUAL FIXTURE"}{" "}
+            · 평가 #{run.evaluation_seq} · 의도 {run.emitted.length}개 · 주기{" "}
             {run.reset_epoch}
           </p>
         )}
@@ -1435,6 +1464,65 @@ export function WorkflowsPage() {
           <p>
             주기 시작 {run.cycle.first_open} · 종료 {run.cycle.last_close} (UTC)
           </p>
+        )}
+        {run && (
+          <div className="strategy-stack">
+            <div className="strategy-toolbar">
+              <button
+                disabled={
+                  busy ||
+                  run.stopped ||
+                  (clock !== null && clock.status !== "manual")
+                }
+                onClick={() =>
+                  void act(async () => {
+                    if (
+                      !window.confirm(
+                        "이 합성 실행에 실제 UTC 시계 기반 리셋·갱신 만료만 활성화합니다. 과거 시각 재생은 허용되지 않으며, 해제하려면 Stop 후 새 실행을 시작해야 합니다. 계속하시겠습니까?",
+                      )
+                    )
+                      return;
+                    setClock(
+                      await strategyRequest<ClockStatus>(
+                        "/dry-runs/" + enc(run.run_id) + "/clock",
+                        "POST",
+                      ),
+                    );
+                    setEvaluation("");
+                  })
+                }
+              >
+                시계 Worker 활성화
+              </button>
+              <button
+                disabled={busy}
+                onClick={() =>
+                  void act(async () => {
+                    const path = "/dry-runs/" + enc(run.run_id);
+                    setClock(
+                      await strategyRequest<ClockStatus>(path + "/clock"),
+                    );
+                    setRun(await strategyRequest<RunState>(path));
+                    setResult(null);
+                  })
+                }
+              >
+                시계 및 실행 상태 조회
+              </button>
+            </div>
+            {clock && (
+              <p>
+                시계: {clock.status} · 다음 기한 {clock.next_due ?? "-"} ·
+                마지막 처리 {clock.last_tick ?? "-"} (UTC)
+                {clock.due_now ? " · 처리 대기(Worker 동작 미확인)" : ""}
+                {clock.reason ? " · " + clock.reason : ""}
+              </p>
+            )}
+            <small>
+              독립 Worker는 리셋과 갱신 만료만 처리합니다. 시장 데이터를
+              수집하거나 주문을 만들지 않습니다.
+            </small>
+          </div>
         )}
         {Object.values(run?.pending ?? {}).map((req) => (
           <div key={req.generation} className="strategy-toolbar">

@@ -1,12 +1,15 @@
 """Control registry + separate DRY_RUN ledger. No cross-DB atomicity assumed."""
 
+from datetime import datetime, timedelta
 from typing import Any, Literal, cast
 
 from psycopg import Connection, sql
 from psycopg.types.json import Jsonb
 
 from autoaxe.domain.canonical import canonical_sha256
-from autoaxe.domain.stock_groups import Model, StockGroup
+from autoaxe.domain.stock_groups import Id, Model, StockGroup, Time
+from autoaxe.domain.workflow_calendar import NY, advance, bounds
+from autoaxe.domain.workflow_clock import clock_transition, next_due
 from autoaxe.domain.workflow_core import (
     Evaluation,
     EvaluationResult,
@@ -26,6 +29,37 @@ Definition = StockGroup | Graph
 
 class Conflict(ValueError):
     pass
+
+
+class ClockLeaseLost(Conflict):
+    """A previous lease may not commit or reschedule after expiry or takeover."""
+
+
+CLOCK_PREFIX = "clock:"
+
+
+class ClockStatus(Model):
+    status: Literal["manual", "active", "failed", "stopped"]
+    next_due: Time | None = None
+    last_tick: Time | None = None
+    reason: str | None = None
+    due_now: bool = False
+
+
+class ClockLease(Model):
+    run_id: Id
+    owner: str
+    digest: str
+    auth_version: int
+    fence: int
+    worker: Id
+    due: Time
+
+
+def db_now(conn: Connection[Any]) -> datetime:
+    row = conn.execute("SELECT clock_timestamp()").fetchone()
+    assert row is not None
+    return cast(datetime, row[0])
 
 
 def _principal(conn: Connection[Any], db: str, role: str = "runtime") -> None:
@@ -405,6 +439,180 @@ def read_run(conn: Connection[Any], owner: str, run_id: str, digest: str) -> Run
     return _run(conn, owner, run_id, digest)[1]
 
 
+def clock_status(conn: Connection[Any], owner: str, run_id: str, digest: str) -> ClockStatus:
+    _run(conn, owner, run_id, digest)
+    row = conn.execute(
+        "SELECT status,next_due,last_tick,reason,COALESCE(next_due<=clock_timestamp(),false) "
+        "FROM workflow.clock_schedules WHERE run_id=%s",
+        (run_id,),
+    ).fetchone()
+    return (
+        ClockStatus(status=row[0], next_due=row[1], last_tick=row[2], reason=row[3], due_now=row[4])
+        if row
+        else ClockStatus(status="manual")
+    )
+
+
+def enable_clock(
+    conn: Connection[Any], owner: str, run_id: str, digest: str, auth_version: int
+) -> ClockStatus:
+    payload, state = _run(conn, owner, run_id, digest)
+    now = db_now(conn)
+    if state.stopped:
+        raise Conflict("run stopped")
+    if (
+        state.evaluation_at is not None
+        and not now - timedelta(minutes=5) <= state.evaluation_at <= now
+    ):
+        raise Conflict("wall clock requires a recent real-time fixture run")
+    # Check calendar coverage before enrolling; an empty run starts at first tick.
+    advance(
+        state.cycle,
+        state.reset_epoch,
+        now,
+        payload.graph.reset_policy.business_days,
+        payload.graph.reset_policy.calendar_version,
+    )
+    current = conn.execute(
+        "SELECT status,auth_version FROM workflow.clock_schedules WHERE run_id=%s FOR UPDATE",
+        (run_id,),
+    ).fetchone()
+    if current == ("active", auth_version):
+        return clock_status(conn, owner, run_id, digest)
+    if current is not None:
+        raise Conflict("clock already enrolled; start a new run after failure or authority change")
+    conn.execute(
+        "INSERT INTO workflow.clock_schedules(run_id,auth_version,status,next_due) "
+        "VALUES (%s,%s,'active',%s)",
+        (run_id, auth_version, next_due(state, payload.graph) or now),
+    )
+    return clock_status(conn, owner, run_id, digest)
+
+
+def _reschedule_clock(
+    conn: Connection[Any], state: RunState, graph: Graph, *, tick: bool = False
+) -> None:
+    # The run lock precedes the schedule lock everywhere except short claims,
+    # which never lock a run. Manual transitions invalidate an outstanding lease.
+    conn.execute(
+        "UPDATE workflow.clock_schedules SET status=%s,next_due=%s,"
+        "lease_owner=NULL,lease_until=NULL,fence=fence+1,"
+        "reason=%s,last_tick=CASE WHEN %s THEN %s ELSE last_tick END "
+        "WHERE run_id=%s AND status='active'",
+        (
+            "stopped" if state.stopped else "active",
+            next_due(state, graph),
+            "run_stopped" if state.stopped else None,
+            tick,
+            state.evaluation_at,
+            state.run_id,
+        ),
+    )
+
+
+def claim_clock(conn: Connection[Any], worker: str, lease_seconds: int = 30) -> ClockLease | None:
+    _dry(conn)
+    if not 1 <= lease_seconds <= 120:
+        raise ValueError("invalid clock lease duration")
+    row = conn.execute(
+        """WITH due AS (
+          SELECT run_id FROM workflow.clock_schedules
+          WHERE status='active' AND next_due<=clock_timestamp()
+          AND (lease_until IS NULL OR lease_until<=clock_timestamp())
+          ORDER BY next_due,run_id FOR UPDATE SKIP LOCKED LIMIT 1
+        )
+        UPDATE workflow.clock_schedules s
+        SET fence=s.fence+1,lease_owner=%s,lease_until=clock_timestamp()+%s*interval '1 second'
+        FROM due,workflow.runs r WHERE s.run_id=due.run_id AND r.run_id=s.run_id
+        RETURNING s.run_id,r.owner_ref,r.payload_hash,s.auth_version,s.fence,s.next_due""",
+        (worker, lease_seconds),
+    ).fetchone()
+    return (
+        ClockLease(
+            run_id=row[0],
+            owner=row[1],
+            digest=row[2],
+            auth_version=row[3],
+            fence=row[4],
+            worker=worker,
+            due=row[5],
+        )
+        if row
+        else None
+    )
+
+
+def check_clock_authority(conn: Connection[Any], lease: ClockLease) -> bool:
+    _app(conn)
+    row = conn.execute(
+        "SELECT role,scopes,auth_version,revoked_at FROM identity.user_grants "
+        "WHERE subject_ref=%s FOR SHARE",
+        (lease.owner,),
+    ).fetchone()
+    if (
+        row is None
+        or row[0] not in {"strategy_editor", "operator"}
+        or "workflows:run" not in row[1]
+        or row[2:] != (lease.auth_version, None)
+    ):
+        return False
+    try:
+        return check_import(conn, lease.owner, lease.run_id) == lease.digest
+    except KeyError:
+        return False
+
+
+def consume_clock(conn: Connection[Any], lease: ClockLease, *, authorized: bool) -> ClockStatus:
+    payload, state = _run(conn, lease.owner, lease.run_id, lease.digest)
+    row = conn.execute(
+        "SELECT status,auth_version,fence,lease_owner,next_due,lease_until "
+        "FROM workflow.clock_schedules WHERE run_id=%s FOR UPDATE",
+        (lease.run_id,),
+    ).fetchone()
+    now = db_now(conn)
+    if (
+        row is None
+        or row[:5] != ("active", lease.auth_version, lease.fence, lease.worker, lease.due)
+        or row[5] is None
+        or row[5] <= now
+        or lease.due > now
+        or state.stopped
+    ):
+        raise ClockLeaseLost("clock lease stale")
+    _pending_integrity(conn, state)
+    reason = None
+    result: EvaluationResult | None = None
+    if not authorized:
+        reason = "authority_changed"
+    elif state.evaluation_seq >= 10000:
+        reason = "evaluation_capacity"
+    else:
+        try:
+            result = clock_transition(payload.graph, state, now)
+        except ValueError:
+            reason = "clock_or_calendar_invalid"
+    if reason is not None:
+        if db_now(conn) >= row[5]:
+            raise ClockLeaseLost("clock lease expired before commit")
+        conn.execute(
+            "UPDATE workflow.clock_schedules SET status='failed',next_due=NULL,"
+            "lease_owner=NULL,lease_until=NULL,reason=%s,fence=fence+1 WHERE run_id=%s",
+            (reason, lease.run_id),
+        )
+        return clock_status(conn, lease.owner, lease.run_id, lease.digest)
+    assert result is not None
+    event = Evaluation(
+        event_id=CLOCK_PREFIX
+        + canonical_sha256([lease.run_id, lease.due.isoformat(), state.evaluation_seq]),
+        evaluation_at=now,
+    )
+    _persist_result(conn, state, event, result)
+    if db_now(conn) >= row[5]:
+        raise ClockLeaseLost("clock lease expired before commit")
+    _reschedule_clock(conn, result.state, payload.graph, tick=True)
+    return clock_status(conn, lease.owner, lease.run_id, lease.digest)
+
+
 def _reference(conn: Connection[Any], run_id: str, id_: str, value: dict[str, Any]) -> None:
     digest = canonical_sha256(value)
     conn.execute(
@@ -476,9 +684,13 @@ def stage_fixture_refresh(
     generation: str,
     status: Literal["completed", "failed"],
     event: Evaluation,
+    *,
+    auth_version: int | None = None,
 ) -> None:
     """Commit one immutable fixture snapshot before the independent evaluation transaction."""
-    _, state = _run(conn, owner, run_id, digest)
+    payload, state = _run(conn, owner, run_id, digest)
+    if event.event_id.startswith(CLOCK_PREFIX):
+        raise Conflict("reserved clock event namespace")
     if event.refresh is not None:
         raise Conflict("caller-supplied refresh acknowledgement")
     ack = RefreshAck(generation=generation, status=status)
@@ -495,6 +707,7 @@ def stage_fixture_refresh(
         return
     if state.stopped or generation not in {req.generation for req in state.pending.values()}:
         raise Conflict("refresh generation is not pending")
+    _check_wall_input(conn, state, payload.graph, event, auth_version)
     if state.evaluation_at is not None and event.evaluation_at <= state.evaluation_at:
         raise Conflict("refresh snapshot evaluation time must increase")
     _pending_integrity(conn, state)
@@ -512,7 +725,13 @@ def stage_fixture_refresh(
 
 
 def consume_fixture_refresh(
-    conn: Connection[Any], owner: str, run_id: str, digest: str, generation: str
+    conn: Connection[Any],
+    owner: str,
+    run_id: str,
+    digest: str,
+    generation: str,
+    *,
+    auth_version: int | None = None,
 ) -> EvaluationResult:
     _run(conn, owner, run_id, digest)
     row = conn.execute(
@@ -530,13 +749,47 @@ def consume_fixture_refresh(
         or event.refresh.generation != generation
     ):
         raise Conflict("refresh snapshot integrity mismatch")
-    return commit_evaluation(conn, owner, run_id, digest, event)
+    return commit_evaluation(conn, owner, run_id, digest, event, auth_version=auth_version)
+
+
+def _check_wall_input(
+    conn: Connection[Any],
+    state: RunState,
+    graph: Graph,
+    event: Evaluation,
+    auth_version: int | None,
+) -> None:
+    row = conn.execute(
+        "SELECT status,next_due,auth_version FROM workflow.clock_schedules WHERE run_id=%s",
+        (state.run_id,),
+    ).fetchone()
+    if row is None:
+        return
+    now = db_now(conn)
+    if row[0] != "active" or row[2] != auth_version or row[1] <= now:
+        raise Conflict("wall clock inactive, authority changed, or tick due")
+    if not now - timedelta(minutes=5) <= event.evaluation_at <= now:
+        raise Conflict("evaluation time outside real-time window")
+    # Reject backdated in-session inputs once the actual session has closed.
+    at_session = bounds(
+        event.evaluation_at.astimezone(NY).date(), graph.reset_policy.calendar_version
+    )
+    if at_session and at_session[0] <= event.evaluation_at < at_session[1] <= now:
+        raise Conflict("evaluation belongs to closed session")
 
 
 def commit_evaluation(
-    conn: Connection[Any], owner: str, run_id: str, digest: str, event: Evaluation
+    conn: Connection[Any],
+    owner: str,
+    run_id: str,
+    digest: str,
+    event: Evaluation,
+    *,
+    auth_version: int | None = None,
 ) -> EvaluationResult:
     payload, state = _run(conn, owner, run_id, digest)
+    if event.event_id.startswith(CLOCK_PREFIX):
+        raise Conflict("reserved clock event namespace")
     raw = event.model_dump(mode="json")
     key = canonical_sha256(raw)
     old = conn.execute(
@@ -551,6 +804,7 @@ def commit_evaluation(
         raise Conflict("run stopped")
     if state.evaluation_seq >= 10000:
         raise Conflict("fixture run evaluation capacity reached")
+    _check_wall_input(conn, state, payload.graph, event, auth_version)
     _pending_integrity(conn, state)
     staged = conn.execute(
         "SELECT generation,input_hash,input FROM workflow.refresh_snapshots "
@@ -604,6 +858,18 @@ def commit_evaluation(
         {(g.group_id, g.version): g for g in payload.groups},
         {(g.workflow_id, g.workflow_version): g for g in payload.children},
     )
+    _persist_result(conn, state, event, result)
+    _check_wall_input(conn, state, payload.graph, event, auth_version)
+    _reschedule_clock(conn, result.state, payload.graph)
+    return result
+
+
+def _persist_result(
+    conn: Connection[Any], state: RunState, event: Evaluation, result: EvaluationResult
+) -> None:
+    run_id = state.run_id
+    raw = event.model_dump(mode="json")
+    key = canonical_sha256(raw)
     seq = result.state.evaluation_seq
     conn.execute(
         """INSERT INTO workflow.evaluations
@@ -634,7 +900,6 @@ def commit_evaluation(
         "UPDATE workflow.runs SET state=%s,evaluation_seq=%s,stopped=%s WHERE run_id=%s",
         (Jsonb(result.state.model_dump(mode="json")), seq, result.state.stopped, run_id),
     )
-    return result
 
 
 def stop_run(conn: Connection[Any], owner: str, run_id: str, digest: str) -> RunState:
@@ -652,6 +917,11 @@ def stop_run(conn: Connection[Any], owner: str, run_id: str, digest: str) -> Run
     conn.execute(
         "UPDATE workflow.runs SET state=%s,stopped=true WHERE run_id=%s",
         (Jsonb(state.model_dump(mode="json")), run_id),
+    )
+    conn.execute(
+        "UPDATE workflow.clock_schedules SET status='stopped',next_due=NULL,"
+        "lease_owner=NULL,lease_until=NULL,fence=fence+1,reason='run_stopped' WHERE run_id=%s",
+        (run_id,),
     )
     return state
 

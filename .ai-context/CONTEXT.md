@@ -4,6 +4,8 @@
 
 ## METADATA (메타데이터)
 
+- **최신 Phase 3 Session 04 (2026-11-29):** [독립 시계 Worker·fencing·기존 DB upgrade](phases/phase-03/2026-11-29-04.md). 시작 d269734 clean ahead1. 0030 명시 등록 wall-clock fixture, DB lease/fence, 실제 별도 CLI, clock-only reset/expiry/missed recovery, Stop/권한 변경, UI/API와 별도 Compose overlay. populated 0028→0030 업그레이드와 기존 이력 보존 검증. Phase 3 IN_PROGRESS: 일반 이벤트 inbox/worker, approved market adapter/RefreshCoordinator, Switch/controlled loop, 활성/실시간 monitoring, v1 migration/잔여 수용 기준 미완료. 실제 공급자/주문 활성화 및 운영 배포 없음; Phase2 운영 exit 미검증 유지, Phase4~8 미착수.
+
 - **최신 Phase 3 Session 03 (2026-11-29):** [고급 그룹 조건·상대 비교·source watermark](phases/phase-03/2026-11-29-03.md). 시작 2536ec1 clean, 도중 origin/main 동기화 확인. GroupMemberCondition(ALL/ANY/N_OF_M/PERCENT), GroupComparison 양쪽 immutable pin, GROUP_RETURN_SPEED 및 API previous/benchmark, 기준가 변경 재기준화, per-source watermark와 nested invocation quality gate, UI 비교/비율/관측시각. PostgreSQL 17 및 실제 브라우저 검증. Phase 3 IN_PROGRESS. 독립 scheduler/worker, approved market RefreshCoordinator, 고급 제어·monitoring·v1 draft migration/잔여 수용 시험 미완료. 실제 provider/주문 활성화 없음; Phase2 운영 exit 미검증 유지, Phase4~8 미착수.
 
 - **최신 Phase 3 Session 02 (2026-11-29):** [거래일 리셋·갱신 장벽·실제 브라우저 검증](phases/phase-03/2026-11-29-02.md). 시작 4b4dfdd clean, main ahead6. XNYS 2024~2028 검수 일정 고정, 1/5/20/N 세션 경계/early close/DST 및 missed reset, late epoch, 명시 repeat_per_cycle/누적 한도, 0029 refresh generation 및 immutable committed snapshot 후 재평가/Stop 경합. 전체 backend 416 passed, 1 skipped; 별도 실제 Chromium→HTTPS FastAPI→PG17 1 passed, web17+2 E2E pass. Phase 3 IN_PROGRESS, 독립 worker/scheduler·approved market coordinator/graph/UI 잔여 명세 유지. Phase 2 운영 검증 미완료, Phase 4~8 미착수. 운영 설정/실제 공급자/주문 활성화 없음.

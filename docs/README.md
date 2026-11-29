@@ -50,6 +50,7 @@
 - [Phase 1 데이터 수집·저장 구현](./development/PHASE_01_IMPLEMENTATION.md)
 - [Phase 2 지표·스크래퍼·대시보드 구현](./development/PHASE_02_IMPLEMENTATION.md)
 - [Phase 3 그룹 및 Workflow Core 구현 현황](./development/PHASE_03_IMPLEMENTATION.md)
+- [Phase 3 독립 시계 Worker 재현 및 운영](./user-guide/PHASE3_CLOCK.md)
 - [Phase 3 첫 세션 및 인계](../.ai-context/phases/phase-03/2026-11-29-01.md)
 - [Phase 2 세션 진행 및 인계](../.ai-context/phases/phase-02/2026-11-27-01.md)
 - [Phase 2 미완료 보강 세션 및 후속 인계](../.ai-context/phases/phase-02/2026-11-27-02.md)
