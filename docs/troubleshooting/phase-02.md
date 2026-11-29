@@ -210,7 +210,6 @@
 
 ## TS-02-37 — 브라우저 순위별 부분 금액 및 캘린더 권한 경계
 - SEIBro rank 1/2에서는 다른 세 금액이 미표시되므로 null과 명시 coverage를 사용한다. rank 3/4 산술·provenance 제약, DB CHECK/FK, 4개 로컬 Chromium fixture 및 실제 PG17 검증 유지. 빈 실사이트 tbody는 실제 조회 결과 검증으로 간주하지 않는다.
-- Nasdaq 직접 페이지 접근 거부는 우회하지 않고 공식 근거 초안·검수 manifest 및 연도 범위를 강제한다. QLD 공식 2027–28 일정만 추가한다. OCC/CME/Cboe 승인 자료 import 및 세션 DTE는 직접 자동 취득과 구분한다.
 - 최종 캘린더 footnote 수정 직후 Ruff format check 1개 실패는 slice 공백 정렬만 수정했다. 재검증 결과는 세션 13 기록 참조.
 - 공식 proto 원본 3개의 EOF blank line은 byte-identical 보존을 위해 수정하지 않고 나머지 staged diff의 whitespace check를 통과했다. Gitleaks의 generic-api-key 1건은 UcenterFaceAuthNotify.proto의 공개 SHA-256 값으로 실제 파일 hash와 일치했다. `.gitleaks.toml`은 기본 규칙 전체를 유지하고 해당 manifest 경로와 정확한 checksum이 모두 일치하는 경우만 허용하며 재검사에서 no leaks found/exit 0을 확인했다.
 
@@ -231,7 +230,7 @@
 
 ## TS-02-41 — Yahoo 원본 검증과 WS 전환
 - 동기화 후 w32tm offset 약 -0.31초, Leap 3 및 한 번 timeout. 미래 timestamp 검사를 유지한 실제 Binance 원유 17건 임시 PG 저장 성공.
-- Yahoo 일반 이용약관의 자동 접근 권한과 yfinance의 개인/연구 이용 안내를 구별. 명시 허가 없는 요청/쿠키 우회 미실행. HTTP는 승인 manifest, VIX/원유 WS는 원본 권한과 계약 검증 필요. VIX 원본 TTL10 유지, UNKNOWN/STALE로 신호 차단. 원유 정상 primary와 fallback을 중복 연결하지 않고 별도 단위/상품 원장 유지. [Session 17](../../.ai-context/phases/phase-02/2026-11-28-17.md) 상세.
+- HTTP는 승인 manifest, VIX/원유 WS는 원본 권한과 계약 검증 필요. VIX 원본 TTL10 유지, UNKNOWN/STALE로 신호 차단. 원유 정상 primary와 fallback을 중복 연결하지 않고 별도 단위/상품 원장 유지. [Session 17](../../.ai-context/phases/phase-02/2026-11-28-17.md) 상세.
 
 ## TS-02-42 — 운영 DOM과 테스트 구조 구분, 재요청 제한
 - 이전 generic worker가 fixture parser의 data-* 속성을 그대로 사용했다. 실제 공급자 DOM에서 확인한 속성이 아니므로 운영용 계약으로 간주할 수 없음. 독립 검수 manifest와 SHA256, source URL/permission version/expiry 일치 조건으로 운영 파서를 분리했다. Manifest가 없으면 broker claim 전 실패. 현재 실제 공급원 manifest 미생성.
@@ -272,7 +271,6 @@
 MEXC pending pong에 다음 ping이 기존 deadline을 덮어쓰지 않도록 수정, 관련 회귀 통과. 전체 pytest 최초 395 passed/2 failed: Phase1 revoke-test claim None(원인 확정하지 않음), Phase2 새 mock PIT row 미표시(시간 차 가능성, mock clock만 DB 기반으로 변경). 재검증 2 passed. 기존 실측 정책 및 운영 permission/cutoff 유지. 임시 dev stack API/Web restart 직후 호스트 HTTP reset 발생, 내부 API/프록시 모두 2 persisted rows 확인. 새 operational core 첫 테스트 env edge 변수 오기 수정 후 up exit0, 후속 ps stdout cp949 decoding으로 추가 HTTP 검증 미실행. config capture UTF-8 명시. 실제 운영 및 최종 전체 CI 증거로 확대하지 않는다. [Session 28](../../.ai-context/phases/phase-02/2026-11-28-28.md).
 ## TS-02-50 — FedWatch iframe 계약 및 합성 테스트 검증
 
-CME 서면 이용 승인/실제 DOM 미확인 상태에서 실제 공급자 호출을 하지 않았다. 명시적 FetcherSession/DynamicSession 계약과 고정 iframe, 25bp 분포 및 표시 반올림 검증, source time null을 사용한다. 초기 Ruff/mypy 오류는 타입/형식 수정, 신규 UI 테스트 2건 실패는 합성 인증 응답의 authenticated metadata 누락 수정으로 해결했다. 최종 scraper 27 passed, 실제 임시 PostgreSQL 통합 1 passed, UI 15 passed 및 build 성공. 기존 Playwright 종료 경고와 Vite 500kB 초과 경고 유지. [Session 29](../../.ai-context/phases/phase-02/2026-11-28-29.md).
 ## TS-02-51 — CME 직접 iframe 접근 거부 및 Linux sandbox 검수
 
 공개 FedWatch iframe 링크를 일반 웹 열람 도구에서 한 번 열었으나 QuikStrike unexpected null referrer 접근 거부. 직접 FetcherSession 수집 경로 제거, DynamicSession normal parent-page navigation과 reviewed Probabilities 탭만 승인형 운영 대상. 실제 이용권/DOM 미검증, Windows 32 pass. 새 Docker 이미지 빌드에서 Debian fonts-liberation Hash Sum mismatch로 apt exit100. 기존 브라우저 이미지에 현 src/tests를 bind한 network-none/운영 보안 옵션 시험에서 14 pass/2 fail, Chromium No usable sandbox. OS/호스트 제한의 세부 원인은 미확정. 해시 검증, Chromium sandbox, no-new-privileges 유지; 실제 환경 검수 전 활성화 금지. [Session 30](../../.ai-context/phases/phase-02/2026-11-28-30.md).
@@ -287,4 +285,4 @@ Session 32: 이전 Windows CRLF 작업본 hash와 Git LF blob hash가 달라 새
 일반 Chrome에서 공개 상위 페이지 내 QuikStrike 및 Probabilities 메뉴 표시 확인. iframe src와 실제 frame URL이 다르고 insid/qsid query fields가 추가된다. 메뉴는 __doPostBack 방식. 실제 네트워크 postback 및 확률 표는 iframe input obstructed로 검증하지 못했다. 기존 GET/exact URL/no redirect 계약은 관측된 URL 흐름과 불일치. session URL manifest 거부 및 미검수 method/navigation 전체 실패 처리 보완, 38개 관련 테스트 Windows/Linux Docker 양쪽 통과. 실제 수집 활성화/권한 확대 없음. [Session 34](../../.ai-context/phases/phase-02/2026-11-28-34.md).
 ## TS-02-55 — FedWatch reviewed browser session/postback 후보
 
-Session 35: 합성 302 route.fulfill 후 다음 URL route callback을 받지 못하고 timeout되는 것을 관측하여 HTTP redirect 계속 차단. CME v2 manifest에서 동일 iframe에 한정한 browser-initiated session GET 및 검수 링크 클릭에 따른 단일 form POST 지원. 합성 실 Chromium/Scrapling 전체 flow 통과; 미검수/다른 frame/duplicate/redirect 및 잘못된 form 차단. 실제 공급자 HTTP 흐름, 테이블, 권한 및 수집은 아직 미검증. [Session35](../../.ai-context/phases/phase-02/2026-11-28-35.md).
+Session 35: 합성 302 route.fulfill 후 다음 URL route callback을 받지 못하고 timeout되는 것을 관측하여 HTTP redirect 계속 차단. CME v2 manifest에서 동일 iframe에 한정한 browser-initiated session GET 및 검수 링크 클릭에 따른 단일 form POST 지원. 합성 실 Chromium/Scrapling 전체 flow 통과;

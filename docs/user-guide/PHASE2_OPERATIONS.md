@@ -43,7 +43,7 @@ Session 31에서 Chromium용 allowlist seccomp 프로필을 추가했다. Toss/F
 | vix / equity-volume / equity-daily | VIX 10초 TTL, 주식 거래량, OHLCV/지표 |
 | pizzint | DOUGHCON 전용 기존 300초 수집 |
 | cnn / dram / toss | 격리 worker, private mTLS broker, 영속 scheduler |
-| fedwatch | 추가 opt-in, CME 사전 서면 승인 및 독립 DOM/egress 검수 후만; [FedWatch](../indicator-collection/CME_FedWatch.md) |
+| fedwatch | |
 
 SEIBro는 기존 신뢰 호스트의 backend 환경에서 별도 실행한다. Docker socket을 컨테이너에 노출하지 않는 설계이다. 전용 이미지 빌드/네트워크/승인 후 `python -m autoaxe.entrypoints.seibro_review_cli run-daily --execute-approved --egress-verified` (backend venv, `AUTOAXE_MARKET_RUNTIME_DSN`, `AUTOAXE_SEIBRO_RESTRICTED_EGRESS_NETWORK` 및 기존 이미지/Compose 설정 필요). 운영 예약·15 scope 원자적 승격을 유지한다. 기존 [Compose 안내](../../infra/compose/README.md) 및 SEIBro 문서를 참조한다. BTC 현물 gap 복구는 검증된 historicalTrades 경로가 준비되기 전 fail closed; 금속 복구는 10 페이지/10,000 ID 제한. spot/metals 장애 시 검수 후 재시작하며 무제한 재접속하지 않는다.
 
