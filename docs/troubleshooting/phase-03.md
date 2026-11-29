@@ -1,5 +1,10 @@
 # Phase 3 트러블슈팅
 
+## TS-03-16 — intra-epoch 수치 상태 복원
+
+- 이전 32+32 per-cycle cap은 동일 epoch 중 32 frame마다 reference-only state anchor로 회전하도록 확장. numeric memory를 직접 저장하거나 강제 reset하지 않는다. 원본 ready frame/receipt binding, current permission/mapping, 복원 state hash 대조. 기존 reset hash와 record 보존.
+- 이전 턴 mypy Literal key mapping 오류는 dict[str,str] 명시로 해결. 순수 전체 replay 동등성 및 PG17 동일 epoch 34 frames/anchor 동시성·rollback·audit 검증. 오래된 필요 baseline ref 삭제 시 현재 suffix도 blocked. 수동 hash/원본 변경 금지. 최초 원인 event provenance와 동일 canonical 값 참조는 구분. 장기 부하 및 128 refs 초과 처리 개선은 후속. [Session 19](../../.ai-context/phases/phase-03/2026-11-30-19.md).
+
 ## TS-03-15 — committed reset anchor 및 구간 감사
 
 - 기존 전체 64 frame cap/매번 genesis replay를 실제 clock reset anchor 단위로 확장. reset은 빈 state/hash/cycle 검증 후 같은 mode transaction에 anchor와 frame 저장, 임의 상태 압축 금지. 이전 frame/receipt 유지. 구간 한도 도달 waiting_checkpoint, 정상 reset 전용 1 frame 예약. 32 refs 초과 backlog를 건너뛰지 않음.

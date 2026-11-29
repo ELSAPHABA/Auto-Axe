@@ -16,6 +16,7 @@ from autoaxe.domain.market import Candidate
 from autoaxe.domain.workflow_calendar import XNYS_VERSION, new_cycle
 from autoaxe.domain.workflow_core import Graph
 from autoaxe.entrypoints.workflow_market_ingress_cli import run_once
+from autoaxe.infrastructure import market_store
 from autoaxe.infrastructure import workflow_ingress_evaluation as evaluation
 from autoaxe.infrastructure import workflow_market_ingress as ingress
 from autoaxe.infrastructure import workflow_store as store
@@ -189,3 +190,92 @@ def test_committed_reset_anchor_rotation_and_original_audit(monkeypatch):
             assert c.execute(
                 "SELECT count(*) FROM workflow.market_ingress_evaluations"
             ).fetchone() == (68,)
+
+        # Exercise the actual production interval within a single regular
+        # session, using disposable future-dated observations and a consistent
+        # controlled clock for the market producer and consumer.
+        monkeypatch.setattr(evaluation, "MAX_FRAMES", 32)
+        monkeypatch.setattr(evaluation, "MAX_CLOCK_FRAMES", 32)
+        state_run = "state-anchor-run"
+        simulated = new_cycle(simulated, 1, XNYS_VERSION).first_open + timedelta(minutes=1)
+
+        class FixtureTime(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return simulated.astimezone(tz)
+
+        monkeypatch.setattr(market_store, "datetime", FixtureTime)
+        with psycopg.connect(app) as c:
+            payload = store.reserve_run(
+                c, OWNER, state_run, graph.workflow_id, 1, graph.approval_hash()
+            )
+        with psycopg.connect(dry) as c:
+            store.import_run(c, OWNER, state_run, payload)
+        with psycopg.connect(app) as c:
+            store.acknowledge_run(c, OWNER, state_run, payload)
+        state_args = (app, dry, reader, OWNER, state_run)
+        assert run_once(*state_args, enroll=True) == "active"
+        for i in range(34):
+            simulated += timedelta(seconds=1)
+            with psycopg.connect(writer) as c:
+                stamp = simulated - timedelta(milliseconds=1)
+                ingest(c, Candidate("UST_10Y", f"state-{i}", str(4 + i), stamp, stamp, stamp))
+                c.execute(
+                    "UPDATE ops.collector_health SET checked_at=%s WHERE series_id='UST_10Y'",
+                    (simulated,),
+                )
+            assert run_once(*state_args) == "received"
+            if i == 31:
+                with (
+                    psycopg.connect(app) as a,
+                    psycopg.connect(dry) as m,
+                    psycopg.connect(reader) as r,
+                ):
+                    digest = store.check_import(a, OWNER, state_run)
+                    assert evaluation.consume(a, m, r, OWNER, state_run, digest) == "evaluated"
+                    m.rollback()
+                with psycopg.connect(dry) as c:
+                    assert c.execute(
+                        "SELECT count(*) FROM workflow.market_ingress_anchors WHERE run_id=%s",
+                        (state_run,),
+                    ).fetchone() == (0,)
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    results = list(
+                        pool.map(lambda _: run_once(*state_args, evaluate=True), range(2))
+                    )
+                assert sorted(results) == ["evaluated", "idle"]
+            else:
+                assert run_once(*state_args, evaluate=True) == "evaluated"
+        assert run_once(*state_args, audit_through=32) == "audited"
+        with psycopg.connect(dry) as c:
+            anchor = c.execute(
+                "SELECT anchor FROM workflow.market_ingress_anchors WHERE run_id=%s",
+                (state_run,),
+            ).fetchone()[0]
+            assert anchor["kind"] == "state" and anchor["ordinal"] == 32
+            assert anchor["reset_epoch"] == 0
+            packed = anchor["reference_state"]
+            assert len(packed["values"]) == 3
+            assert all(
+                packed["control"]["memory"]["c"][k] is None
+                for k in ("last_value", "baseline", "extreme")
+            )
+            assert {v["evidence"]["ordinal"] for v in packed["values"]} == {1, 32}
+            result = c.execute(
+                "SELECT projection FROM workflow.market_ingress_evaluations "
+                "WHERE run_id=%s AND ordinal=34",
+                (state_run,),
+            ).fetchone()[0]
+            assert result["source_quality_ok"] is True
+            assert result["nodes"]["out"]["effective"] == "TRUE"
+            assert c.execute("SELECT count(*) FROM workflow.intents").fetchone() == (0,)
+        # The baseline from frame 1 remains necessary even after checkpoint.
+        version = next(
+            v["evidence"]["version"] for v in packed["values"] if v["field"] == "baseline"
+        )
+        with psycopg.connect(admin, dbname="autoaxe_market") as c:
+            c.execute(
+                "DELETE FROM ops.outbox WHERE aggregate_id='UST_10Y' AND aggregate_version=%s",
+                (version,),
+            )
+        assert run_once(*state_args, evaluate=True) == "blocked"

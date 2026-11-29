@@ -66,6 +66,7 @@ def record_poll(
         "waiting_ingress",
         "clocked",
         "waiting_checkpoint",
+        "checkpointed",
     }:
         return
     heads = {}

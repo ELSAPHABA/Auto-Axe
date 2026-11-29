@@ -9,6 +9,7 @@ from psycopg.types.json import Jsonb
 from pydantic import Field
 
 from autoaxe.domain import workflow_committed_clock as clock
+from autoaxe.domain import workflow_reference_checkpoint as checkpoint
 from autoaxe.domain.canonical import canonical_sha256
 from autoaxe.domain.stock_groups import Id, Model, Time
 from autoaxe.domain.workflow_calendar import Cycle, new_cycle
@@ -31,6 +32,8 @@ MAX_CLOCK_FRAMES = 32
 MAX_ADVANCE = 32
 MAX_LEDGER_FRAMES = 65536
 MAX_SEGMENT = MAX_FRAMES + MAX_CLOCK_FRAMES + 1
+CHECKPOINT_INTERVAL = 32
+MAX_CHECKPOINT_REFS = 128
 
 
 class FramePoint(Model):
@@ -63,6 +66,80 @@ class ResetAnchor(Model):
     frame_hash: Hash
     result_hash: Hash
     projection_hash: Hash
+
+
+class StateAnchor(ResetAnchor):
+    kind: Literal["state"] = "state"
+    reset_epoch: Annotated[int, Field(strict=True, ge=0)]
+    reference_state: checkpoint.ReferenceState
+
+
+Anchor = ResetAnchor | StateAnchor
+
+
+def make_state_anchor(
+    payload: store.Imported,
+    state: RunState,
+    frame: Frame,
+    result_hash: str,
+    projection: dict[str, Any],
+    previous_ordinal: int,
+    previous_hash: str | None,
+    chain: str,
+    pool: checkpoint.EvidencePool,
+) -> StateAnchor:
+    if state.cycle is None or state.evaluation_at != frame.as_of:
+        raise store.Conflict("checkpoint state/frame mismatch")
+    definitions = {(g.workflow_id, g.workflow_version): g for g in payload.children}
+    packed = checkpoint.pack(payload.graph, state, definitions, pool)
+    used = {link.evidence for link in packed.values}
+    if len(used) > MAX_CHECKPOINT_REFS:
+        raise store.Conflict("checkpoint reference capacity")
+    if checkpoint.restore(payload.graph, packed, definitions, {e: pool[e] for e in used}) != state:
+        raise store.Conflict("checkpoint state roundtrip mismatch")
+    return StateAnchor(
+        run_id=frame.run_id,
+        ordinal=frame.ordinal,
+        reset_epoch=state.reset_epoch,
+        cycle=state.cycle,
+        previous_ordinal=previous_ordinal,
+        previous_hash=previous_hash,
+        segment_hash=chain,
+        frame_hash=canonical_sha256(frame.model_dump(mode="json")),
+        result_hash=result_hash,
+        projection_hash=canonical_sha256(projection),
+        reference_state=packed,
+    )
+
+
+def remember(
+    pool: checkpoint.EvidencePool, frame: Frame, observations: list[CommittedObservation]
+) -> None:
+    for observation in observations:
+        point = frame.points[observation.series_id]
+        if (
+            point.reason != "ready"
+            or point.observation_id != observation.observation_id
+            or point.receipt_hash is None
+        ):
+            raise store.Conflict("checkpoint frame evidence mismatch")
+        evidence = checkpoint.Evidence(
+            ordinal=frame.ordinal,
+            series_id=observation.series_id,
+            version=point.version,
+            observation_id=observation.observation_id,
+            receipt_hash=point.receipt_hash,
+        )
+        pool[evidence] = observation
+
+
+def insert_anchor(mode: Connection[Any], anchor: Anchor) -> None:
+    raw = anchor.model_dump(mode="json")
+    mode.execute(
+        """INSERT INTO workflow.market_ingress_anchors(run_id,ordinal,anchor,anchor_hash)
+           VALUES (%s,%s,%s,%s)""",
+        (anchor.run_id, anchor.ordinal, Jsonb(raw), canonical_sha256(raw)),
+    )
 
 
 def seed(previous_hash: str | None) -> str:
@@ -164,7 +241,7 @@ def load_anchor(
     now: datetime,
     *,
     through: int = MAX_LEDGER_FRAMES,
-) -> tuple[ResetAnchor, str, Frame, RunState] | None:
+) -> tuple[Anchor, str, Frame] | None:
     row = mode.execute(
         """SELECT ordinal,anchor,anchor_hash FROM workflow.market_ingress_anchors
            WHERE run_id=%s AND ordinal<=%s ORDER BY ordinal DESC LIMIT 1""",
@@ -173,7 +250,11 @@ def load_anchor(
     if row is None:
         return None
     ordinal, raw, digest = row
-    anchor = ResetAnchor.model_validate(raw)
+    anchor: Anchor = (
+        StateAnchor.model_validate(raw)
+        if raw.get("kind") == "state"
+        else ResetAnchor.model_validate(raw)
+    )
     previous = mode.execute(
         """SELECT ordinal,anchor_hash FROM workflow.market_ingress_anchors
            WHERE run_id=%s AND ordinal<%s ORDER BY ordinal DESC LIMIT 1""",
@@ -183,6 +264,7 @@ def load_anchor(
         anchor.run_id != run_id
         or anchor.ordinal != ordinal
         or canonical_sha256(raw) != digest
+        or anchor.model_dump(mode="json") != raw
         or (anchor.previous_ordinal, anchor.previous_hash) != (previous or (0, None))
         or not 1 <= ordinal - anchor.previous_ordinal <= MAX_SEGMENT
     ):
@@ -212,7 +294,15 @@ def load_anchor(
         != (anchor.frame_hash, anchor.result_hash, anchor.projection_hash)
     ):
         raise store.Conflict("reset anchor segment hash mismatch")
-    return anchor, str(digest), frame, reset_state(payload, frame, anchor)
+    if (
+        frame.run_id != run_id
+        or frame.ordinal != anchor.ordinal
+        or frame.approval_hash != payload.graph.approval_hash()
+    ):
+        raise store.Conflict("checkpoint anchor frame binding")
+    if not isinstance(anchor, StateAnchor):
+        reset_state(payload, frame, anchor)
+    return anchor, str(digest), frame
 
 
 def receipt(mode: Connection[Any], run_id: str, sid: str, version: int) -> dict[str, Any]:
@@ -366,6 +456,79 @@ def step(
     return result.state, canonical_sha256(result.model_dump(mode="json")), projection
 
 
+def recover_state_anchor(
+    mode: Connection[Any],
+    market: Connection[Any],
+    payload: store.Imported,
+    anchor: StateAnchor,
+    frame: Frame,
+    bindings: dict[str, tuple[str, int, int]],
+    deps: dict[str, tuple[str, int]],
+    baseline: dict[str, int],
+    now: datetime,
+) -> tuple[RunState, checkpoint.EvidencePool]:
+    pool: checkpoint.EvidencePool = {}
+    evidence_set = {link.evidence for link in anchor.reference_state.values}
+    if len(evidence_set) > MAX_CHECKPOINT_REFS:
+        raise store.Conflict("checkpoint reference capacity")
+    frames: dict[int, Frame] = {frame.ordinal: frame}
+    for evidence in sorted(evidence_set, key=checkpoint.evidence_order):
+        sid = evidence.series_id
+        if (
+            sid not in deps
+            or not 1 <= evidence.ordinal <= frame.ordinal
+            or not baseline[sid] < evidence.version <= frame.points[sid].version
+        ):
+            raise store.Conflict("checkpoint reference outside consumed history")
+        origin = frames.get(evidence.ordinal)
+        if origin is None:
+            row = mode.execute(
+                """SELECT as_of,frame,frame_hash FROM workflow.market_ingress_evaluations
+                   WHERE run_id=%s AND ordinal=%s""",
+                (frame.run_id, evidence.ordinal),
+            ).fetchone()
+            if row is None or canonical_sha256(row[1]) != row[2]:
+                raise store.Conflict("checkpoint evidence frame missing or corrupt")
+            origin = Frame.model_validate(row[1])
+            if (
+                origin.ordinal != evidence.ordinal
+                or origin.run_id != frame.run_id
+                or origin.as_of != row[0]
+                or origin.approval_hash != frame.approval_hash
+                or origin.as_of > frame.as_of
+            ):
+                raise store.Conflict("checkpoint evidence frame binding")
+            frames[evidence.ordinal] = origin
+        point = origin.points.get(sid)
+        if point is None or (
+            point.reason,
+            point.version,
+            point.observation_id,
+            point.receipt_hash,
+        ) != ("ready", evidence.version, evidence.observation_id, evidence.receipt_hash):
+            raise store.Conflict("checkpoint evidence is not a historical ready reference")
+        saved = receipt(mode, frame.run_id, sid, evidence.version)
+        if receipt_hash(saved) != evidence.receipt_hash:
+            raise store.Conflict("checkpoint evidence receipt hash mismatch")
+        observation = resolve(
+            market, saved, bindings[sid], *deps[sid], origin.as_of, now, current=False
+        )
+        if observation is None or observation.observation_id != evidence.observation_id:
+            raise store.Conflict("checkpoint evidence original unavailable")
+        pool[evidence] = observation
+    definitions = {(g.workflow_id, g.workflow_version): g for g in payload.children}
+    state = checkpoint.restore(payload.graph, anchor.reference_state, definitions, pool)
+    if (
+        state.run_id != frame.run_id
+        or state.evaluation_seq != frame.ordinal
+        or state.evaluation_at != frame.as_of
+        or state.reset_epoch != anchor.reset_epoch
+        or state.cycle != anchor.cycle
+    ):
+        raise store.Conflict("checkpoint restored state binding mismatch")
+    return state, pool
+
+
 def consume(
     app: Connection[Any],
     mode: Connection[Any],
@@ -421,8 +584,9 @@ def consume(
     previous_ordinal = 0
     previous_hash: str | None = None
     chain = seed(None)
-    audit_target: ResetAnchor | None = None
-    last_anchor: ResetAnchor | None = None
+    audit_target: Anchor | None = None
+    last_anchor: Anchor | None = None
+    pool: checkpoint.EvidencePool = {}
     try:
         for sid, (unit, _) in deps.items():
             if ingress.binding(market, sid, unit) != bindings[sid]:
@@ -470,7 +634,7 @@ def consume(
             through=audit_through - 1 if audit_through is not None else MAX_LEDGER_FRAMES,
         )
         if base:
-            anchor, previous_hash, frame, state = base
+            anchor, previous_hash, frame = base
             previous_ordinal = anchor.ordinal
             chain = seed(previous_hash)
             if frame.points.keys() != deps.keys():
@@ -493,6 +657,12 @@ def consume(
                     )
                 cursor[sid] = point.version
             prior_points = frame.points
+            if isinstance(anchor, StateAnchor):
+                state, pool = recover_state_anchor(
+                    mode, market, payload, anchor, frame, bindings, deps, baseline, now
+                )
+            else:
+                state = reset_state(payload, frame, anchor)
         end = audit_through if audit_through is not None else totals[1]
         if end - previous_ordinal > MAX_SEGMENT:
             raise store.Conflict("consumer replay segment capacity")
@@ -585,23 +755,57 @@ def consume(
             if (computed, view) != (result_hash, projection):
                 raise store.Conflict("consumer replay mismatch")
             chain = extend(chain, ordinal, frame_hash, result_hash, projection)
+            remember(pool, frame, observations)
             if audit_target and ordinal == audit_target.ordinal:
-                last_anchor = make_anchor(
-                    payload,
-                    before,
-                    state,
-                    frame,
-                    result_hash,
-                    projection,
-                    previous_ordinal,
-                    previous_hash,
-                    chain,
-                )
+                if isinstance(audit_target, StateAnchor):
+                    last_anchor = make_state_anchor(
+                        payload,
+                        state,
+                        frame,
+                        result_hash,
+                        projection,
+                        previous_ordinal,
+                        previous_hash,
+                        chain,
+                        pool,
+                    )
+                else:
+                    last_anchor = make_anchor(
+                        payload,
+                        before,
+                        state,
+                        frame,
+                        result_hash,
+                        projection,
+                        previous_ordinal,
+                        previous_hash,
+                        chain,
+                    )
             prior_points = frame.points
         if audit_target is not None:
             if last_anchor != audit_target:
                 raise store.Conflict("reset segment audit mismatch")
             return "audited"
+        # Pre-0043 histories may already have reached the old segment cap.
+        # Seal the fully replayed tail atomically, without a synthetic frame.
+        if len(history) >= CHECKPOINT_INTERVAL:
+            _, _, raw, _, result_hash, projection = history[-1]
+            legacy_frame = Frame.model_validate(raw)
+            insert_anchor(
+                mode,
+                make_state_anchor(
+                    payload,
+                    state,
+                    legacy_frame,
+                    result_hash,
+                    projection,
+                    previous_ordinal,
+                    previous_hash,
+                    chain,
+                    pool,
+                ),
+            )
+            return "checkpointed"
         if ahead and not clock_only:
             return "waiting_ingress"
         if clock_only and not prior_points:
@@ -706,6 +910,19 @@ def consume(
             previous_hash,
             chain,
         )
+        if new_anchor is None and frame.ordinal - previous_ordinal >= CHECKPOINT_INTERVAL:
+            remember(pool, frame, current_observations)
+            new_anchor = make_state_anchor(
+                payload,
+                after,
+                frame,
+                result_hash,
+                projection,
+                previous_ordinal,
+                previous_hash,
+                chain,
+                pool,
+            )
     except PermissionDenied:
         return ingress.block(mode, run_id, "consumer_source_authority_changed")
     except ValueError:
@@ -725,10 +942,5 @@ def consume(
         ),
     )
     if new_anchor:
-        anchor_raw = new_anchor.model_dump(mode="json")
-        mode.execute(
-            """INSERT INTO workflow.market_ingress_anchors(run_id,ordinal,anchor,anchor_hash)
-               VALUES (%s,%s,%s,%s)""",
-            (run_id, frame.ordinal, Jsonb(anchor_raw), canonical_sha256(anchor_raw)),
-        )
+        insert_anchor(mode, new_anchor)
     return "clocked" if clock_only else "evaluated"

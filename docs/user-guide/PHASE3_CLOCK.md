@@ -126,3 +126,9 @@ apps/backend/.venv/Scripts/python.exe -m pytest apps/backend/tests/test_workflow
 - 0042 migration 이후 동일 버전 worker/API를 사용한다. 실제 pinned calendar epoch reset을 --clock worker가 수행할 때 빈 evaluator 상태 검증 후 anchor가 생성된다. 기존 원장/참조는 삭제하지 않으며 전체 순번은 계속 증가한다.
 - event32 + clock32 + 실제 reset 예약1 per segment, 전체 ordinal65536 / refs10000. waiting_checkpoint이면 --clock worker/거래주기 경계를 확인한다. 강제 reset이나 cursor 변경 금지. 다음 정상 reset까지 평가 보류; backlog >32 또는 무결성 실패는 blocked. 기존 blocked run 자동 재활성화 없음. 같은 epoch 내부 고빈도 장기 실행은 아직 미지원.
 - 권한 있는 DRY_RUN read role로 `SELECT ordinal,anchor_hash FROM workflow.market_ingress_anchors WHERE run_id = <bound run ID> ORDER BY ordinal` 조회. 각 anchor 순번에 대해 `python -m autoaxe.entrypoints.workflow_market_ingress_cli <run_id> --audit-through <ordinal>` 명시 실행. active enrollment/현재 grant와 writable import 필요. audited는 해당 완료 구간의 원본 replay 성공, audit_not_found는 해당 anchor 없음, blocked는 검증 실패. 성공 시 새 평가/poll 없음. 정상 worker는 최근 anchor/suffix 검증만 하므로 과거 전체 원본 감사와 다르다. 모든 완료 구간은 순서대로 개별 감사; 데이터 retention 및 운영 부하 검증은 후속.
+
+## Intra-epoch 상태 Checkpoint (Session 19)
+
+- 0043 이후 동일 버전 worker/API 사용. 기존 0042 reset anchor를 유지하며 32 frame마다 state anchor 자동 생성, 실제 epoch reset 우선. 동일 거래주기에서도 reset 없이 계속 평가 가능. 기존 긴 suffix는 verified replay 후 checkpointed(새 frame 없음), 다음 poll 재개. waiting_checkpoint는 실제 clock reset 필요 등의 경우 남는다.
+- scalar condition-only state의 제어 정보/child invocation 및 원본 참조만 저장. 원본 수치 직접 복제 없음. 복구 시 원본 누락/권한 변경/해시 불일치 또는 지원 한도 초과는 blocked. 최신 anchor의 참조는 과거 frame이어도 유지 필요. 최대 128 distinct refs, 900 value links, 전체 ordinal65536/refs10000 및 calendar 한도 유지. 강제 reset/수동 anchor 수정 금지.
+- --audit-through는 reset 및 state anchor 모두 지원. 과거 전체 원본 감사와 최신 suffix 복구를 구분. 실제 장기 운영/부하/retention 및 health barrier 미검증.

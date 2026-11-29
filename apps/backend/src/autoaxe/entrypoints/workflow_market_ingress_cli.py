@@ -70,7 +70,7 @@ def main() -> None:
     parser.add_argument("--evaluate", action="store_true", help="consume committed references")
     parser.add_argument("--clock", action="store_true", help="apply due clock-only transitions")
     parser.add_argument(
-        "--audit-through", type=int, help="audit one reset segment through its anchor"
+        "--audit-through", type=int, help="audit one completed segment through its anchor"
     )
     parser.add_argument("--interval", type=int, default=5, choices=range(1, 61))
     args = parser.parse_args()
