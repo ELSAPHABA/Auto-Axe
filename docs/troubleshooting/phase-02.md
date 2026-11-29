@@ -295,6 +295,8 @@ Session 35: 합성 302 route.fulfill 후 다음 URL route callback을 받지 못
 
 ## TS-02-57 — 회의별 FedWatch 수집 및 archive provenance
 
+Session 51: 실제 Caddy binary cap-drop ALL 시 exec operation not permitted(격리 재현), fixture Caddy에 NET_BIND_SERVICE만 추가. 이후 HTTPS discovery 성공/정적 Web root 실패는 Vite Host 확인, Caddy static reverse_proxy의 Host localhost로 수정. 다음 internal 경로 실패는 명시 handle @private 404로 분리. 실제 Keycloak PKCE/JWT 및 secure cookie/CSRF/logout, --oidc와 --oidc --fedwatch 모두 exit0. 실제 인증 세션과 합성 수집의 HTTPS read/SSE/restart/revoke 확인. 운영 CA/IdP/공급자 승인과 실수집은 별개. [Session 51](../../.ai-context/phases/phase-02/2026-11-29-51.md).
+
 Session 50: 실제 운영 Compose broker 생성 실패(exit1), Docker daemon CreateFile access denied. Python 3.12 Windows TemporaryDirectory의 private ACL 경로에서 발생; 별도 benign PowerShell bind probe 성공. 실제 운영 비밀 ACL 변경 대신 임시 합성 TLS/비활성 manifest만 Git 무시 .phase0-cache 고유 디렉터리로 옮김. 실제 PG17/API/Web/mTLS/두 scheduler/두 worker 이미지 통합 및 합성 429→archive→8회의 복구→서비스 재시작→receipt/BFF/SSE/폐기 exit0. 임시 컨테이너/네트워크/mount 삭제 확인. 실제 OIDC/HTTPS/공급자 검증은 별도. [Session 50](../../.ai-context/phases/phase-02/2026-11-29-50.md).
 
 Session 48: 기존 Chromium 합성 TLS fixture와 실제 mTLS/PG17 테스트가 분리되어 있던 검증 경로를 opt-in worker subprocess로 연결. 429/Retry-After 1800, archive 저장, 정상 8회의 수집, 독립 검수 후 fallback 해제 및 두 BFF/receipt 검사 1 passed(99.73s). 첫 lint의 SQL line length 수정. 실제 공급자 호출/운영 승인 없음. [Session 48](../../.ai-context/phases/phase-02/2026-11-29-48.md).

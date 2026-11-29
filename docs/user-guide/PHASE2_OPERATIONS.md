@@ -70,6 +70,17 @@ SEIBro는 기존 신뢰 호스트의 backend 환경에서 별도 실행한다. D
 
 ## 검수 및 남은 단계
 
+### 실제 Keycloak/Caddy 인증 통합 (Session 51)
+
+```powershell
+uv run --project apps/backend --locked python scripts/phase2_core_smoke.py --oidc
+uv run --project apps/backend --locked python scripts/phase2_core_smoke.py --oidc --fedwatch
+```
+
+첫 명령은 실제 Keycloak 26.4.7과 Caddy 2.10.2 고정 digest 이미지, 임시 PG17, 임시 CA/HTTPS 인증서와 realm/client/user를 구성한다. 실제 OIDC code/PKCE, JWT issuer/audience/nonce/서명 검증, Secure 쿠키, 상태 재사용 차단, CSRF/Origin 및 로그아웃을 검증한다. 두 번째 명령은 같은 실제 인증 세션과 FedWatch 운영 Compose 시험을 결합한다. 로컬 시험에서는 외부 DNS/공개 포트/호스트 CA 등록이 필요 없으며 공급자 응답은 합성이다. Keycloak은 disposable dev mode(내부 HTTP listener도 존재)로, 운영 배포용 realm/계정/DB/TLS 설정이 아니다.
+
+백엔드는 기본 공개 CA 신뢰 정책을 유지한다. 사설 IdP CA가 필요한 경우 신뢰된 CA PEM 파일을 API 컨테이너에 읽기 전용으로 마운트하고 컨테이너 내부 경로를 `AUTOAXE_OIDC_CA_FILE`로 지정할 수 있다. 명시적인 Compose override가 필요하며, fixture 스크립트는 자동 생성한다. TLS 검증 생략이나 전역 프록시/CA 환경 변수 상속은 허용하지 않는다. 공개 도메인·운영 인증서 발급/갱신·실제 사용자 등록·공급자 egress 및 실데이터 승인/soak는 여전히 별도이다.
+
 ### FedWatch 실제 운영 Compose 격리 통합 (Session 50)
 
 Docker가 실행 중이고 backend 잠금 의존성이 설치되어 있으면 다음 명령으로 별도 .env.phase2나 수동 인증서 생성 없이 전체 운영 프로필을 검증한다.

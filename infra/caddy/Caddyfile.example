@@ -10,6 +10,10 @@
     Content-Security-Policy "default-src 'self'; connect-src 'self'; img-src 'self' data:; script-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'"
     -Server
   }
+  @private path /internal /internal/*
+  handle @private {
+    respond 404
+  }
   @backend path /api/*
   handle @backend {
     reverse_proxy api:8000 {
@@ -18,7 +22,12 @@
     }
   }
   handle {
-    reverse_proxy web:4173
+    reverse_proxy web:4173 {
+      # The private Vite preview host check must not reject the public edge
+      # hostname. Only the static Web upstream gets this fixed host; API
+      # routing retains its original HTTPS origin and auth semantics.
+      header_up Host localhost
+    }
   }
 }
 

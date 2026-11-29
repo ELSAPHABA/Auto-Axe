@@ -197,7 +197,7 @@ def prepare(root: Path, values: dict, networks: dict):
     )
 
 
-def exercise(run, compose, networks, pg, backend, bootstrap, sid):
+def exercise(run, compose, networks, pg, backend, bootstrap, sid, *, https_edge=False):
     # The core startup already passed the normal production core preflight.
     # The additional profiles are deliberately disabled for external calls;
     # never mark the synthetic manifest or egress as operationally approved.
@@ -323,6 +323,15 @@ def exercise(run, compose, networks, pg, backend, bootstrap, sid):
             data=sid,
             label="FedWatch web proxy",
         )
+        if https_edge:
+            node = NODE.replace(
+                "http://127.0.0.1:4173/", "https://autoaxe.example.test/"
+            )
+            run(
+                compose + ["exec", "-T", "web", "node", "-e", node, str(code)],
+                data=sid,
+                label="FedWatch HTTPS edge",
+            )
 
     def capture(service, mode, version):
         # Explicit test-only entrypoint. The production daemon flags remain 0.

@@ -4,6 +4,10 @@ Session 29, 2026-11-28. User-selected source: [CME FedWatch Korean page](https:/
 
 ## Implementation
 
+### Session 51 — authenticated HTTPS edge integration
+
+The Session50 operational Compose smoke now also supports actual Keycloak/Caddy with an ephemeral trusted CA, a real OIDC PKCE login and a new authenticated session, no seeded session. The combined `--oidc --fedwatch` run passed both reviewed synthetic source reads through the real HTTPS edge before/after service restart, HTTPS SSE reconnection and revocation. Actual provider access stays disabled. Disposable Keycloak dev mode and the isolated CA are not production identity infrastructure. [Session 51](../../.ai-context/phases/phase-02/2026-11-29-51.md).
+
 ### Session 50 — operational Compose integration
 
 The actual operational Compose profiles were exercised using disposable PG17, isolated internal networks, ephemeral mTLS certificates, running broker/schedulers and one-shot containers from both actual worker images. Both unapproved sources were rejected first. Explicit offline fixture execution then verified 429 and Retry-After, archive promotion, eight-meeting Chromium recovery, both receipt and authenticated Web proxy reads, service restart and SSE reconnection/revocation. The production egress flags remained zero and the live DOM example disabled. Windows temporary-directory ACL prevented the first broker mount; only ephemeral fixture TLS material was moved to an ignored Docker-readable host mount directory, removed at cleanup. Run `scripts/phase2_core_smoke.py --fedwatch` using the backend environment. Actual provider calls, live OIDC/HTTPS edge, production data persistence and soak are distinct unverified acceptance items. [Session 50](../../.ai-context/phases/phase-02/2026-11-29-50.md).

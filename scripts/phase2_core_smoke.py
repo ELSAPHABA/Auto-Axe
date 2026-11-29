@@ -97,6 +97,11 @@ def main():
         action="store_true",
         help="include both operational FedWatch profiles in offline integration",
     )
+    parser.add_argument(
+        "--oidc",
+        action="store_true",
+        help="include real disposable Keycloak and Caddy over HTTPS",
+    )
     args = parser.parse_args()
     project = "autoaxe-core-smoke-" + uuid4().hex[:12]
     pg = project + "-pg"
@@ -188,18 +193,35 @@ def main():
             "AUTOAXE_IDENTITY_NETWORK": networks["identity"],
             "AUTOAXE_BFF_EDGE_NETWORK": networks["edge"],
         }
+        if args.fedwatch or args.oidc:
+            mount_root = ROOT / ".phase0-cache" / (project + "-mounts")
+            mount_root.parent.mkdir(exist_ok=True)
+            mount_root.mkdir()
         if args.fedwatch:
             values["AUTOAXE_SCRAPE_BROKER_MARKET_DSN"] = (
                 f"host=postgres dbname=autoaxe_market user=autoaxe_market_runtime password={write}"
             )
-            mount_root = ROOT / ".phase0-cache" / (project + "-mounts")
-            mount_root.parent.mkdir(exist_ok=True)
-            mount_root.mkdir()
             try:
                 prepare(mount_root, values, networks)
             except BaseException:
                 shutil.rmtree(mount_root)
                 raise
+        if args.oidc:
+            from phase2_identity_smoke import (
+                prepare as prepare_identity,
+            )
+            from phase2_identity_smoke import (
+                start as start_identity,
+            )
+
+            try:
+                identity_password, identity_override = prepare_identity(
+                    mount_root, values
+                )
+            except BaseException:
+                shutil.rmtree(mount_root)
+                raise
+        owner = values["AUTOAXE_OWNER_SUBJECT_REF"]
         config.write_text(
             "\n".join(f"{k}={v}" for k, v in values.items()) + "\n", encoding="utf-8"
         )
@@ -319,10 +341,13 @@ def main():
             )
             sql(
                 f"ALTER ROLE autoaxe_app_runtime PASSWORD '{app}';"
-                f"INSERT INTO identity.user_grants(subject_ref,role,scopes) VALUES ('{OWNER}','viewer','[\"indicators:read\"]'::jsonb);"
-                "INSERT INTO identity.web_sessions(session_hash,subject_ref,csrf_hash,auth_version,idle_expires_at,absolute_expires_at,issuer) "
-                f"VALUES ('{digest}','{OWNER}','{csrf}',1,clock_timestamp()+interval '30 minutes',clock_timestamp()+interval '1 hour','{ISSUER}');"
+                f"INSERT INTO identity.user_grants(subject_ref,role,scopes) VALUES ('{owner}','viewer','[\"indicators:read\"]'::jsonb);"
             )
+            if not args.oidc:
+                sql(
+                    "INSERT INTO identity.web_sessions(session_hash,subject_ref,csrf_hash,auth_version,idle_expires_at,absolute_expires_at,issuer) "
+                    f"VALUES ('{digest}','{owner}','{csrf}',1,clock_timestamp()+interval '30 minutes',clock_timestamp()+interval '1 hour','{ISSUER}');"
+                )
             revision = run(
                 [
                     "docker",
@@ -356,15 +381,39 @@ def main():
                 label="operational core start",
             )
             print("Disposable PostgreSQL and operational core ready", flush=True)
+            if args.oidc:
+                compose += ["-f", str(identity_override)]
+                sid = start_identity(
+                    run,
+                    project,
+                    mount_root,
+                    networks,
+                    compose,
+                    BACKEND,
+                    identity_password,
+                )
             node = NODE
             if args.fedwatch:
-                exercise(run, compose, networks, pg, BACKEND, bootstrap, sid)
+                exercise(
+                    run,
+                    compose,
+                    networks,
+                    pg,
+                    BACKEND,
+                    bootstrap,
+                    sid,
+                    https_edge=args.oidc,
+                )
                 node = NODE.replace(
                     "US_FED_RATE_PROBABILITY',403", "US_FED_RATE_PROBABILITY',200"
                 )
                 node = node.replace(
                     "US_FED_RATE_PROBABILITY_ARCHIVE',403",
                     "US_FED_RATE_PROBABILITY_ARCHIVE',200",
+                )
+            if args.oidc:
+                node = node.replace(
+                    "http://127.0.0.1:4173/", "https://autoaxe.example.test/"
                 )
             child = subprocess.Popen(
                 compose + ["exec", "-T", "web", "node", "-e", node],
@@ -389,7 +438,7 @@ def main():
             if lines.get(timeout=30) != "SSE_READY_FOR_REVOKE":
                 raise RuntimeError("SSE initial handshake/reconnect failed")
             sql(
-                f"UPDATE identity.user_grants SET revoked_at=clock_timestamp() WHERE subject_ref='{OWNER}';"
+                f"UPDATE identity.user_grants SET revoked_at=clock_timestamp() WHERE subject_ref='{owner}';"
             )
             if (
                 lines.get(timeout=25)
@@ -407,6 +456,13 @@ def main():
                 child.kill()
                 child.wait(timeout=10)
             run(compose + ["down", "--remove-orphans"], check=False, timeout=60)
+            if args.oidc:
+                for service in ("caddy", "keycloak"):
+                    run(
+                        ["docker", "rm", "-f", "-v", project + "-" + service],
+                        check=False,
+                        timeout=30,
+                    )
             if pg_created:
                 run(["docker", "rm", "-f", "-v", pg], check=False, timeout=30)
             for name in reversed(created):

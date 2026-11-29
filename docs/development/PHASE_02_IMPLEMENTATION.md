@@ -2,7 +2,11 @@
 
 2026-11-27 KST. 원본 [Phase 계획](PHASE_PLAN.md) §5의 P2.1~P2.8을 변경하지 않는다. [상세 세션 기록](../../.ai-context/phases/phase-02/2026-11-27-01.md) · [별도 트러블슈팅](../troubleshooting/phase-02.md) · [전체 운영 맥락](../../.ai-context/CONTEXT.md).
 
-## 최신 사용자 변경 — Session 50
+## 최신 사용자 변경 — Session 51
+
+[Session 51](../../.ai-context/phases/phase-02/2026-11-29-51.md): 실제 Keycloak 및 Caddy의 격리 HTTPS/OIDC 통합, 실제 PKCE/JWT/쿠키/CSRF/로그아웃, Caddy 내부 경로 차단 및 static upstream Host 수정. --oidc --fedwatch 결합 시험 exit0: 실제 인증 세션으로 두 합성 공급원 결과의 HTTPS 조회, 서비스 재시작 및 HTTPS SSE 재접속/권한 폐기 검증. 실제 운영 DNS/IdP/공급자 승인과 장기 배포는 별개이며 미검증.
+
+## 이전 사용자 변경 — Session 50
 
 [Session 50](../../.ai-context/phases/phase-02/2026-11-29-50.md): 사용자 운영 환경 통합 지시. 실제 운영 Compose의 API/Web/PG17/mTLS broker/두 scheduler 및 두 worker 이미지 연결. 모든 검증 네트워크 internal, 실제 provider egress 비활성, 임시 인증서 자동 생성. 미승인 차단→합성 429/Retry-After→archive→CME 복구/검수→서비스 재시작 후 두 receipt/BFF→HTTP/SSE 재접속/권한 폐기까지 exit 0. 운영 구성 통합 검증 완료, 실제 Keycloak/HTTPS edge, 공급자 실측, 배포·soak는 미검증.
 

@@ -3,6 +3,7 @@
 import base64
 import hmac
 import os
+import ssl
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -49,7 +50,11 @@ def _trusted_origin(request: Request, *, mutation: bool) -> None:
 
 
 def _client() -> httpx.Client:
-    return httpx.Client(timeout=8, follow_redirects=False, trust_env=False)
+    # Private IdPs may use an independently provisioned CA bundle. Do not
+    # inherit proxy/CA environment variables or disable certificate checks.
+    ca = os.getenv("AUTOAXE_OIDC_CA_FILE")
+    verify = ssl.create_default_context(cafile=ca) if ca else True
+    return httpx.Client(timeout=8, follow_redirects=False, trust_env=False, verify=verify)
 
 
 @router.get("/login", operation_id="startOidcLogin", include_in_schema=False)
@@ -61,7 +66,7 @@ def login(request: Request) -> Response:
             endpoints = discover(client, config)
         with psycopg.connect(_dsn()) as conn:
             target, state = begin(conn, config, endpoints)
-    except (httpx.HTTPError, psycopg.Error, ValueError, PermissionError) as exc:
+    except (httpx.HTTPError, psycopg.Error, ValueError, OSError) as exc:
         raise HTTPException(503, "identity unavailable") from exc
     response = RedirectResponse(target, status_code=302)
     response.set_cookie(
@@ -93,10 +98,10 @@ def callback(
             metadata = discover(client, config)
             with psycopg.connect(_dsn()) as conn:
                 session_id, csrf = finish(conn, config, metadata, client, code, state)
-    except (httpx.HTTPError, psycopg.Error, ValueError, PermissionError) as exc:
+    except (httpx.HTTPError, psycopg.Error, ValueError, OSError) as exc:
         raise HTTPException(403, "identity verification failed") from exc
     response = RedirectResponse("/", status_code=303)
-    response.delete_cookie(STATE_COOKIE, path="/")
+    response.delete_cookie(STATE_COOKIE, path="/", secure=True, httponly=True, samesite="lax")
     response.set_cookie(
         SESSION_COOKIE,
         session_id,
@@ -154,6 +159,6 @@ def logout(
     except psycopg.Error as exc:
         raise HTTPException(503, "session authority unavailable") from exc
     response = Response(status_code=204)
-    response.delete_cookie(SESSION_COOKIE, path="/")
-    response.delete_cookie(CSRF_COOKIE, path="/")
+    response.delete_cookie(SESSION_COOKIE, path="/", secure=True, httponly=True, samesite="lax")
+    response.delete_cookie(CSRF_COOKIE, path="/", secure=True, samesite="lax")
     return response
