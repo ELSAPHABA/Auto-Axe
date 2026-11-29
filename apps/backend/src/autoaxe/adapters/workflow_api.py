@@ -1005,7 +1005,7 @@ def _group_sequence_result(
     try:
         with dry() as mode, psycopg.connect(dsn, connect_timeout=3) as market:
             mode.execute("SET LOCAL transaction_timeout='15s'")
-            return group_sequence.replay(
+            result = group_sequence.replay(
                 mode,
                 market,
                 grant.subject_ref,
@@ -1015,6 +1015,8 @@ def _group_sequence_result(
                 request_id,
                 policy=policy,
             )
+            assert result is not None
+            return result
     except PermissionDenied as exc:
         raise HTTPException(403, "group source authority denied") from exc
 

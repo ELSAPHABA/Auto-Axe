@@ -155,3 +155,9 @@ apps/backend/.venv/Scripts/python.exe -m pytest apps/backend/tests/test_workflow
 
 - 0047 이후 기존 32-frame 전체 상한 대신 32 frame마다 immutable state anchor, 전체 65536 frame. 기존 0046 원장은 다음 append에서 검증 후 seal. 기존 frame/hash는 변경하지 않는다. 최대 128 distinct ready frames/900 value links. 같은 session 내 장기 평가 가능, 실제 운영 검증 아님.
 - GET group-sequence/{request_id}는 대상 이전 anchor 및 suffix 재생. anchor 순번 request_id GET은 해당 완료 구간의 원본 replay/anchor 비교를 수행한다. 최신 복원은 모든 과거 원본 감사를 대체하지 않는다. 원본 retention 및 current permission 유지 필요. 독립 Clock/Worker/UI는 후속.
+
+## 그룹 독립 Clock (Session 24)
+
+- 기존 0047 worker/API 버전 일치 필요. group-sequence 최초 평가 이후 `python -m autoaxe.entrypoints.workflow_group_clock_cli <run_id> --once` 또는 `--interval 5`로 명시 실행. 기존 APP_RUNTIME/DRY_RUN_RUNTIME/MARKET_READ DSN 및 configured owner 환경변수 사용. clocked/idle/stopped 결과.
+- Clock은 새 관측을 평가하지 않는다. 마지막 pair의 현재 유효성/identity 상실 시 group/member/latch continuity를 무효화하고, latch deadline 및 정규장 reset을 처리한다. history의 clock frame은 pairs={}이고 execution_allowed=false. 기존 GroupPolicy reference_at은 변경하지 않는다. source 권한/원본 검증 실패 시 중단; 수동 원장 변경 금지.
+- 자동 기동/heartbeat/readiness 및 market evaluation worker/UI는 아직 미지원. 실제 provider 호출/주문 실행 없음.

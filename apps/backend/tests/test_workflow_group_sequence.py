@@ -14,10 +14,11 @@ from test_workflow_db import IMAGE, ISSUER, ORIGIN, OTHER, OWNER, ROOT, SCOPES
 from test_workflow_intraday_market import NOW, REFERENCE, group, price
 from testcontainers.postgres import PostgresContainer
 
+from autoaxe.domain import workflow_group_clock as group_clock
 from autoaxe.domain.equity_price import SOURCE
 from autoaxe.domain.stock_groups import GroupPolicy
-from autoaxe.domain.workflow_calendar import XNYS_VERSION
-from autoaxe.domain.workflow_core import Graph, supports_committed_group
+from autoaxe.domain.workflow_calendar import XNYS_VERSION, new_cycle
+from autoaxe.domain.workflow_core import Graph, Memory, RunState, supports_committed_group
 from autoaxe.entrypoints.api import create_app
 from autoaxe.infrastructure import workflow_group_sequence as sequence
 from autoaxe.infrastructure import workflow_store as store
@@ -63,6 +64,45 @@ def pinned_graph(definition, policy):
             "edges": [edge("cross", "latch"), edge("latch", "out")],
         }
     )
+
+
+def test_group_clock_expiry_and_session_reset_do_not_promote_conditions():
+    definition = group()
+    policy = GroupPolicy(
+        as_of=NOW,
+        reference_at=REFERENCE,
+        session_id="2026-11-25",
+        max_age_seconds=10,
+        max_skew_seconds=5,
+    )
+    graph = pinned_graph(definition, policy)
+    state = RunState(
+        run_id="clock-unit",
+        evaluation_seq=5,
+        evaluation_at=NOW,
+        cycle=new_cycle(NOW, 1, XNYS_VERSION),
+        memory={
+            "cross": Memory(last_value="2", last_ref="a" * 64),
+            "latch": Memory(hits=2, armed=False, expires=NOW + timedelta(seconds=3)),
+        },
+    )
+    assert not group_clock.needed(graph, state, NOW + timedelta(seconds=2), invalidate=False)
+    expired = group_clock.transition(graph, state, NOW + timedelta(seconds=3), invalidate=False)
+    assert expired.state.memory["cross"] == state.memory["cross"]
+    assert expired.state.memory["latch"] == Memory(armed=False)
+    assert expired.nodes["latch"].reason == "group_clock_latch_expired"
+    assert (
+        not expired.source_quality_ok and not expired.new_intents and not expired.refresh_requests
+    )
+    assert all(n.effective != "TRUE" and not n.input_refs for n in expired.nodes.values())
+    lost = group_clock.transition(graph, expired.state, NOW + timedelta(seconds=4), invalidate=True)
+    assert not lost.state.memory
+    assert not group_clock.needed(graph, lost.state, NOW + timedelta(seconds=5), invalidate=True)
+    assert state.cycle is not None
+    reset = group_clock.transition(graph, lost.state, state.cycle.last_close, invalidate=True)
+    assert reset.state.reset_epoch == 1
+    assert not reset.state.memory and not reset.state.watermarks
+    assert all(n.reason == "clock_reset" for n in reset.nodes.values())
 
 
 @pytest.mark.integration
@@ -339,7 +379,53 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
                 (original, old_id),
             )
         assert owner.get(path + "r32").status_code == 200
+        from autoaxe.entrypoints.workflow_group_clock_cli import run_once as clock_once
+
+        # No new market inputs: expire the ready values and latch continuity
+        # in a distinct clock frame. Clock workers serialize on the run lock.
+        simulated += timedelta(seconds=11)
+        with psycopg.connect(dry) as c, psycopg.connect(reader) as market:
+            tick = sequence.replay(
+                c, market, OWNER, run_id, digest, auth_version, "rollback-clock", clock_only=True
+            )
+            assert tick is not None and tick.reason == "clock" and tick.ordinal == 35
+            assert not tick.source_quality_ok
+            assert all(n.effective == "UNKNOWN" and not n.input_refs for n in tick.nodes.values())
+            c.rollback()
+        assert owner.get(path + "rollback-clock").status_code == 404
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            outcomes = list(
+                pool.map(lambda _: clock_once(app, dry, reader, OWNER, run_id), range(2))
+            )
+        assert sorted(outcomes) == ["clocked", "idle"]
+        with psycopg.connect(dry) as c:
+            clock_id, raw = c.execute(
+                "SELECT request_id,frame FROM workflow.committed_group_history "
+                "WHERE run_id=%s AND ordinal=35",
+                (run_id,),
+            ).fetchone()
+            assert raw["reason"] == "clock" and raw["invalidate"] is True and raw["pairs"] == {}
+        clock_result = owner.get(path + clock_id).json()
+        assert clock_result["nodes"] == tick.model_dump(mode="json")["nodes"]
+        simulated += timedelta(seconds=1)
+        write(price("NVDA", "104", simulated - timedelta(milliseconds=100)))
+        write(price("QLD", "52", simulated - timedelta(milliseconds=100)))
+        after_clock = append(36)
+        assert after_clock["nodes"]["cross"]["effective"] == "UNKNOWN"
+        assert after_clock["nodes"]["latch"]["hits"] == 0
+        # Session close is processed without requiring a current price pair.
+        simulated = datetime(2026, 11, 25, 21, tzinfo=UTC)
+        assert clock_once(app, dry, reader, OWNER, run_id) == "clocked"
+        simulated += timedelta(seconds=1)
+        assert clock_once(app, dry, reader, OWNER, run_id) == "idle"
+        with psycopg.connect(dry) as c:
+            reset_id = c.execute(
+                "SELECT request_id FROM workflow.committed_group_history WHERE ordinal=37"
+            ).fetchone()[0]
+        reset = owner.get(path + reset_id).json()
+        assert all(n["reason"] == "clock_reset" for n in reset["nodes"].values())
         assert owner.post(ROOT + f"/dry-runs/{run_id}/stop").status_code == 200
+        assert clock_once(app, dry, reader, OWNER, run_id) == "stopped"
         assert owner.post(path + "stopped", json=body).status_code == 409
         assert owner.get(path + "r2").json() == recorded[1]
         with psycopg.connect(admin, dbname="autoaxe_market") as c:

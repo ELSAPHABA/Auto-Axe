@@ -17,6 +17,8 @@
 
 ## 현재 구조
 
+Session 24: group clock-only frame(reason=clock, optional invalidate)은 신규 price/ref/조건 달성 없이 input loss/정규장 경계/latch expiry/실제 epoch reset을 처리한다. 기존 frame/hash/anchor 포맷 유지, 별도 owner-authorized run-scoped workflow_group_clock_cli, run lock/Stop/원본 replay 및 frame+anchor 원자성. PG17 동시성/rollback/close, pure latch expiry 검증. group readiness/market evaluation worker/UI 및 실제 운영은 후속. [Session 24](../../.ai-context/phases/phase-03/2026-11-30-24.md).
+
 Session 23: 0047은 그룹 원장 ordinal 상한 65536 및 32 frame마다 immutable reference-only group/member state anchor를 추가한다. 실제 price/return 저장 없이 ready frame refs로 last_value/baseline/extreme 복원, control state/hash/last ready identity 검증, 최신 suffix 및 완료 구간별 GET 감사. 동일 epoch PG17 34 frames/rollback/동시성/과거 원본 감사 확인. 그룹 clock/worker/readiness/UI 및 장기 부하는 후속. [Session 23](../../.ai-context/phases/phase-03/2026-11-30-23.md).
 
 Session 22: 0046은 단일 pinned group/strict same-session policy의 명시적 committed group condition sequence를 별도 DRY_RUN reference-only 원장에 저장한다(최대 32 frames). 내부 CommittedGroupEvaluation, cross/reversal/member aggregation/logic/latch, gap invalidation, original price refs 및 전체 result hash 재생, auth/source permission 재검증, request idempotency/Stop/run lock/fixture lane 분리. owner GET/POST API, value-null result, execution_allowed=false. 기존 fixture/scalar hash 유지. 그룹 장기 checkpoint/독립 clock/worker/UI, 다중 그룹/child/relative/speed 및 Intent는 후속. [Session 22](../../.ai-context/phases/phase-03/2026-11-30-22.md).

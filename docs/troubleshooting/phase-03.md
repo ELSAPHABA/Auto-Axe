@@ -1,5 +1,10 @@
 # Phase 3 트러블슈팅
 
+## TS-03-21 — 그룹 독립 Clock
+
+- 명시 group clock worker는 새 시장 입력 없이 이전 ready pair의 현재 품질/identity, TTL/health/session 및 latch deadline을 확인한다. source gap/미평가 새 pair는 기존 memory 보수적 무효화; 정상 latch expiry는 기존 그룹 memory를 유지하며 hit/expiry만 지운다. clock frame은 zero refs/no achievement, 기존 hash 호환, rollback/동시성/close 검증.
+- 원본/권한 검증 실패 시 clock도 fail-closed 중단. clock idle은 상태 변화 없음이지 실제 지속 가동 보장 아님. 자동 기동/readiness/market evaluation worker 미구현. 고정 기준가를 다음 장에 자동 변경하지 않는다. [Session 24](../../.ai-context/phases/phase-03/2026-11-30-24.md).
+
 ## TS-03-20 — 그룹 reference-only checkpoint
 
 - 기존 max32 전체 replay를 32 frame별 anchor 및 최대 65536 ledger로 확장. 그룹 metric/member return 직접 저장 금지, ready frame refs/동일 baseline/last_ref/전체 state hash로 복원. 실제 PG17 34 frames 및 rollback/concurrent append/immutable role 검증.

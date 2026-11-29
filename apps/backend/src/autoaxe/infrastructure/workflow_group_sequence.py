@@ -1,13 +1,15 @@
 """Private, bounded, reference-replayed regular-price condition history."""
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal, localcontext
 from typing import Any, Literal
 
 from psycopg import Connection
 from psycopg.types.json import Jsonb
+from pydantic import Field
 
 from autoaxe.domain import workflow_group_checkpoint as checkpoint
+from autoaxe.domain import workflow_group_clock as clock
 from autoaxe.domain.canonical import canonical_sha256
 from autoaxe.domain.catalog import catalog
 from autoaxe.domain.equity_calendar import load_calendar
@@ -52,7 +54,8 @@ class Frame(Model):
     policy: GroupPolicy
     permissions: dict[Id, int]
     pairs: dict[Id, PairRef]
-    reason: Literal["ready", "unknown"]
+    reason: Literal["ready", "unknown", "clock"]
+    invalidate: Literal[True] | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class Anchor(Model):
@@ -158,11 +161,11 @@ def resolve(
     at = frame.policy.as_of
     if at > now or frame.group_checksum != group.checksum():
         raise store.Conflict("group frame binding mismatch")
-    if frame.reason == "unknown":
+    if frame.reason in {"unknown", "clock"}:
         if frame.pairs:
             raise store.Conflict("unknown group frame contains references")
         return None
-    if frame.pairs.keys() != info.keys():
+    if frame.invalidate is not None or frame.pairs.keys() != info.keys():
         raise store.Conflict("incomplete group frame")
     calendar = load_calendar(as_of=at.astimezone(NEW_YORK).date())
     returns = {}
@@ -236,10 +239,21 @@ def step(
     if frame.approval_hash != payload.graph.approval_hash() or frame.run_id != state.run_id:
         raise store.Conflict("group frame graph binding mismatch")
     digest = canonical_sha256(frame.model_dump(mode="json"))
-    event = CommittedGroupEvaluation(
-        event_id=digest, evaluation_at=frame.policy.as_of, observations=(), snapshot=snapshot
-    )
-    result = evaluate(payload.graph, state, event, groups={(group.group_id, group.version): group})
+    if frame.reason == "clock":
+        if snapshot is not None or frame.pairs:
+            raise store.Conflict("clock cannot contain new observations")
+        result = clock.transition(
+            payload.graph, state, frame.policy.as_of, invalidate=frame.invalidate is True
+        )
+    else:
+        if frame.invalidate is not None:
+            raise store.Conflict("market frame has clock-only flag")
+        event = CommittedGroupEvaluation(
+            event_id=digest, evaluation_at=frame.policy.as_of, observations=(), snapshot=snapshot
+        )
+        result = evaluate(
+            payload.graph, state, event, groups={(group.group_id, group.version): group}
+        )
     if (
         result.new_intents
         or result.refresh_requests
@@ -439,10 +453,13 @@ def replay(
     request_id: str,
     *,
     policy: GroupPolicy | None = None,
-) -> GroupSequenceResult:
+    clock_only: bool = False,
+) -> GroupSequenceResult | None:
+    if clock_only and policy is not None:
+        raise ValueError("clock derives its policy from committed history")
     payload, fixture = store._run(mode, owner, run_id, digest)
     group = definition(payload)
-    append = policy is not None
+    append = policy is not None or clock_only
     if append and (fixture.stopped or fixture.evaluation_seq):
         raise store.Conflict("group sequence requires fresh active run")
     if mode.execute(
@@ -472,7 +489,7 @@ def replay(
         "SELECT ordinal FROM workflow.committed_group_history WHERE run_id=%s AND request_id=%s",
         (run_id, request_id),
     ).fetchone()
-    if target is None and policy is None:
+    if target is None and not append:
         raise KeyError("group sequence request not found")
     end = target[0] if target else maximum
     base = read_anchor(mode, run_id, end - 1 if target else end)
@@ -526,23 +543,38 @@ def replay(
             pool = {i: pool[i] for i in {link.ordinal for link in anchor.state.links}}
         if frame.request_id == request_id:
             return result
+    if clock_only:
+        if previous is None:
+            return None
+        policy = previous.policy
     assert policy is not None
-    if maximum >= MAX_FRAMES:
-        raise store.Conflict("group sequence capacity")
     if previous and now <= previous.policy.as_of:
+        if clock_only:
+            return None
         raise store.Conflict("group evaluation time must increase")
     policy = policy.model_copy(update={"as_of": now})
-    view = price.preview_at(market, group, policy.reference_at, now)
-    pairs = (
-        {i: PairRef(current=p.current, baseline=p.baseline) for i, p in view.pairs.items()}
-        if view.quality == "committed_regular_prices"
-        else {}
-    )
-    if last_ready and pairs and last_ready.pairs == pairs:
+    pairs: dict[str, PairRef] = {}
+    if not clock_only or now - timedelta(days=1) <= policy.reference_at < now:
+        view = price.preview_at(market, group, policy.reference_at, now)
+        if view.quality == "committed_regular_prices":
+            pairs = {
+                i: PairRef(current=p.current, baseline=p.baseline) for i, p in view.pairs.items()
+            }
+    invalidate = False
+    if clock_only:
+        # Clock must not adopt a newer price; require the last evaluated pair
+        # to still be current and usable, otherwise invalidate continuity.
+        invalidate = not last_ready or not pairs or pairs != last_ready.pairs
+        if not clock.needed(payload.graph, state, now, invalidate=invalidate):
+            return None
+        pairs = {}
+    elif last_ready and pairs and last_ready.pairs == pairs:
         if previous == last_ready:
             raise store.Conflict("no new group observation")
         # After a gap, the identical old pair cannot restore readiness.
         pairs = {}
+    if maximum >= MAX_FRAMES:
+        raise store.Conflict("group sequence capacity")
     frame = Frame(
         run_id=run_id,
         request_id=request_id,
@@ -552,7 +584,8 @@ def replay(
         policy=policy,
         permissions={i: v["permission_version"] for i, v in info.items()},
         pairs=pairs,
-        reason="ready" if pairs else "unknown",
+        reason="clock" if clock_only else "ready" if pairs else "unknown",
+        invalidate=True if clock_only and invalidate else None,
     )
     snapshot = resolve(market, group, frame, info, now)
     state, result = step(payload, group, state, frame, snapshot)
