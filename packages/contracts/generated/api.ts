@@ -623,6 +623,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/strategy/groups/{group_id}/intraday-market-preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Intraday Group Preview */
+        get: operations["previewCommittedIntradayGroup"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/strategy/run-reservations": {
         parameters: {
             query?: never;
@@ -2484,6 +2501,62 @@ export interface components {
              */
             node_type: "intent";
         };
+        /** IntradayPreview */
+        IntradayPreview: {
+            /** As Of */
+            as_of: string;
+            /** Excluded */
+            excluded: {
+                [key: string]: string;
+            };
+            /**
+             * Execution Allowed
+             * @default false
+             * @constant
+             */
+            execution_allowed: false;
+            /** Group Checksum */
+            group_checksum: string;
+            /** Group Id */
+            group_id: string;
+            /** Metrics */
+            metrics: {
+                [key: string]: string | null;
+            };
+            /**
+             * Mode
+             * @default committed_intraday_group_preview
+             * @constant
+             */
+            mode: "committed_intraday_group_preview";
+            /** Pairs */
+            pairs: {
+                [key: string]: components["schemas"]["PricePair"];
+            };
+            /**
+             * Price Basis
+             * @default unadjusted
+             * @constant
+             */
+            price_basis: "unadjusted";
+            /**
+             * Quality
+             * @enum {string}
+             */
+            quality: "committed_regular_prices" | "UNKNOWN";
+            /** Reference At */
+            reference_at: string;
+            /** Snapshot Hash */
+            snapshot_hash: string;
+            /** Total Count */
+            total_count: number;
+            /** Valid Count */
+            valid_count: number;
+            /** Version */
+            version: number;
+            /** Weight Coverage */
+            weight_coverage: string;
+        };
         /** JoinConfig */
         JoinConfig: {
             /**
@@ -3088,6 +3161,40 @@ export interface components {
             x: number;
             /** Y */
             y: number;
+        };
+        /** PricePair */
+        PricePair: {
+            baseline: components["schemas"]["PriceRef"];
+            /** Baseline Price */
+            baseline_price: string;
+            current: components["schemas"]["PriceRef"];
+            /** Current Price */
+            current_price: string;
+            /** Return Pct */
+            return_pct: string;
+        };
+        /** PriceRef */
+        PriceRef: {
+            /** Available At */
+            available_at: string;
+            /** Calendar Version */
+            calendar_version: string;
+            /** Ingested At */
+            ingested_at: string;
+            /** Mapping Version */
+            mapping_version: number;
+            /** Observation Id */
+            observation_id: string;
+            /** Permission Version */
+            permission_version: number;
+            /** Revision */
+            revision: number;
+            /** Series Id */
+            series_id: string;
+            /** Series Version */
+            series_version: number;
+            /** Source Event At */
+            source_event_at: string;
         };
         /** PriceSample */
         PriceSample: {
@@ -5610,6 +5717,42 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DailyGroupPreview"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    previewCommittedIntradayGroup: {
+        parameters: {
+            query: {
+                reference_at: string;
+                version: number;
+            };
+            header?: never;
+            path: {
+                group_id: string;
+            };
+            cookie?: {
+                "__Host-autoaxe-sid"?: string | null;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IntradayPreview"];
                 };
             };
             /** @description Validation Error */

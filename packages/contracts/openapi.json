@@ -4525,6 +4525,137 @@
         "title": "IntentNode",
         "type": "object"
       },
+      "IntradayPreview": {
+        "additionalProperties": false,
+        "properties": {
+          "as_of": {
+            "title": "As Of",
+            "type": "string"
+          },
+          "excluded": {
+            "patternProperties": {
+              "^[A-Za-z0-9_.:-]+$": {
+                "type": "string"
+              }
+            },
+            "propertyNames": {
+              "maxLength": 128,
+              "minLength": 1
+            },
+            "title": "Excluded",
+            "type": "object"
+          },
+          "execution_allowed": {
+            "const": false,
+            "default": false,
+            "title": "Execution Allowed",
+            "type": "boolean"
+          },
+          "group_checksum": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Group Checksum",
+            "type": "string"
+          },
+          "group_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_.:-]+$",
+            "title": "Group Id",
+            "type": "string"
+          },
+          "metrics": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "title": "Metrics",
+            "type": "object"
+          },
+          "mode": {
+            "const": "committed_intraday_group_preview",
+            "default": "committed_intraday_group_preview",
+            "title": "Mode",
+            "type": "string"
+          },
+          "pairs": {
+            "patternProperties": {
+              "^[A-Za-z0-9_.:-]+$": {
+                "$ref": "#/components/schemas/PricePair"
+              }
+            },
+            "propertyNames": {
+              "maxLength": 128,
+              "minLength": 1
+            },
+            "title": "Pairs",
+            "type": "object"
+          },
+          "price_basis": {
+            "const": "unadjusted",
+            "default": "unadjusted",
+            "title": "Price Basis",
+            "type": "string"
+          },
+          "quality": {
+            "enum": [
+              "committed_regular_prices",
+              "UNKNOWN"
+            ],
+            "title": "Quality",
+            "type": "string"
+          },
+          "reference_at": {
+            "title": "Reference At",
+            "type": "string"
+          },
+          "snapshot_hash": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Snapshot Hash",
+            "type": "string"
+          },
+          "total_count": {
+            "title": "Total Count",
+            "type": "integer"
+          },
+          "valid_count": {
+            "title": "Valid Count",
+            "type": "integer"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          },
+          "weight_coverage": {
+            "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$",
+            "title": "Weight Coverage",
+            "type": "string"
+          }
+        },
+        "required": [
+          "group_id",
+          "version",
+          "group_checksum",
+          "as_of",
+          "reference_at",
+          "quality",
+          "valid_count",
+          "total_count",
+          "weight_coverage",
+          "excluded",
+          "pairs",
+          "metrics",
+          "snapshot_hash"
+        ],
+        "title": "IntradayPreview",
+        "type": "object"
+      },
       "JoinConfig": {
         "additionalProperties": false,
         "properties": {
@@ -6340,6 +6471,106 @@
           "y"
         ],
         "title": "Position",
+        "type": "object"
+      },
+      "PricePair": {
+        "additionalProperties": false,
+        "properties": {
+          "baseline": {
+            "$ref": "#/components/schemas/PriceRef"
+          },
+          "baseline_price": {
+            "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$",
+            "title": "Baseline Price",
+            "type": "string"
+          },
+          "current": {
+            "$ref": "#/components/schemas/PriceRef"
+          },
+          "current_price": {
+            "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$",
+            "title": "Current Price",
+            "type": "string"
+          },
+          "return_pct": {
+            "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$",
+            "title": "Return Pct",
+            "type": "string"
+          }
+        },
+        "required": [
+          "current",
+          "baseline",
+          "current_price",
+          "baseline_price",
+          "return_pct"
+        ],
+        "title": "PricePair",
+        "type": "object"
+      },
+      "PriceRef": {
+        "additionalProperties": false,
+        "properties": {
+          "available_at": {
+            "title": "Available At",
+            "type": "string"
+          },
+          "calendar_version": {
+            "title": "Calendar Version",
+            "type": "string"
+          },
+          "ingested_at": {
+            "title": "Ingested At",
+            "type": "string"
+          },
+          "mapping_version": {
+            "title": "Mapping Version",
+            "type": "integer"
+          },
+          "observation_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_.:-]+$",
+            "title": "Observation Id",
+            "type": "string"
+          },
+          "permission_version": {
+            "title": "Permission Version",
+            "type": "integer"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "series_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_.:-]+$",
+            "title": "Series Id",
+            "type": "string"
+          },
+          "series_version": {
+            "title": "Series Version",
+            "type": "integer"
+          },
+          "source_event_at": {
+            "title": "Source Event At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "series_id",
+          "observation_id",
+          "revision",
+          "series_version",
+          "permission_version",
+          "mapping_version",
+          "source_event_at",
+          "available_at",
+          "ingested_at",
+          "calendar_version"
+        ],
+        "title": "PriceRef",
         "type": "object"
       },
       "PriceSample": {
@@ -12462,6 +12693,88 @@
           }
         },
         "summary": "Daily Group Preview",
+        "tags": [
+          "strategy-fixture"
+        ]
+      }
+    },
+    "/api/v1/strategy/groups/{group_id}/intraday-market-preview": {
+      "get": {
+        "operationId": "previewCommittedIntradayGroup",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "group_id",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9_.:-]+$",
+              "title": "Group Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "reference_at",
+            "required": true,
+            "schema": {
+              "format": "date-time",
+              "title": "Reference At",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "maximum": 9007199254740991,
+              "minimum": 1,
+              "title": "Version",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "cookie",
+            "name": "__Host-autoaxe-sid",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "  Host-Autoaxe-Sid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IntradayPreview"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Intraday Group Preview",
         "tags": [
           "strategy-fixture"
         ]

@@ -12,6 +12,7 @@ from psycopg.types.json import Jsonb
 
 from autoaxe.domain.canonical import canonical_sha256
 from autoaxe.domain.catalog import SOURCE_URLS, catalog
+from autoaxe.domain.equity_price import validate_candidate as validate_equity_price
 from autoaxe.domain.fedwatch import ARCHIVE_SID, ARCHIVE_SOURCE, archive_details
 from autoaxe.domain.fedwatch import SID as FEDWATCH_SID
 from autoaxe.domain.fedwatch import validate_candidate as validate_fedwatch
@@ -95,10 +96,19 @@ def gate(conn: Connection[Any], series_id: str, action: str = "storage") -> dict
         raise PermissionDenied("retired PizzINT series")
     if series_id == "UST_2Y_NAVER":
         raise PermissionDenied("retired Naver series")
-    if series_id in {"UST_2Y_TOSS", FEDWATCH_SID, ARCHIVE_SID} and action == "redistribution":
+    if (
+        series_id
+        in {"UST_2Y_TOSS", FEDWATCH_SID, ARCHIVE_SID, "NVDA_REGULAR_PRICE", "QLD_REGULAR_PRICE"}
+        and action == "redistribution"
+    ):
         raise PermissionDenied("observations are private only")
     if series_id == "PENTAGON_PIZZA_PIZZINT" and action == "trading":
         raise PermissionDenied("DOUGHCON is informational only")
+    if action == "trading" and series_id in {
+        "NVDA_REGULAR_PRICE",
+        "QLD_REGULAR_PRICE",
+    }:
+        raise PermissionDenied("regular equity price contract is preview only")
     if action == "trading" and series_id in {
         "NASDAQ100_MEXC_PERP_USDT_WS",
         "WTI_YAHOO_FUTURES_WS",
@@ -215,6 +225,8 @@ def ingest(conn: Connection[Any], item: Candidate) -> tuple[str, int, bool]:
     series = catalog().get(item.series_id)
     if series is None:
         raise ValueError("unknown series")
+    if series.source_id == "yfinance_equity_price":
+        validate_equity_price(item, series.symbol)
     if series.source_id == "pizzint" and (
         item.value not in (None, "1", "2", "3", "4", "5") or item.metadata
     ):
@@ -234,6 +246,8 @@ def ingest(conn: Connection[Any], item: Candidate) -> tuple[str, int, bool]:
         "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("source:" + series.source_id,)
     )
     permitted = gate(conn, item.series_id)
+    if series.source_id == "yfinance_equity_price":
+        gate(conn, item.series_id, "fetch")
     if series.source_id == "toss" and item.metadata["automated_trading_allowed"]:
         gate(conn, item.series_id, "trading")
     if permitted["mapping_version"] != item.mapping_version:
@@ -363,7 +377,10 @@ def set_permission(
     if (
         (source == "pizzint" and trading)
         or (source == "toss" and redistribution)
-        or (source in {"cme_fedwatch", ARCHIVE_SOURCE} and (trading or redistribution))
+        or (
+            source in {"cme_fedwatch", ARCHIVE_SOURCE, "yfinance_equity_price"}
+            and (trading or redistribution)
+        )
     ):
         raise ValueError("source is private/informational only")
     conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("source:" + source,))

@@ -29,6 +29,7 @@ SOURCE_URLS = {
     "binance_spot": "https://developers.binance.com/en/docs/products/spot/web-socket-streams",
     "binance_futures": "https://developers.binance.com/en/docs/products/derivatives-trading-usds-futures/Introduction",
     "yfinance": "https://finance.yahoo.com/",
+    "yfinance_equity_price": "https://finance.yahoo.com/",
     "toss": "https://corp.tossinvest.com/en/terms/v2?id=35",
     "treasury": "https://home.treasury.gov/treasury-daily-interest-rate-xml-feed",
     "gold_reference": "https://gold-api.com/docs",
@@ -370,6 +371,17 @@ def catalog() -> dict[str, Series]:
                     None,
                 ),
                 Series(bars, bars, "yfinance", symbol, kind, "USD", "USD", "1d", None),
+                Series(
+                    f"{symbol}_REGULAR_PRICE",
+                    f"{symbol}_REGULAR_PRICE",
+                    "yfinance_equity_price",
+                    symbol,
+                    kind,
+                    "USD",
+                    "USD",
+                    "ticker",
+                    10,
+                ),
             ]
         )
     rows.extend(

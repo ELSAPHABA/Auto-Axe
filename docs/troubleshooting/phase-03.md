@@ -1,5 +1,10 @@
 # Phase 3 트러블슈팅
 
+## TS-03-18 — 장중 가격 원본과 기준가 정합성
+
+- 기존 NVDA/QLD catalog에는 adjusted 일봉/거래량만 있어 장중 USD 가격으로 대체할 수 없었다. 0045 별도 미승인 source scope 및 명시 ticker mapping, same-session unadjusted metadata contract 추가. 기존 grant 승계/실거래/재배포 금지.
+- 기준가 cutoff 이후 도착/저장된 revision, invalidated latest, 10초 초과 TTL/health, 5초 초과 종목 간 편차, 미충족 strict coverage는 UNKNOWN. 이전 valid revision, 일봉, 거래량 등으로 우회 금지. 원본 source_events payload hash 및 현재 권한 검증. 초기 Ruff/시험 함수명 오류 수정 후 PG17/정적 검사 통과. 실제 공급원 전달/권한 및 committed group evaluator 미검증. [Session 21](../../.ai-context/phases/phase-03/2026-11-30-21.md).
+
 ## TS-03-17 — Worker poll 복구와 시장 평가 보류
 
 - 0044 이후 기존 poll은 continuity_since가 없어 신규 정상 poll 필요. ingress -> clock -> event 순서로 실행. waiting_ingress_poll / waiting_clock_poll은 누락·만료·비정상 poll, waiting_clock_recovery는 ingress 재시작 뒤 clock 처리 미확인, waiting_ingress_snapshot은 현재 수신 cursor와 마지막 ingress snapshot 불일치. 기존 waiting_ingress는 시장 head 미수신. 수동 poll 시각/cursor 수정 금지.

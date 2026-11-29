@@ -17,6 +17,8 @@
 
 ## 현재 구조
 
+Session 21: 0045는 별도 미승인 yfinance_equity_price scope 및 NVDA/QLD unadjusted USD 정규장 가격 시계열을 등록한다. 기존 yfinance grant 승계 없음, 거래/재배포 hard deny. owner 읽기 전용 intraday-market-preview는 같은 정규장 두 cutoff의 latest revision/source payload hash/availability/ingested_at/권한/health/TTL10 및 skew5, strict 100% coverage를 검증해 그룹 지표를 산출한다. late baseline correction 및 invalidation에 이전 값 fallback 없음. 기존 fixture/event lane 및 scalar checkpoint 유지. 실제 provider/transport 검증, committed group state/replay/Intent/UI는 후속. [Session 21](../../.ai-context/phases/phase-03/2026-11-30-21.md).
+
 Session 20: 0044 mode-local poll continuity 및 120초 정상 ingress/clock freshness, clock after ingress recovery, source snapshot/receipt/head 일치 admission. 새 시장 평가는 stale/missing/gap에서 waiting reason으로 보류, 독립 clock은 이전 ready 무효화/만료/reset 처리 후 동일 transaction에 poll 기록. 기존 frame/anchor hash 및 API 유지. 현재 scalar condition-only DRY_RUN, 실제 주문 실행 권한 아님. [Session 20](../../.ai-context/phases/phase-03/2026-11-30-20.md).
 
 Session 19: 0043은 기존 reset anchor 포맷을 유지하고 32 frame마다 intra-epoch state anchor를 같은 transaction에 저장한다. scalar condition-only memory의 last_value/baseline/extreme는 null+historical ready frame/receipt links, 나머지 제어 상태 및 child invocation 보존; 원본 재조회 및 전체 state hash 비교 후 suffix replay. 실제 epoch reset 우선, 기존 검증된 긴 suffix는 별도 checkpointed로 seal, 두 anchor 종류 모두 --audit-through 지원. 최대 128 distinct refs/900 links 및 기존 ledger/receipt/calendar cap. baseline/extreme는 동일 canonical 값 참조이며 최초 원인 이벤트 provenance는 아님. 실제 PG17 동일 epoch 34 frames 및 순수 replay 동등성 검증. health barrier/장기 부하/market Intent 미완료. [Session 19](../../.ai-context/phases/phase-03/2026-11-30-19.md).

@@ -18,6 +18,8 @@
 
 현재 구현 상태 (2026-11-28): 국채 정기 조회 스케줄 900초, VIX TTL 10초 유지. Yahoo HTTP의 승인형 transport 및 cache-first 일봉 병합, VIX 내부 즉시 갱신/전용 WS runner, 원유 독립 WS fallback 및 공급원 표시를 구현했다. Binance 원유 WS 실제 임시 PG17 저장 17건 성공. Yahoo 자동 호출에 대한 명시적 공급자 권한 및 원본 계약/지연 검증 미확보로 실제 Yahoo HTTP/WS 호출과 VALID 승격은 미실행. 운영 배포 및 조건 엔진 연결은 별도 단계다.
 
+Phase 3 개발 추가 (2026-11-30, 운영 승인 아님): 0045에서 NVDA/QLD 정규장 unadjusted USD 가격 후보 시계열 및 별도 미승인 `yfinance_equity_price` source scope를 등록한다. 기존 yfinance grant 승계 없음, TTL 10초는 개발용 acceptance limit이며 실제 전달 속도 보장 아님. private read-only group preview만 지원하고 trading/redistribution 및 실제 transport/수집은 차단·미구현 상태. 공급원 원본 계약/권한/시각 및 거래 정지 검증 전 활성화 금지. [개발 기록](../../.ai-context/phases/phase-03/2026-11-30-21.md).
+
 | 지표 | 기본 공급원 | 내부 식별자 | 정확한 상품 정의 |
 |---|---|---|---|
 | 금 가격 동향 | **Binance Futures WS** `XAUUSDT@aggTrade` | `GOLD_BINANCE_PERP` | Binance TradFi 금 연동 영구선물 **USDT 기준** |

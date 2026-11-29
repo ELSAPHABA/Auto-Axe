@@ -138,3 +138,9 @@ apps/backend/.venv/Scripts/python.exe -m pytest apps/backend/tests/test_workflow
 - 0044 migration 이후 명시 ingress worker, --clock worker, --evaluate worker 순서로 시작. 정상 ingress/clock poll이 각각 120초 이내여야 하고 ingress recovery 이후 clock poll이 정상 완료되어야 한다. 과거 migration poll은 최초 새 poll 필요. 정상 재시작 외 수동 상태 수정 금지.
 - waiting_ingress_poll / waiting_clock_poll / waiting_clock_recovery / waiting_ingress_snapshot은 새로운 시장 평가 보류, 기존 waiting_ingress는 시장 head 미수신. 모니터의 event poll result로 구분한다. 최근 poll은 process uptime/현재 source/주문 가능성의 보장이 아니다.
 - clock은 이 admission과 별개로 만료/reset/ready invalidation을 처리하며, 기존 ready 값은 새로운 관측 없이 승격하지 않는다. 기존 원본 권한/TTL/health/Stop 및 checkpoint 검증 유지. 운영 자동 기동 및 실제 order barrier는 후속.
+
+## 장중 가격·그룹 읽기 전용 Preview (Session 21)
+
+- 0045 이후 owner의 groups:read 및 indicators:read 세션으로 `GET /api/v1/strategy/groups/{group_id}/intraday-market-preview?version=1&reference_at=<UTC timestamp>` 호출. 현재 snapshot과 동일 정규장에 속한 기준 시각을 지정한다. 현재 NVDA(XNAS)/QLD(ARCX) 명시 mapping, unadjusted USD, TTL10초 및 종목간 skew5초, strict coverage만 지원. 결과의 execution_allowed는 항상 false.
+- source registry yfinance_equity_price는 기본 미승인/disabled, 기존 yfinance 승인과 별개이며 실제 provider 호출/transport/scheduling 없음. 거래 및 재배포 권한은 코드에서 차단한다. 별도 승인 및 원본 전달·권한 검증 없이 운영 활성화 금지.
+- UNKNOWN은 source_permission_denied, outside_same_regular_session, collector_health_unverified, missing_or_unverified_price_pair, observation_skew 등 excluded reason과 함께 표시된다. 늦게 도착한 정정 baseline/invalidated revision은 이전 값으로 fallback하지 않는다. 0% 대체, 일봉/거래량/파생상품 대체, 수동 원장 수정 금지. UI 및 committed condition/Intent 연결은 후속.

@@ -58,6 +58,7 @@ from autoaxe.infrastructure import workflow_drafts as drafts
 from autoaxe.infrastructure import workflow_group_market as group_market
 from autoaxe.infrastructure import workflow_inbox as inbox
 from autoaxe.infrastructure import workflow_ingress_monitor as ingress_monitor
+from autoaxe.infrastructure import workflow_intraday_market as intraday_market
 from autoaxe.infrastructure import workflow_lifecycle as lifecycle
 from autoaxe.infrastructure import workflow_market as workflow_market
 from autoaxe.infrastructure import workflow_monitor as monitor
@@ -339,6 +340,32 @@ def daily_group_preview(
         try:
             with psycopg.connect(dsn, connect_timeout=3) as market:
                 return group_market.preview(market, definition, current_session, baseline_session)
+        except PermissionDenied as exc:
+            raise HTTPException(403, "market read denied") from exc
+
+
+@router.get(
+    "/groups/{group_id}/intraday-market-preview", operation_id="previewCommittedIntradayGroup"
+)
+def intraday_group_preview(
+    group_id: Id,
+    reference_at: Time,
+    sid: Sid = None,
+    version: int = Query(..., ge=1, le=9007199254740991),
+) -> intraday_market.IntradayPreview:
+    with authority(sid, "groups:read", touch=False) as (conn, grant):
+        if not is_configured_owner(grant.subject_ref) or "indicators:read" not in grant.scopes:
+            raise PermissionError("private group market data denied")
+        definition = cast(
+            StockGroup,
+            store.get_definition(conn, grant.subject_ref, "group", group_id, version),
+        )
+        dsn = os.getenv("AUTOAXE_MARKET_READ_DSN")
+        if not dsn:
+            raise HTTPException(503, "market read not configured")
+        try:
+            with psycopg.connect(dsn, connect_timeout=3) as market:
+                return intraday_market.preview(market, definition, reference_at)
         except PermissionDenied as exc:
             raise HTTPException(403, "market read denied") from exc
 
