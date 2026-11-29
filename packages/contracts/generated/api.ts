@@ -537,6 +537,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/strategy/dry-runs/{run_id}/mixed-market-preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Preview Mixed Conditions */
+        post: operations["previewCommittedMixedConditions"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/strategy/dry-runs/{run_id}/refresh/{generation}": {
         parameters: {
             query?: never;
@@ -3013,6 +3030,50 @@ export interface components {
             /** Warnings */
             warnings: string[];
         };
+        /** MixedPreview */
+        MixedPreview: {
+            /** Approval Hash */
+            approval_hash: string;
+            /** As Of */
+            as_of: string;
+            /**
+             * Execution Allowed
+             * @default false
+             * @constant
+             */
+            execution_allowed: false;
+            /** Group Status */
+            group_status: {
+                [key: string]: string;
+            }[];
+            /**
+             * Mode
+             * @default committed_mixed_condition_preview
+             * @constant
+             */
+            mode: "committed_mixed_condition_preview";
+            /** Nodes */
+            nodes: {
+                [key: string]: components["schemas"]["NodeResult"];
+            };
+            /** Result Hash */
+            result_hash: string;
+            /** Run Id */
+            run_id: string;
+            /** Scalar Status */
+            scalar_status: {
+                [key: string]: string;
+            };
+            /** Snapshot Hash */
+            snapshot_hash: string;
+            /** Source Quality Ok */
+            source_quality_ok: boolean;
+        };
+        /** MixedPreviewInput */
+        MixedPreviewInput: {
+            /** Policies */
+            policies: components["schemas"]["PinnedPolicy"][];
+        };
         /** MutationResponse */
         MutationResponse: {
             data: components["schemas"]["FixtureMutation"];
@@ -3215,6 +3276,14 @@ export interface components {
             source_url: string;
             /** Title */
             title: string | null;
+        };
+        /** PinnedPolicy */
+        PinnedPolicy: {
+            /** Group Id */
+            group_id: string;
+            policy: components["schemas"]["GroupPolicy-Input"];
+            /** Version */
+            version: number;
         };
         /** PointRef */
         PointRef: {
@@ -5607,6 +5676,46 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["MarketPreview"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    previewCommittedMixedConditions: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-CSRF-Token"?: string | null;
+            };
+            path: {
+                run_id: string;
+            };
+            cookie?: {
+                "__Host-autoaxe-sid"?: string | null;
+                "__Host-autoaxe-csrf"?: string | null;
+            };
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MixedPreviewInput"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MixedPreview"];
                 };
             };
             /** @description Validation Error */

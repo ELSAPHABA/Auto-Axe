@@ -589,12 +589,51 @@ class CommittedGroupSnapshot(Model):
     source_times: dict[Id, Time]
     returns: dict[Id, Number]
     metrics: dict[str, Number | None]
+    baseline_times: dict[Id, Time] = Field(default_factory=dict, exclude_if=lambda v: not v)
 
 
 class CommittedGroupEvaluation(CommittedEvaluation):
     """Internal single-group event; a missing snapshot explicitly breaks continuity."""
 
     snapshot: CommittedGroupSnapshot | None = None
+
+
+class CommittedMixedEvaluation(CommittedEvaluation):
+    """Internal unified scalar/group event; never accepted as a fixture event."""
+
+    snapshots: Annotated[tuple[CommittedGroupSnapshot, ...], Field(max_length=32)]
+
+    @model_validator(mode="after")
+    def unique_groups(self) -> "CommittedMixedEvaluation":
+        keys = {(s.group_id, s.version) for s in self.snapshots}
+        if len(keys) != len(self.snapshots):
+            raise ValueError("duplicate committed group")
+        return self
+
+
+def supports_committed_mixed(graph: Graph) -> bool:
+    return any(group_pins(n) for n in graph.nodes) and all(
+        n.node_type
+        in {
+            "indicator",
+            "group_condition",
+            "group_member_condition",
+            "group_comparison",
+            "logic",
+            "branch",
+            "fork",
+            "join",
+            "switch",
+            "sequence",
+            "latch",
+            "condition_result",
+            "wait",
+            "timeout",
+            "cooldown",
+        }
+        and (not isinstance(n, GroupNode) or n.config.metric != "GROUP_RETURN_SPEED")
+        for n in graph.nodes
+    )
 
 
 def supports_committed_group(graph: Graph) -> bool:
@@ -971,6 +1010,30 @@ def evaluate_group(
     return sample_condition(gc, first.metrics[gc.metric], refs_tuple, old)
 
 
+def valid_committed_group(
+    pin: GroupPin,
+    age: int,
+    snapshot: CommittedGroupSnapshot | None,
+    group: StockGroup | None,
+    now: datetime,
+) -> bool:
+    return not (
+        snapshot is None
+        or group is None
+        or (snapshot.group_id, snapshot.version, snapshot.group_checksum)
+        != (pin.group_id, pin.group_version, pin.group_checksum)
+        or group.checksum() != pin.group_checksum
+        or snapshot.policy.checksum() != pin.policy_checksum
+        or snapshot.policy.as_of != now
+        or snapshot.policy.partial
+        or snapshot.policy.max_age_seconds > age
+        or snapshot.input_refs.keys() != {m.instrument_id for m in group.members}
+        or snapshot.input_refs.keys() != snapshot.returns.keys()
+        or snapshot.input_refs.keys() != snapshot.source_times.keys()
+        or any(not 0 <= (now - t).total_seconds() <= age for t in snapshot.source_times.values())
+    )
+
+
 def evaluate_committed_group(
     node: GroupNode | GroupMemberNode,
     old: Memory,
@@ -979,25 +1042,9 @@ def evaluate_committed_group(
     now: datetime,
 ) -> tuple[NodeResult, Memory]:
     cfg = node.config
-    if (
-        snapshot is None
-        or group is None
-        or (snapshot.group_id, snapshot.version, snapshot.group_checksum)
-        != (cfg.group_id, cfg.group_version, cfg.group_checksum)
-        or group.checksum() != cfg.group_checksum
-        or snapshot.policy.checksum() != cfg.policy_checksum
-        or snapshot.policy.as_of != now
-        or snapshot.policy.partial
-        or snapshot.policy.max_age_seconds > cfg.freshness_seconds
-        or snapshot.input_refs.keys() != {m.instrument_id for m in group.members}
-        or snapshot.input_refs.keys() != snapshot.returns.keys()
-        or snapshot.input_refs.keys() != snapshot.source_times.keys()
-        or any(
-            not 0 <= (now - t).total_seconds() <= cfg.freshness_seconds
-            for t in snapshot.source_times.values()
-        )
-    ):
+    if not valid_committed_group(cfg, cfg.freshness_seconds, snapshot, group, now):
         return sample_condition(cfg, None, (), Memory())
+    assert snapshot is not None and group is not None
     if isinstance(node, GroupMemberNode):
         mc = node.config
         minimum = (
@@ -1045,6 +1092,31 @@ def evaluate_committed_group(
     )
 
 
+def committed_relative(
+    first: CommittedGroupSnapshot, second: CommittedGroupSnapshot, metric: str
+) -> str | None:
+    a, b = first.policy, second.policy
+    times = (*first.source_times.values(), *second.source_times.values())
+    base_times = (*first.baseline_times.values(), *second.baseline_times.values())
+    if (
+        not times
+        or not base_times
+        or (a.as_of, a.reference_at, a.session_id, a.adjustment)
+        != (b.as_of, b.reference_at, b.session_id, b.adjustment)
+        or (max(times) - min(times)).total_seconds() > min(a.max_skew_seconds, b.max_skew_seconds)
+        or (max(base_times) - min(base_times)).total_seconds()
+        > min(a.max_skew_seconds, b.max_skew_seconds)
+        or (metric == "GROUP_NET_BREADTH" and a.epsilon != b.epsilon)
+    ):
+        return None
+    left, right = first.metrics.get(metric), second.metrics.get(metric)
+    return (
+        decimal_string(Decimal(left) - Decimal(right))
+        if left is not None and right is not None
+        else None
+    )
+
+
 def evaluate(
     graph: Graph,
     state: RunState,
@@ -1077,9 +1149,22 @@ def evaluate(
             or state.stopped
         ):
             raise ValueError("committed group requires condition-only state")
+    if isinstance(event, CommittedMixedEvaluation) and (
+        not supports_committed_mixed(graph)
+        or workflows
+        or state.children
+        or state.emitted
+        or state.pending
+        or state.refresh_attempted
+        or state.action_activations
+        or state.stopped
+    ):
+        raise ValueError("mixed committed evaluation requires condition-only state")
     if (
         isinstance(event, CommittedEvaluation)
-        and not isinstance(event, (CommittedSequenceEvaluation, CommittedGroupEvaluation))
+        and not isinstance(
+            event, (CommittedSequenceEvaluation, CommittedGroupEvaluation, CommittedMixedEvaluation)
+        )
         and (
             not supports_committed_check(graph)
             or any(not supports_committed_check(g) for g in (workflows or {}).values())
@@ -1262,6 +1347,134 @@ def evaluate(
         # A verified gap must not carry a previous crossing, extreme or latch.
         memory.clear()
 
+    mixed_groups: dict[tuple[str, int], CommittedGroupSnapshot] = {}
+    if isinstance(event, CommittedMixedEvaluation):
+        mixed_groups = {(s.group_id, s.version): s for s in event.snapshots}
+        before = dict(watermarks)
+        invalid = (
+            mixed_groups.keys() != allowed_groups
+            or set(obs) != series
+            or {o.series_id for o in event.observations} != series
+        )
+        continuity_lost = False
+        for source in graph.nodes:
+            if isinstance(source, IndicatorNode):
+                c = source.config
+                o = obs.get(c.series_id)
+                invalid |= not fresh(o, now, c.unit, c.freshness_seconds)
+                previous_mark = state.watermarks.get(canonical_sha256(["series", c.series_id]))
+                if o and o.source_event_at is not None and previous_mark:
+                    continuity_lost |= (
+                        o.source_event_at - previous_mark[0]
+                    ).total_seconds() > c.freshness_seconds
+            if isinstance(source, (GroupNode, GroupMemberNode, GroupCompareNode)):
+                previous_memory = memory.get(source.node_id)
+                for pin in group_pins(source):
+                    mixed_key = pin.group_id, pin.group_version
+                    snap = mixed_groups.get(mixed_key)
+                    invalid |= not valid_committed_group(
+                        pin, source.config.freshness_seconds, snap, group_defs.get(mixed_key), now
+                    )
+                # A corrected reference price breaks downstream latch/sequence
+                # continuity too, not just the source condition's own memory.
+                if previous_memory is not None:
+                    bound = [
+                        mixed_groups.get((pin.group_id, pin.group_version))
+                        for pin in group_pins(source)
+                    ]
+                    if all(s is not None for s in bound):
+                        if isinstance(source, GroupMemberNode):
+                            member_snap = bound[0]
+                            assert member_snap is not None
+                            continuity_lost |= any(
+                                ident not in member_snap.input_refs
+                                or member.baseline_refs != (member_snap.input_refs[ident][1],)
+                                for ident, member in previous_memory.members.items()
+                            )
+                        elif previous_memory.baseline_refs:
+                            new_baselines = tuple(
+                                s.input_refs[ident][1]
+                                for s in bound
+                                if s is not None
+                                for ident in sorted(s.input_refs)
+                            )
+                            continuity_lost |= previous_memory.baseline_refs != new_baselines
+                if isinstance(source, GroupNode):
+                    snap = mixed_groups.get((source.config.group_id, source.config.group_version))
+                    invalid |= snap is None or snap.metrics.get(source.config.metric) is None
+                elif isinstance(source, GroupCompareNode):
+                    compare_cfg = source.config
+                    left = mixed_groups.get((compare_cfg.group_id, compare_cfg.group_version))
+                    right = mixed_groups.get(
+                        (compare_cfg.benchmark.group_id, compare_cfg.benchmark.group_version)
+                    )
+                    invalid |= (
+                        left is None
+                        or right is None
+                        or committed_relative(left, right, compare_cfg.metric) is None
+                    )
+        for mixed_key, snap in mixed_groups.items():
+            if (
+                not snap.source_times
+                or snap.source_times.keys() != snap.input_refs.keys()
+                or snap.baseline_times.keys() != snap.input_refs.keys()
+            ):
+                invalid = True
+                continue
+            invalid |= (
+                max(snap.source_times.values()) - min(snap.source_times.values())
+            ).total_seconds() > snap.policy.max_skew_seconds
+            invalid |= (
+                max(snap.baseline_times.values()) - min(snap.baseline_times.values())
+            ).total_seconds() > snap.policy.max_skew_seconds
+            invalid |= any(
+                not 0 <= (now - t).total_seconds() <= snap.policy.max_age_seconds
+                or not 0
+                <= (snap.policy.reference_at - snap.baseline_times[ident]).total_seconds()
+                <= snap.policy.max_age_seconds
+                or not snap.baseline_times[ident] < t
+                for ident, t in snap.source_times.items()
+            )
+            for ident, stamp in snap.source_times.items():
+                mark = canonical_sha256(["group", *mixed_key, ident])
+                prior_mark = before.get(mark)
+                continuity_lost |= bool(
+                    prior_mark
+                    and (stamp - prior_mark[0]).total_seconds() > snap.policy.max_age_seconds
+                )
+                invalid |= not (
+                    cycle.first_open <= stamp <= now
+                    and accept(mark, stamp, snap.input_refs[ident][0])
+                )
+        if invalid:
+            return EvaluationResult(
+                state=state.model_copy(
+                    update={
+                        "memory": {},
+                        "evaluation_at": now,
+                        "evaluation_seq": state.evaluation_seq + 1,
+                    }
+                ),
+                nodes={
+                    n.node_id: NodeResult(
+                        raw=Truth.UNKNOWN,
+                        effective=Truth.UNKNOWN,
+                        reason="mixed_snapshot_incomplete",
+                    )
+                    for n in graph.nodes
+                },
+                refresh_requests=(),
+                new_intents=(),
+            )
+        if continuity_lost or (
+            state.evaluation_at is not None
+            and any(
+                (now - state.evaluation_at).total_seconds() > s.policy.max_age_seconds
+                for s in mixed_groups.values()
+            )
+        ):
+            memory.clear()
+
     def output(edge: Edge) -> Truth:
         result = results[edge.source_node_id]
         value = result.effective
@@ -1328,7 +1541,37 @@ def evaluate(
                 value, source_refs = observation.value, (observation.observation_id,)
             results[i], memory[i] = sample_condition(c, value, source_refs, old)
         elif isinstance(node, (GroupNode, GroupMemberNode, GroupCompareNode)):
-            if isinstance(event, CommittedGroupEvaluation):
+            if isinstance(event, CommittedMixedEvaluation):
+                mixed_cfg = node.config
+                first = mixed_groups[(mixed_cfg.group_id, mixed_cfg.group_version)]
+                if isinstance(node, GroupCompareNode):
+                    second = mixed_groups[
+                        (node.config.benchmark.group_id, node.config.benchmark.group_version)
+                    ]
+                    refs_tuple = tuple(
+                        r
+                        for s in (first, second)
+                        for k in sorted(s.input_refs)
+                        for r in s.input_refs[k]
+                    )
+                    baselines = tuple(
+                        s.input_refs[k][1] for s in (first, second) for k in sorted(s.input_refs)
+                    )
+                    results[i], memory[i] = sample_condition(
+                        mixed_cfg,
+                        committed_relative(first, second, node.config.metric),
+                        refs_tuple,
+                        baseline_memory(old, baselines),
+                    )
+                else:
+                    results[i], memory[i] = evaluate_committed_group(
+                        node,
+                        old,
+                        first,
+                        group_defs.get((mixed_cfg.group_id, mixed_cfg.group_version)),
+                        now,
+                    )
+            elif isinstance(event, CommittedGroupEvaluation):
                 assert isinstance(node, (GroupNode, GroupMemberNode))
                 results[i], memory[i] = evaluate_committed_group(
                     node,
@@ -1555,6 +1798,9 @@ def evaluate(
         elif isinstance(source, (WorkflowConditionNode, LoopNode)):
             source_quality_ok &= child_quality.get(source.node_id, False)
         elif isinstance(source, (GroupNode, GroupMemberNode, GroupCompareNode)):
+            if isinstance(event, CommittedMixedEvaluation):
+                source_quality_ok &= bool(results[source.node_id].input_refs)
+                continue
             if isinstance(event, CommittedGroupEvaluation):
                 source_quality_ok &= committed_group is not None and bool(
                     results[source.node_id].input_refs

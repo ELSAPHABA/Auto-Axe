@@ -4,6 +4,8 @@
 
 ## METADATA (메타데이터)
 
+- **최신 Phase 3 Session 28 (2026-11-30):** [mixed committed condition evaluation](phases/phase-03/2026-11-30-28.md). 시작 main 776eb9a clean, Session26/27 CI success. 내부 CommittedMixedEvaluation scalar+multi-group/relative, strict complete inputs/current+baseline skew, gap/correction memory invalidation, fresh owner POST mixed-market-preview same market snapshot/ref+hash, value-null results/no ledger or Intent. 기존 원장/schema 유지. Phase3 IN_PROGRESS: durable mixed sequence/checkpoint/worker/clock/UI, child/return speed, Intent/risk/active refresh/activation/ordinal·exit. 실제 provider/실거래/운영 배포 없음.
+
 - **최신 Phase 3 Session 27 (2026-11-30):** [intraday group preview UI](phases/phase-03/2026-11-30-27.md). Session26 2ff07c7 pushed. 저장 그룹 버전의 explicit ISO8601 reference, 기존 owner GET intraday-market-preview, quality/coverage/prices/refs/metrics/excluded, response binding 및 stale result clear, no client calculation/auto fetch/order. Phase3 IN_PROGRESS: multi-group/relative/speed/child/common evaluator, Intent/risk/active refresh/activation/ordinal 및 acceptance. 실제 provider/실거래/운영 배포 없음.
 
 - **최신 Phase 3 Session 26 (2026-11-30):** [group REST/SSE monitor](phases/phase-03/2026-11-30-26.md). Session25 regression5 pass 및 6404eb4 push 성공. GroupMonitor metadata only/owner scopes/auth redact, overview COMMITTED, latest frame/checkpoint/poll, explicit original replay detail, SSE lane flag로 fixture UI 차단, generated API/TS. PG17 및 신규 build 실제 Chromium HTTPS/BFF/SSE/Stop, web27 tests. Phase3 IN_PROGRESS: multi-group/relative/speed/child/공통 workflow, Intent/risk/active refresh/activation/ordinal·editor/exit. 실제 provider/실거래/운영 배포 없음.

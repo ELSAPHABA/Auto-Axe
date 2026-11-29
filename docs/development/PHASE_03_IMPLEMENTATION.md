@@ -17,6 +17,8 @@
 
 ## 현재 구조
 
+Session 28: 내부 CommittedMixedEvaluation은 단일 스냅샷의 scalar+다중 group 및 relative 조건을 기존 condition-only evaluator에서 함께 처리한다. current/baseline skew, pinned policy, complete coverage, stale/gap/correction continuity 검증. owner POST mixed-market-preview는 동일 Market DB read-only snapshot의 original scalar/outbox/payload 및 group price refs로 fresh RunState 평가, 실행 불허 및 raw value 미노출. 기존 원장 변경 없음. durable mixed replay/checkpoint/worker/child/speed/Intent는 후속. [Session 28](../../.ai-context/phases/phase-03/2026-11-30-28.md).
+
 Session 27: 그룹 화면의 읽기 전용 장중 비교 UI를 기존 0045 owner GET API에 연결. explicit timezone reference, version/checksum/time/price basis/execution_allowed 응답 검증, count/weight coverage 및 원본 가격/refs/제외 사유 표시. 실제 공급원 승인/수집 및 실행 경로 미변경. [Session 27](../../.ai-context/phases/phase-03/2026-11-30-27.md).
 
 Session 26: 기존 0048 group history/anchor/polls의 bounded metadata-only REST/SSE monitor, owner scopes/auth version 검증, COMMITTED overview 및 fixture lane UI guard. 상세 조건은 명시 원본 재생 GET으로 현재 source 권한/참조/hash 검증 후 과거 판정만 표시. 현재 source signal/uptime/주문 가능성 아님. 실제 Chromium HTTPS BFF/PG17 SSE 및 Stop 확인. [Session 26](../../.ai-context/phases/phase-03/2026-11-30-26.md).

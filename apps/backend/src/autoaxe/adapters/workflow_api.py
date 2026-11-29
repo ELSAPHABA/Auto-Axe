@@ -63,6 +63,7 @@ from autoaxe.infrastructure import workflow_ingress_monitor as ingress_monitor
 from autoaxe.infrastructure import workflow_intraday_market as intraday_market
 from autoaxe.infrastructure import workflow_lifecycle as lifecycle
 from autoaxe.infrastructure import workflow_market as workflow_market
+from autoaxe.infrastructure import workflow_mixed_preview as mixed_preview
 from autoaxe.infrastructure import workflow_monitor as monitor
 from autoaxe.infrastructure import workflow_store as store
 from autoaxe.infrastructure.market_store import PermissionDenied
@@ -877,6 +878,45 @@ def market_preview(run_id: Id, sid: Sid = None) -> workflow_market.MarketPreview
                 return workflow_market.preview(market, payload, run_id)
         except PermissionDenied as exc:
             raise HTTPException(403, "market preview authority denied") from exc
+
+
+@router.post(
+    "/dry-runs/{run_id}/mixed-market-preview",
+    operation_id="previewCommittedMixedConditions",
+    dependencies=[BodyCheck],
+)
+def preview_mixed_conditions(
+    run_id: Id,
+    body: mixed_preview.MixedPreviewInput,
+    request: Request,
+    sid: Sid = None,
+    cookie: CsrfCookie = None,
+    header: CsrfHeader = None,
+) -> mixed_preview.MixedPreview:
+    with authority(sid, "workflows:read", csrf(request, cookie, header), touch=False) as (
+        app,
+        grant,
+    ):
+        if (
+            not is_configured_owner(grant.subject_ref)
+            or not {
+                "groups:read",
+                "indicators:read",
+            }
+            <= grant.scopes
+        ):
+            raise PermissionError("private mixed market preview denied")
+        digest = store.check_import(app, grant.subject_ref, run_id)
+        with dry() as mode:
+            payload, _ = store._run(mode, grant.subject_ref, run_id, digest)
+        dsn = os.getenv("AUTOAXE_MARKET_READ_DSN")
+        if not dsn:
+            raise HTTPException(503, "market preview not configured")
+        try:
+            with psycopg.connect(dsn, connect_timeout=3) as market:
+                return mixed_preview.preview(market, payload, run_id, body)
+        except PermissionDenied as exc:
+            raise HTTPException(403, "mixed market authority denied") from exc
 
 
 @router.post("/dry-runs/{run_id}/market-captures/{request_id}", operation_id="requestMarketCapture")

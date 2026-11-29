@@ -5780,6 +5780,121 @@
         "title": "MigratedDraft",
         "type": "object"
       },
+      "MixedPreview": {
+        "additionalProperties": false,
+        "properties": {
+          "approval_hash": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Approval Hash",
+            "type": "string"
+          },
+          "as_of": {
+            "title": "As Of",
+            "type": "string"
+          },
+          "execution_allowed": {
+            "const": false,
+            "default": false,
+            "title": "Execution Allowed",
+            "type": "boolean"
+          },
+          "group_status": {
+            "items": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            "title": "Group Status",
+            "type": "array"
+          },
+          "mode": {
+            "const": "committed_mixed_condition_preview",
+            "default": "committed_mixed_condition_preview",
+            "title": "Mode",
+            "type": "string"
+          },
+          "nodes": {
+            "patternProperties": {
+              "^[A-Za-z0-9_.:-]+$": {
+                "$ref": "#/components/schemas/NodeResult"
+              }
+            },
+            "propertyNames": {
+              "maxLength": 128,
+              "minLength": 1
+            },
+            "title": "Nodes",
+            "type": "object"
+          },
+          "result_hash": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Result Hash",
+            "type": "string"
+          },
+          "run_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_.:-]+$",
+            "title": "Run Id",
+            "type": "string"
+          },
+          "scalar_status": {
+            "patternProperties": {
+              "^[A-Za-z0-9_.:-]+$": {
+                "type": "string"
+              }
+            },
+            "propertyNames": {
+              "maxLength": 128,
+              "minLength": 1
+            },
+            "title": "Scalar Status",
+            "type": "object"
+          },
+          "snapshot_hash": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Snapshot Hash",
+            "type": "string"
+          },
+          "source_quality_ok": {
+            "title": "Source Quality Ok",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "run_id",
+          "approval_hash",
+          "as_of",
+          "snapshot_hash",
+          "result_hash",
+          "source_quality_ok",
+          "scalar_status",
+          "group_status",
+          "nodes"
+        ],
+        "title": "MixedPreview",
+        "type": "object"
+      },
+      "MixedPreviewInput": {
+        "additionalProperties": false,
+        "properties": {
+          "policies": {
+            "items": {
+              "$ref": "#/components/schemas/PinnedPolicy"
+            },
+            "maxItems": 8,
+            "minItems": 1,
+            "title": "Policies",
+            "type": "array"
+          }
+        },
+        "required": [
+          "policies"
+        ],
+        "title": "MixedPreviewInput",
+        "type": "object"
+      },
       "MutationResponse": {
         "additionalProperties": false,
         "properties": {
@@ -6474,6 +6589,34 @@
           "source_url"
         ],
         "title": "OfficialPeriodMatch",
+        "type": "object"
+      },
+      "PinnedPolicy": {
+        "additionalProperties": false,
+        "properties": {
+          "group_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_.:-]+$",
+            "title": "Group Id",
+            "type": "string"
+          },
+          "policy": {
+            "$ref": "#/components/schemas/GroupPolicy-Input"
+          },
+          "version": {
+            "maximum": 9007199254740991.0,
+            "minimum": 1.0,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "group_id",
+          "version",
+          "policy"
+        ],
+        "title": "PinnedPolicy",
         "type": "object"
       },
       "PointRef": {
@@ -12370,6 +12513,109 @@
           }
         },
         "summary": "Market Preview",
+        "tags": [
+          "strategy-fixture"
+        ]
+      }
+    },
+    "/api/v1/strategy/dry-runs/{run_id}/mixed-market-preview": {
+      "post": {
+        "operationId": "previewCommittedMixedConditions",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9_.:-]+$",
+              "title": "Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-CSRF-Token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Csrf-Token"
+            }
+          },
+          {
+            "in": "cookie",
+            "name": "__Host-autoaxe-sid",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "  Host-Autoaxe-Sid"
+            }
+          },
+          {
+            "in": "cookie",
+            "name": "__Host-autoaxe-csrf",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "  Host-Autoaxe-Csrf"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MixedPreviewInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MixedPreview"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Preview Mixed Conditions",
         "tags": [
           "strategy-fixture"
         ]

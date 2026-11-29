@@ -1,5 +1,10 @@
 # Phase 3 트러블슈팅
 
+## TS-03-24 — scalar/group 혼합 입력 정합성
+
+- 기존 scalar 및 group 전용 원장을 무리하게 병합하지 않는다. 별도 internal CommittedMixedEvaluation 및 명시 read-only preview. missing/stale/invalid 입력 하나라도 전체 UNKNOWN 및 상태 연속성 초기화, relative current/baseline skew 및 동일 reference/session/adjustment 검사, baseline correction 시 downstream latch 초기화. source head/outbox/original payload hash 및 현재 권한 검사.
+- 초기 mypy local variable shadowing 및 nullable timestamp, Ruff 길이/정렬 수정. 순수 stateful 시험 및 폐기용 PG17 API. 새 durable mixed 원장/worker/clock/child/speed/Intent는 아직 미구현. [Session 28](../../.ai-context/phases/phase-03/2026-11-30-28.md).
+
 ## TS-03-23 — 그룹 모니터와 상세 재생 분리
 
 - 자동 REST/SSE는 최신 원장 frame/checkpoint/poll metadata만 조회하고, 가격·수익률·판정·원본 refs를 전송하지 않는다. 그룹 상세는 명시 GET 재생 및 현재 source permission 검증. 기존 fixture 활성 집계와 분리. auth 변경 및 scope 누락은 redacted/null, fixture controls는 lane flag에 따라 숨김.

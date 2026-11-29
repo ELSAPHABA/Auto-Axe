@@ -12,15 +12,19 @@ from psycopg.errors import InsufficientPrivilege
 from test_workflow_core import edge, graph_data, node
 from test_workflow_db import IMAGE, ISSUER, ORIGIN, OTHER, OWNER, ROOT, SCOPES
 from test_workflow_intraday_market import NOW, REFERENCE, group, price
+from test_workflow_mixed_preview import definitions as mixed_definitions
+from test_workflow_mixed_preview import mixed_graph
 from testcontainers.postgres import PostgresContainer
 
 from autoaxe.domain import workflow_group_clock as group_clock
 from autoaxe.domain.equity_price import SOURCE
+from autoaxe.domain.market import Candidate
 from autoaxe.domain.stock_groups import GroupPolicy
 from autoaxe.domain.workflow_calendar import XNYS_VERSION, new_cycle
 from autoaxe.domain.workflow_core import Graph, Memory, RunState, supports_committed_group
 from autoaxe.entrypoints.api import create_app
 from autoaxe.infrastructure import workflow_group_sequence as sequence
+from autoaxe.infrastructure import workflow_market_ingress as ingress
 from autoaxe.infrastructure import workflow_store as store
 from autoaxe.infrastructure.db_bootstrap import provision
 from autoaxe.infrastructure.market_store import ingest, set_permission
@@ -256,6 +260,104 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
         assert next(r for r in overview["data"] if r["run_id"] == run_id)["status"] == "COMMITTED"
         assert overview["active_runs"] == 0
         assert other.get(live_path).status_code in (401, 403, 404)
+        # A separate condition-only run uses the same market snapshot for
+        # a scalar and two pinned groups, without changing either ledger.
+        mixed_groups = mixed_definitions()
+        mixed = mixed_graph(mixed_groups, policy)
+        with psycopg.connect(app) as c:
+            for g in mixed_groups:
+                store.save_definition(c, OWNER, g, 0)
+            store.save_definition(c, OWNER, mixed, 0)
+        assert (
+            owner.post(
+                ROOT + "/dry-runs",
+                json={
+                    "run_id": "mixed-run",
+                    "workflow_id": mixed.workflow_id,
+                    "workflow_version": 1,
+                    "approval_hash": mixed.approval_hash(),
+                },
+            ).status_code
+            == 200
+        )
+        with psycopg.connect(admin, dbname="autoaxe_market") as c:
+            set_permission(
+                c,
+                "yfinance",
+                approved=True,
+                evidence="disposable-mixed",
+                fetch=True,
+                storage=True,
+                trading=True,
+            )
+        stamp = simulated - timedelta(milliseconds=500)
+        write(Candidate("UST_10Y", "mixed-scalar", "4.2", stamp, stamp, stamp))
+        # The market outbox commit clock must remain <= the controlled
+        # snapshot; change only disposable evidence timestamps.
+        with psycopg.connect(admin, dbname="autoaxe_market") as c:
+            c.execute(
+                """UPDATE ops.outbox
+                   SET envelope=jsonb_set(envelope,'{committed_at}',to_jsonb(%s::text))
+                   WHERE aggregate_id='UST_10Y'""",
+                (simulated.isoformat(),),
+            )
+        mixed_path = ROOT + "/dry-runs/mixed-run/mixed-market-preview"
+        mixed_body = {
+            "policies": [
+                {"group_id": g.group_id, "version": g.version, "policy": body} for g in mixed_groups
+            ]
+        }
+        with monkeypatch.context() as patch:
+            original_market_snapshot = ingress.market_snapshot
+
+            def mixed_snapshot(c):
+                original_market_snapshot(c)
+                return simulated
+
+            patch.setattr(ingress, "market_snapshot", mixed_snapshot)
+            response = owner.post(mixed_path, json=mixed_body)
+            assert response.status_code == 200, response.text
+            result = response.json()
+            assert result["execution_allowed"] is False and result["source_quality_ok"]
+            assert result["nodes"]["scalar"]["effective"] == "TRUE"
+            assert result["nodes"]["members"]["effective"] == "TRUE"
+            assert result["nodes"]["relative"]["effective"] == "FALSE"
+            assert all(n["value"] is None for n in result["nodes"].values())
+            reversed_body = {"policies": list(reversed(mixed_body["policies"]))}
+            assert owner.post(mixed_path, json=reversed_body).json() == result
+            assert other.post(mixed_path, json=mixed_body).status_code == 403
+            assert (
+                owner.post(mixed_path, json={"policies": mixed_body["policies"][:1]}).status_code
+                == 409
+            )
+            with psycopg.connect(admin, dbname="autoaxe_market") as c:
+                scalar_hash = c.execute(
+                    "SELECT payload_hash FROM market.source_events WHERE series_id='UST_10Y'"
+                ).fetchone()[0]
+                c.execute(
+                    "UPDATE market.source_events SET payload_hash=%s WHERE series_id='UST_10Y'",
+                    ("f" * 64,),
+                )
+            assert owner.post(mixed_path, json=mixed_body).status_code == 409
+            with psycopg.connect(admin, dbname="autoaxe_market") as c:
+                c.execute(
+                    "UPDATE market.source_events SET payload_hash=%s WHERE series_id='UST_10Y'",
+                    (scalar_hash,),
+                )
+                c.execute(
+                    "UPDATE ops.collector_health SET status='failed' WHERE series_id='UST_10Y'"
+                )
+            unknown = owner.post(mixed_path, json=mixed_body).json()
+            assert not unknown["source_quality_ok"]
+            assert all(n["effective"] == "UNKNOWN" for n in unknown["nodes"].values())
+        with psycopg.connect(dry) as c:
+            assert c.execute(
+                "SELECT evaluation_seq FROM workflow.runs WHERE run_id='mixed-run'"
+            ).fetchone() == (0,)
+            assert c.execute(
+                "SELECT count(*) FROM workflow.committed_group_history WHERE run_id='mixed-run'"
+            ).fetchone() == (0,)
+            assert c.execute("SELECT count(*) FROM workflow.intents").fetchone() == (0,)
         assert owner.post(path + "r5", json=body).json() == recorded[4]
         simulated += timedelta(milliseconds=50)
         assert owner.post(path + "duplicate", json=body).status_code == 409

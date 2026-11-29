@@ -176,3 +176,8 @@ apps/backend/.venv/Scripts/python.exe -m pytest apps/backend/tests/test_workflow
 ## 장중 그룹 비교 화면 (Session 27)
 
 - 그룹 화면에서 저장된 버전을 선택한 뒤 시장 원장 장중 그룹 비교의 기준 시각에 ISO 8601 UTC(Z) 또는 명시적 오프셋을 입력하고 `확정 장중 가격 조회` 클릭. 서버가 동일 정규장/권한/TTL/skew/coverage를 판단한다. 실제 source 승인 전 UNKNOWN 가능. 원본 가격/수익률/refs 및 제외 사유를 표시하고 요청 실패/불일치/입력 변경 시 이전 결과 제거. 일봉/거래량 대체나 자동 조회/실행 없음.
+
+## 스칼라·복수 그룹 혼합 조건 Preview (Session 28)
+
+- pinned condition-only Workflow를 DRY_RUN에 import하고 owner workflows:read/groups:read/indicators:read 및 CSRF로 `POST /api/v1/strategy/dry-runs/{run_id}/mixed-market-preview`. body는 `{"policies":[{"group_id":"...","version":1,"policy":{...}}]}` 형식(모든 pinned 그룹의 실제 GroupPolicy). as_of는 서버 시각, 정책 checksum 일치 필수. 최대 8 groups/64 total members/32 scalar dependencies.
+- 동일 repeatable read Market DB snapshot에서 scalar 및 group references 검증, relative reference/session/adjustment와 current/baseline skew 검사. 하나라도 불완전하면 전체 UNKNOWN. 기존 fixture/group/scalar 원장에 기록하지 않고 매번 fresh evaluation을 반환한다. 과거 stateful crossing/latch를 증명하는 API가 아니며 `execution_allowed=false`. UI/자동 worker/장기 mixed 원장 및 실제 공급원 수집은 후속.
