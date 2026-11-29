@@ -7,6 +7,7 @@ from psycopg import Connection
 from psycopg.types.json import Jsonb
 from pydantic import Field
 
+from autoaxe.domain import workflow_mixed_checkpoint as checkpoint
 from autoaxe.domain.canonical import canonical_sha256
 from autoaxe.domain.stock_groups import Id, Model, Time
 from autoaxe.domain.types import decimal_string, utc_string
@@ -19,6 +20,7 @@ from autoaxe.domain.workflow_core import (
     RunState,
     evaluate,
 )
+from autoaxe.domain.workflow_group_checkpoint import ReferenceState
 from autoaxe.infrastructure import workflow_group_sequence as groups
 from autoaxe.infrastructure import workflow_ingress_evaluation as scalar
 from autoaxe.infrastructure import workflow_market_ingress as ingress
@@ -26,7 +28,9 @@ from autoaxe.infrastructure import workflow_mixed_preview as mixed
 from autoaxe.infrastructure import workflow_store as store
 from autoaxe.infrastructure.market_store import PermissionDenied
 
-MAX_FRAMES = 32
+MAX_FRAMES = 65536
+CHECKPOINT_INTERVAL = 32
+MAX_CHECKPOINT_REFS = 128
 
 
 class ScalarRef(Model):
@@ -70,6 +74,19 @@ class MixedSequenceResult(Model):
     result_hash: Hash
     source_quality_ok: bool
     nodes: dict[Id, NodeResult]
+
+
+class Anchor(Model):
+    run_id: Id
+    ordinal: int
+    previous_ordinal: int
+    previous_hash: Hash | None
+    segment_hash: Hash
+    frame_hash: Hash
+    result_hash: Hash
+    last_ready_ordinal: int | None
+    last_ready_hash: Hash | None
+    state: ReferenceState
 
 
 def normalized(body: mixed.MixedPreviewInput, now: datetime) -> mixed.MixedPreviewInput:
@@ -207,8 +224,10 @@ def step(
     state: RunState,
     frame: Frame,
     now: datetime,
+    *,
+    evidence: checkpoint.Evidence | None = None,
 ) -> tuple[RunState, MixedSequenceResult]:
-    observations, snapshots = resolve(market, payload, frame, now)
+    observations, snapshots = resolve(market, payload, frame, now) if evidence is None else evidence
     if frame.discontinuity:
         state = state.model_copy(update={"memory": {}})
     digest = canonical_sha256(frame.model_dump(mode="json"))
@@ -243,6 +262,177 @@ def step(
     )
 
 
+def chain_start(previous_hash: str | None) -> str:
+    return canonical_sha256(["committed-mixed-segment-v1", previous_hash])
+
+
+def checked_frame(row: tuple[Any, ...], run_id: str, auth_version: int) -> Frame:
+    frame = Frame.model_validate(row[4])
+    if row[2] != auth_version:
+        raise PermissionDenied("mixed sequence authority changed")
+    if (
+        (row[0], row[1], row[3]) != (frame.ordinal, frame.request_id, frame.as_of)
+        or frame.run_id != run_id
+        or frame.model_dump(mode="json") != row[4]
+        or canonical_sha256(row[4]) != row[5]
+    ):
+        raise store.Conflict("mixed frame integrity")
+    return frame
+
+
+def history_rows(
+    mode: Connection[Any],
+    run_id: str,
+    start: int,
+    end: int,
+) -> list[tuple[Any, ...]]:
+    if not 0 <= end - start <= CHECKPOINT_INTERVAL:
+        raise store.Conflict("mixed replay segment capacity")
+    rows = mode.execute(
+        "SELECT ordinal,request_id,auth_version,as_of,frame,frame_hash,result_hash "
+        "FROM workflow.committed_mixed_history WHERE run_id=%s AND ordinal>%s AND ordinal<=%s "
+        "ORDER BY ordinal",
+        (run_id, start, end),
+    ).fetchall()
+    if len(rows) != end - start or any(r[0] != i for i, r in enumerate(rows, start + 1)):
+        raise store.Conflict("mixed history gap")
+    return rows
+
+
+def read_anchor(mode: Connection[Any], run_id: str, through: int) -> tuple[Anchor, str] | None:
+    row = mode.execute(
+        "SELECT ordinal,anchor,anchor_hash FROM workflow.committed_mixed_anchors "
+        "WHERE run_id=%s AND ordinal<=%s ORDER BY ordinal DESC LIMIT 1",
+        (run_id, through),
+    ).fetchone()
+    if row is None:
+        return None
+    anchor = Anchor.model_validate(row[1])
+    if (
+        (anchor.run_id, anchor.ordinal) != (run_id, row[0])
+        or anchor.ordinal % CHECKPOINT_INTERVAL
+        or anchor.ordinal - anchor.previous_ordinal != CHECKPOINT_INTERVAL
+        or anchor.previous_ordinal < 0
+        or anchor.model_dump(mode="json") != row[1]
+        or canonical_sha256(row[1]) != row[2]
+        or (anchor.last_ready_ordinal is None) != (anchor.last_ready_hash is None)
+        or (
+            anchor.last_ready_ordinal is not None
+            and not 1 <= anchor.last_ready_ordinal <= anchor.ordinal
+        )
+    ):
+        raise store.Conflict("mixed checkpoint integrity")
+    return anchor, str(row[2])
+
+
+def restore_anchor(
+    mode: Connection[Any],
+    market: Connection[Any],
+    payload: store.Imported,
+    anchor: Anchor,
+    auth_version: int,
+    now: datetime,
+) -> tuple[RunState, checkpoint.Pool, Frame, Frame | None]:
+    previous = read_anchor(mode, anchor.run_id, anchor.ordinal - 1)
+    if (anchor.previous_ordinal, anchor.previous_hash) != (
+        (previous[0].ordinal, previous[1]) if previous else (0, None)
+    ):
+        raise store.Conflict("mixed checkpoint previous binding")
+    chain = chain_start(anchor.previous_hash)
+    last_ready = previous[0].last_ready_ordinal if previous else None
+    last_hash = previous[0].last_ready_hash if previous else None
+    rows = history_rows(mode, anchor.run_id, anchor.previous_ordinal, anchor.ordinal)
+    prior_time = None
+    for row in rows:
+        frame = checked_frame(row, anchor.run_id, auth_version)
+        if prior_time is not None and frame.as_of <= prior_time:
+            raise store.Conflict("mixed checkpoint time regression")
+        prior_time = frame.as_of
+        if frame.reason == "ready":
+            last_ready, last_hash = frame.ordinal, row[5]
+        chain = groups.chain_next(chain, row[0], row[5], row[6])
+    if (
+        chain != anchor.segment_hash
+        or (rows[-1][5], rows[-1][6]) != (anchor.frame_hash, anchor.result_hash)
+        or (last_ready, last_hash) != (anchor.last_ready_ordinal, anchor.last_ready_hash)
+    ):
+        raise store.Conflict("mixed checkpoint segment mismatch")
+    frame = checked_frame(rows[-1], anchor.run_id, auth_version)
+    ordinals = {link.ordinal for link in anchor.state.links}
+    if len(ordinals) > MAX_CHECKPOINT_REFS or any(i > anchor.ordinal for i in ordinals):
+        raise store.Conflict("mixed checkpoint reference capacity")
+    pool: checkpoint.Pool = {}
+    ready_frame = None
+    for ordinal in sorted(ordinals | {anchor.ordinal} | ({last_ready} if last_ready else set())):
+        row = history_rows(mode, anchor.run_id, ordinal - 1, ordinal)[0]
+        origin = checked_frame(row, anchor.run_id, auth_version)
+        if origin.as_of > frame.as_of or origin.authority_hash != frame.authority_hash:
+            raise store.Conflict("mixed checkpoint evidence binding")
+        evidence = resolve(market, payload, origin, now)
+        if ordinal in ordinals:
+            if origin.reason != "ready":
+                raise store.Conflict("mixed checkpoint evidence unavailable")
+            pool[ordinal] = evidence
+        if ordinal == last_ready:
+            if origin.reason != "ready" or row[5] != last_hash:
+                raise store.Conflict("mixed checkpoint last ready mismatch")
+            ready_frame = origin
+    definitions = {(g.group_id, g.version): g for g in payload.groups}
+    state = checkpoint.unpack(payload.graph, definitions, anchor.state, pool)
+    if (state.run_id, state.evaluation_seq, state.evaluation_at) != (
+        anchor.run_id,
+        anchor.ordinal,
+        frame.as_of,
+    ):
+        raise store.Conflict("mixed checkpoint state binding")
+    return state, pool, frame, ready_frame
+
+
+def build_anchor(
+    payload: store.Imported,
+    state: RunState,
+    pool: checkpoint.Pool,
+    frame: Frame,
+    result: MixedSequenceResult,
+    previous_ordinal: int,
+    previous_hash: str | None,
+    chain: str,
+    last_ready: Frame | None,
+) -> Anchor:
+    definitions = {(g.group_id, g.version): g for g in payload.groups}
+    packed = checkpoint.pack(payload.graph, definitions, state, pool)
+    refs = {link.ordinal for link in packed.links}
+    if (
+        len(refs) > MAX_CHECKPOINT_REFS
+        or checkpoint.unpack(payload.graph, definitions, packed, {i: pool[i] for i in refs})
+        != state
+    ):
+        raise store.Conflict("mixed checkpoint roundtrip")
+    return Anchor(
+        run_id=frame.run_id,
+        ordinal=frame.ordinal,
+        previous_ordinal=previous_ordinal,
+        previous_hash=previous_hash,
+        segment_hash=chain,
+        frame_hash=result.frame_hash,
+        result_hash=result.result_hash,
+        state=packed,
+        last_ready_ordinal=last_ready.ordinal if last_ready else None,
+        last_ready_hash=canonical_sha256(last_ready.model_dump(mode="json"))
+        if last_ready
+        else None,
+    )
+
+
+def insert_anchor(mode: Connection[Any], anchor: Anchor) -> None:
+    raw = anchor.model_dump(mode="json")
+    mode.execute(
+        "INSERT INTO workflow.committed_mixed_anchors(run_id,ordinal,anchor,anchor_hash) "
+        "VALUES (%s,%s,%s,%s)",
+        (anchor.run_id, anchor.ordinal, Jsonb(raw), canonical_sha256(raw)),
+    )
+
+
 def replay(
     mode: Connection[Any],
     market: Connection[Any],
@@ -267,43 +457,84 @@ def replay(
     ).fetchone():
         raise store.Conflict("mixed evaluation lane conflict")
     now = ingress.market_snapshot(market)
-    rows = mode.execute(
-        "SELECT ordinal,request_id,auth_version,as_of,frame,frame_hash,result_hash "
-        "FROM workflow.committed_mixed_history WHERE run_id=%s ORDER BY ordinal",
+    totals = mode.execute(
+        "SELECT count(*),COALESCE(max(ordinal),0),min(auth_version),max(auth_version) "
+        "FROM workflow.committed_mixed_history WHERE run_id=%s",
         (run_id,),
-    ).fetchall()
+    ).fetchone()
+    assert totals is not None
+    count, maximum, first_auth, last_auth = totals
+    if count != maximum or maximum > MAX_FRAMES:
+        raise store.Conflict("mixed ledger ordinal gap")
+    if count and (first_auth, last_auth) != (auth_version, auth_version):
+        raise PermissionDenied("mixed sequence authority changed")
+    target = mode.execute(
+        "SELECT ordinal FROM workflow.committed_mixed_history WHERE run_id=%s AND request_id=%s",
+        (run_id, request_id),
+    ).fetchone()
+    if body is not None:
+        mixed.contracts(payload, body)
+    if target is None and body is None:
+        raise KeyError("mixed request not found")
+    end = target[0] if target else maximum
+    base = read_anchor(mode, run_id, end - 1 if target else end)
+    previous_ordinal = base[0].ordinal if base else 0
+    previous_hash = base[1] if base else None
+    chain = chain_start(previous_hash)
     state = RunState(run_id=run_id)
     previous = None
     last_ready = None
-    found = None
-    for ordinal, row in enumerate(rows, 1):
-        frame = Frame.model_validate(row[4])
-        if row[2] != auth_version:
-            raise PermissionDenied("mixed sequence authority changed")
-        if (
-            (row[0], row[1], row[3]) != (ordinal, frame.request_id, frame.as_of)
-            or frame.ordinal != ordinal
-            or frame.run_id != run_id
-            or frame.model_dump(mode="json") != row[4]
-            or canonical_sha256(row[4]) != row[5]
-            or (previous and frame.as_of <= previous.as_of)
-        ):
-            raise store.Conflict("mixed frame integrity")
-        state, result = step(market, payload, state, frame, now)
+    pool: checkpoint.Pool = {}
+    if base:
+        state, pool, previous, last_ready = restore_anchor(
+            mode,
+            market,
+            payload,
+            base[0],
+            auth_version,
+            now,
+        )
+    rows = history_rows(mode, run_id, previous_ordinal, end)
+    for row in rows:
+        frame = checked_frame(row, run_id, auth_version)
+        if previous and frame.as_of <= previous.as_of:
+            raise store.Conflict("mixed frame time regression")
+        evidence = resolve(market, payload, frame, now)
+        state, result = step(market, payload, state, frame, now, evidence=evidence)
         if result.result_hash != row[6]:
             raise store.Conflict("mixed result replay mismatch")
-        if frame.request_id == request_id:
-            found = result
+        chain = groups.chain_next(chain, frame.ordinal, result.frame_hash, result.result_hash)
+        if frame.reason == "ready":
+            pool[frame.ordinal] = evidence
         previous = frame
         if frame.reason == "ready":
             last_ready = frame
-    if body is not None:
-        mixed.contracts(payload, body)
-    if found is not None:
-        return found
-    if body is None:
-        raise KeyError("mixed request not found")
-    if len(rows) >= MAX_FRAMES or (previous and now <= previous.as_of):
+        if frame.ordinal - previous_ordinal == CHECKPOINT_INTERVAL:
+            anchor = build_anchor(
+                payload,
+                state,
+                pool,
+                frame,
+                result,
+                previous_ordinal,
+                previous_hash,
+                chain,
+                last_ready,
+            )
+            saved = read_anchor(mode, run_id, frame.ordinal)
+            if saved and saved[0].ordinal == frame.ordinal:
+                if saved[0] != anchor:
+                    raise store.Conflict("mixed checkpoint audit mismatch")
+            elif target is None:
+                insert_anchor(mode, anchor)
+            previous_ordinal = frame.ordinal
+            previous_hash = canonical_sha256(anchor.model_dump(mode="json"))
+            chain = chain_start(previous_hash)
+            pool = {i: pool[i] for i in {link.ordinal for link in anchor.state.links}}
+        if frame.request_id == request_id:
+            return result
+    assert body is not None
+    if maximum >= MAX_FRAMES or (previous and now <= previous.as_of):
         raise store.Conflict("mixed capacity or non-increasing time")
     body = normalized(body, now)
     pin = authority(market, payload, body)
@@ -323,7 +554,7 @@ def replay(
     frame = Frame(
         run_id=run_id,
         request_id=request_id,
-        ordinal=len(rows) + 1,
+        ordinal=maximum + 1,
         approval_hash=payload.graph.approval_hash(),
         as_of=now,
         policies=body,
@@ -348,7 +579,8 @@ def replay(
                 )
             }
         )
-    _, result = step(market, payload, state, frame, now)
+    evidence = resolve(market, payload, frame, now)
+    state, result = step(market, payload, state, frame, now, evidence=evidence)
     mode.execute(
         """INSERT INTO workflow.committed_mixed_history
            (run_id,ordinal,request_id,auth_version,as_of,frame,frame_hash,result_hash)
@@ -364,4 +596,22 @@ def replay(
             result.result_hash,
         ),
     )
+    if frame.ordinal - previous_ordinal == CHECKPOINT_INTERVAL:
+        if frame.reason == "ready":
+            pool[frame.ordinal] = evidence
+        chain = groups.chain_next(chain, frame.ordinal, result.frame_hash, result.result_hash)
+        insert_anchor(
+            mode,
+            build_anchor(
+                payload,
+                state,
+                pool,
+                frame,
+                result,
+                previous_ordinal,
+                previous_hash,
+                chain,
+                frame if frame.reason == "ready" else last_ready,
+            ),
+        )
     return result

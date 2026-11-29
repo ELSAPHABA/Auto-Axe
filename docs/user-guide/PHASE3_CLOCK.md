@@ -185,3 +185,8 @@ apps/backend/.venv/Scripts/python.exe -m pytest apps/backend/tests/test_workflow
 ## 혼합 참조 원장 (Session 29)
 
 - 0049 이후 owner `POST /api/v1/strategy/dry-runs/{run_id}/mixed-sequence/{request_id}` 및 동일 경로 GET. POST body는 mixed preview와 동일한 pinned policies, workflows:run 및 CSRF 추가. 기존 fixture/clock/capture/scalar/group 실행과 혼용 금지. 최대 32 frames; 현재 권한 및 원본/해시 검증 후 전체 상태 재생. 새 ID의 동일 관측 거절, gap UNKNOWN 및 version skip 상태 초기화. Stop 이후 append 불가. 실행 불허, 실제 원본 가격/수익률 및 numeric state 복제 없음. 자동 worker/독립 clock/checkpoint/상세 UI는 후속.
+
+## 혼합 상태 Checkpoint (Session 30)
+
+- 0050 이후 혼합 원장 최대 65536 frames, 매 32 frames 자동 immutable anchor 저장. 기존 0049 frame/hash 유지. 최대 128 distinct evidence frames/900 value links. 스칼라·그룹·종목별·상대 비교 numeric state는 원본 참조만으로 복원한다.
+- 동일 GET API는 target 직전 anchor 및 suffix를 재생하며 anchor 순번의 request_id GET은 완료 구간 전체 원본 재생 및 anchor 비교를 수행한다. 최신 상태 복원이 모든 과거 원본 감사를 대체하지 않는다. current source permission 및 original retention 필요. 독립 Clock/Worker/UI는 아직 후속.

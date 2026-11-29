@@ -1,5 +1,10 @@
 # Phase 3 트러블슈팅
 
+## TS-03-26 — 혼합 조건 reference-only checkpoint
+
+- 0050 이후 32-frame 전체 상한을 65536 ledger 및 32-frame 단위 anchor로 확장. numeric state 직접 저장 없이 scalar/group/member/relative 값의 original frame link/전체 state hash 복원. 동일 run lock/transaction에서 frame+anchor 저장. 기존 0049 full 32-frame history는 다음 append에서 검증 후 seal.
+- 최신 suffix는 필수 원본과 metadata chain을 확인하며 모든 과거 원본 재검증을 대신하지 않는다. 완료 anchor request GET으로 해당 구간 원본 감사 수행. 원본 retention/current authority 필요, 실제 장기 부하 및 mixed clock/worker/UI 미검증. [Session 30](../../.ai-context/phases/phase-03/2026-11-30-30.md).
+
 ## TS-03-25 — 혼합 참조 원장 및 계약 모델명
 
 - 0049 mixed sequence는 원본 refs만 저장하고 현재 권한 및 원본 재생/result hash 검증. 불완전 snapshot은 empty UNKNOWN, source version gap은 memory reset. 다른 평가 lane 혼용 금지. 신규 응답 SequenceResult가 기존 OpenAPI schema와 충돌하여 MixedSequenceResult로 변경 후 TS 계약 재생성/typecheck 통과. 32-frame bound, mixed checkpoint/clock/worker/UI는 후속. [Session 29](../../.ai-context/phases/phase-03/2026-11-30-29.md).

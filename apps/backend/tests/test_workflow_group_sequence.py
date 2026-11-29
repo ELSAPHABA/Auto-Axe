@@ -25,10 +25,12 @@ from autoaxe.domain.workflow_core import Graph, Memory, RunState, supports_commi
 from autoaxe.entrypoints.api import create_app
 from autoaxe.infrastructure import workflow_group_sequence as sequence
 from autoaxe.infrastructure import workflow_market_ingress as ingress
+from autoaxe.infrastructure import workflow_mixed_sequence as mixed_sequence
 from autoaxe.infrastructure import workflow_store as store
 from autoaxe.infrastructure.db_bootstrap import provision
 from autoaxe.infrastructure.market_store import ingest, set_permission
 from autoaxe.infrastructure.sessions import create_session
+from autoaxe.infrastructure.workflow_mixed_preview import MixedPreviewInput
 
 
 def pinned_graph(definition, policy):
@@ -382,8 +384,109 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
                     c.execute("UPDATE workflow.committed_mixed_history SET frame=frame WHERE false")
                 with pytest.raises(store.Conflict):
                     store.require_fixture_lane(c, "mixed-run")
+            # Extend the actual mixed ledger beyond its former 32-frame cap.
+            # Only scalar observations advance; keep the original group prices
+            # within their TTL so that the neighboring group test is unaffected.
+            with psycopg.connect(app) as c:
+                mixed_digest = store.check_import(c, OWNER, "mixed-run")
+                mixed_auth = c.execute(
+                    "SELECT auth_version FROM identity.user_grants WHERE subject_ref=%s",
+                    (OWNER,),
+                ).fetchone()[0]
+            mixed_input = MixedPreviewInput.model_validate(mixed_body)
+
+            def mixed_append(i):
+                with psycopg.connect(dry) as c, psycopg.connect(reader) as market:
+                    return mixed_sequence.replay(
+                        c,
+                        market,
+                        OWNER,
+                        "mixed-run",
+                        mixed_digest,
+                        mixed_auth,
+                        f"r{i}",
+                        body=mixed_input,
+                    )
+
+            for i in range(3, 35):
+                simulated += timedelta(milliseconds=20)
+                stamp = simulated - timedelta(milliseconds=5)
+                write(Candidate("UST_10Y", f"mixed-scalar-{i}", f"4.{i:02}", stamp, stamp, stamp))
+                with psycopg.connect(admin, dbname="autoaxe_market") as c:
+                    c.execute(
+                        """UPDATE ops.outbox
+                           SET envelope=jsonb_set(envelope,'{committed_at}',to_jsonb(%s::text))
+                           WHERE aggregate_id='UST_10Y' AND aggregate_version=%s""",
+                        (simulated.isoformat(), i - 1),
+                    )
+                if i == 32:
+                    with psycopg.connect(dry) as c, psycopg.connect(reader) as market:
+                        rolled = mixed_sequence.replay(
+                            c,
+                            market,
+                            OWNER,
+                            "mixed-run",
+                            mixed_digest,
+                            mixed_auth,
+                            "r32",
+                            body=mixed_input,
+                        )
+                        c.rollback()
+                    with psycopg.connect(dry) as c:
+                        assert c.execute(
+                            "SELECT count(*) FROM workflow.committed_mixed_anchors"
+                        ).fetchone() == (0,)
+                    with ThreadPoolExecutor(max_workers=2) as pool:
+                        both = list(pool.map(mixed_append, [32, 32]))
+                    assert both[0] == both[1] == rolled
+                else:
+                    latest_mixed = mixed_append(i)
+                    assert latest_mixed.ordinal == i and latest_mixed.source_quality_ok
+            assert owner.get(sequence_path + "r32").status_code == 200
+            assert owner.get(sequence_path + "r34").json() == latest_mixed.model_dump(mode="json")
+            assert owner.get(sequence_path + "r1").json() == first
+            with psycopg.connect(dry) as c:
+                anchor = c.execute(
+                    "SELECT anchor FROM workflow.committed_mixed_anchors WHERE run_id='mixed-run'"
+                ).fetchone()[0]
+                assert anchor["ordinal"] == 32
+                assert anchor["state"]["control"]["evaluation_seq"] == 32
+                assert anchor["state"]["control"]["reset_epoch"] == 0
+                assert {link["node_id"] for link in anchor["state"]["links"]} == {
+                    "scalar",
+                    "relative",
+                    "members",
+                }
+                assert any(link["member_id"] is not None for link in anchor["state"]["links"])
+                for memory in anchor["state"]["control"]["memory"].values():
+                    for item in (memory, *memory["members"].values()):
+                        assert all(item[k] is None for k in ("last_value", "baseline", "extreme"))
+                with pytest.raises(InsufficientPrivilege), c.transaction():
+                    c.execute(
+                        "UPDATE workflow.committed_mixed_anchors SET anchor=anchor WHERE false"
+                    )
+                used = {link["ordinal"] for link in anchor["state"]["links"]}
+                obsolete = next(i for i in range(3, 32) if i not in used)
+                old_ref = c.execute(
+                    "SELECT frame FROM workflow.committed_mixed_history "
+                    "WHERE run_id='mixed-run' AND ordinal=%s",
+                    (obsolete,),
+                ).fetchone()[0]["scalars"]["UST_10Y"]
+            with psycopg.connect(admin, dbname="autoaxe_market") as c:
+                c.execute(
+                    "UPDATE market.source_events SET payload_hash=%s WHERE observation_id=%s",
+                    ("f" * 64, old_ref["observation_id"]),
+                )
+            assert owner.get(sequence_path + "r34").status_code == 200
+            assert owner.get(sequence_path + "r32").status_code == 409
+            with psycopg.connect(admin, dbname="autoaxe_market") as c:
+                c.execute(
+                    "UPDATE market.source_events SET payload_hash=%s WHERE observation_id=%s",
+                    (old_ref["payload_hash"], old_ref["observation_id"]),
+                )
+            assert owner.get(sequence_path + "r32").status_code == 200
             assert owner.post(ROOT + "/dry-runs/mixed-run/stop").status_code == 200
-            assert owner.post(sequence_path + "r3", json=mixed_body).status_code == 409
+            assert owner.post(sequence_path + "r35", json=mixed_body).status_code == 409
             assert owner.get(sequence_path + "r1").json() == first
         with psycopg.connect(dry) as c:
             assert c.execute(

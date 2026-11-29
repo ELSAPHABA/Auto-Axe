@@ -17,6 +17,8 @@
 
 ## 현재 구조
 
+Session 30: 0050 mixed condition anchor 및 ledger cap65536. 매 32 frame scalar/group/member/relative 수치 memory를 original frame refs로 대체해 state hash 복원, previous anchor/segment/last-ready identity 검증. 최신 suffix와 완료 구간별 원본 GET 감사 분리, 기존 0049 hash 유지. mixed clock/worker/readiness/monitor 및 Intent는 후속. [Session 30](../../.ai-context/phases/phase-03/2026-11-30-30.md).
+
 Session 29: 0049 mixed reference-only history max32 frames, 기존 mixed snapshot contracts/capture 재사용, immutable scalar/group refs 및 current authority/policy/hash full replay, skipped version continuity reset, owner POST/GET 및 다른 실행 lane과 상호 배타, Stop/overview/lane flag. 기존 원장 호환. mixed checkpoint/clock/worker/monitor/Intent 후속. [Session 29](../../.ai-context/phases/phase-03/2026-11-30-29.md).
 
 Session 28: 내부 CommittedMixedEvaluation은 단일 스냅샷의 scalar+다중 group 및 relative 조건을 기존 condition-only evaluator에서 함께 처리한다. current/baseline skew, pinned policy, complete coverage, stale/gap/correction continuity 검증. owner POST mixed-market-preview는 동일 Market DB read-only snapshot의 original scalar/outbox/payload 및 group price refs로 fresh RunState 평가, 실행 불허 및 raw value 미노출. 기존 원장 변경 없음. durable mixed replay/checkpoint/worker/child/speed/Intent는 후속. [Session 28](../../.ai-context/phases/phase-03/2026-11-30-28.md).
