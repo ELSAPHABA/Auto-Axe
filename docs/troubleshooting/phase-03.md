@@ -1,5 +1,10 @@
 # Phase 3 트러블슈팅
 
+## TS-03-50 — Mixed 달성 원본 증거 및 체크포인트 이전 판정
+
+- 누적 hit key만으로는 각 달성의 원본을 특정할 수 없어 origin frame에 path/domain/key/input refs/target union을 결합. Original non-target advance, 실제 replay 판정 및 selector, historical dedupe, span 합집합/index 검증. Anchor 직후에는 직전 bounded segment 재생으로 invocation trace 복원; 신규 수치 저장 없음. Legacy frame은 기존 감사 유지.
+- 초기 Ruff E501 SQL literal, mypy set/list local shadowing, Ruff F823 테스트 local import shadowing 수정. 검증 및 잔여 제한은 [Session55](../../.ai-context/phases/phase-03/2026-11-30-55.md).
+
 ## TS-03-49 — Mixed Refresh 대기 snapshot witness 및 감사 조인
 
 - 0059 별도 append-only 원장에 실제 관측한 원본 참조만 저장, distinct vector dedupe, 32개 + 33번째 overflow fence. 조건 전용 pending Refresh에서 원본별 재생 후 fresh followup 1회 및 independent non-target hit 병합. Clock witness는 평가/달성 아님. UNKNOWN/gap/expiry/time/authority 불연속 시 보수적 차단.

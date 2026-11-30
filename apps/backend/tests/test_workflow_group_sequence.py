@@ -9,6 +9,7 @@ import psycopg
 import pytest
 from fastapi.testclient import TestClient
 from psycopg.errors import InsufficientPrivilege
+from psycopg.types.json import Jsonb
 from test_workflow_core import edge, graph_data, node
 from test_workflow_db import IMAGE, ISSUER, ORIGIN, OTHER, OWNER, ROOT, SCOPES
 from test_workflow_intraday_market import NOW, REFERENCE, group, price
@@ -18,6 +19,7 @@ from test_workflow_mixed_preview import mixed_graph
 from testcontainers.postgres import PostgresContainer
 
 from autoaxe.domain import workflow_group_clock as group_clock
+from autoaxe.domain.canonical import canonical_sha256
 from autoaxe.domain.equity_price import SOURCE
 from autoaxe.domain.market import Candidate
 from autoaxe.domain.stock_groups import GroupPolicy
@@ -820,6 +822,8 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
                 )
                 return run_args
 
+            refresh_checkpoint_interval = mixed_sequence.CHECKPOINT_INTERVAL
+            monkeypatch.setattr(mixed_sequence, "CHECKPOINT_INTERVAL", 2)
             refresh_args = seed_refresh("mixed-refresh-run")
             opts = dict(evaluate=True, poll_scope="yahoo-treasury", dispatch_dsn=writer)
             simulated += timedelta(milliseconds=10)
@@ -913,6 +917,28 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
                 tail = merged_rows[-1][1]
                 assert tail["witness_count"] == 4 and len(tail["deferred_hits"]) == 2
                 assert tail["deferred_targets"] == ["UST_5Y"]
+                proofs = [f["witness_selection"] for _, f in merged_rows]
+                assert [len(p["hits"]) for p in proofs] == [1, 0, 1, 0, 0]
+                for proof, (_, raw) in zip(proofs, merged_rows, strict=True):
+                    for hit in proof["hits"]:
+                        assert hit["path"] == ["independent"]
+                        assert hit["kind"] == "source"
+                        assert hit["input_refs"] == [raw["scalars"]["UST_3M"]["observation_id"]]
+                        assert hit["key"] == canonical_sha256(
+                            [
+                                "mixed-refresh-hit-v1",
+                                "mixed-refresh-run",
+                                generation.epoch,
+                                hit["path"],
+                                hit["input_refs"],
+                            ]
+                        )
+                    assert proof["targets"] == (["UST_5Y"] if proof["hits"] else [])
+                assert sorted(h["key"] for p in proofs for h in p["hits"]) == tail["deferred_hits"]
+                assert c.execute(
+                    "SELECT ordinal FROM workflow.committed_mixed_anchors "
+                    "WHERE run_id='mixed-refresh-run' ORDER BY ordinal"
+                ).fetchall() == [(2,), (4,), (6,), (8,)]
             audit_path = ROOT + "/dry-runs/mixed-refresh-run/mixed-sequence/"
             for (req, _), expected in zip(
                 merged_rows, ["TRUE", "FALSE", "TRUE", "FALSE", "FALSE"], strict=True
@@ -934,6 +960,26 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
                         "UPDATE workflow.committed_mixed_refresh_witnesses SET frame_hash=%s "
                         "WHERE run_id='mixed-refresh-run' AND generation=%s AND ordinal=1",
                         (originals[0][2], generation.generation),
+                    )
+            assert owner.get(audit_path + merged_rows[-1][0]).status_code == 200
+            # The frame hash alone cannot authorize removing or relocating
+            # a hit. The complete origin union must match the next generation.
+            original_frame = merged_rows[0][1]
+            altered = {**original_frame, "witness_selection": {"hits": [], "targets": []}}
+            with psycopg.connect(admin, dbname="autoaxe_dry_run") as c:
+                c.execute(
+                    "UPDATE workflow.committed_mixed_history SET frame=%s,frame_hash=%s "
+                    "WHERE run_id='mixed-refresh-run' AND ordinal=5",
+                    (Jsonb(altered), canonical_sha256(altered)),
+                )
+            try:
+                assert owner.get(audit_path + merged_rows[-1][0]).status_code == 409
+            finally:
+                with psycopg.connect(admin, dbname="autoaxe_dry_run") as c:
+                    c.execute(
+                        "UPDATE workflow.committed_mixed_history SET frame=%s,frame_hash=%s "
+                        "WHERE run_id='mixed-refresh-run' AND ordinal=5",
+                        (Jsonb(original_frame), canonical_sha256(original_frame)),
                     )
             assert owner.get(audit_path + merged_rows[-1][0]).status_code == 200
             simulated += timedelta(milliseconds=10)
@@ -958,6 +1004,7 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
                 with pytest.raises(InsufficientPrivilege), c.transaction():
                     c.execute("UPDATE workflow.committed_mixed_refresh SET epoch=epoch WHERE false")
             assert mixed_clock_once(*refresh_args, **opts) == "stopped"
+            monkeypatch.setattr(mixed_sequence, "CHECKPOINT_INTERVAL", refresh_checkpoint_interval)
             # Explicit action-bearing run. A fresh committed price is still
             # preview-only under the real source policy; admission must deny.
             raw_graph = refresh_graph.model_dump(mode="json")
@@ -1240,8 +1287,6 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
                     "SELECT evidence,evidence_hash FROM workflow.committed_mixed_interrupts "
                     "WHERE run_id='mixed-action-run'"
                 ).fetchone()
-                from autoaxe.domain.canonical import canonical_sha256
-
                 assert proof[1] == canonical_sha256(proof[0])
                 assert proof[0]["stops"]["interrupt"]["effective"] == "TRUE"
                 assert len(proof[0]["stops"]["interrupt"]["input_refs"]) >= 3

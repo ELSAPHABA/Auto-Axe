@@ -4,6 +4,8 @@
 
 ## METADATA (메타데이터)
 
+- **최신 Phase 3 Session 55 (2026-11-30):** [mixed per-origin deferred achievement evidence](phases/phase-03/2026-11-30-55.md). Base 4ccb51c clean; Session54 Actions [46409301625](https://github.com/ELSAPHABA/Auto-Axe/actions/runs/46409301625) success. New mixed witness_selection binds path/domain/key/input refs and target closure to each origin frame, exact final union/index audit, historical selector recompute and bounded preceding checkpoint trace recovery. No DB/API/legacy hash change. Final PG17 2 passed (177.79s), nonintegration 517 passed (30.29s), static pass. Phase3 IN_PROGRESS. **Session55 NEXT 우선**.
+
 - **최신 Phase 3 Session 54 (2026-11-30):** [mixed Refresh observed snapshot witnesses](phases/phase-03/2026-11-30-54.md). Base 4d221da clean; Session53 Actions [46405835725](https://github.com/ELSAPHABA/Auto-Axe/actions/runs/46405835725) success. Migration 0059 append-only condition-only Mixed Refresh observed snapshot witness journal, bounded replay/Clock deferral, one fresh followup, independent hit union and next generation, outcome/index audit, conservative gap/overflow rejection. Final PG17 2 passed (216.61s), nonintegration 516 passed (22.92s), static pass. Phase3 IN_PROGRESS. **Session54 NEXT 우선**.
 
 - **최신 Phase 3 Session 53 (2026-11-30):** [preexisting refresh target provenance](phases/phase-03/2026-11-30-53.md). Base a6da354 clean; Session52 Actions [46403829046](https://github.com/ELSAPHABA/Auto-Axe/actions/runs/46403829046) success. Creation-bound target receipt witness allows exact preexisting independent advancement only; postcreation target responses remain excluded. No migration/API/legacy hash change. Final nonintegration 515 passed (24.65s), PG17 5 passed (192.36s), static pass; interrupted parallel rerun recorded. Phase3 IN_PROGRESS. **Session53 NEXT 우선**.
@@ -232,6 +234,8 @@
 
 ## CURRENT STATE (현재 상태)
 
+**Session55 최신 보강:** condition-only Mixed witnessed replay has per-origin achievement proof and exact union/next-generation audit, prior projection recovery at anchor boundary. Legacy Session54 frames supported. General Group/Mixed/Interrupt event ordering, action/activation/ordinal and acceptance remain open.
+
 **Session54 최신 보강:** condition-only managed Mixed pending Refresh witnessed snapshots, actual group pair/scalar refs replay, no new Clock evaluation, fresh followup and next generation. Action/Interrupt replay, unseen intermediate events, per-origin selection proof and full acceptance remain open.
 
 **Session53 최신 보강:** scalar first-hit refresh creation witness for independently ready target receipts, exact per-receipt selection and audit binding. Postcreation target provenance, Group/Mixed/Interrupt lossless/Stop and remaining acceptance open.
@@ -347,6 +351,8 @@ Local workspace /elsaphaba/Auto-Axe; main at Phase 0 entry clean 577b6533d5a0938
 Planning performed by one assistant through GitHub connector; Phase 0 by one assistant through local coding tools. No delegated coding agents. Local process/cleanup evidence in phase log.
 
 ## NEXT (후속 작업)
+
+**Session55 최신 재개 순서:** [Session55 NEXT](phases/phase-03/2026-11-30-55.md#next) 우선. Exact CI, independent original-event ordering and terminal Stop priority, general Group/Mixed replay, activation/ordinal/editor/full acceptance.
 
 **Session54 최신 재개 순서:** [Session54 NEXT](phases/phase-03/2026-11-30-54.md#next) 우선. CI, per-origin evidence and mixed/independent Interrupt lossless ordering/Stop priority; activation/ordinal/editor/full acceptance.
 
