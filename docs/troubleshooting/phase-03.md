@@ -1,5 +1,10 @@
 # Phase 3 트러블슈팅
 
+## TS-03-31 — 확정 그룹 변화속도
+
+- GROUP_RETURN_SPEED는 확정된 두 price-pair snapshot의 평균 수익률 변화량 / 실제 경과 분. 이전 pair refs의 원본/권한/시각/정규장 및 동일 기준가/연속 version을 검증한다. 첫 frame/gap/clock/정정/TTL 만료 시 UNKNOWN. 동일 그룹 관측을 혼합 scalar 변경으로 재평가해도 새 시간을 만들지 않는다.
+- optional speed_prior 및 checkpoint refs로 결정론적 복원, 기존 frame hash 유지. 테스트 혼합 snapshot clock 및 run별 anchor count 보완. fresh preview/실제 provider stream 및 주문 미지원. [Session 35](../../.ai-context/phases/phase-03/2026-11-30-35.md).
+
 ## TS-03-30 — 혼합 하위 Workflow 재귀 평가
 
 - 전체 pinned dependency tree를 검증하고 각 child에는 필요한 scalar/group subset만 전달한다. 동일 child 정의의 여러 호출은 parent run/node identity 및 checkpoint invocation path로 구분. 불완전 입력/버전 gap/기준가 정정은 child 포함 memory 초기화.

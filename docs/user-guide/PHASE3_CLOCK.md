@@ -211,3 +211,8 @@ apps/backend/.venv/Scripts/python.exe -m pytest apps/backend/tests/test_workflow
 
 - 기존 WorkflowCondition의 workflow_id/version/approval_hash로 condition-only child를 고정한다. mixed preview/sequence의 policies에는 전체 하위 tree가 참조하는 모든 그룹을 포함한다. child별로 필요한 입력만 전달하고 같은 정의를 여러 호출 노드에서 사용해도 메모리는 분리한다.
 - 독립 Clock 및 자동 Worker는 동일 mixed run에서 기존 방식으로 동작하며 child timer/latch와 입력 무효화도 처리한다. Checkpoint는 하위 호출 경로를 포함한 원본 참조로 상태를 복원한다. 전체 subtree 입력 품질 검사(비활성 분기 포함)는 보수적이며, 주문/controlled loop/return speed 및 active-path refresh는 아직 지원하지 않는다.
+
+## 확정 그룹 수익률 변화속도 (Session 35)
+
+- GroupCondition에서 GROUP_RETURN_SPEED 선택. group-sequence 또는 mixed-sequence에서 연속된 유효 확정 price-pair 관측 두 개가 있어야 계산한다. 단위 %p/min, 실제 source timestamp 경과시간 사용. 동일 group/version/policy/baseline/정규장 및 TTL/연속 버전 필수.
+- 첫 평가/입력 gap/clock/정정/stale은 UNKNOWN. 동일 pair의 scalar-only 재평가는 원본 속도 참조 유지(새 경과시간으로 계산하지 않음). 이전 pair refs와 checkpoint로 과거 결과 재검증. fresh mixed preview는 speed를 확정할 수 없다. 실행 불허 및 공급원 자동 호출 없음.

@@ -4,6 +4,8 @@
 
 ## METADATA (메타데이터)
 
+- **최신 Phase 3 Session 35 (2026-11-30):** [committed group return speed](phases/phase-03/2026-11-30-35.md). Group/mixed committed GROUP_RETURN_SPEED, original previous pair refs 및 실제 source elapsed, contiguous version/same baseline/TTL 검증, gap UNKNOWN, reference-only checkpoint 및 legacy hash 호환. Phase3 IN_PROGRESS: active-path refresh, committed DRY_RUN Intent/risk/activation/ordinal, branch UI/exit. 실제 provider/실거래/운영 배포 없음.
+
 - **최신 Phase 3 Session 34 (2026-11-30):** [recursive mixed child workflows](phases/phase-03/2026-11-30-34.md). Mixed condition-only pinned children, subtree source contracts/projection, isolated invocation memory, recursive reference checkpoint path (legacy root hash unchanged), child Clock expiry/invalidation. Phase3 IN_PROGRESS: return speed, active-path refresh, committed Intent/risk/activation/ordinal, branch UI/exit. 실제 provider/실거래/운영 배포 없음.
 
 - **최신 Phase 3 Session 33 (2026-11-30):** [mixed REST/SSE monitor](phases/phase-03/2026-11-30-33.md). Mixed metadata-only latest frame/anchor/poll, owner scope/auth redact, explicit original replay detail via mixed-sequence GET, existing lane flag/Stop, shared UI and generated API/TS. Child extension reviewed, recursive dependency/codec/clock changes remain. Phase3 IN_PROGRESS: mixed child/speed, Intent/risk/active refresh/activation/ordinal·exit. 실제 provider/실거래/운영 배포 없음.

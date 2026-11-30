@@ -17,6 +17,8 @@
 
 ## 현재 구조
 
+Session 35: committed group/mixed GROUP_RETURN_SPEED uses two comparable original price-pair snapshots and actual source elapsed minutes; immutable optional prior refs, same baseline/policy/TTL/contiguous versions, gap UNKNOWN, checkpoint/replay recomputes values. Legacy hashes unchanged; stateless preview cannot establish speed. Active-path refresh/committed Intent and exit remain. [Session 35](../../.ai-context/phases/phase-03/2026-11-30-35.md).
+
 Session 34: mixed condition-only WorkflowCondition의 pinned dependency tree 검증, subtree scalar/group projection 및 반복 child invocation isolation, recursive checkpoint link path (root link는 기존 hash 호환), recursive Clock expiry/continuity/reset. 불완전 입력/기준가 정정 시 child state도 보수적으로 초기화. return speed/active-path refresh/Intent 및 action activation은 후속. [Session 34](../../.ai-context/phases/phase-03/2026-11-30-34.md).
 
 Session 33: mixed REST/SSE metadata-only monitor with pinned frame/policy/auth and clock/event poll/checkpoint, shared group-shaped UI using mixed-sequence explicit replay GET. Scope/auth redaction, existing fixture lane guard and Stop retained. Child dependency/state/codec/clock integration requires separate recursive extension. [Session 33](../../.ai-context/phases/phase-03/2026-11-30-33.md).

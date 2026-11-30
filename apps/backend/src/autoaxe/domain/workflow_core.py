@@ -590,6 +590,7 @@ class CommittedGroupSnapshot(Model):
     returns: dict[Id, Number]
     metrics: dict[str, Number | None]
     baseline_times: dict[Id, Time] = Field(default_factory=dict, exclude_if=lambda v: not v)
+    speed_refs: tuple[Id, ...] = Field(default=(), exclude_if=lambda v: not v)
 
 
 class CommittedGroupEvaluation(CommittedEvaluation):
@@ -634,7 +635,6 @@ def supports_committed_mixed(graph: Graph) -> bool:
             "cooldown",
             "workflow_condition",
         }
-        and (not isinstance(n, GroupNode) or n.config.metric != "GROUP_RETURN_SPEED")
         for n in graph.nodes
     )
 
@@ -648,7 +648,6 @@ def supports_committed_group(graph: Graph) -> bool:
     return len(pins) == 1 and all(
         n.node_type
         in {"group_condition", "group_member_condition", "logic", "latch", "condition_result"}
-        and (not isinstance(n, GroupNode) or n.config.metric != "GROUP_RETURN_SPEED")
         for n in graph.nodes
     )
 
@@ -1132,9 +1131,14 @@ def evaluate_committed_group(
         ), Memory(members=memories)
     refs_tuple = tuple(r for k in sorted(snapshot.input_refs) for r in snapshot.input_refs[k])
     baselines = tuple(snapshot.input_refs[k][1] for k in sorted(snapshot.input_refs))
+    value = snapshot.metrics.get(node.config.metric)
+    if node.config.metric == "GROUP_RETURN_SPEED":
+        refs_tuple += snapshot.speed_refs
+        if not snapshot.speed_refs:
+            value = None
     return sample_condition(
         node.config,
-        snapshot.metrics.get(node.config.metric),
+        value,
         refs_tuple,
         baseline_memory(old, baselines),
     )

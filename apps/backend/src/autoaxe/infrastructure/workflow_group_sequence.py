@@ -46,6 +46,11 @@ class PairRef(Model):
     baseline: price.PriceRef
 
 
+class SpeedPrior(Model):
+    as_of: Time
+    pairs: dict[Id, PairRef]
+
+
 class Frame(Model):
     run_id: Id
     request_id: Id
@@ -60,6 +65,7 @@ class Frame(Model):
     discontinuity: Literal[True] | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    speed_prior: SpeedPrior | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 class Anchor(Model):
@@ -153,6 +159,69 @@ def bindings(market: Connection[Any], group: StockGroup) -> dict[str, dict[str, 
     return result
 
 
+def speed_required(payload: store.Imported, group: StockGroup) -> bool:
+    return any(
+        isinstance(n, GroupNode)
+        and n.config.metric == "GROUP_RETURN_SPEED"
+        and (n.config.group_id, n.config.group_version) == (group.group_id, group.version)
+        for g in (payload.graph, *payload.children)
+        for n in g.nodes
+    )
+
+
+def comparable_speed(frame: Frame, prior: SpeedPrior) -> bool:
+    if (
+        frame.reason != "ready"
+        or frame.discontinuity is not None
+        or not prior.as_of < frame.policy.as_of
+        or not prior.pairs
+        or prior.pairs.keys() != frame.pairs.keys()
+    ):
+        return False
+    advanced = False
+    for i, new in frame.pairs.items():
+        old = prior.pairs[i]
+        if (
+            new.baseline != old.baseline
+            or new.current.series_id != old.current.series_id
+            or not 0
+            <= (frame.policy.as_of - old.current.source_event_at).total_seconds()
+            <= frame.policy.max_age_seconds
+        ):
+            return False
+        if new.current != old.current:
+            if (
+                new.current.series_version != old.current.series_version + 1
+                or new.current.source_event_at <= old.current.source_event_at
+            ):
+                return False
+            advanced = True
+    return advanced and max(p.current.source_event_at for p in frame.pairs.values()) > max(
+        p.current.source_event_at for p in prior.pairs.values()
+    )
+
+
+def attach_speed(frame: Frame, previous: Frame | None) -> Frame:
+    if (
+        previous is None
+        or previous.reason != "ready"
+        or (
+            previous.policy.checksum() != frame.policy.checksum()
+            or previous.group_checksum != frame.group_checksum
+            or previous.permissions != frame.permissions
+        )
+    ):
+        return frame
+    prior = (
+        previous.speed_prior
+        if previous.pairs == frame.pairs
+        else SpeedPrior(as_of=previous.policy.as_of, pairs=previous.pairs)
+    )
+    if prior is not None and comparable_speed(frame, prior):
+        return frame.model_copy(update={"speed_prior": prior})
+    return frame
+
+
 def resolve(
     market: Connection[Any],
     group: StockGroup,
@@ -166,7 +235,7 @@ def resolve(
     if at > now or frame.group_checksum != group.checksum():
         raise store.Conflict("group frame binding mismatch")
     if frame.reason in {"unknown", "clock"}:
-        if frame.pairs:
+        if frame.pairs or frame.speed_prior is not None:
             raise store.Conflict("unknown group frame contains references")
         return None
     if frame.invalidate is not None or frame.pairs.keys() != info.keys():
@@ -220,7 +289,7 @@ def resolve(
         frame.policy.threshold_operator,
     )
     metrics["GROUP_COVERAGE"] = "100"
-    return CommittedGroupSnapshot(
+    snapshot = CommittedGroupSnapshot(
         group_id=group.group_id,
         version=group.version,
         group_checksum=group.checksum(),
@@ -230,6 +299,45 @@ def resolve(
         returns=returns,
         metrics=metrics,
     )
+    if frame.speed_prior is not None:
+        prior = frame.speed_prior
+        if not comparable_speed(frame, prior):
+            raise store.Conflict("invalid group speed evidence")
+        previous = resolve(
+            market,
+            group,
+            frame.model_copy(
+                update={
+                    "policy": frame.policy.model_copy(update={"as_of": prior.as_of}),
+                    "pairs": prior.pairs,
+                    "speed_prior": None,
+                }
+            ),
+            info,
+            now,
+        )
+        assert previous is not None
+        current_avg = snapshot.metrics.get("GROUP_AVG_RETURN")
+        prior_avg = previous.metrics.get("GROUP_AVG_RETURN")
+        if current_avg is None or prior_avg is None:
+            raise store.Conflict("missing group speed mean")
+        elapsed = (
+            max(snapshot.source_times.values()) - max(previous.source_times.values())
+        ).total_seconds()
+        with localcontext() as ctx:
+            ctx.prec = 28
+            speed = decimal_string(
+                (Decimal(current_avg) - Decimal(prior_avg)) * 60 / Decimal(str(elapsed))
+            )
+        snapshot = snapshot.model_copy(
+            update={
+                "metrics": {**snapshot.metrics, "GROUP_RETURN_SPEED": speed},
+                "speed_refs": tuple(
+                    r for i in sorted(previous.input_refs) for r in previous.input_refs[i]
+                ),
+            }
+        )
+    return snapshot
 
 
 def step(
@@ -656,6 +764,8 @@ def replay(
         invalidate=True if clock_only and invalidate else None,
         discontinuity=True if automatic and not clock_only and pairs and discontinuity else None,
     )
+    if speed_required(payload, group) and not discontinuity:
+        frame = attach_speed(frame, previous)
     snapshot = resolve(market, group, frame, info, now)
     state, result = step(payload, group, state, frame, snapshot)
     mode.execute(

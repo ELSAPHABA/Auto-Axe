@@ -219,6 +219,49 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
         write(price("NVDA", "100", REFERENCE - timedelta(seconds=2)))
         write(price("QLD", "50", REFERENCE - timedelta(seconds=2)))
 
+        speed_graph = Graph.model_validate(
+            {
+                **graph_data(),
+                "workflow_id": "committed-speed",
+                "reset_policy": {"calendar_version": XNYS_VERSION},
+                "nodes": [
+                    node(
+                        "speed",
+                        "group_condition",
+                        group_id=definition.group_id,
+                        group_version=definition.version,
+                        group_checksum=definition.checksum(),
+                        policy_checksum=policy.checksum(),
+                        metric="GROUP_RETURN_SPEED",
+                        threshold="100",
+                    ),
+                    node("out", "condition_result"),
+                ],
+                "edges": [edge("speed", "out")],
+            }
+        )
+        with psycopg.connect(app) as c:
+            store.save_definition(c, OWNER, speed_graph, 0)
+        for speed_run in ("speed-group", "speed-mixed"):
+            response = owner.post(
+                ROOT + "/dry-runs",
+                json={
+                    "run_id": speed_run,
+                    "workflow_id": speed_graph.workflow_id,
+                    "workflow_version": 1,
+                    "approval_hash": speed_graph.approval_hash(),
+                },
+            )
+            assert response.status_code == 200, response.text
+        speed_path = ROOT + "/dry-runs/speed-group/group-sequence/"
+        mixed_speed_path = ROOT + "/dry-runs/speed-mixed/mixed-sequence/"
+        mixed_speed_body = {
+            "policies": [
+                {"group_id": definition.group_id, "version": definition.version, "policy": body}
+            ]
+        }
+        speed_results = []
+
         def append(i):
             response = owner.post(path + f"r{i}", json=body)
             assert response.status_code == 200, response.text
@@ -237,6 +280,50 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
             write(price("NVDA", nvda, simulated - timedelta(milliseconds=100)))
             write(price("QLD", qld, simulated - timedelta(milliseconds=100)))
             recorded.append(append(i))
+            # Same actual committed price stream, two independent speed lanes.
+            with monkeypatch.context() as speed_patch:
+                speed_patch.setattr(sequence, "CHECKPOINT_INTERVAL", 2)
+                speed_patch.setattr(mixed_sequence, "CHECKPOINT_INTERVAL", 2)
+                speed_patch.setattr(ingress, "market_snapshot", snapshot)
+                single = owner.post(speed_path + f"r{i}", json=body)
+                combined = owner.post(mixed_speed_path + f"r{i}", json=mixed_speed_body)
+                assert single.status_code == 200, single.text
+                assert combined.status_code == 200, combined.text
+                result = single.json()
+                assert (
+                    result["nodes"]["speed"]["effective"]
+                    == combined.json()["nodes"]["speed"]["effective"]
+                )
+                if i > 1:
+                    assert result["nodes"]["speed"] == combined.json()["nodes"]["speed"]
+                assert result["nodes"]["speed"]["value"] is None
+                assert owner.get(speed_path + f"r{i}").json() == result
+                assert owner.get(mixed_speed_path + f"r{i}").json() == combined.json()
+                speed_results.append(result)
+        assert [r["nodes"]["speed"]["effective"] for r in speed_results] == [
+            "UNKNOWN",
+            "TRUE",
+            "FALSE",
+            "TRUE",
+            "FALSE",
+        ]
+        assert len(speed_results[1]["nodes"]["speed"]["input_refs"]) == 8
+        with psycopg.connect(dry) as c:
+            raw = c.execute(
+                "SELECT frame FROM workflow.committed_group_history "
+                "WHERE run_id='speed-group' AND ordinal=2"
+            ).fetchone()[0]
+            assert raw["speed_prior"]["pairs"]
+            for table, run in (
+                ("committed_group_anchors", "speed-group"),
+                ("committed_mixed_anchors", "speed-mixed"),
+            ):
+                anchor = c.execute(
+                    "SELECT anchor FROM workflow." + table + " WHERE run_id=%s AND ordinal=4",
+                    (run,),
+                ).fetchone()[0]
+                assert anchor["state"]["links"]
+                assert anchor["state"]["control"]["memory"]["speed"]["last_value"] is None
         assert recorded[0]["nodes"]["cross"]["effective"] == "UNKNOWN"
         assert recorded[1]["nodes"]["cross"]["effective"] == "TRUE"
         assert recorded[1]["nodes"]["latch"]["hits"] == 1
@@ -452,7 +539,8 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
                         c.rollback()
                     with psycopg.connect(dry) as c:
                         assert c.execute(
-                            "SELECT count(*) FROM workflow.committed_mixed_anchors"
+                            "SELECT count(*) FROM workflow.committed_mixed_anchors "
+                            "WHERE run_id='mixed-run'"
                         ).fetchone() == (0,)
                     with ThreadPoolExecutor(max_workers=2) as pool:
                         both = list(pool.map(mixed_append, [32, 32]))
@@ -783,7 +871,8 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
                     c.rollback()
                 with psycopg.connect(dry) as c:
                     assert c.execute(
-                        "SELECT count(*) FROM workflow.committed_group_anchors"
+                        "SELECT count(*) FROM workflow.committed_group_anchors WHERE run_id=%s",
+                        (run_id,),
                     ).fetchone() == (0,)
 
                 def seal(_):
@@ -820,7 +909,8 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
             assert c.execute("SELECT count(*) FROM workflow.intents").fetchone() == (0,)
             assert c.execute("SELECT evaluation_seq FROM workflow.runs").fetchone() == (0,)
             ordinal, anchor = c.execute(
-                "SELECT ordinal,anchor FROM workflow.committed_group_anchors"
+                "SELECT ordinal,anchor FROM workflow.committed_group_anchors WHERE run_id=%s",
+                (run_id,),
             ).fetchone()
             assert ordinal == 32
             assert anchor["state"]["control"]["evaluation_seq"] == 32

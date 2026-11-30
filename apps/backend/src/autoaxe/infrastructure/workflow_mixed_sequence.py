@@ -716,6 +716,27 @@ def replay(
         and (previous.reason == "unknown" or previous.invalidate is True)
     ):
         return None
+    if (
+        frame.reason == "ready"
+        and not frame.discontinuity
+        and previous
+        and previous.reason == "ready"
+    ):
+        previous_groups = {(g.group_checksum, g.policy.checksum()): g for g in previous.groups}
+        frame = frame.model_copy(
+            update={
+                "groups": tuple(
+                    groups.attach_speed(
+                        g, previous_groups.get((g.group_checksum, g.policy.checksum()))
+                    )
+                    if groups.speed_required(payload, definition)
+                    else g
+                    for definition, g in zip(
+                        (v for _, v in sorted(definitions.items())), frame.groups, strict=True
+                    )
+                )
+            }
+        )
     if maximum >= MAX_FRAMES:
         raise store.Conflict("mixed sequence capacity")
     evidence = resolve(market, payload, frame, now)

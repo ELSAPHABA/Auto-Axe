@@ -78,6 +78,10 @@ def value_for(
         refs = tuple(r for k in sorted(snapshot.input_refs) for r in snapshot.input_refs[k])
         baselines = tuple(snapshot.input_refs[k][1] for k in sorted(snapshot.input_refs))
         value = snapshot.metrics.get(node.config.metric)
+        if node.config.metric == "GROUP_RETURN_SPEED":
+            if not snapshot.speed_refs:
+                return None
+            refs += snapshot.speed_refs
     elif isinstance(node, GroupMemberNode) and member in snapshot.input_refs:
         assert member is not None
         refs = snapshot.input_refs[member]
