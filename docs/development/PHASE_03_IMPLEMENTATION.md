@@ -17,6 +17,8 @@
 
 ## 현재 구조
 
+Session 58: managed mixed action worker extends independent reference-only Interrupt journal and sticky coverage to nonterminal stateless level/composite Stop paths. Detected gap cannot clear to FALSE; pending/new actions denied; directly proven current stateless TRUE retains existing fast priority even with corrupt history. Existing stateful/error-isolation contracts retained. No schema/API/legacy hash change. Initial-poll and arbitrary unobserved event coverage and complete acceptance remain open. [Session58](../../.ai-context/phases/phase-03/2026-11-30-58.md). Phase3 IN_PROGRESS.
+
 Session 57: stateful independent Interrupt path-local proof errors isolated with nested mode savepoints; failed path rolled back and UNKNOWN if later independently proven TRUE, terminal audit and pending action/refresh cancellation atomically under run lock. If no TRUE and any path failed, whole poll rolls back and original error propagates. Global/DB/unexpected failure still aborts; legacy hashes/API/DB schema unchanged. [Session57](../../.ai-context/phases/phase-03/2026-11-30-57.md). Phase3 IN_PROGRESS.
 
 Session 56: stateful independent Interrupt detects coverage gaps and preserves uncertainty across later originals, condition reset and checkpoints; effective non-TRUE projects UNKNOWN to deny action/refresh admission, independently proven TRUE still terminally stops. stop_uncertain priority over ordinary deadline/gap reason. No migration/public API or legacy frame hash change. Unwitnessed/initial-poll/legacy gaps and stateless transient coverage are not reconstructed. [Session56](../../.ai-context/phases/phase-03/2026-11-30-56.md). Phase3 IN_PROGRESS.

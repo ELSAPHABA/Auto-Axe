@@ -567,10 +567,11 @@ def test_scalar_interrupt_checkpoint_production_interval(monkeypatch):
         ).load()
 
 
-def test_interrupt_unobserved_coverage_cannot_be_cleared_by_fresh_false(monkeypatch):
+@pytest.mark.parametrize("trigger", ["cross_up", "level"])
+def test_interrupt_unobserved_coverage_cannot_be_cleared_by_fresh_false(monkeypatch, trigger):
     raw = graph().model_dump(mode="json")
     halt = next(n for n in raw["nodes"] if n["node_id"] == "halt")
-    halt["config"].update(trigger="cross_up", freshness_seconds=10)
+    halt["config"].update(trigger=trigger, freshness_seconds=10)
     g = Graph.model_validate(raw)
     projected = action.stop_graphs(g, allow_scalar_stateful=True)["stop"]
     deps = {"UST_5Y": ("percent", 10)}
@@ -640,9 +641,10 @@ def test_interrupt_unobserved_coverage_cannot_be_cleared_by_fresh_false(monkeypa
         state, result, digest = scalar_interrupt.advance(
             None, projected, {}, deps, state, previous, f, at
         )
+        first = Truth.UNKNOWN if trigger == "cross_up" else Truth.FALSE
         assert (
             result.effective
-            == [Truth.UNKNOWN, Truth.FALSE, Truth.UNKNOWN, Truth.UNKNOWN, Truth.TRUE][ordinal - 1]
+            == [first, Truth.FALSE, Truth.UNKNOWN, Truth.UNKNOWN, Truth.TRUE][ordinal - 1]
         )
         if ordinal in (3, 4):
             assert result.reason == "interrupt_coverage_uncertain"

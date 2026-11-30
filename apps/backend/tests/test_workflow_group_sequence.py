@@ -1811,6 +1811,119 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
                     ).fetchall() == [("interrupt",)]
                 assert mixed_clock_once(*isolated_args, **action_opts) == "stopped"
                 assert isolated_history() == history
+            # Level-only Stop can also have transiently fired between polls.
+            # Its latest FALSE is insufficient after a skipped source version.
+            level_raw = single_graph.model_dump(mode="json")
+            level_raw["workflow_id"] = "mixed-level-coverage"
+            level_raw["nodes"] = [
+                node("halt", "indicator", series_id="UST_10Y", unit="percent", threshold="5")
+                if n["node_id"] == "halt"
+                else n
+                for n in level_raw["nodes"]
+            ]
+            level_graph = Graph.model_validate(level_raw)
+            with psycopg.connect(app) as c:
+                store.save_definition(c, OWNER, level_graph, 0)
+            level_run = "mixed-level-coverage-run"
+            next_scalar("level-coverage-seed", "4.4")
+            assert (
+                owner.post(
+                    ROOT + "/dry-runs",
+                    json={
+                        "run_id": level_run,
+                        "workflow_id": level_graph.workflow_id,
+                        "workflow_version": 1,
+                        "approval_hash": level_graph.approval_hash(),
+                    },
+                ).status_code
+                == 200
+            )
+            response = owner.post(
+                ROOT + f"/dry-runs/{level_run}/mixed-sequence/seed",
+                json=refresh_body,
+            )
+            assert response.status_code == 200, response.text
+            level_args = (app, dry, reader, OWNER, level_run)
+            assert (
+                mixed_clock_once(
+                    *level_args,
+                    enroll=True,
+                    poll_scope="yahoo-treasury",
+                    intent_enabled=True,
+                )
+                == "active"
+            )
+
+            def level_history():
+                with psycopg.connect(dry) as c:
+                    return c.execute(
+                        "SELECT ordinal,frame FROM workflow.committed_scalar_interrupt_history "
+                        "WHERE run_id=%s ORDER BY ordinal",
+                        (level_run,),
+                    ).fetchall()
+
+            with monkeypatch.context() as interval:
+                interval.setattr(workflow_scalar_interrupt, "CHECKPOINT_INTERVAL", 2)
+                simulated += timedelta(milliseconds=10)
+                assert mixed_clock_once(*level_args) == "clocked"
+                next_scalar("level-coverage-low", "4.41")
+                assert mixed_clock_once(*level_args, **action_opts) == "evaluated"
+                next_scalar("level-coverage-action-hit", "4.6")
+                assert mixed_clock_once(*level_args, **action_opts) == "evaluated"
+                with psycopg.connect(dry) as c:
+                    assert mixed_refresh.pending(c, level_run) is not None
+                assert [f["coverage"] for _, f in level_history()] == ["observed"] * 3
+                next_scalar("level-coverage-missed-stop", "5.1")
+                next_scalar("level-coverage-latest-low", "4.7")
+                assert mixed_clock_once(*level_args, **action_opts) == "evaluated"
+                next_scalar("level-coverage-rearm", "4.4")
+                assert mixed_clock_once(*level_args, **action_opts) == "evaluated"
+                next_scalar("level-coverage-new-action", "4.6")
+                assert mixed_clock_once(*level_args, **action_opts) == "evaluated"
+                with psycopg.connect(dry) as c:
+                    assert mixed_refresh.pending(c, level_run) is None
+                    assert c.execute(
+                        "SELECT status,reason FROM workflow.committed_mixed_refresh_outcomes "
+                        "WHERE run_id=%s",
+                        (level_run,),
+                    ).fetchall() == [("rejected", "stop_uncertain")]
+                    assert c.execute(
+                        "SELECT status,intent_id FROM workflow.committed_mixed_action_outcomes "
+                        "WHERE run_id=%s",
+                        (level_run,),
+                    ).fetchall() == [("rejected", None)]
+                    anchor = c.execute(
+                        "SELECT anchor FROM workflow.committed_scalar_interrupt_anchors "
+                        "WHERE run_id=%s AND ordinal=6",
+                        (level_run,),
+                    ).fetchone()[0]
+                    assert anchor["node"]["reason"] == "interrupt_coverage_uncertain"
+                history = level_history()
+                assert [f["coverage"] for _, f in history] == ["observed"] * 3 + ["uncertain"] * 3
+                # A currently proven stateless TRUE keeps its direct priority
+                # even if the historical proof lane is itself corrupt.
+                with psycopg.connect(admin, dbname="autoaxe_dry_run") as c:
+                    c.execute(
+                        "UPDATE workflow.committed_scalar_interrupt_history SET frame_hash=%s "
+                        "WHERE run_id=%s AND ordinal=6",
+                        ("0" * 64, level_run),
+                    )
+                next_scalar("level-coverage-proven-stop", "5.2")
+                assert mixed_clock_once(*level_args, **action_opts) == "stopped"
+                with psycopg.connect(dry) as c:
+                    proof = c.execute(
+                        "SELECT evidence FROM workflow.committed_mixed_interrupts WHERE run_id=%s",
+                        (level_run,),
+                    ).fetchone()[0]
+                    assert proof["stops"]["interrupt"]["effective"] == "TRUE"
+                    assert "scalar_history" not in proof
+                    assert c.execute(
+                        "SELECT count(*) FROM workflow.committed_mixed_action_attempts "
+                        "WHERE run_id=%s",
+                        (level_run,),
+                    ).fetchone() == (1,)
+                assert level_history() == history
+                assert mixed_clock_once(*level_args, **action_opts) == "stopped"
             # Independent temporal child: clock due does not promote the
             # same market observation to a completed wait or a new hit.
             temporal_raw = scalar_child.model_dump(mode="json")

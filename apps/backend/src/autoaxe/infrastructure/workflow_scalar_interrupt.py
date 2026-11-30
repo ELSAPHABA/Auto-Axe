@@ -794,6 +794,7 @@ def poll(
     now: datetime,
     *,
     policies: GroupPolicies | None = None,
+    include_stateless: bool = False,
 ) -> dict[str, NodeResult]:
     children = {(g.workflow_id, g.workflow_version): g for g in payload.children}
     with mode.transaction():
@@ -806,7 +807,7 @@ def poll(
             allow_group_stateful=True,
             allow_temporal=True,
         ).items():
-            if not stateful_stop(graph, children):
+            if not include_stateless and not stateful_stop(graph, children):
                 continue
             # Isolate only expected path-local proof failures. A connection,
             # SQL or unexpected programming failure still aborts the whole run.

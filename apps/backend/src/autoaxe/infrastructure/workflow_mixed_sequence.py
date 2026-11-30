@@ -1495,11 +1495,14 @@ def replay(
         stops = actions.stop_results(payload, captured, now, defer_scalar_stateful=True)
         from autoaxe.infrastructure import workflow_scalar_interrupt
 
-        stateful_stops: dict[str, NodeResult] = {}
+        journal_stops: dict[str, NodeResult] = {}
         # A proven stateless Stop wins even if a separate stateful lane has
         # unavailable or corrupt history. Never delay an already proven Stop.
         if not any(v.effective == Truth.TRUE for v in stops.values()):
-            stateful_stops = workflow_scalar_interrupt.poll(
+            # Even a stateless level may have transiently achieved Stop
+            # between two polls. Journal its nonterminal observations and
+            # never let a detected coverage gap authorize a new action.
+            journal_stops = workflow_scalar_interrupt.poll(
                 mode,
                 market,
                 payload,
@@ -1510,8 +1513,9 @@ def replay(
                 deps,
                 now,
                 policies=policies,
+                include_stateless=True,
             )
-            stops.update(stateful_stops)
+            stops.update(journal_stops)
         if any(v.effective == Truth.TRUE for v in stops.values()):
             assert captured is not None
             actions.record_interrupt(
@@ -1523,7 +1527,7 @@ def replay(
                 captured,
                 stops,
                 scalar_history=workflow_scalar_interrupt.terminal_links(
-                    mode, run_id, stateful_stops, now
+                    mode, run_id, journal_stops, now
                 ),
             )
             store.stop_run(mode, owner, run_id, digest, reason="interrupt")

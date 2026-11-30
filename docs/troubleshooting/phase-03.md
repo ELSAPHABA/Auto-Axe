@@ -1,5 +1,11 @@
 # Phase 3 트러블슈팅
 
+## TS-03-53 — Stateless Level Interrupt 감시 공백
+
+- Level/복합 Stop도 중간 TRUE를 놓치고 최신 FALSE가 될 수 있어 managed mixed action worker의 nonterminal stateless path를 기존 독립 참조 원장에 포함. Missing version/continuity gap 이후 sticky UNKNOWN 및 pending/new action 차단, 현재 직접 검증된 stateless TRUE의 terminal fast path 우선 유지. 초기 관측 이전 원본을 소급 복원하지 않음.
+- Focused 22 passed (4.97s), 실제 PG17 2 passed (230.45s), static pass. 기존 원장 해시/DB/API 유지. [Session58](../../.ai-context/phases/phase-03/2026-11-30-58.md) 세부 검증 및 한계.
+- 원격 반영: HTTPS Git Credential Manager 정체, noninteractive retry exit128 (unable to get password), gh 미로그인 확인. 검증된 로컬 커밋 보존, 인증 복구 후 non-force push 필요. 제품 코드/안전 정책 변경 없음.
+
 ## TS-03-52 — 독립 Interrupt 경로별 원장 검증 오류 격리
 
 - 기존 stateful Stop의 선행 path 원장 오류가 후속 정상 Stop을 가리는 문제: nested mode savepoint로 path-local proof 오류 rollback, 후속 TRUE 우선, 실패 path UNKNOWN/interrupt_path_unverified 기록. TRUE 미증명 시 전체 poll rollback 및 원래 오류 전파. Unexpected/global/DB 오류는 전체 fail-closed 유지.
