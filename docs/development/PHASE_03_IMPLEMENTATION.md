@@ -17,6 +17,8 @@
 
 ## 현재 구조
 
+Session 34: mixed condition-only WorkflowCondition의 pinned dependency tree 검증, subtree scalar/group projection 및 반복 child invocation isolation, recursive checkpoint link path (root link는 기존 hash 호환), recursive Clock expiry/continuity/reset. 불완전 입력/기준가 정정 시 child state도 보수적으로 초기화. return speed/active-path refresh/Intent 및 action activation은 후속. [Session 34](../../.ai-context/phases/phase-03/2026-11-30-34.md).
+
 Session 33: mixed REST/SSE metadata-only monitor with pinned frame/policy/auth and clock/event poll/checkpoint, shared group-shaped UI using mixed-sequence explicit replay GET. Scope/auth redaction, existing fixture lane guard and Stop retained. Child dependency/state/codec/clock integration requires separate recursive extension. [Session 33](../../.ai-context/phases/phase-03/2026-11-30-33.md).
 
 Session 32: 0051 mixed worker opt-in enrollment/immutable policy+auth pin, mode-local clock/event poll, 120초 clock freshness 및 recovery/time-transition fence, managed manual append 차단, DB-only latest scalar/group snapshot evaluation, continuity gap reset 및 동일 관측 idle. 기존 mixed ledger/anchor 호환. mixed REST/SSE/UI, child/speed/Intent/운영은 후속. [Session 32](../../.ai-context/phases/phase-03/2026-11-30-32.md).

@@ -9,7 +9,7 @@ from datetime import datetime, timedelta
 from decimal import ROUND_CEILING, Decimal
 from enum import StrEnum
 from graphlib import CycleError, TopologicalSorter
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import Field, StringConstraints, model_validator
 
@@ -612,7 +612,9 @@ class CommittedMixedEvaluation(CommittedEvaluation):
 
 
 def supports_committed_mixed(graph: Graph) -> bool:
-    return any(group_pins(n) for n in graph.nodes) and all(
+    # Individual invocations may be scalar-only; the mixed adapter requires
+    # at least one group across the complete pinned dependency tree.
+    return all(
         n.node_type
         in {
             "indicator",
@@ -630,6 +632,7 @@ def supports_committed_mixed(graph: Graph) -> bool:
             "wait",
             "timeout",
             "cooldown",
+            "workflow_condition",
         }
         and (not isinstance(n, GroupNode) or n.config.metric != "GROUP_RETURN_SPEED")
         for n in graph.nodes
@@ -760,6 +763,51 @@ class EvaluationResult(Model):
     refresh_requests: tuple[RefreshRequest, ...]
     new_intents: tuple[Intent, ...]
     source_quality_ok: bool = False
+
+
+def mixed_sources(
+    graph: Graph,
+    state: RunState | None,
+    workflows: dict[tuple[str, int], Graph],
+) -> tuple[tuple[NodeBase, Memory | None], ...]:
+    """Walk each invocation, not just each distinct workflow definition."""
+    result: list[tuple[NodeBase, Memory | None]] = []
+    if state is not None and (
+        state.stopped
+        or state.stop_reason is not None
+        or state.pending
+        or state.emitted
+        or state.refresh_attempted
+        or state.action_activations
+        or not state.memory.keys() <= {n.node_id for n in graph.nodes}
+        or not state.children.keys()
+        <= {n.node_id for n in graph.nodes if isinstance(n, WorkflowConditionNode)}
+    ):
+        raise ValueError("mixed condition-only child state required")
+    for node in graph.nodes:
+        result.append((node, state.memory.get(node.node_id) if state else None))
+        if isinstance(node, WorkflowConditionNode):
+            child = state.children.get(node.node_id) if state else None
+            if (
+                child is not None
+                and state is not None
+                and (
+                    child.run_id != canonical_sha256([state.run_id, node.node_id])
+                    or child.evaluation_at is None
+                    or state.evaluation_at is None
+                    or child.evaluation_at > state.evaluation_at
+                    or child.evaluation_seq > state.evaluation_seq
+                )
+            ):
+                raise ValueError("mixed child invocation mismatch")
+            result.extend(
+                mixed_sources(
+                    workflows[(node.config.workflow_id, node.config.workflow_version)],
+                    child,
+                    workflows,
+                )
+            )
+    return tuple(result)
 
 
 def truth(value: bool) -> Truth:
@@ -1151,8 +1199,7 @@ def evaluate(
             raise ValueError("committed group requires condition-only state")
     if isinstance(event, CommittedMixedEvaluation) and (
         not supports_committed_mixed(graph)
-        or workflows
-        or state.children
+        or any(not supports_committed_mixed(g) for g in (workflows or {}).values())
         or state.emitted
         or state.pending
         or state.refresh_attempted
@@ -1357,7 +1404,7 @@ def evaluate(
             or {o.series_id for o in event.observations} != series
         )
         continuity_lost = False
-        for source in graph.nodes:
+        for source, previous_memory in mixed_sources(graph, state, workflow_defs):
             if isinstance(source, IndicatorNode):
                 c = source.config
                 o = obs.get(c.series_id)
@@ -1368,7 +1415,6 @@ def evaluate(
                         o.source_event_at - previous_mark[0]
                     ).total_seconds() > c.freshness_seconds
             if isinstance(source, (GroupNode, GroupMemberNode, GroupCompareNode)):
-                previous_memory = memory.get(source.node_id)
                 for pin in group_pins(source):
                     mixed_key = pin.group_id, pin.group_version
                     snap = mixed_groups.get(mixed_key)
@@ -1451,6 +1497,7 @@ def evaluate(
                 state=state.model_copy(
                     update={
                         "memory": {},
+                        "children": {},
                         "evaluation_at": now,
                         "evaluation_seq": state.evaluation_seq + 1,
                     }
@@ -1474,6 +1521,7 @@ def evaluate(
             )
         ):
             memory.clear()
+            children.clear()
 
     def output(edge: Edge) -> Truth:
         result = results[edge.source_node_id]
@@ -1653,12 +1701,30 @@ def evaluate(
             child_state = children.get(i) or RunState(
                 run_id=canonical_sha256([state.run_id, i]), reset_epoch=state.reset_epoch
             )
+            child_update: dict[str, Any] = {
+                "observations": tuple(obs.values()),
+                "groups": tuple(frames.values()),
+            }
+            if isinstance(event, CommittedMixedEvaluation):
+                child_nodes = tuple(
+                    n
+                    for g in (child, *validate_dependencies(child, workflow_defs))
+                    for n in g.nodes
+                )
+                child_series = {
+                    n.config.series_id for n in child_nodes if isinstance(n, IndicatorNode)
+                }
+                child_groups = {
+                    (p.group_id, p.group_version) for n in child_nodes for p in group_pins(n)
+                }
+                child_update = {
+                    "observations": tuple(o for o in obs.values() if o.series_id in child_series),
+                    "snapshots": tuple(s for k, s in mixed_groups.items() if k in child_groups),
+                }
             evaluated = evaluate(
                 child,
                 child_state,
-                event.model_copy(
-                    update={"observations": tuple(obs.values()), "groups": tuple(frames.values())}
-                ),
+                event.model_copy(update=child_update),
                 group_defs,
                 workflow_defs,
             )

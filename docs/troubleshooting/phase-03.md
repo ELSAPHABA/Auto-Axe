@@ -1,5 +1,10 @@
 # Phase 3 트러블슈팅
 
+## TS-03-30 — 혼합 하위 Workflow 재귀 평가
+
+- 전체 pinned dependency tree를 검증하고 각 child에는 필요한 scalar/group subset만 전달한다. 동일 child 정의의 여러 호출은 parent run/node identity 및 checkpoint invocation path로 구분. 불완전 입력/버전 gap/기준가 정정은 child 포함 memory 초기화.
+- 기존 root checkpoint link의 path는 생략해 기존 hash 유지. child link의 path, member 및 field와 전체 복원 hash를 검사한다. Clock은 child timer/latch/session을 재귀 처리하되 TRUE/hit/Intent를 생성하지 않는다. loop/action 및 active-path refresh는 미지원. [Session 34](../../.ai-context/phases/phase-03/2026-11-30-34.md).
+
 ## TS-03-29 — 혼합 실행 모니터
 
 - REST/SSE는 mixed frame/anchor/poll metadata만 전달. 상세 버튼은 mixed-sequence GET 원본 replay 및 현재 source permission 검증. UI는 run/request/ordinal/hash/실행 불허/value-null을 대조, 실패 또는 frame 변경 시 상세 제거. auth version 변경 시 redacted, scope 부족 시 null, 기존 lane flag 유지.

@@ -22,7 +22,6 @@ from autoaxe.domain.workflow_core import (
     RunState,
     evaluate,
 )
-from autoaxe.domain.workflow_group_checkpoint import ReferenceState
 from autoaxe.infrastructure import workflow_group_sequence as groups
 from autoaxe.infrastructure import workflow_ingress_evaluation as scalar
 from autoaxe.infrastructure import workflow_market_ingress as ingress
@@ -90,7 +89,7 @@ class Anchor(Model):
     result_hash: Hash
     last_ready_ordinal: int | None
     last_ready_hash: Hash | None
-    state: ReferenceState
+    state: checkpoint.ReferenceState
 
 
 def normalized(body: mixed.MixedPreviewInput, now: datetime) -> mixed.MixedPreviewInput:
@@ -272,13 +271,18 @@ def step(
 ) -> tuple[RunState, MixedSequenceResult]:
     observations, snapshots = resolve(market, payload, frame, now) if evidence is None else evidence
     if frame.discontinuity:
-        state = state.model_copy(update={"memory": {}})
+        state = state.model_copy(update={"memory": {}, "children": {}})
+    workflows = mixed.workflows(payload)
     digest = canonical_sha256(frame.model_dump(mode="json"))
     if frame.reason == "clock":
         if observations or snapshots:
             raise store.Conflict("mixed clock cannot contain observations")
         result = clock.transition(
-            payload.graph, state, frame.as_of, invalidate=frame.invalidate is True
+            payload.graph,
+            state,
+            frame.as_of,
+            invalidate=frame.invalidate is True,
+            workflows=workflows,
         )
     else:
         result = evaluate(
@@ -291,6 +295,7 @@ def step(
                 snapshots=snapshots,
             ),
             groups={(g.group_id, g.version): g for g in payload.groups},
+            workflows=workflows,
         )
     if (
         result.new_intents
@@ -428,7 +433,9 @@ def restore_anchor(
                 raise store.Conflict("mixed checkpoint last ready mismatch")
             ready_frame = origin
     definitions = {(g.group_id, g.version): g for g in payload.groups}
-    state = checkpoint.unpack(payload.graph, definitions, anchor.state, pool)
+    state = checkpoint.unpack(
+        payload.graph, definitions, anchor.state, pool, mixed.workflows(payload)
+    )
     if (state.run_id, state.evaluation_seq, state.evaluation_at) != (
         anchor.run_id,
         anchor.ordinal,
@@ -450,11 +457,14 @@ def build_anchor(
     last_ready: Frame | None,
 ) -> Anchor:
     definitions = {(g.group_id, g.version): g for g in payload.groups}
-    packed = checkpoint.pack(payload.graph, definitions, state, pool)
+    workflows = mixed.workflows(payload)
+    packed = checkpoint.pack(payload.graph, definitions, state, pool, workflows)
     refs = {link.ordinal for link in packed.links}
     if (
         len(refs) > MAX_CHECKPOINT_REFS
-        or checkpoint.unpack(payload.graph, definitions, packed, {i: pool[i] for i in refs})
+        or checkpoint.unpack(
+            payload.graph, definitions, packed, {i: pool[i] for i in refs}, workflows
+        )
         != state
     ):
         raise store.Conflict("mixed checkpoint roundtrip")
@@ -616,7 +626,8 @@ def replay(
             return None
         raise store.Conflict("mixed non-increasing time")
     # Event evaluation cannot bypass a time-only boundary or expired latch/timer.
-    if automatic and clock.needed(payload.graph, state, now, invalidate=False):
+    workflows = mixed.workflows(payload)
+    if automatic and clock.needed(payload.graph, state, now, invalidate=False, workflows=workflows):
         raise readiness.ClockPollPending("mixed clock transition due")
     body = normalized(body, now)
     pin = authority(market, payload, body)
@@ -669,7 +680,7 @@ def replay(
             invalidate = continuity_gap(last_ready, frame, deps)
         if managed and not recent:
             invalidate = True
-        if not clock.needed(payload.graph, state, now, invalidate=invalidate):
+        if not clock.needed(payload.graph, state, now, invalidate=invalidate, workflows=workflows):
             return None
         frame = frame.model_copy(
             update={

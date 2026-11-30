@@ -206,3 +206,8 @@ apps/backend/.venv/Scripts/python.exe -m pytest apps/backend/tests/test_workflow
 
 - Workflow 실행 목록에서 혼합 COMMITTED 실행 선택. REST/SSE의 확정 혼합 조건 모니터링에서 평가 순번, Checkpoint, 등록 상태 및 최근 clock/event poll을 확인한다. 합성 입력은 숨기고 Stop은 유지.
 - 원본 검증 및 상세 조건 조회 버튼은 mixed-sequence GET으로 원본 참조/해시와 현재 권한을 확인한다. 과거 판정만 표시, 현재 가격/실행 신호 아님. 새 frame/권한 버전/연결 변경 또는 조회 실패 시 상세 제거. 같은 frame의 source permission 변경은 재조회 필요. 120초 poll은 프로세스 가동 보장 아님.
+
+## 혼합 하위 Workflow (Session 34)
+
+- 기존 WorkflowCondition의 workflow_id/version/approval_hash로 condition-only child를 고정한다. mixed preview/sequence의 policies에는 전체 하위 tree가 참조하는 모든 그룹을 포함한다. child별로 필요한 입력만 전달하고 같은 정의를 여러 호출 노드에서 사용해도 메모리는 분리한다.
+- 독립 Clock 및 자동 Worker는 동일 mixed run에서 기존 방식으로 동작하며 child timer/latch와 입력 무효화도 처리한다. Checkpoint는 하위 호출 경로를 포함한 원본 참조로 상태를 복원한다. 전체 subtree 입력 품질 검사(비활성 분기 포함)는 보수적이며, 주문/controlled loop/return speed 및 active-path refresh는 아직 지원하지 않는다.

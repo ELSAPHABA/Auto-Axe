@@ -12,6 +12,7 @@ from psycopg.errors import InsufficientPrivilege
 from test_workflow_core import edge, graph_data, node
 from test_workflow_db import IMAGE, ISSUER, ORIGIN, OTHER, OWNER, ROOT, SCOPES
 from test_workflow_intraday_market import NOW, REFERENCE, group, price
+from test_workflow_mixed_children import tree as mixed_tree
 from test_workflow_mixed_preview import definitions as mixed_definitions
 from test_workflow_mixed_preview import mixed_graph
 from testcontainers.postgres import PostgresContainer
@@ -599,6 +600,64 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
             assert mixed_clock_once(*args, evaluate=True) == "idle"
             simulated += timedelta(milliseconds=10)
             assert mixed_clock_once(*args) == "idle"
+            # A distinct parent imports one pinned group-only child twice.
+            # Use a short checkpoint interval in this isolated test run only;
+            # the 32-frame production interval is exercised above.
+            parent, child = mixed_tree(mixed_groups, policy, trigger="level")
+            with psycopg.connect(app) as c:
+                store.save_definition(c, OWNER, child, 0)
+                store.save_definition(c, OWNER, parent, 0)
+            assert (
+                owner.post(
+                    ROOT + "/dry-runs",
+                    json={
+                        "run_id": "mixed-child-run",
+                        "workflow_id": parent.workflow_id,
+                        "workflow_version": 1,
+                        "approval_hash": parent.approval_hash(),
+                    },
+                ).status_code
+                == 200
+            )
+            child_path = ROOT + "/dry-runs/mixed-child-run/mixed-sequence/"
+            child_args = (app, dry, reader, OWNER, "mixed-child-run")
+            with monkeypatch.context() as child_patch:
+                child_patch.setattr(mixed_sequence, "CHECKPOINT_INTERVAL", 2)
+                child_seed = owner.post(child_path + "r1", json=mixed_body)
+                assert child_seed.status_code == 200, child_seed.text
+                assert child_seed.json()["source_quality_ok"]
+                assert child_seed.json()["nodes"]["left"]["reason"].startswith("child:")
+                next_scalar("child-2", "4.41")
+                child_second = owner.post(child_path + "r2", json=mixed_body)
+                assert child_second.status_code == 200, child_second.text
+                next_scalar("child-3", "4.42")
+                child_third = owner.post(child_path + "r3", json=mixed_body)
+                assert child_third.status_code == 200, child_third.text
+                assert owner.get(child_path + "r2").json() == child_second.json()
+                assert owner.get(child_path + "r3").json() == child_third.json()
+                with psycopg.connect(dry) as c:
+                    anchor = c.execute(
+                        "SELECT anchor FROM workflow.committed_mixed_anchors "
+                        "WHERE run_id='mixed-child-run' AND ordinal=2"
+                    ).fetchone()[0]
+                    assert {tuple(link.get("path", [])) for link in anchor["state"]["links"]} == {
+                        (),
+                        ("left",),
+                        ("right",),
+                    }
+                    assert set(anchor["state"]["control"]["children"]) == {"left", "right"}
+                child_ready_time = simulated
+                simulated += timedelta(seconds=11)
+                assert mixed_clock_once(*child_args) == "clocked"
+                with psycopg.connect(dry) as c:
+                    final = c.execute(
+                        "SELECT anchor FROM workflow.committed_mixed_anchors "
+                        "WHERE run_id='mixed-child-run' AND ordinal=4"
+                    ).fetchone()[0]
+                    assert final["state"]["control"]["children"] == {}
+                    assert final["state"]["links"] == []
+                assert owner.post(ROOT + "/dry-runs/mixed-child-run/stop").status_code == 200
+                simulated = child_ready_time
             simulated += timedelta(seconds=11)
             with psycopg.connect(dry) as c, psycopg.connect(reader) as market:
                 tick = mixed_sequence.replay(

@@ -1,7 +1,11 @@
 """Reference-only codec for mixed scalar, group, member and relative memory."""
 
+from typing import Annotated
+
+from pydantic import Field
+
 from autoaxe.domain.canonical import canonical_sha256
-from autoaxe.domain.stock_groups import StockGroup
+from autoaxe.domain.stock_groups import Id, Model, StockGroup
 from autoaxe.domain.workflow_core import (
     CommittedGroupSnapshot,
     CommittedObservation,
@@ -9,19 +13,38 @@ from autoaxe.domain.workflow_core import (
     GroupCompareNode,
     GroupMemberNode,
     GroupNode,
+    Hash,
     IndicatorNode,
     Memory,
     RunState,
+    WorkflowConditionNode,
     committed_relative,
     group_pins,
     supports_committed_mixed,
+    validate_dependencies,
 )
-from autoaxe.domain.workflow_group_checkpoint import Link, ReferenceState, check_memory, value_for
+from autoaxe.domain.workflow_group_checkpoint import Link, check_memory, value_for
 from autoaxe.domain.workflow_reference_checkpoint import FIELDS, ValueField
 
 Evidence = tuple[tuple[CommittedObservation, ...], tuple[CommittedGroupSnapshot, ...]]
 Pool = dict[int, Evidence]
 Definitions = dict[tuple[str, int], StockGroup]
+Workflows = dict[tuple[str, int], Graph]
+Path = tuple[tuple[str, ...], str, str | None, ValueField]
+
+
+class MixedLink(Link):
+    # Absent for root links to preserve existing 0050 anchor hashes.
+    path: Annotated[tuple[Id, ...], Field(max_length=7)] = Field(
+        default=(),
+        exclude_if=lambda v: not v,
+    )
+
+
+class ReferenceState(Model):
+    control: RunState
+    links: Annotated[tuple[MixedLink, ...], Field(max_length=900)]
+    state_hash: Hash
 
 
 def value_at(
@@ -71,16 +94,19 @@ def transform(
     definitions: Definitions,
     state: RunState,
     pool: Pool,
-    links: dict[tuple[str, str | None, ValueField], int],
+    links: dict[Path, int],
     *,
     restore: bool,
+    workflows: Workflows,
+    path: tuple[str, ...] = (),
 ) -> RunState:
     nodes = {n.node_id: n for n in graph.nodes}
     if (
         not supports_committed_mixed(graph)
         or state.stopped
         or state.stop_reason is not None
-        or state.children
+        or not state.children.keys()
+        <= {n.node_id for n in graph.nodes if isinstance(n, WorkflowConditionNode)}
         or state.pending
         or state.emitted
         or state.refresh_attempted
@@ -97,12 +123,12 @@ def transform(
         node = nodes[key]
         updates: dict[str, str | None] = {}
         for field in FIELDS:
-            path = key, member, field
+            link_path = path, key, member, field
             value = getattr(memory, field)
             if restore:
                 if value is not None:
                     raise ValueError("raw mixed checkpoint value")
-                ordinal = links.pop(path, None)
+                ordinal = links.pop(link_path, None)
                 if ordinal is None:
                     continue
                 if not isinstance(
@@ -124,7 +150,7 @@ def transform(
                 )
                 if ordinal is None:
                     raise ValueError("unresolved mixed checkpoint value")
-                links[path] = ordinal
+                links[link_path] = ordinal
                 updates[field] = None
         return memory.model_copy(update=updates)
 
@@ -147,16 +173,41 @@ def transform(
             )
         else:
             memories[key] = numeric(key, None, memory)
-    return state.model_copy(update={"memory": memories})
+    children = {}
+    for key, child in sorted(state.children.items()):
+        node = nodes[key]
+        assert isinstance(node, WorkflowConditionNode)
+        if child.run_id != canonical_sha256([state.run_id, key]):
+            raise ValueError("mixed checkpoint child invocation mismatch")
+        children[key] = transform(
+            workflows[(node.config.workflow_id, node.config.workflow_version)],
+            definitions,
+            child,
+            pool,
+            links,
+            restore=restore,
+            workflows=workflows,
+            path=(*path, key),
+        )
+    return state.model_copy(update={"memory": memories, "children": children})
 
 
-def pack(graph: Graph, definitions: Definitions, state: RunState, pool: Pool) -> ReferenceState:
-    links: dict[tuple[str, str | None, ValueField], int] = {}
-    control = transform(graph, definitions, state, pool, links, restore=False)
+def pack(
+    graph: Graph,
+    definitions: Definitions,
+    state: RunState,
+    pool: Pool,
+    workflows: Workflows | None = None,
+) -> ReferenceState:
+    children = workflows or {}
+    validate_dependencies(graph, children)
+    links: dict[Path, int] = {}
+    control = transform(graph, definitions, state, pool, links, restore=False, workflows=children)
     return ReferenceState(
         control=control,
         links=tuple(
-            Link(node_id=k, member_id=m, field=f, ordinal=i) for (k, m, f), i in links.items()
+            MixedLink(path=p, node_id=k, member_id=m, field=f, ordinal=i)
+            for (p, k, m, f), i in links.items()
         ),
         state_hash=canonical_sha256(state.model_dump(mode="json")),
     )
@@ -167,11 +218,16 @@ def unpack(
     definitions: Definitions,
     packed: ReferenceState,
     pool: Pool,
+    workflows: Workflows | None = None,
 ) -> RunState:
-    links = {(v.node_id, v.member_id, v.field): v.ordinal for v in packed.links}
+    children = workflows or {}
+    validate_dependencies(graph, children)
+    links = {(v.path, v.node_id, v.member_id, v.field): v.ordinal for v in packed.links}
     if len(links) != len(packed.links) or set(links.values()) != set(pool):
         raise ValueError("mixed checkpoint link set mismatch")
-    state = transform(graph, definitions, packed.control, pool, links, restore=True)
+    state = transform(
+        graph, definitions, packed.control, pool, links, restore=True, workflows=children
+    )
     if links or canonical_sha256(state.model_dump(mode="json")) != packed.state_hash:
         raise ValueError("mixed checkpoint state hash mismatch")
     return state

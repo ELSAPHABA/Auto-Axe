@@ -20,6 +20,7 @@ from autoaxe.domain.workflow_core import (
     CommittedGroupSnapshot,
     CommittedMixedEvaluation,
     CommittedObservation,
+    Graph,
     GroupCompareNode,
     GroupMemberNode,
     GroupNode,
@@ -30,6 +31,7 @@ from autoaxe.domain.workflow_core import (
     evaluate,
     group_pins,
     supports_committed_mixed,
+    validate_dependencies,
 )
 from autoaxe.infrastructure import workflow_group_sequence as groups
 from autoaxe.infrastructure import workflow_ingress_evaluation as scalar
@@ -136,6 +138,21 @@ def read_scalar(
     return observation, evidence
 
 
+def workflows(payload: store.Imported) -> dict[tuple[str, int], Graph]:
+    children = {(g.workflow_id, g.workflow_version): g for g in payload.children}
+    referenced = validate_dependencies(payload.graph, children)
+    if (
+        len(children) != len(payload.children)
+        or set(children) != {(g.workflow_id, g.workflow_version) for g in referenced}
+        or any(
+            not supports_committed_mixed(g) or g.reset_policy.calendar_version != XNYS_VERSION
+            for g in (payload.graph, *referenced)
+        )
+    ):
+        raise store.Conflict("unsupported mixed condition dependency tree")
+    return children
+
+
 def contracts(
     payload: store.Imported,
     body: MixedPreviewInput,
@@ -145,24 +162,21 @@ def contracts(
     dict[str, tuple[str, int]],
 ]:
     graph = payload.graph
-    if (
-        payload.children
-        or not supports_committed_mixed(graph)
-        or graph.reset_policy.calendar_version != XNYS_VERSION
-    ):
-        raise store.Conflict("unsupported mixed condition graph")
+    children = workflows(payload)
+    nodes = tuple(n for g in (graph, *children.values()) for n in g.nodes)
     policies = {(p.group_id, p.version): p.policy for p in body.policies}
     definitions = {(g.group_id, g.version): g for g in payload.groups}
-    pins = {(p.group_id, p.group_version) for n in graph.nodes for p in group_pins(n)}
+    pins = {(p.group_id, p.group_version) for n in nodes for p in group_pins(n)}
     if (
-        len(policies) != len(body.policies)
+        not pins
+        or len(policies) != len(body.policies)
         or policies.keys() != definitions.keys()
         or policies.keys() != pins
         or sum(len(g.members) for g in definitions.values()) > 64
     ):
         raise store.Conflict("mixed group policy set mismatch or capacity")
     deps: dict[str, tuple[str, int]] = {}
-    for node in graph.nodes:
+    for node in nodes:
         if isinstance(node, IndicatorNode):
             c = node.config
             series = catalog().get(c.series_id)
@@ -324,6 +338,7 @@ def preview(
             snapshots=tuple(snapshots),
         ),
         groups=definitions,
+        workflows=workflows(payload),
     )
     if result.new_intents or result.refresh_requests or result.state.stopped:
         raise store.Conflict("mixed preview condition side effect")
