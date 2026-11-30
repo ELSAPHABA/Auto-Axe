@@ -1,5 +1,10 @@
 # Phase 3 트러블슈팅
 
+## TS-03-52 — 독립 Interrupt 경로별 원장 검증 오류 격리
+
+- 기존 stateful Stop의 선행 path 원장 오류가 후속 정상 Stop을 가리는 문제: nested mode savepoint로 path-local proof 오류 rollback, 후속 TRUE 우선, 실패 path UNKNOWN/interrupt_path_unverified 기록. TRUE 미증명 시 전체 poll rollback 및 원래 오류 전파. Unexpected/global/DB 오류는 전체 fail-closed 유지.
+- 초기 Ruff E501 SQL literal 분리, 신규 pure fixture groups 누락 수정. Focused 21 passed, 실제 PG17 2 passed (261.37s), 실제 선행 path frame hash 변조 및 후속 Stop/cancel 검증. 상세 [Session57](../../.ai-context/phases/phase-03/2026-11-30-57.md).
+
 ## TS-03-51 — 독립 Interrupt 감시 공백 이후 FALSE 복구 방지
 
 - 새 stateful Stop frame의 coverage는 실제 감지된 missing version/active-session unknown/continuity gap에서 uncertain으로 전환되고 이후 run 내 유지. 실제 TRUE만 terminal Stop; non-TRUE는 UNKNOWN, pending/new action 차단. Anchor predecessor/결과 검증, 기존 reference-only journal 및 legacy hash 유지. stop_uncertain reason을 일반 gap/deadline보다 우선.

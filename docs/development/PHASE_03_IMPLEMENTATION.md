@@ -17,6 +17,8 @@
 
 ## 현재 구조
 
+Session 57: stateful independent Interrupt path-local proof errors isolated with nested mode savepoints; failed path rolled back and UNKNOWN if later independently proven TRUE, terminal audit and pending action/refresh cancellation atomically under run lock. If no TRUE and any path failed, whole poll rolls back and original error propagates. Global/DB/unexpected failure still aborts; legacy hashes/API/DB schema unchanged. [Session57](../../.ai-context/phases/phase-03/2026-11-30-57.md). Phase3 IN_PROGRESS.
+
 Session 56: stateful independent Interrupt detects coverage gaps and preserves uncertainty across later originals, condition reset and checkpoints; effective non-TRUE projects UNKNOWN to deny action/refresh admission, independently proven TRUE still terminally stops. stop_uncertain priority over ordinary deadline/gap reason. No migration/public API or legacy frame hash change. Unwitnessed/initial-poll/legacy gaps and stateless transient coverage are not reconstructed. [Session56](../../.ai-context/phases/phase-03/2026-11-30-56.md). Phase3 IN_PROGRESS.
 
 Session 55: condition-only Mixed witness replay per-origin selection evidence in immutable frame (invocation path, source/composite domain, trigger key, input IDs, target union), exact span union/index audit, selector replay with historical dedupe and bounded preceding checkpoint projection recovery. Legacy Session54 frames preserved without retroactive proof. No migration/public API/legacy hash change. General lossless event ordering, independent Interrupt Stop priority, action/activation and full acceptance remain. [Session55](../../.ai-context/phases/phase-03/2026-11-30-55.md). Phase3 IN_PROGRESS.

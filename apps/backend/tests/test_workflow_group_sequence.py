@@ -1660,6 +1660,157 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
                     assert proof["stops"]["interrupt"]["effective"] == "TRUE"
                     assert proof["scalar_history"]["interrupt"]["ordinal"] == 7
                 assert mixed_clock_once(*gap_args, **action_opts) == "stopped"
+            # Isolate a broken stateful Stop lane from another independently
+            # proven terminal crossing. Both lanes share a pinned child but
+            # have separate journals and invocation identities.
+            isolated_raw = single_graph.model_dump(mode="json")
+            isolated_raw["workflow_id"] = "mixed-isolated-interrupts"
+            isolated_raw["nodes"] += [
+                node(
+                    "halt-backup",
+                    "workflow_condition",
+                    workflow_id=scalar_child.workflow_id,
+                    workflow_version=1,
+                    approval_hash=scalar_child.approval_hash(),
+                ),
+                node("interrupt-backup", "stop"),
+            ]
+            isolated_raw["edges"].append(edge("halt-backup", "interrupt-backup"))
+            isolated_graph = Graph.model_validate(isolated_raw)
+            with psycopg.connect(app) as c:
+                store.save_definition(c, OWNER, isolated_graph, 0)
+            isolated_run = "mixed-isolated-interrupt-run"
+            next_scalar("isolated-seed", "4.4")
+            assert (
+                owner.post(
+                    ROOT + "/dry-runs",
+                    json={
+                        "run_id": isolated_run,
+                        "workflow_id": isolated_graph.workflow_id,
+                        "workflow_version": 1,
+                        "approval_hash": isolated_graph.approval_hash(),
+                    },
+                ).status_code
+                == 200
+            )
+            response = owner.post(
+                ROOT + f"/dry-runs/{isolated_run}/mixed-sequence/seed",
+                json=refresh_body,
+            )
+            assert response.status_code == 200, response.text
+            isolated_args = (app, dry, reader, OWNER, isolated_run)
+            assert (
+                mixed_clock_once(
+                    *isolated_args,
+                    enroll=True,
+                    poll_scope="yahoo-treasury",
+                    intent_enabled=True,
+                )
+                == "active"
+            )
+
+            def isolated_history():
+                with psycopg.connect(dry) as c:
+                    return c.execute(
+                        "SELECT stop_id,ordinal,frame,frame_hash,result_hash "
+                        "FROM workflow.committed_scalar_interrupt_history "
+                        "WHERE run_id=%s ORDER BY stop_id,ordinal",
+                        (isolated_run,),
+                    ).fetchall()
+
+            with monkeypatch.context() as interval:
+                interval.setattr(workflow_scalar_interrupt, "CHECKPOINT_INTERVAL", 2)
+                simulated += timedelta(milliseconds=10)
+                assert mixed_clock_once(*isolated_args) == "clocked"
+                original = isolated_history()
+                assert [(r[0], r[1]) for r in original] == [
+                    ("interrupt", 1),
+                    ("interrupt-backup", 1),
+                ]
+                next_scalar("isolated-low", "4.41")
+                real_seal = workflow_scalar_interrupt.Ledger.seal
+
+                def fail_after_write(ledger, digest):
+                    real_seal(ledger, digest)
+                    if ledger.stop_id == "interrupt-backup":
+                        raise store.Conflict("isolated test after frame and anchor write")
+
+                with monkeypatch.context() as failure:
+                    failure.setattr(workflow_scalar_interrupt.Ledger, "seal", fail_after_write)
+                    with pytest.raises(store.Conflict, match="isolated test after frame"):
+                        mixed_clock_once(*isolated_args, **action_opts)
+                assert isolated_history() == original
+                with psycopg.connect(dry) as c:
+                    assert c.execute(
+                        "SELECT count(*) FROM workflow.committed_scalar_interrupt_anchors "
+                        "WHERE run_id=%s",
+                        (isolated_run,),
+                    ).fetchone() == (0,)
+                assert mixed_clock_once(*isolated_args, **action_opts) == "evaluated"
+                next_scalar("isolated-action-hit", "4.6")
+                assert mixed_clock_once(*isolated_args, **action_opts) == "evaluated"
+                with psycopg.connect(dry) as c:
+                    pending = mixed_refresh.pending(c, isolated_run)
+                    assert pending and pending.targets == ()
+                    count = c.execute(
+                        "SELECT count(*) FROM workflow.committed_mixed_history WHERE run_id=%s",
+                        (isolated_run,),
+                    ).fetchone()
+                # Actual privileged corruption in the first path's journal,
+                # not a mocked classification of the terminal result.
+                with psycopg.connect(admin, dbname="autoaxe_dry_run") as c:
+                    c.execute(
+                        "UPDATE workflow.committed_scalar_interrupt_history SET frame_hash=%s "
+                        "WHERE run_id=%s AND stop_id='interrupt' AND ordinal=3",
+                        ("0" * 64, isolated_run),
+                    )
+                corrupted = isolated_history()
+                next_scalar("isolated-terminal", "5.1")
+                assert mixed_clock_once(*isolated_args, **action_opts) == "stopped"
+                history = isolated_history()
+                assert history[:-1] == corrupted
+                assert history[-1][:2] == ("interrupt-backup", 4)
+                with psycopg.connect(dry) as c:
+                    proof, proof_hash = c.execute(
+                        "SELECT evidence,evidence_hash FROM workflow.committed_mixed_interrupts "
+                        "WHERE run_id=%s",
+                        (isolated_run,),
+                    ).fetchone()
+                    assert canonical_sha256(proof) == proof_hash
+                    assert proof["stops"]["interrupt"]["effective"] == "UNKNOWN"
+                    assert proof["stops"]["interrupt"]["reason"] == "interrupt_path_unverified"
+                    assert proof["stops"]["interrupt-backup"]["effective"] == "TRUE"
+                    assert proof["scalar_history"] == {
+                        "interrupt-backup": {
+                            "ordinal": 4,
+                            "frame_hash": history[-1][3],
+                            "result_hash": history[-1][4],
+                        },
+                    }
+                    assert (
+                        c.execute(
+                            "SELECT count(*) FROM workflow.committed_mixed_history WHERE run_id=%s",
+                            (isolated_run,),
+                        ).fetchone()
+                        == count
+                    )
+                    assert c.execute(
+                        "SELECT status,reason,intent_id "
+                        "FROM workflow.committed_mixed_action_outcomes "
+                        "WHERE run_id=%s",
+                        (isolated_run,),
+                    ).fetchall() == [("canceled", "interrupt_stop", None)]
+                    assert c.execute(
+                        "SELECT status,reason FROM workflow.committed_mixed_refresh_outcomes "
+                        "WHERE run_id=%s",
+                        (isolated_run,),
+                    ).fetchall() == [("canceled", "interrupt_stop")]
+                    assert c.execute(
+                        "SELECT reason FROM workflow.stop_audit WHERE run_id=%s",
+                        (isolated_run,),
+                    ).fetchall() == [("interrupt",)]
+                assert mixed_clock_once(*isolated_args, **action_opts) == "stopped"
+                assert isolated_history() == history
             # Independent temporal child: clock due does not promote the
             # same market observation to a completed wait or a new hit.
             temporal_raw = scalar_child.model_dump(mode="json")

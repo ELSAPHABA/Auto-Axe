@@ -9,7 +9,7 @@ from typing import Any, Literal
 
 from psycopg import Connection
 from psycopg.types.json import Jsonb
-from pydantic import Field
+from pydantic import Field, ValidationError
 
 from autoaxe.domain import workflow_mixed_checkpoint as checkpoint
 from autoaxe.domain import workflow_mixed_clock as clock
@@ -796,156 +796,206 @@ def poll(
     policies: GroupPolicies | None = None,
 ) -> dict[str, NodeResult]:
     children = {(g.workflow_id, g.workflow_version): g for g in payload.children}
-    results = {}
-    for stop_id, graph in stop_graphs(
-        payload.graph,
-        children,
-        allow_scalar_stateful=True,
-        allow_group_stateful=True,
-        allow_temporal=True,
-    ).items():
-        if not stateful_stop(graph, children):
-            continue
-        referenced = validate_dependencies(graph, children)
-        workflows = {(g.workflow_id, g.workflow_version): g for g in referenced}
-        series = {
-            n.config.series_id
-            for g in (graph, *referenced)
-            for n in g.nodes
-            if isinstance(n, IndicatorNode)
-        }
-        required = {sid: deps[sid] for sid in series}
-        keys = {
-            (p.group_id, p.group_version)
-            for g in (graph, *referenced)
-            for n in g.nodes
-            for p in group_pins(n)
-        }
-        definitions = {
-            (g.group_id, g.version): g for g in payload.groups if (g.group_id, g.version) in keys
-        }
-        group_policies = {k: v for k, v in (policies or {}).items() if k in keys}
-        if definitions.keys() != keys or group_policies.keys() != keys:
-            raise store.Conflict("interrupt pinned group dependency mismatch")
-        ledger = Ledger(
-            mode,
-            market,
-            graph,
-            workflows,
-            required,
-            run_id,
-            stop_id,
-            payload.graph.approval_hash(),
-            authority,
-            auth_version,
-            now,
-            definitions=definitions,
-            policies=group_policies,
-        )
-        end = ledger.load()
-        previous, last_hash, last_node = ledger.previous, ledger.last_hash, ledger.last_node
-        refs = {}
-        group_refs: dict[tuple[str, int], groups.Frame] = {}
-        if capture is not None:
-            ready_ids = {o.series_id for o in capture.observations}
-            for ref in capture.evidence:
-                sid = ref.get("series_id")
-                if sid in required and sid in ready_ids:
-                    refs[sid] = sequence.ScalarRef.model_validate(
-                        {k: ref[k] for k in sequence.ScalarRef.model_fields}
-                    )
-            for key, definition in definitions.items():
-                candidates = [
-                    ref
-                    for ref in capture.evidence
-                    if ref.get("group_checksum") == definition.checksum()
-                ]
-                ready = [s for s in capture.snapshots if (s.group_id, s.version) == key]
-                if len(candidates) > 1 or len(ready) > 1:
-                    raise store.Conflict("duplicate interrupt group evidence")
-                if candidates and ready:
-                    group_refs[key] = groups.Frame.model_validate(candidates[0])
-        reason: Literal["ready", "unknown", "clock"] = (
-            "ready" if refs.keys() == series and group_refs.keys() == keys else "unknown"
-        )
-        if reason == "unknown":
-            refs = {}
-            group_refs = {}
-        group_frames = tuple(group_refs[k] for k in sorted(group_refs))
-        if previous is not None:
-            if now < previous.as_of:
-                raise store.Conflict("scalar interrupt time regression")
-            same = (
-                previous.refs == refs
-                and (
-                    previous.reason == reason or (previous.reason == "clock" and reason == "ready")
-                )
-                and group_identity(previous.groups) == group_identity(group_frames)
-            )
-            if same and reason == "ready" and speed_expired(previous, group_frames):
-                # An expired speed prior is not a fresh market achievement.
-                # Persist an uncertainty fence rather than reuse cached FALSE.
-                reason, refs, group_frames = "unknown", {}, ()
-                same = False
-            crossed = boundary(graph, ledger.state, now)[2]
-            due = (
-                same
-                and reason == "ready"
-                and not crossed
-                and temporal_graph(graph, workflows)
-                and clock.needed(graph, ledger.state, now, invalidate=False, workflows=workflows)
-            )
-            if now == previous.as_of or (same and not crossed and not due):
-                assert last_node is not None
-                if now == previous.as_of and not same:
-                    raise store.Conflict("scalar interrupt conflicting same-time snapshot")
-                results[stop_id] = last_node
+    with mode.transaction():
+        results: dict[str, NodeResult] = {}
+        failure: ValueError | None = None
+        for stop_id, graph in stop_graphs(
+            payload.graph,
+            children,
+            allow_scalar_stateful=True,
+            allow_group_stateful=True,
+            allow_temporal=True,
+        ).items():
+            if not stateful_stop(graph, children):
                 continue
-            if due:
-                reason = "clock"
-        if end >= MAX_FRAMES:
-            raise store.Conflict("scalar interrupt history capacity")
-        current = Frame(
-            run_id=run_id,
-            stop_id=stop_id,
-            ordinal=end + 1,
-            as_of=now,
-            approval_hash=payload.graph.approval_hash(),
-            authority_hash=authority,
-            auth_version=auth_version,
-            refs=refs,
-            reason=reason,
-            previous_hash=last_hash,
-            groups=group_frames,
+            # Isolate only expected path-local proof failures. A connection,
+            # SQL or unexpected programming failure still aborts the whole run.
+            try:
+                with mode.transaction():
+                    node = poll_path(
+                        mode,
+                        market,
+                        payload,
+                        run_id,
+                        auth_version,
+                        authority,
+                        capture,
+                        deps,
+                        now,
+                        stop_id,
+                        graph,
+                        children,
+                        policies,
+                    )
+            except (store.Conflict, PermissionDenied, ValidationError) as exc:
+                if failure is None:
+                    failure = exc
+                results[stop_id] = NodeResult(
+                    raw=Truth.UNKNOWN,
+                    effective=Truth.UNKNOWN,
+                    reason="interrupt_path_unverified",
+                )
+                continue
+            results[stop_id] = node
+            if node.effective == Truth.TRUE:
+                # The failed lane was rolled back; the proven terminal lane and
+                # its evidence remain in the caller's transaction.
+                return results
+        if failure is not None:
+            # Preserve the existing fail-closed error contract if no Stop is
+            # proven. The enclosing savepoint rolls back even healthy advances.
+            raise failure
+        return results
+
+
+def poll_path(
+    mode: Connection[Any],
+    market: Connection[Any],
+    payload: store.Imported,
+    run_id: str,
+    auth_version: int,
+    authority: str,
+    capture: mixed.Capture | None,
+    deps: dict[str, tuple[str, int]],
+    now: datetime,
+    stop_id: str,
+    graph: Graph,
+    children: dict[tuple[str, int], Graph],
+    policies: GroupPolicies | None,
+) -> NodeResult:
+    referenced = validate_dependencies(graph, children)
+    workflows = {(g.workflow_id, g.workflow_version): g for g in referenced}
+    series = {
+        n.config.series_id
+        for g in (graph, *referenced)
+        for n in g.nodes
+        if isinstance(n, IndicatorNode)
+    }
+    required = {sid: deps[sid] for sid in series}
+    keys = {
+        (p.group_id, p.group_version)
+        for g in (graph, *referenced)
+        for n in g.nodes
+        for p in group_pins(n)
+    }
+    definitions = {
+        (g.group_id, g.version): g for g in payload.groups if (g.group_id, g.version) in keys
+    }
+    group_policies = {k: v for k, v in (policies or {}).items() if k in keys}
+    if definitions.keys() != keys or group_policies.keys() != keys:
+        raise store.Conflict("interrupt pinned group dependency mismatch")
+    ledger = Ledger(
+        mode,
+        market,
+        graph,
+        workflows,
+        required,
+        run_id,
+        stop_id,
+        payload.graph.approval_hash(),
+        authority,
+        auth_version,
+        now,
+        definitions=definitions,
+        policies=group_policies,
+    )
+    end = ledger.load()
+    previous, last_hash, last_node = ledger.previous, ledger.last_hash, ledger.last_node
+    refs = {}
+    group_refs: dict[tuple[str, int], groups.Frame] = {}
+    if capture is not None:
+        ready_ids = {o.series_id for o in capture.observations}
+        for ref in capture.evidence:
+            sid = ref.get("series_id")
+            if sid in required and sid in ready_ids:
+                refs[sid] = sequence.ScalarRef.model_validate(
+                    {k: ref[k] for k in sequence.ScalarRef.model_fields}
+                )
+        for key, definition in definitions.items():
+            candidates = [
+                ref
+                for ref in capture.evidence
+                if ref.get("group_checksum") == definition.checksum()
+            ]
+            ready = [s for s in capture.snapshots if (s.group_id, s.version) == key]
+            if len(candidates) > 1 or len(ready) > 1:
+                raise store.Conflict("duplicate interrupt group evidence")
+            if candidates and ready:
+                group_refs[key] = groups.Frame.model_validate(candidates[0])
+    reason: Literal["ready", "unknown", "clock"] = (
+        "ready" if refs.keys() == series and group_refs.keys() == keys else "unknown"
+    )
+    if reason == "unknown":
+        refs = {}
+        group_refs = {}
+    group_frames = tuple(group_refs[k] for k in sorted(group_refs))
+    if previous is not None:
+        if now < previous.as_of:
+            raise store.Conflict("scalar interrupt time regression")
+        same = (
+            previous.refs == refs
+            and (previous.reason == reason or (previous.reason == "clock" and reason == "ready"))
+            and group_identity(previous.groups) == group_identity(group_frames)
         )
-        current = attach_speed(
-            graph,
-            workflows,
-            previous,
-            current,
-            gap=discontinuity(graph, ledger.state, previous, current, required),
+        if same and reason == "ready" and speed_expired(previous, group_frames):
+            # An expired speed prior is not a fresh market achievement.
+            # Persist an uncertainty fence rather than reuse cached FALSE.
+            reason, refs, group_frames = "unknown", {}, ()
+            same = False
+        crossed = boundary(graph, ledger.state, now)[2]
+        due = (
+            same
+            and reason == "ready"
+            and not crossed
+            and temporal_graph(graph, workflows)
+            and clock.needed(graph, ledger.state, now, invalidate=False, workflows=workflows)
         )
-        current = current.model_copy(
-            update={
-                "coverage": coverage_for(graph, ledger.state, previous, current, required),
-            }
-        )
-        result_hash = ledger.advance_frame(current)
-        node = ledger.last_node
-        assert node is not None
-        raw = current.model_dump(mode="json")
-        mode.execute(
-            "INSERT INTO workflow.committed_scalar_interrupt_history "
-            "(run_id,stop_id,ordinal,as_of,frame,frame_hash,result_hash) "
-            "VALUES (%s,%s,%s,%s,%s,%s,%s)",
-            (run_id, stop_id, current.ordinal, now, Jsonb(raw), canonical_sha256(raw), result_hash),
-        )
-        ledger.seal(result_hash)
-        results[stop_id] = node
-        if node.effective == Truth.TRUE:
-            # The remaining paths need not advance once this run must stop.
-            break
-    return results
+        if now == previous.as_of or (same and not crossed and not due):
+            assert last_node is not None
+            if now == previous.as_of and not same:
+                raise store.Conflict("scalar interrupt conflicting same-time snapshot")
+            return last_node
+        if due:
+            reason = "clock"
+    if end >= MAX_FRAMES:
+        raise store.Conflict("scalar interrupt history capacity")
+    current = Frame(
+        run_id=run_id,
+        stop_id=stop_id,
+        ordinal=end + 1,
+        as_of=now,
+        approval_hash=payload.graph.approval_hash(),
+        authority_hash=authority,
+        auth_version=auth_version,
+        refs=refs,
+        reason=reason,
+        previous_hash=last_hash,
+        groups=group_frames,
+    )
+    current = attach_speed(
+        graph,
+        workflows,
+        previous,
+        current,
+        gap=discontinuity(graph, ledger.state, previous, current, required),
+    )
+    current = current.model_copy(
+        update={
+            "coverage": coverage_for(graph, ledger.state, previous, current, required),
+        }
+    )
+    result_hash = ledger.advance_frame(current)
+    node = ledger.last_node
+    assert node is not None
+    raw = current.model_dump(mode="json")
+    mode.execute(
+        "INSERT INTO workflow.committed_scalar_interrupt_history "
+        "(run_id,stop_id,ordinal,as_of,frame,frame_hash,result_hash) "
+        "VALUES (%s,%s,%s,%s,%s,%s,%s)",
+        (run_id, stop_id, current.ordinal, now, Jsonb(raw), canonical_sha256(raw), result_hash),
+    )
+    ledger.seal(result_hash)
+    return node
 
 
 def terminal_links(

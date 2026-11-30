@@ -1,9 +1,11 @@
 """Pure intent admission tests; no provider approval is granted by these fixtures."""
 
+from contextlib import contextmanager
 from datetime import timedelta
 from decimal import Decimal
 
 import pytest
+from pydantic import ValidationError
 from test_workflow_core import edge, graph_data, node
 from test_workflow_intraday_market import NOW
 from test_workflow_mixed_preview import definitions, event, policy
@@ -24,6 +26,7 @@ from autoaxe.infrastructure import workflow_mixed_actions as journal
 from autoaxe.infrastructure import workflow_mixed_sequence as sequence
 from autoaxe.infrastructure import workflow_scalar_interrupt as scalar_interrupt
 from autoaxe.infrastructure import workflow_store as store
+from autoaxe.infrastructure.market_store import PermissionDenied
 from autoaxe.infrastructure.workflow_intraday_market import PriceRef
 from autoaxe.infrastructure.workflow_mixed_preview import Capture
 from autoaxe.infrastructure.workflow_store import Imported
@@ -59,6 +62,100 @@ def graph():
             "edges": [edge("c", "order"), edge("halt", "stop")],
         }
     )
+
+
+@pytest.mark.parametrize("failure_kind", ["conflict", "permission", "validation", "unexpected"])
+def test_stateful_stop_path_savepoints(monkeypatch, failure_kind):
+    raw = graph().model_dump(mode="json")
+    next(n for n in raw["nodes"] if n["node_id"] == "halt")["config"]["trigger"] = "cross_up"
+    for suffix in ("backup", "unused"):
+        raw["nodes"] += [
+            node(
+                "halt-" + suffix,
+                "indicator",
+                series_id="UST_5Y",
+                unit="percent",
+                threshold="5",
+                trigger="cross_up",
+            ),
+            node("stop-" + suffix, "stop"),
+        ]
+        raw["edges"].append(edge("halt-" + suffix, "stop-" + suffix))
+    payload = Imported(graph=Graph.model_validate(raw), groups=())
+    writes, calls = [], []
+
+    class Mode:
+        @contextmanager
+        def transaction(self):
+            before = list(writes)
+            try:
+                yield
+            except BaseException:
+                writes[:] = before
+                raise
+
+    def evaluate_path(
+        mode,
+        market,
+        payload,
+        run_id,
+        auth,
+        authority,
+        capture,
+        deps,
+        now,
+        stop_id,
+        graph,
+        children,
+        policies,
+    ):
+        calls.append(stop_id)
+        writes.append(stop_id)
+        if stop_id == "stop":
+            if failure_kind == "conflict":
+                raise store.Conflict("bad proof")
+            if failure_kind == "permission":
+                raise PermissionDenied("bad pin")
+            if failure_kind == "validation":
+                scalar_interrupt.Frame.model_validate({})
+            raise RuntimeError("unexpected")
+        return NodeResult(raw=Truth.TRUE, effective=Truth.TRUE, reason="terminal")
+
+    monkeypatch.setattr(scalar_interrupt, "poll_path", evaluate_path)
+    args = (Mode(), None, payload, "run", 1, "a" * 64, None, {}, NOW)
+    if failure_kind == "unexpected":
+        with pytest.raises(RuntimeError, match="unexpected"):
+            scalar_interrupt.poll(*args)
+        assert writes == [] and calls == ["stop"]
+    else:
+        result = scalar_interrupt.poll(*args)
+        assert list(result) == ["stop", "stop-backup"]
+        assert result["stop"].effective == Truth.UNKNOWN
+        assert result["stop"].reason == "interrupt_path_unverified"
+        assert result["stop-backup"].effective == Truth.TRUE
+        assert writes == ["stop-backup"] and calls == ["stop", "stop-backup"]
+
+        # No terminal proof: propagate original error, including rollback
+        # of the other otherwise healthy lanes.
+        original = evaluate_path
+        calls.clear()
+        writes.clear()
+
+        def nonterminal(*args):
+            result = original(*args)
+            return result.model_copy(update={"raw": Truth.FALSE, "effective": Truth.FALSE})
+
+        monkeypatch.setattr(scalar_interrupt, "poll_path", nonterminal)
+        with pytest.raises(
+            {
+                "conflict": store.Conflict,
+                "permission": PermissionDenied,
+                "validation": ValidationError,
+            }[failure_kind]
+        ):
+            scalar_interrupt.poll(*args)
+        assert calls == ["stop", "stop-backup", "stop-unused"]
+        assert writes == []
 
 
 def test_independent_intent_risk_and_deterministic_identity():
