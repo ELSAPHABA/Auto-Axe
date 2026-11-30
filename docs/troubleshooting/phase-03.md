@@ -1,5 +1,12 @@
 # Phase 3 트러블슈팅
 
+## TS-03-38 — Ingress 과거 원본 경로 감사와 정규장 시각
+
+- 증상: 새 explicit ingress history GET의 PG17 통합 시험에서 HTTP 200 및 root projection/hash 일치 후 child invocation set 기대 {(),left,right} vs 실제 {()}; 초기 2 pass/1 fail, 27.29s. 실제 host 시각은 XNYS 정규장 밖. `workflow_core.evaluate`의 session gate가 `outside_regular_session` UNEVALUATED로 반환하여 하위 호출이 실행되지 않음이 확인되었다. 미평가 child를 임의 생성하거나 calendar/권한을 완화하지 않는다.
+- 기존 wall-clock test는 해당 실제 reason에 맞춰 root-only 또는 실제 두 child 경로를 검증. 별도의 기존 fixed regular-session PG17 refresh test에서 독립 parent/child graph와 두 동일 child 참조를 생성하여 실제 평가·원본 재생·redaction을 검증한다. 시간 조작은 기존 disposable fixture helper의 current series_version만 사용. checkpoint 1/4/5, Stop 후 감사, rejected generation 및 원본 outbox 훼손 시 409/GET nonmutation도 검증. 수정 후 4 pass(94.66s), 최종 edge 미평가 표시 보강 후 4 pass(68.62s), 2 dependency warnings, exit0.
+- API는 현재 grant/market source authority 및 bounded original replay를 공용화하고 실패 시 run 상태를 변경하지 않는다. Clock/rejected refresh의 edge는 실제 market traversal이 없으므로 unevaluated, child trace 없음. UI는 frame/approval/time/epoch 및 root node binding 검증 후 명시 원본 조회를 표시한다. 제품 DB schema/hash/거래 권한 변경 없음.
+- 초기 Windows rg glob 경로 오류 OS error 123은 directory+glob filter로 수정. Playwright fixture 테스트의 연결되지 않은 localhost:8000 proxy warning은 fixture UI의 offline 경로이며 실제 운영 API 검증으로 간주하지 않는다. [Session 43](../../.ai-context/phases/phase-03/2026-11-30-43.md).
+
 ## TS-03-37 — 복합 달성·다음 세대·호출별 경로
 
 - 합성 복합 TRUE만으로는 refresh하지 않는다. 동일 epoch의 이전 결과와 활성 upstream 원본 advance가 필요하다. Mixed/ingress 성공 후속 평가에서 요청 대상 응답은 독립 신규 근거에서 제외하며 다른 새 원본 달성만 다음 generation에 반영한다. 모든 중간 관측의 무손실 재생은 보장하지 않는다.

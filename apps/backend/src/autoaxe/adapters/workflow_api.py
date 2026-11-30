@@ -59,6 +59,7 @@ from autoaxe.infrastructure import workflow_group_market as group_market
 from autoaxe.infrastructure import workflow_group_monitor as group_monitor
 from autoaxe.infrastructure import workflow_group_sequence as group_sequence
 from autoaxe.infrastructure import workflow_inbox as inbox
+from autoaxe.infrastructure import workflow_ingress_evaluation as ingress_evaluation
 from autoaxe.infrastructure import workflow_ingress_monitor as ingress_monitor
 from autoaxe.infrastructure import workflow_intraday_market as intraday_market
 from autoaxe.infrastructure import workflow_lifecycle as lifecycle
@@ -1127,6 +1128,39 @@ def append_sequence(
 def get_sequence(run_id: Id, request_id: Id, sid: Sid = None) -> sequence.SequenceResult:
     with authority(sid, "workflows:read", touch=False) as (app, grant):
         return _sequence_result(app, grant, run_id, request_id, append=False)
+
+
+@router.get(
+    "/dry-runs/{run_id}/ingress-history/{ordinal}",
+    operation_id="getCommittedIngressHistory",
+)
+def get_ingress_history(
+    run_id: Id,
+    ordinal: Annotated[int, Path(ge=1, le=ingress_evaluation.MAX_LEDGER_FRAMES)],
+    sid: Sid = None,
+) -> ingress_evaluation.HistoryAudit:
+    with authority(sid, "workflows:read", touch=False) as (app, grant):
+        if "indicators:read" not in grant.scopes or not is_configured_owner(grant.subject_ref):
+            raise HTTPException(403, "private ingress history denied")
+        digest = store.check_import(app, grant.subject_ref, run_id)
+        dsn = os.getenv("AUTOAXE_MARKET_READ_DSN")
+        if not dsn:
+            raise HTTPException(503, "market read not configured")
+        try:
+            with dry() as mode, psycopg.connect(dsn, connect_timeout=3) as market:
+                mode.execute("SET LOCAL transaction_timeout='15s'")
+                return ingress_evaluation.read_history(
+                    app,
+                    mode,
+                    market,
+                    grant.subject_ref,
+                    run_id,
+                    digest,
+                    grant.auth_version,
+                    ordinal,
+                )
+        except PermissionDenied as exc:
+            raise HTTPException(403, "ingress history source authority denied") from exc
 
 
 def _group_sequence_result(

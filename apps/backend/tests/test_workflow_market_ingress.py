@@ -220,6 +220,7 @@ def test_committed_market_ingress_reference_checkpoint(monkeypatch):
         writer, reader = dsn("autoaxe_market"), dsn("autoaxe_market", "read")
         monkeypatch.setenv("AUTOAXE_APP_RUNTIME_DSN", app)
         monkeypatch.setenv("AUTOAXE_DRY_RUN_RUNTIME_DSN", dry)
+        monkeypatch.setenv("AUTOAXE_MARKET_READ_DSN", reader)
         monkeypatch.setenv("AUTOAXE_PUBLIC_ORIGIN", ORIGIN)
         with psycopg.connect(admin, dbname="autoaxe_app") as c:
             c.execute(
@@ -251,8 +252,26 @@ def test_committed_market_ingress_reference_checkpoint(monkeypatch):
             assert reply.status_code == 200, reply.text
             return reply.json()["committed"]
 
-        graph = market_graph()
+        child = Graph.model_validate(
+            {**market_graph().model_dump(mode="json"), "workflow_id": "ingress-child"}
+        )
+        ref = dict(
+            workflow_id=child.workflow_id, workflow_version=1, approval_hash=child.approval_hash()
+        )
+        graph = Graph.model_validate(
+            {
+                **market_graph().model_dump(mode="json"),
+                "nodes": [
+                    node("left", "workflow_condition", **ref),
+                    node("right", "workflow_condition", **ref),
+                    node("both", "logic", operator="AND"),
+                    node("out", "condition_result"),
+                ],
+                "edges": [edge("left", "both"), edge("right", "both"), edge("both", "out")],
+            }
+        )
         with psycopg.connect(app) as c:
+            store.save_definition(c, OWNER, child, 0)
             store.save_definition(c, OWNER, graph, 0)
 
         def new_run(run_id):
@@ -378,6 +397,25 @@ def test_committed_market_ingress_reference_checkpoint(monkeypatch):
         assert snapshot["historical"]["execution_allowed"] is False
         assert snapshot["series"][0]["pending_evaluation"] == 0
         assert all(n["value"] is None for n in snapshot["historical"]["nodes"].values())
+        history_path = ROOT + "/dry-runs/ingress-run/ingress-history/"
+        response = owner_client.get(history_path + "1")
+        assert response.status_code == 200, response.text
+        audited = response.json()
+        assert audited["execution_allowed"] is False
+        assert audited["frame_hash"] == snapshot["frame_hash"]
+        assert audited["approval_hash"] == graph.approval_hash()
+        assert audited["nodes"] == snapshot["historical"]["nodes"]
+        # This test retains the real DB clock. Outside the regular session
+        # the evaluator must not invent a child invocation.
+        outside = audited["nodes"]["left"]["reason"] == "outside_regular_session"
+        expected_paths = {()} if outside else {(), ("left",), ("right",)}
+        assert {tuple(p["path"]) for p in audited["paths"]} == expected_paths
+        assert all(
+            p["approval_hash"] == child.approval_hash() for p in audited["paths"] if p["path"]
+        )
+        assert all(n["value"] is None for p in audited["paths"] for n in p["nodes"].values())
+        assert owner_client.get(history_path + "2").status_code == 404
+        assert other_client.get(history_path + "1").status_code == 403
         late, _, _ = write("late", "4.4", age=400)
         assert tick("ingress-run", evaluate=True) == "waiting_ingress"
         # A separate clock worker can invalidate the old reference while ingress lags.
@@ -397,6 +435,12 @@ def test_committed_market_ingress_reference_checkpoint(monkeypatch):
         assert sorted(replies) == ["clocked", "idle"]
         snapshot = view()
         assert snapshot["frame_kind"] == "clock" and snapshot["ordinal"] == 2
+        response = owner_client.get(history_path + "2")
+        assert response.status_code == 200, response.text
+        assert response.json()["frame_kind"] == "clock"
+        assert len(response.json()["paths"]) == 1
+        assert all(e["status"] == "unevaluated" for e in response.json()["paths"][0]["edges"])
+        assert owner_client.get(history_path + "1").json() == audited
         assert snapshot["series"][0]["evaluated_version"] == 2
         assert not snapshot["historical"]["source_quality_ok"]
         with psycopg.connect(admin, dbname="autoaxe_dry_run") as c:
@@ -464,6 +508,8 @@ def test_committed_market_ingress_reference_checkpoint(monkeypatch):
             assert point["reason"] == "coalesced_gap" and len(point["advanced_hashes"]) == 2
         with psycopg.connect(admin, dbname="autoaxe_market") as c:
             c.execute("DELETE FROM ops.outbox WHERE aggregate_id='UST_10Y' AND aggregate_version=4")
+        assert owner_client.get(history_path + "4").status_code == 409
+        assert view()["status"] == "active"  # Read failure must not block the worker.
         assert tick("gap-run") == "blocked"
         # The coalesced intermediate event is part of the replay integrity chain.
         assert tick("ingress-run", evaluate=True) == "blocked"
@@ -541,6 +587,8 @@ def test_committed_market_ingress_reference_checkpoint(monkeypatch):
         owner_client.cookies.set("__Host-autoaxe-sid", new_sid)
         redacted = view()
         assert redacted["status"] == "authority_changed"
+        assert owner_client.get(history_path + "1").status_code == 403
+        assert redacted["frame_hash"] is None and redacted["approval_hash"] is None
         assert (
             redacted["historical"] is None and redacted["series"] == [] and redacted["polls"] == []
         )

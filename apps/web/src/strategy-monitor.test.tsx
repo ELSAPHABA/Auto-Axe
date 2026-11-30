@@ -122,6 +122,95 @@ test("shows historical clock records separately from recent poll evidence", () =
   expect(screen.getByText("UNKNOWN / UNKNOWN")).toBeInTheDocument();
 });
 
+test("ingress audit requires explicit fetch, binds the frame and clears stale detail", async () => {
+  const hash = "a".repeat(64);
+  const approval = "b".repeat(64);
+  const nodes = {
+    left: {
+      raw: "TRUE",
+      effective: "TRUE",
+      reason: "child:result",
+      hits: 0,
+      input_refs: [],
+      value: null,
+    },
+  } as const;
+  const view: NonNullable<RunLiveView["committed"]> = {
+    status: "active",
+    reason: null,
+    ordinal: 4,
+    frame_kind: "market",
+    evaluated_at: "2026-11-25T16:00:00Z",
+    frame_hash: hash,
+    approval_hash: approval,
+    execution_allowed: false,
+    poll_recent_seconds: 120,
+    polls: [],
+    series: [],
+    historical: {
+      execution_allowed: false,
+      reset_epoch: 0,
+      source_quality_ok: true,
+      nodes: { left: { ...nodes.left, input_refs: [] } },
+    },
+  };
+  const root = {
+    path: [],
+    workflow_id: "parent",
+    workflow_version: 1,
+    approval_hash: approval,
+    reset_epoch: 0,
+    nodes,
+    edges: [],
+  };
+  const audit = {
+    run_id: "run",
+    ordinal: 4,
+    frame_hash: hash,
+    approval_hash: approval,
+    as_of: view.evaluated_at,
+    frame_kind: "market",
+    reset_epoch: 0,
+    source_quality_ok: true,
+    execution_allowed: false,
+    nodes,
+    paths: [root, { ...root, path: ["left"], workflow_id: "child" }],
+  };
+  const fetcher = vi
+    .fn()
+    .mockResolvedValueOnce({ ok: true, json: async () => audit })
+    .mockResolvedValueOnce({ ok: true, json: async () => audit });
+  vi.stubGlobal("fetch", fetcher);
+  const { rerender } = render(<CommittedMonitor runId="run" view={view} />);
+  expect(fetcher).not.toHaveBeenCalled();
+  fireEvent.click(
+    screen.getByRole("button", { name: "원본 검증 및 상세 조건 조회" }),
+  );
+  expect(await screen.findByText(/left · child v1/)).toBeInTheDocument();
+  expect(fetcher.mock.calls[0]?.[0]).toBe(
+    "/api/v1/strategy/dry-runs/run/ingress-history/4",
+  );
+  rerender(<CommittedMonitor runId="run" view={{ ...view, ordinal: 5 }} />);
+  expect(screen.queryByText(/left · child v1/)).not.toBeInTheDocument();
+  fireEvent.click(
+    screen.getByRole("button", { name: "원본 검증 및 상세 조건 조회" }),
+  );
+  expect(await screen.findByText(/상세 조회 불가/)).toBeInTheDocument();
+  rerender(
+    <CommittedMonitor
+      runId="run"
+      view={{
+        ...view,
+        status: "authority_changed",
+        historical: null,
+        frame_hash: null,
+        approval_hash: null,
+      }}
+    />,
+  );
+  expect(screen.queryByRole("button")).not.toBeInTheDocument();
+});
+
 test("group metadata is separate from permission-checked historical replay", async () => {
   const view: NonNullable<RunLiveView["committed_group"]> = {
     status: "managed",

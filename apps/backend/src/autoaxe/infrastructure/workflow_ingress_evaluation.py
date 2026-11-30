@@ -9,8 +9,10 @@ from psycopg.types.json import Jsonb
 from pydantic import Field
 
 from autoaxe.domain import workflow_committed_clock as clock
+from autoaxe.domain import workflow_path_audit as path_audit
 from autoaxe.domain import workflow_reference_checkpoint as checkpoint
 from autoaxe.domain.canonical import canonical_sha256
+from autoaxe.domain.owner_access import is_configured_owner
 from autoaxe.domain.stock_groups import Id, Model, Time
 from autoaxe.domain.types import decimal_string, utc_string
 from autoaxe.domain.workflow_calendar import Cycle, new_cycle
@@ -60,6 +62,20 @@ class Frame(Model):
     kind: Literal["clock"] | None = Field(default=None, exclude_if=lambda value: value is None)
     refresh_generation: Hash | None = Field(default=None, exclude_if=lambda v: v is None)
     refresh_rejected: Literal[True] | None = Field(default=None, exclude_if=lambda v: v is None)
+
+
+class HistoryAudit(Model):
+    execution_allowed: Literal[False] = False
+    run_id: Id
+    ordinal: int
+    as_of: Time
+    approval_hash: Hash
+    frame_hash: Hash
+    frame_kind: Literal["market", "clock"]
+    reset_epoch: int
+    source_quality_ok: bool
+    nodes: dict[str, NodeResult]
+    paths: tuple[path_audit.InvocationAudit, ...]
 
 
 class ResetAnchor(Model):
@@ -596,6 +612,62 @@ def consume(
     dispatch_writer: Connection[Any] | None = None,
     refresh_series: frozenset[str] = frozenset(),
 ) -> str:
+    result = _consume(
+        app,
+        mode,
+        market,
+        owner,
+        run_id,
+        digest,
+        clock_only=clock_only,
+        audit_through=audit_through,
+        refresh_scope=refresh_scope,
+        dispatch_writer=dispatch_writer,
+        refresh_series=refresh_series,
+    )
+    assert isinstance(result, str)
+    return result
+
+
+def read_history(
+    app: Connection[Any],
+    mode: Connection[Any],
+    market: Connection[Any],
+    owner: str,
+    run_id: str,
+    digest: str,
+    auth_version: int,
+    ordinal: int,
+) -> HistoryAudit:
+    """Read an exact historical frame; never append, dispatch or block the run."""
+    result = _consume(
+        app,
+        mode,
+        market,
+        owner,
+        run_id,
+        digest,
+        history_request=(ordinal, auth_version),
+    )
+    assert isinstance(result, HistoryAudit)
+    return result
+
+
+def _consume(
+    app: Connection[Any],
+    mode: Connection[Any],
+    market: Connection[Any],
+    owner: str,
+    run_id: str,
+    digest: str,
+    *,
+    clock_only: bool = False,
+    audit_through: int | None = None,
+    refresh_scope: str | None = None,
+    dispatch_writer: Connection[Any] | None = None,
+    refresh_series: frozenset[str] = frozenset(),
+    history_request: tuple[int, int] | None = None,
+) -> str | HistoryAudit:
     if audit_through is not None and (clock_only or not 1 <= audit_through <= MAX_LEDGER_FRAMES):
         raise ValueError("invalid reset segment audit ordinal")
     config = mode.execute(
@@ -603,26 +675,50 @@ def consume(
         (run_id,),
     ).fetchone()
     if config is None:
+        if history_request is not None:
+            raise KeyError("ingress history not found")
         raise store.Conflict("market ingress not enrolled")
     if (
         not clock_only
         and audit_through is None
+        and history_request is None
         and (config[1] != refresh_scope or (refresh_scope is not None and dispatch_writer is None))
     ):
         raise store.Conflict("ingress refresh enrollment scope mismatch")
-    allowed = ingress.authority(app, owner, run_id, digest, config[0])
+    history_ordinal = None
+    if history_request is not None:
+        history_ordinal, auth_version = history_request
+        grant = app.execute(
+            "SELECT scopes,auth_version,revoked_at FROM identity.user_grants "
+            "WHERE subject_ref=%s FOR SHARE",
+            (owner,),
+        ).fetchone()
+        if (
+            not is_configured_owner(owner)
+            or config[0] != auth_version
+            or grant is None
+            or grant[1:] != (auth_version, None)
+            or not {"workflows:read", "indicators:read"} <= set(grant[0])
+            or store.check_import(app, owner, run_id) != digest
+        ):
+            raise PermissionDenied("ingress history authority changed")
+        allowed = True
+    else:
+        allowed = ingress.authority(app, owner, run_id, digest, config[0])
     payload, fixture = store._run(mode, owner, run_id, digest)
     current = mode.execute(
         "SELECT status FROM workflow.market_ingress_runs WHERE run_id=%s", (run_id,)
     ).fetchone()
-    if current != ("active",):
+    if current != ("active",) and history_request is None:
         return str(current[0]) if current else "blocked"
     if (
         not allowed
-        or fixture.stopped
+        or (fixture.stopped and history_request is None)
         or fixture.evaluation_seq
         or not ingress.clean_fixture_lane(mode, run_id)
     ):
+        if history_request is not None:
+            raise store.Conflict("ingress history fixture lane changed")
         return ingress.block(mode, run_id, "consumer_authority_or_fixture_changed")
     deps = ingress.dependencies(payload)
     rows = mode.execute(
@@ -632,6 +728,8 @@ def consume(
         (run_id,),
     ).fetchall()
     if {r[0] for r in rows} != deps.keys():
+        if history_request is not None:
+            raise store.Conflict("ingress history dependency integrity")
         return ingress.block(mode, run_id, "consumer_dependency_integrity")
     bindings = {r[0]: r[1:4] for r in rows}
     baseline = {r[0]: r[4] for r in rows}
@@ -685,6 +783,12 @@ def consume(
         assert totals is not None
         if totals[0] != totals[1] or totals[1] > MAX_LEDGER_FRAMES:
             raise store.Conflict("consumer ledger ordinal gap")
+        if history_ordinal is not None:
+            if not 1 <= history_ordinal <= totals[1]:
+                raise KeyError("ingress history ordinal not found")
+            target = load_anchor(mode, payload, run_id, now, through=history_ordinal)
+            if target is not None and target[0].ordinal == history_ordinal:
+                audit_target = target[0]
         if audit_through is not None:
             target = load_anchor(mode, payload, run_id, now, through=audit_through)
             if target is None or target[0].ordinal != audit_through:
@@ -696,7 +800,13 @@ def consume(
             payload,
             run_id,
             now,
-            through=audit_through - 1 if audit_through is not None else MAX_LEDGER_FRAMES,
+            through=(
+                history_ordinal - 1
+                if history_ordinal is not None
+                else audit_through - 1
+                if audit_through is not None
+                else MAX_LEDGER_FRAMES
+            ),
         )
         # Replay the preceding bounded segment when a ready tail is exactly
         # a state checkpoint, so composite/child transitions have a prior view.
@@ -742,7 +852,13 @@ def consume(
                 )
             else:
                 state = reset_state(payload, frame, anchor)
-        end = audit_through if audit_through is not None else totals[1]
+        end = (
+            history_ordinal
+            if history_ordinal is not None
+            else audit_through
+            if audit_through is not None
+            else totals[1]
+        )
         if end - previous_ordinal > MAX_SEGMENT:
             raise store.Conflict("consumer replay segment capacity")
         history = mode.execute(
@@ -872,6 +988,39 @@ def consume(
                         chain,
                     )
             prior_points = frame.points
+            if ordinal == history_ordinal:
+                if audit_target is not None and last_anchor != audit_target:
+                    raise store.Conflict("ingress history anchor audit mismatch")
+                paths = path_audit.build(
+                    payload.graph, workflows, previous_nodes, previous_trace, state.reset_epoch
+                )
+                if frame.kind or frame.refresh_rejected:
+                    # Clock/rejection projections update or invalidate state, not
+                    # an actual market graph traversal. Never imply selected paths.
+                    paths = tuple(
+                        p.model_copy(
+                            update={
+                                "edges": tuple(
+                                    e.model_copy(update={"status": "unevaluated"}) for e in p.edges
+                                )
+                            }
+                        )
+                        for p in paths
+                    )
+                return HistoryAudit(
+                    run_id=run_id,
+                    ordinal=ordinal,
+                    as_of=frame.as_of,
+                    approval_hash=frame.approval_hash,
+                    frame_hash=frame_hash,
+                    frame_kind="clock" if frame.kind else "market",
+                    reset_epoch=state.reset_epoch,
+                    source_quality_ok=view["source_quality_ok"],
+                    nodes=previous_nodes,
+                    paths=paths,
+                )
+        if history_request is not None:
+            raise store.Conflict("ingress history replay incomplete")
         if tail_anchor:
             saved_tail, digest_at_tail, tail_frame = tail_anchor
             if not isinstance(saved_tail, StateAnchor):
@@ -1136,8 +1285,12 @@ def consume(
                 pool,
             )
     except PermissionDenied:
+        if history_request is not None:
+            raise
         return ingress.block(mode, run_id, "consumer_source_authority_changed")
     except ValueError:
+        if history_request is not None:
+            raise
         return ingress.block(mode, run_id, "consumer_reference_or_replay_integrity")
     mode.execute(
         """INSERT INTO workflow.market_ingress_evaluations

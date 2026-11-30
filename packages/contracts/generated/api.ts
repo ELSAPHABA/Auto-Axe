@@ -450,6 +450,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/strategy/dry-runs/{run_id}/ingress-history/{ordinal}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Ingress History */
+        get: operations["getCommittedIngressHistory"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/strategy/dry-runs/{run_id}/live-view": {
         parameters: {
             query?: never;
@@ -1153,6 +1170,8 @@ export interface components {
         };
         /** CommittedMonitor */
         CommittedMonitor: {
+            /** Approval Hash */
+            approval_hash?: string | null;
             /** Evaluated At */
             evaluated_at: string | null;
             /**
@@ -1161,6 +1180,8 @@ export interface components {
              * @constant
              */
             execution_allowed: false;
+            /** Frame Hash */
+            frame_hash?: string | null;
             /** Frame Kind */
             frame_kind: ("market" | "clock") | null;
             historical: components["schemas"]["HistoricalProjection"] | null;
@@ -2516,6 +2537,40 @@ export interface components {
             };
             /** Reset Epoch */
             reset_epoch: number;
+            /** Source Quality Ok */
+            source_quality_ok: boolean;
+        };
+        /** HistoryAudit */
+        HistoryAudit: {
+            /** Approval Hash */
+            approval_hash: string;
+            /** As Of */
+            as_of: string;
+            /**
+             * Execution Allowed
+             * @default false
+             * @constant
+             */
+            execution_allowed: false;
+            /** Frame Hash */
+            frame_hash: string;
+            /**
+             * Frame Kind
+             * @enum {string}
+             */
+            frame_kind: "market" | "clock";
+            /** Nodes */
+            nodes: {
+                [key: string]: components["schemas"]["NodeResult"];
+            };
+            /** Ordinal */
+            ordinal: number;
+            /** Paths */
+            paths: components["schemas"]["InvocationAudit"][];
+            /** Reset Epoch */
+            reset_epoch: number;
+            /** Run Id */
+            run_id: string;
             /** Source Quality Ok */
             source_quality_ok: boolean;
         };
@@ -5609,6 +5664,40 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["InboxReceipt"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    getCommittedIngressHistory: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+                ordinal: number;
+            };
+            cookie?: {
+                "__Host-autoaxe-sid"?: string | null;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HistoryAudit"];
                 };
             };
             /** @description Validation Error */

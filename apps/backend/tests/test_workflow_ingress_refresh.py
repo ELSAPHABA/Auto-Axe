@@ -111,6 +111,9 @@ def test_ingress_refresh_journal_and_barrier(monkeypatch):
         with psycopg.connect(app) as c:
             store.acknowledge_run(c, OWNER, run, payload)
             digest = store.check_import(c, OWNER, run)
+            auth = c.execute(
+                "SELECT auth_version FROM identity.user_grants WHERE subject_ref=%s", (OWNER,)
+            ).fetchone()[0]
         args = (app, dry, reader, OWNER, run)
         scope = "yahoo-treasury"
         evaluate = dict(evaluate=True, refresh_scope=scope, dispatch_dsn=writer)
@@ -164,6 +167,14 @@ def test_ingress_refresh_journal_and_barrier(monkeypatch):
             with psycopg.connect(dry) as c:
                 return refresh.pending(c, run)
 
+        def audit(ordinal, run_id=run, run_digest=digest):
+            with (
+                psycopg.connect(app) as a,
+                psycopg.connect(dry) as m,
+                psycopg.connect(reader) as r,
+            ):
+                return evaluation.read_history(a, m, r, OWNER, run_id, run_digest, auth, ordinal)
+
         write("UST_10Y", "low", "3.9")
         write("UST_5Y", "target", "3.1")
         write("UST_3M", "other", "2.9")
@@ -213,6 +224,16 @@ def test_ingress_refresh_journal_and_barrier(monkeypatch):
         write("UST_10Y", "low2", "3.9")
         assert run_once(*args) == "received" and tick() == "evaluated"
         assert run_once(*args, audit_through=4) == "audited"
+        prior_history = history()
+        for ordinal in (1, 4, 5):
+            verified = audit(ordinal)
+            assert verified.ordinal == ordinal
+            assert verified.nodes == {
+                k: evaluation.NodeResult.model_validate(v)
+                for k, v in prior_history[ordinal - 1][2]["nodes"].items()
+            }
+            assert all(n.value is None for p in verified.paths for n in p.nodes.values())
+        assert history() == prior_history
         write("UST_10Y", "high2", "4.3")
         assert run_once(*args) == "received" and tick() == "evaluated"
         assert pending() is not None
@@ -237,6 +258,10 @@ def test_ingress_refresh_journal_and_barrier(monkeypatch):
         assert history()[-1][1]["refresh_rejected"] is True
         assert all(n["effective"] == "UNKNOWN" for n in history()[-1][2]["nodes"].values())
         assert not history()[-1][2]["source_quality_ok"]
+        rejected = audit(history()[-1][0])
+        assert len(rejected.paths) == 1
+        assert not rejected.source_quality_ok
+        assert all(e.status == "unevaluated" for e in rejected.paths[0].edges)
         assert pending() is None and tick() == "idle"
         # All inputs must be re-established after a rejected generation.
         write("UST_10Y", "recover-low", "3.8")
@@ -264,3 +289,49 @@ def test_ingress_refresh_journal_and_barrier(monkeypatch):
                 c.execute("UPDATE workflow.market_ingress_refresh SET epoch=epoch WHERE false")
             assert c.execute("SELECT count(*) FROM workflow.intents").fetchone() == (0,)
         assert run_once(*args) == "stopped"
+        assert audit(4).ordinal == 4  # Historical audit does not rearm a stopped run.
+        # Independent deterministic regular-session nested graph, reusing the
+        # disposable DB and clock; no fixture or source grant escalation.
+        child = Graph.model_validate(
+            {**market_graph().model_dump(mode="json"), "workflow_id": "audit-child"}
+        )
+        ref = dict(
+            workflow_id=child.workflow_id, workflow_version=1, approval_hash=child.approval_hash()
+        )
+        parent = Graph.model_validate(
+            {
+                **market_graph().model_dump(mode="json"),
+                "workflow_id": "audit-parent",
+                "nodes": [
+                    node("left", "workflow_condition", **ref),
+                    node("right", "workflow_condition", **ref),
+                    node("both", "logic", operator="AND"),
+                    node("out", "condition_result"),
+                ],
+                "edges": [edge("left", "both"), edge("right", "both"), edge("both", "out")],
+            }
+        )
+        nested = "audit-nested-run"
+        with psycopg.connect(app) as c:
+            store.save_definition(c, OWNER, child, 0)
+            store.save_definition(c, OWNER, parent, 0)
+            imported = store.reserve_run(
+                c, OWNER, nested, parent.workflow_id, 1, parent.approval_hash()
+            )
+        with psycopg.connect(dry) as c:
+            store.import_run(c, OWNER, nested, imported)
+        with psycopg.connect(app) as c:
+            store.acknowledge_run(c, OWNER, nested, imported)
+            nested_digest = store.check_import(c, OWNER, nested)
+        nested_args = (app, dry, reader, OWNER, nested)
+        assert run_once(*nested_args, enroll=True) == "active"
+        write("UST_10Y", "audit-child-signal", "4.5")
+        assert run_once(*nested_args) == "received"
+        assert run_once(*nested_args, clock=True) == "idle"
+        assert run_once(*nested_args, evaluate=True) == "evaluated"
+        nested_audit = audit(1, nested, nested_digest)
+        assert {p.path for p in nested_audit.paths} == {(), ("left",), ("right",)}
+        assert nested_audit.nodes["out"].effective == "TRUE"
+        assert all(p.approval_hash == child.approval_hash() for p in nested_audit.paths if p.path)
+        assert all(n.value is None for p in nested_audit.paths for n in p.nodes.values())
+        assert all(e.status == "evaluated" for p in nested_audit.paths for e in p.edges)

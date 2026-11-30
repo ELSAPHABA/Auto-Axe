@@ -8,7 +8,7 @@ from pydantic import Field
 
 from autoaxe.domain.canonical import canonical_sha256
 from autoaxe.domain.stock_groups import Id, Model, Time
-from autoaxe.domain.workflow_core import NodeResult
+from autoaxe.domain.workflow_core import Hash, NodeResult
 from autoaxe.infrastructure import workflow_ingress_readiness as readiness
 from autoaxe.infrastructure import workflow_refresh_monitor
 from autoaxe.infrastructure import workflow_store as store
@@ -50,6 +50,8 @@ class CommittedMonitor(Model):
     ordinal: int
     frame_kind: Literal["market", "clock"] | None
     evaluated_at: Time | None
+    frame_hash: Hash | None = None
+    approval_hash: Hash | None = None
     historical: HistoricalProjection | None
     polls: tuple[PollView, ...]
     series: tuple[SeriesProgress, ...]
@@ -190,6 +192,8 @@ def read(
         ordinal=frame.ordinal if frame else 0,
         frame_kind=("clock" if frame.kind else "market") if frame else None,
         evaluated_at=frame.as_of if frame else None,
+        frame_hash=row[3] if row else None,
+        approval_hash=frame.approval_hash if frame else None,
         historical=historical,
         polls=tuple(views),
         series=tuple(progress),

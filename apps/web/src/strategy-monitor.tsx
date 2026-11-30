@@ -233,8 +233,10 @@ function RefreshAudit({
 
 export function CommittedMonitor({
   view,
+  runId,
 }: {
   view: NonNullable<RunLiveView["committed"]>;
+  runId?: string;
 }) {
   return (
     <section aria-label="확정 시장 조건 모니터링" className="strategy-stack">
@@ -299,7 +301,91 @@ export function CommittedMonitor({
           </div>
         </>
       )}
+      {runId &&
+        view.historical &&
+        view.ordinal > 0 &&
+        view.frame_hash &&
+        view.approval_hash &&
+        view.status !== "authority_changed" && (
+          <IngressHistory
+            key={
+              runId +
+              ":" +
+              view.ordinal +
+              ":" +
+              view.frame_hash +
+              ":" +
+              view.approval_hash
+            }
+            runId={runId}
+            view={view}
+          />
+        )}
     </section>
+  );
+}
+
+function IngressHistory({
+  runId,
+  view,
+}: {
+  runId: string;
+  view: NonNullable<RunLiveView["committed"]>;
+}) {
+  type Audit = components["schemas"]["HistoryAudit"];
+  const [result, setResult] = useState<Audit | null>(null);
+  const [status, setStatus] = useState<"idle" | "loading" | "error">("idle");
+  async function load() {
+    setResult(null);
+    setStatus("loading");
+    try {
+      const data = await strategyRequest<Audit>(
+        "/dry-runs/" +
+          encodeURIComponent(runId) +
+          "/ingress-history/" +
+          view.ordinal,
+      );
+      if (
+        data.run_id !== runId ||
+        data.ordinal !== view.ordinal ||
+        data.frame_hash !== view.frame_hash ||
+        data.approval_hash !== view.approval_hash ||
+        data.as_of !== view.evaluated_at ||
+        data.frame_kind !== view.frame_kind ||
+        data.reset_epoch !== view.historical?.reset_epoch ||
+        data.source_quality_ok !== view.historical?.source_quality_ok ||
+        data.execution_allowed !== false ||
+        !data.nodes ||
+        Object.values(data.nodes).some((n) => n.value != null) ||
+        !Array.isArray(data.paths) ||
+        data.paths[0]?.reset_epoch !== data.reset_epoch ||
+        !validPaths(data.paths, data.nodes, data.approval_hash) ||
+        !validPaths(data.paths, view.historical.nodes, data.approval_hash)
+      )
+        throw Error("invalid ingress history");
+      setResult(data);
+      setStatus("idle");
+    } catch {
+      setStatus("error");
+    }
+  }
+  return (
+    <>
+      <button disabled={status === "loading"} onClick={() => void load()}>
+        원본 검증 및 상세 조건 조회
+      </button>
+      {status === "error" && (
+        <small>상세 조회 불가 · 원본 또는 권한 확인 필요</small>
+      )}
+      {result && (
+        <>
+          <small>
+            과거 Ingress 평가 #{result.ordinal} 원본 재생 · 실행 불허
+          </small>
+          <PathAudit paths={result.paths} />
+        </>
+      )}
+    </>
   );
 }
 
@@ -544,7 +630,7 @@ export function RunLiveMonitor({
           ) : v.committed_group ? (
             <GroupMonitor runId={runId} view={v.committed_group} />
           ) : v.committed ? (
-            <CommittedMonitor view={v.committed} />
+            <CommittedMonitor runId={runId} view={v.committed} />
           ) : v.committed_enrolled ? (
             <small>확정 조건 전용 실행 · 상세 조회 권한 필요</small>
           ) : (

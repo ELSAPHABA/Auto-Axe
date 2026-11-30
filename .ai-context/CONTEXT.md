@@ -4,6 +4,8 @@
 
 ## METADATA (메타데이터)
 
+- **최신 Phase 3 Session 43 (2026-11-30):** [committed ingress original-history path audit](phases/phase-03/2026-11-30-43.md). 시작 local/origin main b1d4395 clean, Session42 CI 46364066960 success. Explicit owner GET ingress-history/{ordinal}, current grant/source/anchor/receipt/result/projection verification, bounded replay 및 repeated child path audit, clock/rejected 미평가 경로·raw value redaction, monitor frame/approval binding, generated OpenAPI/TS. PG17 focused 4 passed, backend nonintegration 499, web 34; 후속 최종 결과는 해당 로그. DB/hash/실행 권한 변경 없음. Phase3 IN_PROGRESS: wider committed action/Interrupt/activation/ordinal, lossless event merge, editor templates/copy-paste 및 전체 acceptance/operation. Phase2 운영 exit BLOCKED, Phase4~8 NOT_STARTED, 실제 provider/실거래/배포 없음. **Session43 NEXT 우선**.
+
 - **최신 Phase 3 Session 42 (2026-11-30):** [원격 재개 점검 및 수용 게이트 대사](phases/phase-03/2026-11-30-42.md). 기준 main `28a873ab634834e22241f9894473415c1fc8f370` / tree `138aa673479414d87daa753d67cc17e8a337fc62`, Actions [46360933615](https://github.com/ELSAPHABA/Auto-Axe/actions/runs/46360933615) 4/4 success, backend 518 passed/2 opt-in skipped, executor 3, scraper 199, web 33+2 E2E passed. 원격 main 1개, 열린 PR 0개, 0056/composite/path audit 파일 확인. Phase3 IN_PROGRESS/exit 미충족, Phase2 운영 exit BLOCKED, Phase4~8 NOT_STARTED. 이번은 원격 점검·기록만, 로컬/운영 상태 unknown, 공급자/실거래/배포 없음. **다음 작업은 Session42 NEXT 우선**.
 
 - **최신 Phase 3 Session 41 (2026-11-30):** [composite refresh, independent next generation and invocation audit](phases/phase-03/2026-11-30-41.md). Original-evidence composite achievement on active paths, bounded independent advance merge in ingress/mixed followups, 0056 empty-target action barrier and independent permission/risk gate, verified historical scalar/group/mixed invocation paths with redacted values, pinned fixture canvas path highlight. Phase3 IN_PROGRESS: provider/transport authority, wider committed action/Interrupt and activation semantics, remaining editor and full acceptance/operation validation. 실제 provider/실거래/운영 배포 없음.
@@ -208,6 +210,8 @@
 
 ## CURRENT STATE (현재 상태)
 
+**Session43 최신 보강:** P3.7 ingress 명시 원본 replay 및 실제 하위 호출 경로 감사 구현·로컬 검증 완료 범위만 인정. Phase 3 전체는 IN_PROGRESS, 기존 Session42의 외부/운영 경계 및 나머지 수용 조건 유지.
+
 **최신 상태(2026-11-30 Session42, 아래 역사적 상태보다 우선):** Phase 3 IN_PROGRESS, 2026-11-29 사용자 명시 승인에 따른 Phase 3 Session01~41 구현 및 최신 원격 CI 검증 완료 범위만 인정. Phase0 VERIFIED, Phase1 fixture VERIFIED/운영 활성화 BLOCKED, Phase2 VALIDATION_PENDING/운영 exit BLOCKED, Phase4~8 NOT_STARTED. 실제 provider 권한·운영 검증·실거래/외부 MCP 승인 없음. 최신 상세 현황 및 미완료 수용 조건은 [Session42](phases/phase-03/2026-11-30-42.md)와 [Phase3 구현 매트릭스](../docs/development/PHASE_03_IMPLEMENTATION.md) 참조. 아래 Phase2 상태/Phase3 미승인 문구는 당시 이력이며 현재 상태가 아니다.
 
 초기 기준 원격 tree(계획 이전)는 truncated=false, .gitignore, LICENSE, README.md, docs/만 존재했다. 이 역사적 상태는 Phase 0 구현으로 변경되었다. apps/backend, apps/web, apps/executor, packages/contracts, infra, tests/fixtures, .github/workflows, scripts, AGENTS.md와 lockfiles가 추가됐다. docs/examples는 연구/수집 PoC로 실제 운영 서비스가 아니며 변경하지 않았다.
@@ -299,6 +303,8 @@ Local workspace /elsaphaba/Auto-Axe; main at Phase 0 entry clean 577b6533d5a0938
 Planning performed by one assistant through GitHub connector; Phase 0 by one assistant through local coding tools. No delegated coding agents. Local process/cleanup evidence in phase log.
 
 ## NEXT (후속 작업)
+
+**Session43 최신 재개 순서:** [Session43 NEXT](phases/phase-03/2026-11-30-43.md#next)를 우선한다. ingress 경로 감사 재구현 불필요; committed action/Interrupt/activation/ordinal 및 잔여 editor/replay/acceptance 작업으로 이어간다.
 
 **최신 재개 순서:** [Phase3 Session42 NEXT](phases/phase-03/2026-11-30-42.md#next-후속-작업)를 우선한다. 실제 HEAD/CI와 로컬 상태 확인 후 committed action/Interrupt/activation/ordinal, ingress path audit/editor 및 전체 관련 acceptance를 보강한다. 승인 없는 provider/거래 활성화 금지. 아래 이전 NEXT는 역사적 계획으로 보존한다.
 

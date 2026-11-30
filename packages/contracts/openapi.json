@@ -738,6 +738,18 @@
       "CommittedMonitor": {
         "additionalProperties": false,
         "properties": {
+          "approval_hash": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Approval Hash"
+          },
           "evaluated_at": {
             "anyOf": [
               {
@@ -754,6 +766,18 @@
             "default": false,
             "title": "Execution Allowed",
             "type": "boolean"
+          },
+          "frame_hash": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Frame Hash"
           },
           "frame_kind": {
             "anyOf": [
@@ -4402,6 +4426,86 @@
           "nodes"
         ],
         "title": "HistoricalProjection",
+        "type": "object"
+      },
+      "HistoryAudit": {
+        "additionalProperties": false,
+        "properties": {
+          "approval_hash": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Approval Hash",
+            "type": "string"
+          },
+          "as_of": {
+            "title": "As Of",
+            "type": "string"
+          },
+          "execution_allowed": {
+            "const": false,
+            "default": false,
+            "title": "Execution Allowed",
+            "type": "boolean"
+          },
+          "frame_hash": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Frame Hash",
+            "type": "string"
+          },
+          "frame_kind": {
+            "enum": [
+              "market",
+              "clock"
+            ],
+            "title": "Frame Kind",
+            "type": "string"
+          },
+          "nodes": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/NodeResult"
+            },
+            "title": "Nodes",
+            "type": "object"
+          },
+          "ordinal": {
+            "title": "Ordinal",
+            "type": "integer"
+          },
+          "paths": {
+            "items": {
+              "$ref": "#/components/schemas/InvocationAudit"
+            },
+            "title": "Paths",
+            "type": "array"
+          },
+          "reset_epoch": {
+            "title": "Reset Epoch",
+            "type": "integer"
+          },
+          "run_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_.:-]+$",
+            "title": "Run Id",
+            "type": "string"
+          },
+          "source_quality_ok": {
+            "title": "Source Quality Ok",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "run_id",
+          "ordinal",
+          "as_of",
+          "approval_hash",
+          "frame_hash",
+          "frame_kind",
+          "reset_epoch",
+          "source_quality_ok",
+          "nodes",
+          "paths"
+        ],
+        "title": "HistoryAudit",
         "type": "object"
       },
       "InboxPage": {
@@ -12387,6 +12491,78 @@
           }
         },
         "summary": "Get Inbox Event",
+        "tags": [
+          "strategy-fixture"
+        ]
+      }
+    },
+    "/api/v1/strategy/dry-runs/{run_id}/ingress-history/{ordinal}": {
+      "get": {
+        "operationId": "getCommittedIngressHistory",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9_.:-]+$",
+              "title": "Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "ordinal",
+            "required": true,
+            "schema": {
+              "maximum": 65536,
+              "minimum": 1,
+              "title": "Ordinal",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "cookie",
+            "name": "__Host-autoaxe-sid",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "  Host-Autoaxe-Sid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HistoryAudit"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Ingress History",
         "tags": [
           "strategy-fixture"
         ]
