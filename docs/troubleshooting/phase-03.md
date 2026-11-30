@@ -1,5 +1,10 @@
 # Phase 3 트러블슈팅
 
+## TS-03-60 — 일반 평가 실패 후 검증된 독립 관측 보존
+
+- Managed enrolled lane retains verified independent journal when ordinary replay savepoint rolls back and dispatch writer rolls back; outer mode transaction must still be INTRANS, original error surfaced after commit, no success poll evidence. Direct replay and failed independent lane unchanged. No new schema or inference of unobserved events.
+- Actual PG17 ordinary suffix corruption and injected SQL division-by-zero after normal frame/refresh/action and dispatch job writes; independent frames retained, ordinary partial writes rolled back, same-original retry no duplicate. PG17 2 passed (217.17s); nonintegration 527 passed (31.77s), static pass. Initial Ruff import order/E501 corrected. [Session65](../../.ai-context/phases/phase-03/2026-11-30-65.md).
+
 ## TS-03-59 — 일반 Mixed 원장/Clock 장애보다 독립 Stop 우선
 
 - New enrolled action worker derives current independent Stop capture from exact enrollment seed/authority/calendar before normal ledger replay and Clock freshness; terminal cancels pending work under run lock without ordinary evaluation. Nonterminal still subject to normal gates; ClockPollPending retains independent observation. No arbitrary historical readiness or global event order inference.

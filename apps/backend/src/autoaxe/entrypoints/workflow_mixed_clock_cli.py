@@ -112,40 +112,26 @@ def run_once(
                 if managed and managed[0] != row[0]:
                     raise PermissionDenied("mixed worker authority changed")
                 admitted_at = store.db_now(mode)
-                with (
-                    psycopg.connect(dispatch_dsn, connect_timeout=3)
-                    if dispatch_dsn
-                    else nullcontext(None)
-                ) as writer:
-                    if writer is not None:
-                        writer.execute("SET LOCAL statement_timeout='3s'")
-                        writer.execute("SET LOCAL transaction_timeout='5s'")
-                    try:
-                        result = sequence.replay(
-                            mode,
-                            market,
-                            owner,
-                            run_id,
-                            digest,
-                            row[0],
-                            ("mixed-event-" if evaluate else "mixed-clock-") + str(uuid4()),
-                            clock_only=not evaluate,
-                            automatic=evaluate,
-                            dispatch_writer=writer,
-                            poll_scope=poll_scope,
-                            intent_enabled=intent_enabled,
-                            refresh_series=frozenset(SCOPES[poll_scope])
-                            if poll_scope
-                            else frozenset(),
-                        )
-                    except readiness.ClockRecoveryPending:
-                        status = "waiting_clock_recovery"
-                    except readiness.ClockPollPending:
-                        status = "waiting_clock_poll"
-                    except refresh.Waiting:
-                        status = "waiting_refresh"
-                    else:
-                        status = ("evaluated" if evaluate else "clocked") if result else "idle"
+                try:
+                    status = evaluate_once(
+                        mode,
+                        market,
+                        dispatch_dsn,
+                        owner,
+                        run_id,
+                        digest,
+                        row[0],
+                        evaluate=evaluate,
+                        poll_scope=poll_scope,
+                        intent_enabled=intent_enabled,
+                    )
+                except sequence.IndependentObservationRetained as retained:
+                    # The ordinary mode savepoint and separate dispatch writer
+                    # have both rolled back. Commit only the independent
+                    # observation, then surface the original failure.
+                    # Never record a successful poll for this failed attempt.
+                    mode.commit()
+                    raise retained.error from retained
                 if store._run(mode, owner, run_id, digest)[1].stopped:
                     return "stopped"
                 if managed:
@@ -153,6 +139,53 @@ def run_once(
                         mode, run_id, "event" if evaluate else "clock", status, admitted_at
                     )
                 return status
+
+
+def evaluate_once(
+    mode: psycopg.Connection,
+    market: psycopg.Connection,
+    dispatch_dsn: str | None,
+    owner: str,
+    run_id: str,
+    digest: str,
+    auth_version: int,
+    *,
+    evaluate: bool,
+    poll_scope: str | None,
+    intent_enabled: bool,
+) -> str:
+    with (
+        psycopg.connect(dispatch_dsn, connect_timeout=3) if dispatch_dsn else nullcontext(None)
+    ) as writer:
+        if writer is not None:
+            writer.execute("SET LOCAL statement_timeout='3s'")
+            writer.execute("SET LOCAL transaction_timeout='5s'")
+        try:
+            result = sequence.replay(
+                mode,
+                market,
+                owner,
+                run_id,
+                digest,
+                auth_version,
+                ("mixed-event-" if evaluate else "mixed-clock-") + str(uuid4()),
+                clock_only=not evaluate,
+                automatic=evaluate,
+                dispatch_writer=writer,
+                poll_scope=poll_scope,
+                intent_enabled=intent_enabled,
+                refresh_series=frozenset(SCOPES[poll_scope]) if poll_scope else frozenset(),
+                retain_interrupt_observation=True,
+            )
+        except readiness.ClockRecoveryPending:
+            status = "waiting_clock_recovery"
+        except readiness.ClockPollPending:
+            status = "waiting_clock_poll"
+        except refresh.Waiting:
+            status = "waiting_refresh"
+        else:
+            status = ("evaluated" if evaluate else "clocked") if result else "idle"
+    return status
 
 
 def main() -> None:

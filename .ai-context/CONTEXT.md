@@ -4,6 +4,8 @@
 
 ## METADATA (메타데이터)
 
+- **최신 Phase 3 Session 65 (2026-11-30):** [retain independent observations on ordinary failure](phases/phase-03/2026-11-30-65.md). Base 24d20e2 local/remote matched; [Session64 Actions 46439606980](https://github.com/ELSAPHABA/Auto-Axe/actions/runs/46439606980) success. Managed enrolled independent journal retained after ordinary mode savepoint and dispatch writer rollback on expected errors, original failure surfaced, no successful poll record; direct replay/independent failure contract unchanged. PG17 2 passed (217.17s), nonintegration 527 passed (31.77s), static pass. Phase3 IN_PROGRESS. **Session65 NEXT 우선**.
+
 - **최신 Phase 3 Session 64 (2026-11-30):** [enrolled independent Stop before ordinary replay gates](phases/phase-03/2026-11-30-64.md). Base 8f2e445 local, origin a9221dd; prior push retry authentication blocked. New enrolled action worker evaluates independent Stop from verified immutable enrollment seed and current source snapshot before ordinary replay/clock gate, terminal wins even with corrupt unrelated history, nonterminal observation retained through ClockPollPending. Existing legacy/authority/coverage gates unchanged. PG17 2 passed (237.21s), nonintegration 527 passed (22.90s), static pass. Phase3 IN_PROGRESS. **Session64 NEXT 우선**.
 
 - **최신 Phase 3 Session 63 (2026-11-30):** [admitted collection attribution in Mixed witness replay](phases/phase-03/2026-11-30-63.md). Base a9221dd local/remote matched; [Session62 Actions 46433792878](https://github.com/ELSAPHABA/Auto-Axe/actions/runs/46433792878) success. Mixed witnessed pending replay and fresh tail classify contiguous scalar target advances by exact admitted job proof, independent target hits selectable, response/legacy/cadence excluded; complete optional origin tuple verified in history/anchor restore. Final PG17 3 passed (309.73s), nonintegration 526 passed (22.46s), static pass. No new schema/API change. Phase3 IN_PROGRESS. **Session63 NEXT 우선**.
@@ -252,6 +254,8 @@
 
 ## CURRENT STATE (현재 상태)
 
+**Session65 최신 보강:** independently verified observed Stop journal survives expected ordinary replay failure under the same run lock, with partial normal mode writes and dispatch writer rolled back; original error reported. General between-poll receipt transport and chronological terminal replay remain open. No schema/API changes.
+
 **Session64 최신 보강:** verified enrolled independent Stop runs ahead of ordinary mixed ledger restoration and Clock freshness, terminal cancellation under the same run lock; a nonterminal observation cannot bypass normal admission. No schema/API changes. General durable between-poll receipt replay and earliest unseen terminal prefix remain open.
 
 **Session63 최신 보강:** condition-only Mixed witness merge now uses complete admitted-job original attribution for changed scalar target references, including final fresh followup. Same exclusion during planning and replay; complete classification tuple audited for all new frames. Action-bearing/non-witness path and arbitrary unobserved/group chronological ordering remain conservative.
@@ -387,6 +391,8 @@ Local workspace /elsaphaba/Auto-Axe; main at Phase 0 entry clean 577b6533d5a0938
 Planning performed by one assistant through GitHub connector; Phase 0 by one assistant through local coding tools. No delegated coding agents. Local process/cleanup evidence in phase log.
 
 ## NEXT (후속 작업)
+
+**Session65 최신 재개 순서:** [Session65 NEXT](phases/phase-03/2026-11-30-65.md#next) 우선. Exact CI; independently witnessed receipt transport and chronological earliest terminal prefix; group/mixed event order, action/activation/ordinals/editor/full acceptance.
 
 **Session64 최신 재개 순서:** [Session64 NEXT](phases/phase-03/2026-11-30-64.md#next) 우선. Remote authentication/CI; independent durable witnessed receipt queue and chronological terminal prefix, group/mixed event order, action/activation/ordinals/editor/full acceptance.
 

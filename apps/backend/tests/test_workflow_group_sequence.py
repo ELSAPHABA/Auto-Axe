@@ -8,7 +8,7 @@ from pathlib import Path
 import psycopg
 import pytest
 from fastapi.testclient import TestClient
-from psycopg.errors import InsufficientPrivilege
+from psycopg.errors import DivisionByZero, InsufficientPrivilege
 from psycopg.types.json import Jsonb
 from test_workflow_core import edge, graph_data, node
 from test_workflow_db import IMAGE, ISSUER, ORIGIN, OTHER, OWNER, ROOT, SCOPES
@@ -31,6 +31,7 @@ from autoaxe.infrastructure import workflow_market_ingress as ingress
 from autoaxe.infrastructure import workflow_mixed_sequence as mixed_sequence
 from autoaxe.infrastructure import workflow_store as store
 from autoaxe.infrastructure.db_bootstrap import provision
+from autoaxe.infrastructure.jobs import enqueue
 from autoaxe.infrastructure.market_store import ingest, set_permission
 from autoaxe.infrastructure.sessions import create_session
 from autoaxe.infrastructure.workflow_mixed_preview import MixedPreviewInput
@@ -1746,9 +1747,122 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
                         "WHERE run_id=%s",
                         (isolated_run,),
                     ).fetchone() == (0,)
+                # Unlike a failed independent path, a failed ordinary
+                # replay must not erase the independently verified original.
+                with psycopg.connect(admin, dbname="autoaxe_dry_run") as c:
+                    old_hash = c.execute(
+                        "SELECT frame_hash FROM workflow.committed_mixed_history "
+                        "WHERE run_id=%s AND ordinal=2",
+                        (isolated_run,),
+                    ).fetchone()[0]
+                    c.execute(
+                        "UPDATE workflow.committed_mixed_history SET frame_hash=%s "
+                        "WHERE run_id=%s AND ordinal=2",
+                        ("0" * 64, isolated_run),
+                    )
+                try:
+                    with pytest.raises(store.Conflict, match="mixed frame integrity"):
+                        mixed_clock_once(*isolated_args, **action_opts)
+                    retained = isolated_history()
+                    assert [(r[0], r[1]) for r in retained] == [
+                        ("interrupt", 1),
+                        ("interrupt", 2),
+                        ("interrupt-backup", 1),
+                        ("interrupt-backup", 2),
+                    ]
+                    assert all(r[2]["coverage"] == "observed" for r in retained)
+                finally:
+                    with psycopg.connect(admin, dbname="autoaxe_dry_run") as c:
+                        c.execute(
+                            "UPDATE workflow.committed_mixed_history SET frame_hash=%s "
+                            "WHERE run_id=%s AND ordinal=2",
+                            (old_hash, isolated_run),
+                        )
                 assert mixed_clock_once(*isolated_args, **action_opts) == "evaluated"
+                assert isolated_history() == retained
                 next_scalar("isolated-action-hit", "4.6")
+                # Inject a real SQL failure after ordinary writes and an
+                # uncommitted market dispatch write. Both must roll back,
+                # but the independently observed original must survive.
+                real_ordinary = mixed_sequence.replay_ordinary
+                with psycopg.connect(dry) as c:
+                    normal_before = c.execute(
+                        "SELECT ordinal,frame_hash,result_hash "
+                        "FROM workflow.committed_mixed_history WHERE run_id=%s ORDER BY ordinal",
+                        (isolated_run,),
+                    ).fetchall()
+                    poll_before = c.execute(
+                        "SELECT kind,checked_at,result,continuity_since "
+                        "FROM workflow.committed_mixed_polls WHERE run_id=%s ORDER BY kind",
+                        (isolated_run,),
+                    ).fetchall()
+                failed_jobs = []
+
+                def fail_ordinary(*args, **kwargs):
+                    outcome = real_ordinary(*args, **kwargs)
+                    assert outcome is not None
+                    conn = args[0]
+                    assert mixed_refresh.pending(conn, isolated_run) is not None
+                    failed_jobs.append(
+                        enqueue(
+                            kwargs["dispatch_writer"],
+                            "collect",
+                            "poll:yfinance",
+                            "independent-observation-rollback-test",
+                            {"series_id": "UST_3M"},
+                        )
+                    )
+                    conn.execute("SELECT 1/0")
+                    raise AssertionError("division by zero must fail")
+
+                with monkeypatch.context() as failure:
+                    failure.setattr(mixed_sequence, "replay_ordinary", fail_ordinary)
+                    with pytest.raises(DivisionByZero):
+                        mixed_clock_once(*isolated_args, **action_opts)
+                after_failure = isolated_history()
+                assert [(r[0], r[1]) for r in after_failure] == [
+                    ("interrupt", 1),
+                    ("interrupt", 2),
+                    ("interrupt", 3),
+                    ("interrupt-backup", 1),
+                    ("interrupt-backup", 2),
+                    ("interrupt-backup", 3),
+                ]
+                assert all(r[2]["coverage"] == "observed" for r in after_failure)
+                with psycopg.connect(reader) as c:
+                    assert len(failed_jobs) == 1
+                    assert (
+                        c.execute(
+                            "SELECT id FROM ops.jobs WHERE id=%s", (failed_jobs[0],)
+                        ).fetchone()
+                        is None
+                    )
+                with psycopg.connect(dry) as c:
+                    assert mixed_refresh.pending(c, isolated_run) is None
+                    assert (
+                        c.execute(
+                            "SELECT ordinal,frame_hash,result_hash "
+                            "FROM workflow.committed_mixed_history WHERE run_id=%s "
+                            "ORDER BY ordinal",
+                            (isolated_run,),
+                        ).fetchall()
+                        == normal_before
+                    )
+                    assert (
+                        c.execute(
+                            "SELECT kind,checked_at,result,continuity_since "
+                            "FROM workflow.committed_mixed_polls WHERE run_id=%s ORDER BY kind",
+                            (isolated_run,),
+                        ).fetchall()
+                        == poll_before
+                    )
+                    assert c.execute(
+                        "SELECT count(*) FROM workflow.committed_mixed_action_attempts "
+                        "WHERE run_id=%s",
+                        (isolated_run,),
+                    ).fetchone() == (0,)
                 assert mixed_clock_once(*isolated_args, **action_opts) == "evaluated"
+                assert isolated_history() == after_failure
                 with psycopg.connect(dry) as c:
                     pending = mixed_refresh.pending(c, isolated_run)
                     assert pending and pending.targets == ()

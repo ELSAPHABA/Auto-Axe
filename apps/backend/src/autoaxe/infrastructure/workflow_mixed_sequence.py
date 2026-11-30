@@ -3,9 +3,10 @@
 from datetime import datetime, timedelta
 from typing import Annotated, Any, Literal
 
-from psycopg import Connection
+from psycopg import Connection, Error
+from psycopg.pq import TransactionStatus
 from psycopg.types.json import Jsonb
-from pydantic import Field
+from pydantic import Field, ValidationError
 
 from autoaxe.domain import workflow_calendar
 from autoaxe.domain import workflow_mixed_checkpoint as checkpoint
@@ -1433,6 +1434,14 @@ def enrolled_interrupt_snapshot(
     return clear, stopped, captured, pin
 
 
+class IndependentObservationRetained(Exception):
+    """Ordinary work rolled back; the caller may commit the independent journal."""
+
+    def __init__(self, error: Exception) -> None:
+        super().__init__("ordinary mixed evaluation failed after independent observation")
+        self.error = error
+
+
 def replay(
     mode: Connection[Any],
     market: Connection[Any],
@@ -1450,6 +1459,7 @@ def replay(
     refresh_series: frozenset[str] = frozenset(),
     intent_enabled: bool = False,
     initial_enrollment_scope: str | None = None,
+    retain_interrupt_observation: bool = False,
 ) -> MixedSequenceResult | None:
     if (clock_only and automatic) or ((clock_only or automatic) and body is not None):
         raise ValueError("mixed worker derives policies from committed history")
@@ -1502,6 +1512,86 @@ def replay(
         )
         if independent is not None and independent[1]:
             return None
+
+    # Only the managed worker owns the outer transaction and can preserve a
+    # successfully evaluated independent observation on an ordinary failure.
+    # Direct replay callers retain their existing all-or-nothing contract.
+    def ordinary() -> MixedSequenceResult | None:
+        return replay_ordinary(
+            mode,
+            market,
+            owner,
+            run_id,
+            digest,
+            auth_version,
+            request_id,
+            payload=payload,
+            fixture=fixture,
+            append=append,
+            managed=managed,
+            action_mode=action_mode,
+            now=now,
+            target=target,
+            independent=independent,
+            body=body,
+            clock_only=clock_only,
+            automatic=automatic,
+            dispatch_writer=dispatch_writer,
+            poll_scope=poll_scope,
+            refresh_series=refresh_series,
+            initial_enrollment_scope=initial_enrollment_scope,
+        )
+
+    if independent is None or not retain_interrupt_observation:
+        return ordinary()
+    waiting: Exception | None = None
+    try:
+        with mode.transaction():
+            try:
+                return ordinary()
+            except (
+                readiness.ClockPollPending,
+                readiness.ClockRecoveryPending,
+                refresh.Waiting,
+            ) as exc:
+                # These are ordinary control-flow barriers, not failures;
+                # their intentional writes must keep their prior semantics.
+                waiting = exc
+    except (store.Conflict, PermissionDenied, ValidationError, Error) as exc:
+        if mode.info.transaction_status != TransactionStatus.INTRANS:
+            # A lost connection or failed savepoint rollback is not a
+            # retainable observation; never claim the outer commit is safe.
+            raise
+        raise IndependentObservationRetained(exc) from exc
+    assert waiting is not None
+    raise waiting
+
+
+def replay_ordinary(
+    mode: Connection[Any],
+    market: Connection[Any],
+    owner: str,
+    run_id: str,
+    digest: str,
+    auth_version: int,
+    request_id: str,
+    *,
+    payload: store.Imported,
+    fixture: RunState,
+    append: bool,
+    managed: tuple[Any, ...] | None,
+    action_mode: bool,
+    now: datetime,
+    target: tuple[Any, ...] | None,
+    independent: tuple[bool, bool, mixed.Capture | None, str] | None,
+    body: mixed.MixedPreviewInput | None,
+    clock_only: bool,
+    automatic: bool,
+    dispatch_writer: Connection[Any] | None,
+    poll_scope: str | None,
+    refresh_series: frozenset[str],
+    initial_enrollment_scope: str | None,
+) -> MixedSequenceResult | None:
     totals = mode.execute(
         "SELECT count(*),COALESCE(max(ordinal),0),min(auth_version),max(auth_version) "
         "FROM workflow.committed_mixed_history WHERE run_id=%s",
