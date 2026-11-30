@@ -104,6 +104,8 @@ def enroll(
     run_id: str,
     digest: str,
     auth_version: int,
+    *,
+    refresh_scope: str | None = None,
 ) -> str:
     if not authority(app, owner, run_id, digest, auth_version):
         raise PermissionDenied("market ingress authority denied")
@@ -111,11 +113,12 @@ def enroll(
     if state.stopped or state.evaluation_seq or not clean_fixture_lane(mode, run_id):
         raise store.Conflict("market ingress requires fresh active fixture run")
     existing = mode.execute(
-        "SELECT status,auth_version FROM workflow.market_ingress_runs WHERE run_id=%s",
+        "SELECT status,auth_version,refresh_scope "
+        "FROM workflow.market_ingress_runs WHERE run_id=%s",
         (run_id,),
     ).fetchone()
     if existing:
-        if existing != ("active", auth_version):
+        if existing != ("active", auth_version, refresh_scope):
             raise store.Conflict("market ingress cannot re-enroll; start a new run")
         return "active"
     deps = dependencies(payload)
@@ -129,8 +132,9 @@ def enroll(
         version = row[0] if row else 0
         baselines.append((run_id, sid, source, permission, mapping, version, version))
     mode.execute(
-        "INSERT INTO workflow.market_ingress_runs(run_id,auth_version) VALUES (%s,%s)",
-        (run_id, auth_version),
+        "INSERT INTO workflow.market_ingress_runs(run_id,auth_version,refresh_scope) "
+        "VALUES (%s,%s,%s)",
+        (run_id, auth_version, refresh_scope),
     )
     for row in baselines:
         mode.execute(
@@ -241,6 +245,9 @@ def block(mode: Connection[Any], run_id: str, reason: str) -> str:
         "WHERE run_id=%s AND status='active'",
         (reason, run_id),
     )
+    from autoaxe.infrastructure.workflow_ingress_refresh import cancel
+
+    cancel(mode, run_id, reason)
     return "blocked"
 
 

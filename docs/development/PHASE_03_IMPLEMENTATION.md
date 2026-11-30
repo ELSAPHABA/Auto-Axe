@@ -17,6 +17,8 @@
 
 ## 현재 구조
 
+Session 39: committed ingress opt-in RefreshCoordinator (0054), append-only generation/hit/outcome journal, active scalar target selection, existing market queue and pending event barrier while ingress consumes refs. One committed followup with exact version ranges (including cadence zero-advance); incomplete/coalesced/deadline failure UNKNOWN, Stop/reset/block cancel; reference-only replay and anchor binding. Standalone group refresh, composite achievements, wider intents and full exit remain. [Session 39](../../.ai-context/phases/phase-03/2026-11-30-39.md).
+
 Session 38: explicit mixed DRY_RUN action enrollment (0053), condition-only projection of root terminals and separate append-only activation/rearm/action outcome/interrupt audit, independent post-refresh risk and original quote permission gate, reference-only intent hash with action ordinal 0. Actual group equity price trading denied by unchanged policy. Historical mixed GET/UI decision audit; standalone group/ingress refresh, wider action/interrupt and exit remain. [Session 38](../../.ai-context/phases/phase-03/2026-11-30-38.md).
 
 Session 37: 0052 mixed managed refresh generation with explicit immutable poll scope, related scalar/group source achievement paths, per-hit dedupe and reference-only parent/followup outcome binding. Uses existing authorized scalar queue, pending barrier and one committed snapshot followup, UNKNOWN on failure/timeout/unsupported group transport, Stop/reset cancellation. Group/ingress standalone refresh and committed Intent remain. [Session 37](../../.ai-context/phases/phase-03/2026-11-30-37.md).

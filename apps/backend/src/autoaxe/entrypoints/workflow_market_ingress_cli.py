@@ -3,10 +3,12 @@
 import argparse
 import os
 import time
+from contextlib import nullcontext
 
 import psycopg
 
 from autoaxe.domain.owner_access import is_configured_owner
+from autoaxe.entrypoints.market_poll_cli import SCOPES
 from autoaxe.infrastructure import workflow_ingress_evaluation as evaluation
 from autoaxe.infrastructure import workflow_ingress_monitor as monitor
 from autoaxe.infrastructure import workflow_market_ingress as ingress
@@ -24,9 +26,17 @@ def run_once(
     evaluate: bool = False,
     clock: bool = False,
     audit_through: int | None = None,
+    refresh_scope: str | None = None,
+    dispatch_dsn: str | None = None,
 ) -> str:
     if sum((enroll, evaluate, clock, audit_through is not None)) > 1:
         raise ValueError("enrollment, evaluation, clock and audit are separate operations")
+    if (
+        (refresh_scope is not None and (refresh_scope not in SCOPES or not (enroll or evaluate)))
+        or (dispatch_dsn is not None and (not evaluate or refresh_scope is None))
+        or (evaluate and refresh_scope is not None and dispatch_dsn is None)
+    ):
+        raise ValueError("explicit ingress refresh scope and dispatch DSN required")
     if not is_configured_owner(owner):
         raise PermissionError("configured owner required")
     with psycopg.connect(app_dsn, connect_timeout=3) as app:
@@ -44,15 +54,43 @@ def run_once(
                     ).fetchone()
                     if row is None:
                         raise PermissionError("owner grant missing")
-                    return ingress.enroll(app, mode, market, owner, run_id, digest, row[0])
+                    return ingress.enroll(
+                        app,
+                        mode,
+                        market,
+                        owner,
+                        run_id,
+                        digest,
+                        row[0],
+                        refresh_scope=refresh_scope,
+                    )
                 if audit_through is not None:
                     return evaluation.consume(
                         app, mode, market, owner, run_id, digest, audit_through=audit_through
                     )
                 if evaluate or clock:
-                    result = evaluation.consume(
-                        app, mode, market, owner, run_id, digest, clock_only=clock
-                    )
+                    with (
+                        psycopg.connect(dispatch_dsn, connect_timeout=3)
+                        if dispatch_dsn
+                        else nullcontext(None)
+                    ) as writer:
+                        if writer is not None:
+                            writer.execute("SET LOCAL statement_timeout='3s'")
+                            writer.execute("SET LOCAL transaction_timeout='5s'")
+                        result = evaluation.consume(
+                            app,
+                            mode,
+                            market,
+                            owner,
+                            run_id,
+                            digest,
+                            clock_only=clock,
+                            refresh_scope=refresh_scope,
+                            dispatch_writer=writer,
+                            refresh_series=frozenset(SCOPES[refresh_scope])
+                            if refresh_scope
+                            else frozenset(),
+                        )
                     monitor.record_poll(mode, market, run_id, "clock" if clock else "event", result)
                     return result
                 result = ingress.drain(app, mode, market, owner, run_id, digest)
@@ -73,6 +111,7 @@ def main() -> None:
         "--audit-through", type=int, help="audit one completed segment through its anchor"
     )
     parser.add_argument("--interval", type=int, default=5, choices=range(1, 61))
+    parser.add_argument("--refresh-scope", choices=sorted(SCOPES))
     args = parser.parse_args()
     app = os.getenv("AUTOAXE_APP_RUNTIME_DSN")
     dry = os.getenv("AUTOAXE_DRY_RUN_RUNTIME_DSN")
@@ -92,6 +131,10 @@ def main() -> None:
                 evaluate=args.evaluate,
                 clock=args.clock,
                 audit_through=args.audit_through,
+                refresh_scope=args.refresh_scope,
+                dispatch_dsn=os.getenv("AUTOAXE_MARKET_RUNTIME_DSN")
+                if args.evaluate and args.refresh_scope
+                else None,
             )
         except (ValueError, KeyError, PermissionError):
             print("market ingress: invalid run or authority unavailable", flush=True)

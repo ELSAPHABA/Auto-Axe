@@ -1,5 +1,10 @@
 # Phase 3 트러블슈팅
 
+## TS-03-35 — Ingress Refresh barrier 및 참조 재생
+
+- 0054 explicit scope opt-in, ingress receipt는 계속 수신하되 pending refresh 중 일반 event 평가 보류. 수집 완료 후 원본 version range와 hash를 보존한 한 번의 후속 평가; cadence 재사용은 zero-advance 허용. 만료/실패/coalesced gap/clock interruption은 UNKNOWN 및 memory clear. Stop/reset/권한 또는 원장 차단 시 세대 취소. Legacy hash 및 no-transport 유지.
+- Initial E501 및 test ingest() 반환 revision과 series version 혼동을 수정. PG17 actual DB job/receipt/advance/zero-advance/deadline/Stop/anchor audit 통과. 완료 Job/시각은 disposable admin SQL로 제어. 실제 transport/실거래 없음. [Session 39](../../.ai-context/phases/phase-03/2026-11-30-39.md).
+
 ## TS-03-34 — 확정 혼합 DRY_RUN Intent 및 Interrupt
 
 - 0053 mixed action enrollment은 명시적 --dry-run-intents 및 scope 필요. Root action은 조건 projection으로 평가하되 별도 activation/rearm/outcome 원장 사용. 성공한 refresh 이후 현재 권한/price mapping/TTL/수량·누적 한도/Stop gate를 모두 확인. 실제 group regular price trading 권한은 hard deny 유지: source_trading_denied 정상 차단이며 실거래 권한 변경 금지.

@@ -12,6 +12,7 @@ from autoaxe.domain import workflow_committed_clock as clock
 from autoaxe.domain import workflow_reference_checkpoint as checkpoint
 from autoaxe.domain.canonical import canonical_sha256
 from autoaxe.domain.stock_groups import Id, Model, Time
+from autoaxe.domain.types import decimal_string, utc_string
 from autoaxe.domain.workflow_calendar import Cycle, new_cycle
 from autoaxe.domain.workflow_core import (
     CommittedObservation,
@@ -23,8 +24,11 @@ from autoaxe.domain.workflow_core import (
     Truth,
     evaluate,
 )
+from autoaxe.domain.workflow_refresh_scope import Trace
 from autoaxe.infrastructure import workflow_ingress_readiness as readiness
+from autoaxe.infrastructure import workflow_ingress_refresh as refresh
 from autoaxe.infrastructure import workflow_market_ingress as ingress
+from autoaxe.infrastructure import workflow_mixed_refresh as dispatch
 from autoaxe.infrastructure import workflow_store as store
 from autoaxe.infrastructure.market_store import PermissionDenied
 
@@ -54,6 +58,8 @@ class Frame(Model):
     approval_hash: Hash
     points: dict[str, FramePoint]
     kind: Literal["clock"] | None = Field(default=None, exclude_if=lambda value: value is None)
+    refresh_generation: Hash | None = Field(default=None, exclude_if=lambda v: v is None)
+    refresh_rejected: Literal[True] | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 class ResetAnchor(Model):
@@ -284,6 +290,7 @@ def load_anchor(
     for expected, item in enumerate(rows, anchor.previous_ordinal + 1):
         if item[0] != expected or canonical_sha256(item[2]) != item[3]:
             raise store.Conflict("reset anchor retained frame mismatch")
+        refresh.verify_outcome(mode, Frame.model_validate(item[2]))
         chain = extend(chain, item[0], item[3], item[4], item[5])
     last = rows[-1]
     frame = Frame.model_validate(last[2])
@@ -381,7 +388,7 @@ def resolve(
     # still require immutable original quality, time, mapping and authority.
     with market.cursor(row_factory=dict_row) as cur:
         original = cur.execute(
-            """SELECT o.value,o.quality,o.metadata FROM market.source_events e
+            """SELECT o.value,o.quality,o.metadata,e.payload_hash FROM market.source_events e
                JOIN market.observations o
                  ON (o.partition_at,o.observation_id)=(e.partition_at,e.observation_id)
                WHERE e.observation_id=%s AND e.series_id=%s AND o.series_id=e.series_id""",
@@ -399,6 +406,16 @@ def resolve(
         or metadata.get("invalidated") is True
     ):
         return None
+    if original["payload_hash"] != canonical_sha256(
+        {
+            "value": decimal_string(original["value"]),
+            "source_event_at": utc_string(at),
+            "quality": original["quality"],
+            "metadata": metadata,
+            "mapping_version": row["mapping_version"],
+        }
+    ):
+        raise store.Conflict("ingress source payload hash mismatch")
     return CommittedObservation(
         series_id=sid,
         observation_id=row["observation_id"],
@@ -414,11 +431,45 @@ def step(
     state: RunState,
     frame: Frame,
     observations: tuple[CommittedObservation, ...],
+    *,
+    trace: Trace | None = None,
 ) -> tuple[RunState, str, dict[str, Any]]:
     if frame.run_id != state.run_id or frame.approval_hash != payload.graph.approval_hash():
         raise store.Conflict("ingress frame binding mismatch")
     workflows = {(g.workflow_id, g.workflow_version): g for g in payload.children}
-    if frame.kind == "clock":
+    if frame.refresh_rejected:
+        if (
+            frame.kind
+            or not frame.refresh_generation
+            or observations
+            or any(p.reason == "ready" for p in frame.points.values())
+        ):
+            raise store.Conflict("rejected refresh cannot evaluate observations")
+        result = evaluate(
+            payload.graph,
+            state.model_copy(update={"memory": {}, "children": {}}),
+            CommittedSequenceEvaluation(
+                event_id=canonical_sha256(frame.model_dump(mode="json")),
+                evaluation_at=frame.as_of,
+                observations=(),
+            ),
+            workflows=workflows,
+        )
+        result = result.model_copy(
+            update={
+                "state": result.state.model_copy(update={"memory": {}, "children": {}}),
+                "source_quality_ok": False,
+                "nodes": {
+                    n.node_id: NodeResult(
+                        raw=Truth.UNKNOWN, effective=Truth.UNKNOWN, reason="refresh_rejected"
+                    )
+                    for n in payload.graph.nodes
+                },
+            }
+        )
+    elif frame.kind == "clock":
+        if frame.refresh_generation:
+            raise store.Conflict("clock cannot be a refresh followup")
         result = clock.transition(
             payload.graph,
             state,
@@ -437,6 +488,7 @@ def step(
                 observations=observations,
             ),
             workflows=workflows,
+            invocation_trace=trace,
         )
     if (
         result.new_intents
@@ -540,14 +592,24 @@ def consume(
     *,
     clock_only: bool = False,
     audit_through: int | None = None,
+    refresh_scope: str | None = None,
+    dispatch_writer: Connection[Any] | None = None,
+    refresh_series: frozenset[str] = frozenset(),
 ) -> str:
     if audit_through is not None and (clock_only or not 1 <= audit_through <= MAX_LEDGER_FRAMES):
         raise ValueError("invalid reset segment audit ordinal")
     config = mode.execute(
-        "SELECT auth_version FROM workflow.market_ingress_runs WHERE run_id=%s", (run_id,)
+        "SELECT auth_version,refresh_scope FROM workflow.market_ingress_runs WHERE run_id=%s",
+        (run_id,),
     ).fetchone()
     if config is None:
         raise store.Conflict("market ingress not enrolled")
+    if (
+        not clock_only
+        and audit_through is None
+        and (config[1] != refresh_scope or (refresh_scope is not None and dispatch_writer is None))
+    ):
+        raise store.Conflict("ingress refresh enrollment scope mismatch")
     allowed = ingress.authority(app, owner, run_id, digest, config[0])
     payload, fixture = store._run(mode, owner, run_id, digest)
     current = mode.execute(
@@ -677,6 +739,7 @@ def consume(
             raise store.Conflict("consumer replay segment gap")
         for ordinal, at, raw, frame_hash, result_hash, projection in history:
             frame = Frame.model_validate(raw)
+            refresh.verify_outcome(mode, frame)
             if (
                 frame.ordinal != ordinal
                 or frame.as_of != at
@@ -745,7 +808,7 @@ def consume(
                     raise store.Conflict("consumer clock frame invalid")
                 if (crossed or not active) and observations:
                     raise store.Conflict("clock frame retains input across session boundary")
-            elif not 1 <= advanced <= MAX_ADVANCE:
+            elif not (0 if frame.refresh_generation else 1) <= advanced <= MAX_ADVANCE:
                 raise store.Conflict("consumer frame advance invalid")
             else:
                 market_frames += 1
@@ -753,6 +816,12 @@ def consume(
                     raise store.Conflict("consumer event frame capacity")
             before = state
             state, computed, view = step(payload, state, frame, tuple(observations))
+            if (
+                frame.refresh_generation
+                and not frame.refresh_rejected
+                and not view["source_quality_ok"]
+            ):
+                raise store.Conflict("applied refresh requires complete quality")
             if (computed, view) != (result_hash, projection):
                 raise store.Conflict("consumer replay mismatch")
             chain = extend(chain, ordinal, frame_hash, result_hash, projection)
@@ -818,13 +887,25 @@ def consume(
             wait = readiness.barrier(poll_evidence, poll_now, latest)
             if wait is not None:
                 return wait
-        if not clock_only and cursor == latest:
+        generation = refresh.pending(mode, run_id)
+        if not clock_only and cursor == latest and generation is None:
             return "idle"
         resetting = bool(prior_points and clock.boundary(payload.graph, state, now)[0])
         if not clock_only and (
             resetting or market_frames >= MAX_FRAMES or clock_frames >= MAX_CLOCK_FRAMES
         ):
             return "waiting_checkpoint"
+        if (
+            not clock_only
+            and generation is not None
+            and clock.due(
+                payload.graph,
+                state,
+                now,
+                workflows,
+            )
+        ):
+            return "waiting_clock_poll"
         # Process at most one bounded batch. If a series backlog exceeds the
         # budget, block instead of pretending that missing intermediates were
         # seen. A coalesced series is explicitly UNKNOWN for this frame.
@@ -832,6 +913,27 @@ def consume(
             return ingress.block(mode, run_id, "consumer_backlog_capacity")
         if state.evaluation_at is not None and now <= state.evaluation_at:
             raise store.Conflict("consumer clock regression")
+        refresh_status = None
+        if generation is not None and not clock_only:
+            if (
+                generation.epoch != state.reset_epoch
+                or generation.parent_ordinal != state.evaluation_seq
+                or not prior_points
+                or any(p.reason != "ready" for p in prior_points.values())
+            ):
+                refresh_status = "clock_or_input_discontinuity"
+            else:
+                refresh_status = dispatch.progress(
+                    market,
+                    dispatch_writer,
+                    generation,
+                    refresh_series,
+                    deps,
+                    now,
+                    poll_now,
+                )
+                if refresh_status == "waiting":
+                    return "waiting_refresh"
         points = {}
         current_observations = []
         crossed = False
@@ -896,6 +998,7 @@ def consume(
             approval_hash=payload.graph.approval_hash(),
             points=points,
             kind="clock" if clock_only else None,
+            refresh_generation=generation.generation if generation and not clock_only else None,
         )
         if clock_only:
             lost_ready = any(
@@ -908,7 +1011,58 @@ def consume(
                 return "waiting_checkpoint"
         if frame.ordinal > MAX_LEDGER_FRAMES:
             return ingress.block(mode, run_id, "consumer_ledger_capacity")
-        after, result_hash, projection = step(payload, state, frame, tuple(current_observations))
+        if generation is not None and not clock_only:
+            if store.db_now(mode) >= generation.deadline_at:
+                refresh_status = "deadline"
+            if refresh_status == "ready" and any(p.reason != "ready" for p in points.values()):
+                refresh_status = "snapshot_incomplete_or_coalesced"
+            if refresh_status != "ready":
+                frame = frame.model_copy(
+                    update={
+                        "refresh_rejected": True,
+                        "points": {
+                            sid: p.model_copy(update={"reason": "await_new_event"})
+                            if p.version > baseline[sid]
+                            else p
+                            for sid, p in points.items()
+                        },
+                    }
+                )
+                current_observations = []
+        trace: Trace = {}
+        after, result_hash, projection = step(
+            payload,
+            state,
+            frame,
+            tuple(current_observations),
+            trace=trace,
+        )
+        if (
+            generation is not None
+            and not clock_only
+            and not frame.refresh_rejected
+            and (
+                not projection["source_quality_ok"] or store.db_now(mode) >= generation.deadline_at
+            )
+        ):
+            refresh_status = (
+                "deadline"
+                if store.db_now(mode) >= generation.deadline_at
+                else "snapshot_incomplete"
+            )
+            frame = frame.model_copy(
+                update={
+                    "refresh_rejected": True,
+                    "points": {
+                        sid: p.model_copy(update={"reason": "await_new_event"})
+                        if p.version > baseline[sid]
+                        else p
+                        for sid, p in points.items()
+                    },
+                }
+            )
+            current_observations = []
+            after, result_hash, projection = step(payload, state, frame, ())
         raw = frame.model_dump(mode="json")
         chain = extend(chain, frame.ordinal, canonical_sha256(raw), result_hash, projection)
         new_anchor = make_anchor(
@@ -955,4 +1109,27 @@ def consume(
     )
     if new_anchor:
         insert_anchor(mode, new_anchor)
+    if generation is not None and not clock_only:
+        refresh.finish(
+            mode,
+            run_id,
+            generation,
+            "rejected" if frame.refresh_rejected else "applied",
+            str(refresh_status) if frame.refresh_rejected else "one_followup_evaluation",
+            frame.ordinal,
+        )
+    elif clock_only and after.reset_epoch != state.reset_epoch:
+        refresh.cancel(mode, run_id, "reset_epoch_changed")
+    elif not clock_only and refresh_scope is not None and projection["source_quality_ok"]:
+        refresh.queue(
+            mode,
+            payload,
+            state,
+            after,
+            prior_points,
+            frame,
+            {k: NodeResult.model_validate(v) for k, v in projection["nodes"].items()},
+            trace,
+            store.db_now(mode),
+        )
     return "clocked" if clock_only else "evaluated"

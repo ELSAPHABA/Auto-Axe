@@ -18,6 +18,7 @@ WAITING = {
     "waiting_clock_poll",
     "waiting_clock_recovery",
     "waiting_ingress_snapshot",
+    "waiting_refresh",
 }
 
 
