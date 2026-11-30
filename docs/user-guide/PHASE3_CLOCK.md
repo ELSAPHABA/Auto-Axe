@@ -234,6 +234,12 @@ apps/backend/.venv/Scripts/python.exe -m pytest apps/backend/tests/test_workflow
 - 관련 신규 조건 달성 및 action TRUE에서 activation/ordinal0, 성공한 refresh 이후 확정 스냅샷/독립 Risk Gate. 원본 가격/수익률을 mode DB에 복제하지 않음. 명시 원본 상세 조회에서 과거 awaiting_refresh/intent/rejected와 이유를 확인한다. 현재 신호 또는 실제 주문 허가 아님.
 - 현재 NVDA/QLD regular price는 preview-only로 trading gate가 거부하므로 실제 정책에서는 Intent가 생성되지 않는다. 권한 확대나 실거래 호출을 하지 않는다. Stop은 pending action을 취소하고 별도 감사 기록으로 보존한다. 실행 scope 및 stateful Stop 등 제한은 Session 38 기록 참조.
 
+## 독립 Interrupt 관측 Worker (Session 66)
+
+- 기존 action-enabled mixed 등록 및 0060 enrollment proof가 있는 run에 `python -m autoaxe.entrypoints.workflow_mixed_clock_cli <run_id> --interrupt-only --once` 또는 `--interrupt-only --interval 1` 명시 실행. 기존 app/dry-run runtime 및 market read DSN, configured owner 환경변수 필요. 별도 시장 runtime DSN 불필요. 일반 Clock/Event worker와 동일 run lock을 사용한다.
+- observed는 관측 poll 완료이며 모든 경로가 ready/FALSE라는 뜻이 아니다. 현재 검증된 TRUE는 stopped 및 기존 pending 작업 취소; 이미 stopped run은 재개되지 않는다. 일반 Clock readiness, 정상 평가 프레임, 신규 Refresh/Action 생성 없이 독립 원장만 진행한다.
+- 실제 관측되지 않은 중간 원본을 복원하지 않고 기존 gap/unknown 차단을 유지한다. 별도 observer는 일반 Clock/Event worker를 대체하지 않으며 실제 공급원 호출/거래 허가/자동 서비스 설치를 의미하지 않는다.
+
 ## 독립 Market Ingress 즉시 갱신 (Session 39)
 
 - 0054 이후 신규 run에 `python -m autoaxe.entrypoints.workflow_market_ingress_cli <run_id> --enroll --refresh-scope yahoo-treasury`로 명시 등록. Ingress와 Clock 명령은 기존대로; event worker에 `--evaluate --refresh-scope yahoo-treasury` 및 AUTOAXE_MARKET_RUNTIME_DSN 설정. 기존 scope 없는 등록은 변경할 수 없고 새 run이 필요하다.

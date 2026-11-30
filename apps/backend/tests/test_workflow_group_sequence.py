@@ -1778,6 +1778,10 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
                             "WHERE run_id=%s AND ordinal=2",
                             (old_hash, isolated_run),
                         )
+                # A separate observer can consume the same original without
+                # ordinary clock or dispatch activity or duplicate history.
+                assert mixed_clock_once(*isolated_args, interrupt_only=True) == "observed"
+                assert isolated_history() == retained
                 assert mixed_clock_once(*isolated_args, **action_opts) == "evaluated"
                 assert isolated_history() == retained
                 next_scalar("isolated-action-hit", "4.6")
@@ -1797,6 +1801,24 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
                         (isolated_run,),
                     ).fetchall()
                 failed_jobs = []
+                unavailable = {
+                    **action_opts,
+                    "dispatch_dsn": psycopg.conninfo.make_conninfo(
+                        writer, dbname="autoaxe_missing_dispatch_database"
+                    ),
+                }
+                with pytest.raises(psycopg.OperationalError):
+                    mixed_clock_once(*isolated_args, **unavailable)
+                retained_without_writer = isolated_history()
+                assert [(r[0], r[1]) for r in retained_without_writer] == [
+                    ("interrupt", 1),
+                    ("interrupt", 2),
+                    ("interrupt", 3),
+                    ("interrupt-backup", 1),
+                    ("interrupt-backup", 2),
+                    ("interrupt-backup", 3),
+                ]
+                assert all(r[2]["coverage"] == "observed" for r in retained_without_writer)
 
                 def fail_ordinary(*args, **kwargs):
                     outcome = real_ordinary(*args, **kwargs)
@@ -1820,6 +1842,7 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
                     with pytest.raises(DivisionByZero):
                         mixed_clock_once(*isolated_args, **action_opts)
                 after_failure = isolated_history()
+                assert after_failure == retained_without_writer
                 assert [(r[0], r[1]) for r in after_failure] == [
                     ("interrupt", 1),
                     ("interrupt", 2),
@@ -1899,7 +1922,7 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
                         (isolated_run,),
                     )
                 next_scalar("isolated-terminal", "5.1")
-                assert mixed_clock_once(*isolated_args, **action_opts) == "stopped"
+                assert mixed_clock_once(*isolated_args, **unavailable) == "stopped"
                 history = isolated_history()
                 assert history[:-1] == corrupted
                 assert history[-1][:2] == ("interrupt-backup", 4)
@@ -2201,6 +2224,16 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
                 == "active"
             )
             next_scalar("stale-clock-low", "4.41")
+            assert mixed_clock_once(*stale_args, interrupt_only=True) == "observed"
+            with psycopg.connect(dry) as c:
+                assert c.execute(
+                    "SELECT count(*) FROM workflow.committed_mixed_polls WHERE run_id=%s",
+                    (stale_run,),
+                ).fetchone() == (0,)
+                assert c.execute(
+                    "SELECT count(*) FROM workflow.committed_mixed_history WHERE run_id=%s",
+                    (stale_run,),
+                ).fetchone() == (1,)
             assert mixed_clock_once(*stale_args, **action_opts) == "waiting_clock_poll"
             with psycopg.connect(dry) as c:
                 assert c.execute(
@@ -2214,7 +2247,7 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
                     (stale_run,),
                 ).fetchall() == [(1, "observed"), (2, "observed")]
             next_scalar("stale-clock-stop", "5.1")
-            assert mixed_clock_once(*stale_args, **action_opts) == "stopped"
+            assert mixed_clock_once(*stale_args, interrupt_only=True) == "stopped"
             with psycopg.connect(dry) as c:
                 terminal = c.execute(
                     "SELECT as_of,evidence,evidence_hash FROM workflow.committed_mixed_interrupts "
@@ -2233,6 +2266,7 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
                     (stale_run,),
                 ).fetchone() == (0,)
             next_scalar("stale-clock-after-stop", "4.4")
+            assert mixed_clock_once(*stale_args, interrupt_only=True) == "stopped"
             assert mixed_clock_once(*stale_args, **action_opts) == "stopped"
             with psycopg.connect(dry) as c:
                 assert (

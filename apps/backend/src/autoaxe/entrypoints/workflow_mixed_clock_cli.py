@@ -3,7 +3,8 @@
 import argparse
 import os
 import time
-from contextlib import nullcontext
+from collections.abc import Iterator
+from contextlib import contextmanager
 from uuid import uuid4
 
 import psycopg
@@ -30,9 +31,10 @@ def run_once(
     poll_scope: str | None = None,
     dispatch_dsn: str | None = None,
     intent_enabled: bool = False,
+    interrupt_only: bool = False,
 ) -> str:
-    if enroll and evaluate:
-        raise ValueError("enrollment and evaluation are separate operations")
+    if sum((enroll, evaluate, interrupt_only)) > 1:
+        raise ValueError("enrollment, evaluation and interrupt observation are separate operations")
     if (
         (poll_scope is not None and poll_scope not in SCOPES)
         or (dispatch_dsn is not None and (not evaluate or poll_scope is None))
@@ -111,6 +113,22 @@ def run_once(
                     raise store.Conflict("mixed worker not enrolled")
                 if managed and managed[0] != row[0]:
                     raise PermissionDenied("mixed worker authority changed")
+                if interrupt_only:
+                    sequence.replay(
+                        mode,
+                        market,
+                        owner,
+                        run_id,
+                        digest,
+                        row[0],
+                        "mixed-interrupt-" + str(uuid4()),
+                        interrupt_only=True,
+                    )
+                    return (
+                        "stopped"
+                        if store._run(mode, owner, run_id, digest)[1].stopped
+                        else "observed"
+                    )
                 admitted_at = store.db_now(mode)
                 try:
                     status = evaluate_once(
@@ -141,6 +159,14 @@ def run_once(
                 return status
 
 
+@contextmanager
+def dispatch_connection(dsn: str) -> Iterator[psycopg.Connection]:
+    with psycopg.connect(dsn, connect_timeout=3) as writer:
+        writer.execute("SET LOCAL statement_timeout='3s'")
+        writer.execute("SET LOCAL transaction_timeout='5s'")
+        yield writer
+
+
 def evaluate_once(
     mode: psycopg.Connection,
     market: psycopg.Connection,
@@ -154,38 +180,30 @@ def evaluate_once(
     poll_scope: str | None,
     intent_enabled: bool,
 ) -> str:
-    with (
-        psycopg.connect(dispatch_dsn, connect_timeout=3) if dispatch_dsn else nullcontext(None)
-    ) as writer:
-        if writer is not None:
-            writer.execute("SET LOCAL statement_timeout='3s'")
-            writer.execute("SET LOCAL transaction_timeout='5s'")
-        try:
-            result = sequence.replay(
-                mode,
-                market,
-                owner,
-                run_id,
-                digest,
-                auth_version,
-                ("mixed-event-" if evaluate else "mixed-clock-") + str(uuid4()),
-                clock_only=not evaluate,
-                automatic=evaluate,
-                dispatch_writer=writer,
-                poll_scope=poll_scope,
-                intent_enabled=intent_enabled,
-                refresh_series=frozenset(SCOPES[poll_scope]) if poll_scope else frozenset(),
-                retain_interrupt_observation=True,
-            )
-        except readiness.ClockRecoveryPending:
-            status = "waiting_clock_recovery"
-        except readiness.ClockPollPending:
-            status = "waiting_clock_poll"
-        except refresh.Waiting:
-            status = "waiting_refresh"
-        else:
-            status = ("evaluated" if evaluate else "clocked") if result else "idle"
-    return status
+    try:
+        result = sequence.replay(
+            mode,
+            market,
+            owner,
+            run_id,
+            digest,
+            auth_version,
+            ("mixed-event-" if evaluate else "mixed-clock-") + str(uuid4()),
+            clock_only=not evaluate,
+            automatic=evaluate,
+            dispatch_context=(lambda: dispatch_connection(dispatch_dsn)) if dispatch_dsn else None,
+            poll_scope=poll_scope,
+            intent_enabled=intent_enabled,
+            refresh_series=frozenset(SCOPES[poll_scope]) if poll_scope else frozenset(),
+            retain_interrupt_observation=True,
+        )
+    except readiness.ClockRecoveryPending:
+        return "waiting_clock_recovery"
+    except readiness.ClockPollPending:
+        return "waiting_clock_poll"
+    except refresh.Waiting:
+        return "waiting_refresh"
+    return ("evaluated" if evaluate else "clocked") if result else "idle"
 
 
 def main() -> None:
@@ -194,6 +212,7 @@ def main() -> None:
     lane = parser.add_mutually_exclusive_group()
     lane.add_argument("--enroll", action="store_true")
     lane.add_argument("--evaluate", action="store_true")
+    lane.add_argument("--interrupt-only", action="store_true")
     parser.add_argument("--once", action="store_true")
     parser.add_argument("--interval", type=int, default=5, choices=range(1, 61))
     parser.add_argument("--refresh-scope", choices=sorted(SCOPES))
@@ -215,6 +234,7 @@ def main() -> None:
                 args.run_id,
                 enroll=args.enroll,
                 evaluate=args.evaluate,
+                interrupt_only=args.interrupt_only,
                 poll_scope=args.refresh_scope,
                 intent_enabled=args.dry_run_intents,
                 dispatch_dsn=os.getenv("AUTOAXE_MARKET_RUNTIME_DSN")
@@ -229,7 +249,7 @@ def main() -> None:
             if args.once or args.enroll:
                 raise SystemExit(1) from None
         else:
-            if args.once or args.enroll or result != "idle":
+            if args.once or args.enroll or result not in {"idle", "observed"}:
                 print("mixed clock: " + result, flush=True)
             if args.once or args.enroll or result == "stopped":
                 return

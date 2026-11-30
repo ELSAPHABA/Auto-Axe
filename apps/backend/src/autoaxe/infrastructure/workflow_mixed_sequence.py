@@ -1,5 +1,7 @@
 """Bounded mixed history: immutable original references, no persisted numeric state."""
 
+from collections.abc import Callable
+from contextlib import AbstractContextManager, nullcontext
 from datetime import datetime, timedelta
 from typing import Annotated, Any, Literal
 
@@ -1460,11 +1462,18 @@ def replay(
     intent_enabled: bool = False,
     initial_enrollment_scope: str | None = None,
     retain_interrupt_observation: bool = False,
+    dispatch_context: Callable[[], AbstractContextManager[Connection[Any] | None]] | None = None,
+    interrupt_only: bool = False,
 ) -> MixedSequenceResult | None:
-    if (clock_only and automatic) or ((clock_only or automatic) and body is not None):
+    if (
+        sum((clock_only, automatic, interrupt_only)) > 1
+        or ((clock_only or automatic or interrupt_only) and body is not None)
+        or (dispatch_writer is not None and dispatch_context is not None)
+        or (interrupt_only and (dispatch_writer is not None or dispatch_context is not None))
+    ):
         raise ValueError("mixed worker derives policies from committed history")
     payload, fixture = store._run(mode, owner, run_id, digest)
-    append = body is not None or clock_only or automatic
+    append = body is not None or clock_only or automatic or interrupt_only
     if append and (fixture.stopped or fixture.evaluation_seq):
         raise store.Conflict("mixed sequence requires fresh active run")
     if mode.execute(
@@ -1504,7 +1513,9 @@ def replay(
         (run_id, request_id),
     ).fetchone()
     independent = None
-    if action_mode and (automatic or clock_only) and target is None:
+    if interrupt_only and (not action_mode or target is not None):
+        raise store.Conflict("independent interrupt requires enrolled action run")
+    if action_mode and (automatic or clock_only or interrupt_only) and target is None:
         # Terminal safety precedes even ordinary history integrity and clock
         # admission. A nonterminal observation does not bypass either gate.
         independent = enrolled_interrupt_snapshot(
@@ -1512,11 +1523,15 @@ def replay(
         )
         if independent is not None and independent[1]:
             return None
+    if interrupt_only:
+        if independent is None:
+            raise store.Conflict("independent interrupt requires enrollment proof")
+        return None
 
     # Only the managed worker owns the outer transaction and can preserve a
     # successfully evaluated independent observation on an ordinary failure.
     # Direct replay callers retain their existing all-or-nothing contract.
-    def ordinary() -> MixedSequenceResult | None:
+    def ordinary(writer: Connection[Any] | None) -> MixedSequenceResult | None:
         return replay_ordinary(
             mode,
             market,
@@ -1536,35 +1551,47 @@ def replay(
             body=body,
             clock_only=clock_only,
             automatic=automatic,
-            dispatch_writer=dispatch_writer,
+            dispatch_writer=writer,
             poll_scope=poll_scope,
             refresh_series=refresh_series,
             initial_enrollment_scope=initial_enrollment_scope,
         )
 
-    if independent is None or not retain_interrupt_observation:
-        return ordinary()
     waiting: Exception | None = None
-    try:
-        with mode.transaction():
+
+    def dispatch() -> MixedSequenceResult | None:
+        nonlocal waiting
+        # Open the optional writer only after the independent observation.
+        # A control-flow wait still commits intentional admission writes;
+        # a real error must escape the writer context and roll them back.
+        with dispatch_context() if dispatch_context else nullcontext(dispatch_writer) as writer:
             try:
-                return ordinary()
+                return ordinary(writer)
             except (
                 readiness.ClockPollPending,
                 readiness.ClockRecoveryPending,
                 refresh.Waiting,
             ) as exc:
-                # These are ordinary control-flow barriers, not failures;
-                # their intentional writes must keep their prior semantics.
                 waiting = exc
+        return None
+
+    if independent is None or not retain_interrupt_observation:
+        result = dispatch()
+        if waiting is not None:
+            raise waiting
+        return result
+    try:
+        with mode.transaction():
+            result = dispatch()
     except (store.Conflict, PermissionDenied, ValidationError, Error) as exc:
         if mode.info.transaction_status != TransactionStatus.INTRANS:
             # A lost connection or failed savepoint rollback is not a
             # retainable observation; never claim the outer commit is safe.
             raise
         raise IndependentObservationRetained(exc) from exc
-    assert waiting is not None
-    raise waiting
+    if waiting is not None:
+        raise waiting
+    return result
 
 
 def replay_ordinary(

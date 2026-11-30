@@ -1,5 +1,11 @@
 # Phase 3 트러블슈팅
 
+## TS-03-61 — 별도 Interrupt 관측과 수집 DB 연결 장애 격리
+
+- 명시적인 enrolled observer --interrupt-only는 동일 run lock 및 immutable enrollment proof, 독립 원장/Stop audit 사용. 일반 Clock readiness 및 평가/새 Refresh/Action 생성 없음. 실제 Stop은 기존 pending 작업 취소. observed는 poll 완료이며 경로 전체 ready를 의미하지 않음.
+- 일반 event worker의 market dispatch writer를 독립 평가 이후 ordinary savepoint 내부 lazy context로 이동. 연결 실패에도 검증된 독립 관측 보존, terminal TRUE는 writer 연결 없이 종료. 기존 intentional waiting/직접 replay 호환 유지. 실제 PG17 missing DB connection, retry dedupe, corrupt sibling/ordinary suffix 및 writer 불가 상황의 terminal, standalone observation 검증: 2 passed (245.61s), static pass. [Session66](../../.ai-context/phases/phase-03/2026-11-30-66.md).
+- 전체 비통합 회귀 527 passed, 21 deselected, 2 dependency warnings (19.78s), exit0. Ruff check/format, mypy, schema, CLI help, git diff check passed.
+
 ## TS-03-60 — 일반 평가 실패 후 검증된 독립 관측 보존
 
 - Managed enrolled lane retains verified independent journal when ordinary replay savepoint rolls back and dispatch writer rolls back; outer mode transaction must still be INTRANS, original error surfaced after commit, no success poll evidence. Direct replay and failed independent lane unchanged. No new schema or inference of unobserved events.

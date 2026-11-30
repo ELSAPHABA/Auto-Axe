@@ -4,6 +4,8 @@
 
 ## METADATA (메타데이터)
 
+- **최신 Phase 3 Session 66 (2026-11-30):** [independent observer and deferred dispatch connection](phases/phase-03/2026-11-30-66.md). Base 92e8f5f local/remote matched; independent enrolled observer CLI --interrupt-only, no ordinary evaluation/readiness/dispatch/action creation. Normal managed event worker opens writer only after independent Stop, inside ordinary savepoint; connection failure retains verified observation and terminal avoids writer entirely. PG17 2 passed (245.61s), nonintegration 527 passed (19.78s), static pass. Phase3 IN_PROGRESS. **Session66 NEXT 우선**.
+
 - **최신 Phase 3 Session 65 (2026-11-30):** [retain independent observations on ordinary failure](phases/phase-03/2026-11-30-65.md). Base 24d20e2 local/remote matched; [Session64 Actions 46439606980](https://github.com/ELSAPHABA/Auto-Axe/actions/runs/46439606980) success. Managed enrolled independent journal retained after ordinary mode savepoint and dispatch writer rollback on expected errors, original failure surfaced, no successful poll record; direct replay/independent failure contract unchanged. PG17 2 passed (217.17s), nonintegration 527 passed (31.77s), static pass. Phase3 IN_PROGRESS. **Session65 NEXT 우선**.
 
 - **최신 Phase 3 Session 64 (2026-11-30):** [enrolled independent Stop before ordinary replay gates](phases/phase-03/2026-11-30-64.md). Base 8f2e445 local, origin a9221dd; prior push retry authentication blocked. New enrolled action worker evaluates independent Stop from verified immutable enrollment seed and current source snapshot before ordinary replay/clock gate, terminal wins even with corrupt unrelated history, nonterminal observation retained through ClockPollPending. Existing legacy/authority/coverage gates unchanged. PG17 2 passed (237.21s), nonintegration 527 passed (22.90s), static pass. Phase3 IN_PROGRESS. **Session64 NEXT 우선**.
@@ -254,6 +256,8 @@
 
 ## CURRENT STATE (현재 상태)
 
+**Session66 최신 보강:** explicit enrolled independent Interrupt observer and lazy ordinary dispatch connection; shared run lock and original journal, verified Stop independent of dispatch availability. No schema/API/legacy hash change. Between-poll unseen event receipt delivery and chronological replay remain open.
+
 **Session65 최신 보강:** independently verified observed Stop journal survives expected ordinary replay failure under the same run lock, with partial normal mode writes and dispatch writer rolled back; original error reported. General between-poll receipt transport and chronological terminal replay remain open. No schema/API changes.
 
 **Session64 최신 보강:** verified enrolled independent Stop runs ahead of ordinary mixed ledger restoration and Clock freshness, terminal cancellation under the same run lock; a nonterminal observation cannot bypass normal admission. No schema/API changes. General durable between-poll receipt replay and earliest unseen terminal prefix remain open.
@@ -391,6 +395,8 @@ Local workspace /elsaphaba/Auto-Axe; main at Phase 0 entry clean 577b6533d5a0938
 Planning performed by one assistant through GitHub connector; Phase 0 by one assistant through local coding tools. No delegated coding agents. Local process/cleanup evidence in phase log.
 
 ## NEXT (후속 작업)
+
+**Session66 최신 재개 순서:** [Session66 NEXT](phases/phase-03/2026-11-30-66.md#next) 우선. Exact CI; durable independently witnessed original delivery queue and earliest terminal prefix, Group/Mixed event order, action/activation/ordinals/editor/full acceptance.
 
 **Session65 최신 재개 순서:** [Session65 NEXT](phases/phase-03/2026-11-30-65.md#next) 우선. Exact CI; independently witnessed receipt transport and chronological earliest terminal prefix; group/mixed event order, action/activation/ordinals/editor/full acceptance.
 
