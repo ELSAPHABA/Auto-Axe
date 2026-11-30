@@ -1,12 +1,14 @@
 """Run-locked ingress refresh journal. Only references cross the mode boundary."""
 
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from psycopg import Connection
 
+from autoaxe.application.workflow_refresh import Dispatch
 from autoaxe.domain.canonical import canonical_sha256
-from autoaxe.domain.workflow_core import IndicatorNode, NodeResult, RunState, Truth
+from autoaxe.domain.stock_groups import Id, Model, Time
+from autoaxe.domain.workflow_core import Hash, IndicatorNode, NodeResult, RunState, Truth
 from autoaxe.domain.workflow_refresh_scope import (
     Path,
     Trace,
@@ -14,6 +16,7 @@ from autoaxe.domain.workflow_refresh_scope import (
     composite_hits,
     refresh_targets,
 )
+from autoaxe.infrastructure import collection_provenance as provenance
 from autoaxe.infrastructure.workflow_mixed_refresh import Generation, prior_memory
 
 if TYPE_CHECKING:
@@ -23,6 +26,84 @@ if TYPE_CHECKING:
         PreexistingReceipt,
     )
     from autoaxe.infrastructure.workflow_store import Imported
+
+
+class CollectionOrigin(Model):
+    series_id: Id
+    job_id: Id
+    admission_hash: Hash
+    admission_at: Time
+    result_hash: Hash
+    classification: Literal["response", "independent"]
+
+
+def collection_origin(
+    market: Connection[Any],
+    generation: Generation,
+    saved: dict[str, Any],
+    followup_at: datetime,
+) -> CollectionOrigin | None:
+    """Classify only the exact original of a completed admitted job.
+
+    A cadence admission or an unmarked job proves nothing about attribution.
+    A marked proof missing or mismatched is an integrity error, not legacy.
+    """
+    sid = saved["series_id"]
+    if sid not in generation.targets:
+        return None
+    request = canonical_sha256(["mixed-refresh-admission-v1", generation.generation, sid])
+    row = market.execute(
+        "SELECT receipt,created_at FROM ops.workflow_refresh_admissions WHERE request_hash=%s",
+        (request,),
+    ).fetchone()
+    if row is None:
+        return None
+    ref = Dispatch.model_validate(row[0])
+    if ref.model_dump(mode="json") != row[0] or ref.series_id != sid:
+        raise ValueError("collection origin admission binding")
+    if ref.decision not in {"scheduled", "coalesced"}:
+        return None
+    if not ref.job_id:
+        raise ValueError("collection origin admission job missing")
+    proof = provenance.read(market, ref.job_id)
+    if proof is None:
+        return None
+    if (
+        (proof.series_id, proof.source_id, proof.permission_version, proof.mapping_version)
+        != (sid, ref.source_id, ref.permission_version, ref.mapping_version)
+        or (proof.permission_version, proof.mapping_version)
+        != (saved["permission_version"], saved["mapping_version"])
+        or proof.owner_ref != "poll:" + ref.source_id
+        or not generation.created_at <= row[1] <= proof.finished_at <= followup_at
+        or not followup_at < generation.deadline_at
+    ):
+        raise ValueError("collection origin job or generation binding")
+    original = provenance.Original(
+        series_version=saved["series_version"],
+        event_id=saved["event_id"],
+        observation_id=saved["observation_id"],
+        envelope_hash=saved["envelope_hash"],
+    )
+    return CollectionOrigin(
+        series_id=sid,
+        job_id=ref.job_id,
+        admission_hash=canonical_sha256(row[0]),
+        admission_at=row[1],
+        result_hash=canonical_sha256(proof.model_dump(mode="json")),
+        classification=provenance.classify(market, proof, original),
+    )
+
+
+def independent_advance(
+    frame: "Frame", sid: str, witnesses: dict[tuple[str, int], "PreexistingReceipt"]
+) -> bool:
+    origin = frame.collection_origin
+    preexisting = preexisting_advance(frame, sid, witnesses)
+    if origin and origin.series_id == sid:
+        if preexisting and origin.classification == "response":
+            raise ValueError("collection origin conflicts with preexisting receipt")
+        return origin.classification == "independent"
+    return preexisting
 
 
 def select(
@@ -472,11 +553,16 @@ def verify_prefix(mode: Connection[Any], frame: "Frame") -> None:
         raise ValueError("refresh start hit index binding")
 
 
-def verify_outcome(mode: Connection[Any], frame: "Frame") -> None:
+def verify_outcome(
+    mode: Connection[Any], frame: "Frame", *, market: Connection[Any] | None = None
+) -> None:
     verify_prefix(mode, frame)
+    if frame.collection_origin and not frame.pending_refresh:
+        raise ValueError("collection origin outside pending replay")
     rows = mode.execute(
         """SELECT o.generation,o.status,g.parent_ordinal,g.epoch,g.frame_hash,
-                  g.trigger_keys,g.targets,h.frame_hash,h.frame,h.projection,o.ordinal,g.created_at
+                  g.trigger_keys,g.targets,h.frame_hash,h.frame,h.projection,o.ordinal,g.created_at,
+                  g.deadline_at
            FROM workflow.market_ingress_refresh_outcomes o
            JOIN workflow.market_ingress_refresh g USING(run_id,generation)
            JOIN workflow.market_ingress_evaluations h
@@ -557,6 +643,16 @@ def verify_outcome(mode: Connection[Any], frame: "Frame") -> None:
             raise ValueError("ingress refresh merge parent binding")
         verify_prefix(mode, previous)
         witnesses = verify_preexisting(mode, previous, row[11])
+        completed = Generation(
+            generation=generation,
+            parent_ordinal=row[2],
+            frame_hash=row[4],
+            epoch=row[3],
+            targets=tuple(row[6]),
+            created_at=row[11],
+            deadline_at=row[12],
+        )
+        followup_at = Frame.model_validate(span[-1][1]).as_of
         independent: dict[int, str] = {}
         for index, (ordinal, raw, digest, projection) in enumerate(span, row[2] + 1):
             part = Frame.model_validate(raw)
@@ -594,9 +690,37 @@ def verify_outcome(mode: Connection[Any], frame: "Frame") -> None:
                     )
                 ):
                     raise ValueError("ingress refresh merge prefix binding")
+                if part.collection_origin:
+                    from autoaxe.infrastructure.workflow_ingress_evaluation import (
+                        receipt,
+                        receipt_hash,
+                        receipt_time,
+                    )
+
+                    sid = part.collection_origin.series_id
+                    point = part.points.get(sid)
+                    if (
+                        market is None
+                        or sid not in completed.targets
+                        or point is None
+                        or not point.receipt_hash
+                        or point.advanced_hashes != (point.receipt_hash,)
+                    ):
+                        raise ValueError("collection origin advanced receipt binding")
+                    saved = receipt(mode, part.run_id, sid, point.version)
+                    if (
+                        receipt_hash(saved) != point.receipt_hash
+                        or receipt_time(mode, part.run_id, sid, point.version) != part.as_of
+                        or saved["observation_id"] != point.observation_id
+                        or saved["status"] != "ready"
+                        or saved["reason"] != "ready_reference"
+                        or collection_origin(market, completed, saved, followup_at)
+                        != part.collection_origin
+                    ):
+                        raise ValueError("collection origin proof binding")
                 if any(
                     p.advanced_hashes
-                    and (sid not in row[6] or preexisting_advance(part, sid, witnesses))
+                    and (sid not in row[6] or independent_advance(part, sid, witnesses))
                     for sid, p in part.points.items()
                 ):
                     independent[index] = digest
@@ -606,6 +730,7 @@ def verify_outcome(mode: Connection[Any], frame: "Frame") -> None:
                 or part.receipt_merge
                 or part.kind
                 or part.refresh_rejected
+                or part.collection_origin
                 or part.points
                 != {
                     sid: p.model_copy(update={"advanced_hashes": ()})

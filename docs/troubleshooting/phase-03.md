@@ -1,5 +1,11 @@
 # Phase 3 트러블슈팅
 
+## TS-03-57 — Refresh 대상 시리즈의 실제 Job 응답과 독립 원본 구분
+
+- 0062 market read-only admission 권한 및 immutable pending scalar receipt origin marker. Exact generation/admission/job/proof/original pins; actual response excluded, independent postcreation ready receipt selectable for next generation, fresh followup once. Historical/anchor audit verifies exact admission timestamp and evidence. Legacy/cadence/unwitnessed fallback unchanged.
+- 초기 Ruff import order 수정. 최초 PG17 (93.96s) 신규 test hard-coded parent ordinal 2 대신 실제 baseline receipt 순차 재생으로 parent 4 확인; ledger 기반 ordinal assertion으로 수정. Expanded PG17 1 passed (113.79s), nonintegration 525 passed (32.93s), static pass. Actual worker/DB clocks; disposable synthetic session calendar only. [Session62](../../.ai-context/phases/phase-03/2026-11-30-62.md).
+- 최종 PG17 대상 묶음 8 passed, 2 warnings (608.01s), exit0; Session61 중단 Group/Mixed 회귀 포함 재검증 완료.
+
 ## TS-03-56 — 수집 Job 원본 출처 및 읽기 snapshot 가시성
 
 - 0061 market-only append-only original-set manifest; generic run_one source lock, successful lease fence, version interval and exact outbox/observation pins, job result digest. Duplicate/empty output 구분 및 failure atomic rollback. Refresh writer가 성공을 보더라도 evaluation read snapshot에 신규 proof 미가시이면 대기. 과거 health/commit order 추정 금지, selector 재생 연결은 미완료.

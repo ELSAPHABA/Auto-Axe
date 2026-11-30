@@ -5,10 +5,14 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from test_workflow_core import child_graph, edge, graph_data, node
 
+from autoaxe.application.workflow_refresh import Dispatch
+from autoaxe.domain.canonical import canonical_sha256
 from autoaxe.domain.workflow_core import CommittedObservation, Graph, RunState, Truth
+from autoaxe.infrastructure import collection_provenance as provenance
 from autoaxe.infrastructure import workflow_ingress_evaluation as evaluation
 from autoaxe.infrastructure import workflow_ingress_refresh as refresh
 from autoaxe.infrastructure.workflow_ingress_evaluation import Frame, FramePoint, step
+from autoaxe.infrastructure.workflow_mixed_refresh import Generation
 from autoaxe.infrastructure.workflow_store import Conflict, Imported
 
 
@@ -41,6 +45,116 @@ def test_deferred_refresh_selection_is_ordered_unique_and_bounded():
     first = group.model_copy(update={"keys": tuple(f"{i:064x}" for i in range(300))})
     with pytest.raises(ValueError, match="capacity"):
         refresh.deferred_selection(frame.model_copy(update={"deferred_refresh": (first, other)}))
+
+
+def test_admitted_collection_origin_binds_job_and_original(monkeypatch):
+    base = datetime(2026, 11, 25, 16, tzinfo=UTC)
+    sid = "UST_5Y"
+    generation = Generation(
+        generation="1" * 64,
+        parent_ordinal=2,
+        frame_hash="2" * 64,
+        epoch=0,
+        targets=(sid,),
+        created_at=base,
+        deadline_at=base + timedelta(seconds=60),
+    )
+    admitted_at = base + timedelta(seconds=1)
+    followup = base + timedelta(seconds=5)
+    ref = Dispatch(
+        series_id=sid,
+        source_id="yfinance",
+        permission_version=2,
+        mapping_version=1,
+        decision="coalesced",
+        job_id="job-1",
+    )
+    original = provenance.Original(
+        series_version=4,
+        event_id="event-4",
+        observation_id="obs-4",
+        envelope_hash="3" * 64,
+    )
+    proof = provenance.Result(
+        job_id="job-1",
+        series_id=sid,
+        source_id="yfinance",
+        owner_ref="poll:yfinance",
+        attempt=1,
+        permission_version=2,
+        mapping_version=1,
+        finished_at=base + timedelta(seconds=4),
+        before_version=3,
+        after_version=4,
+        candidate_count=1,
+        originals=(original,),
+    )
+    saved = {
+        **original.model_dump(),
+        "series_id": sid,
+        "permission_version": 2,
+        "mapping_version": 1,
+    }
+    independent = {**saved, "series_version": 3, "event_id": "event-3"}
+
+    class Market:
+        admission = ref.model_dump(mode="json"), admitted_at
+
+        def execute(self, _query, params):
+            assert params == (
+                canonical_sha256(["mixed-refresh-admission-v1", generation.generation, sid]),
+            )
+            return self
+
+        def fetchone(self):
+            return self.admission
+
+    market = Market()
+    monkeypatch.setattr(provenance, "read", lambda _, job: proof if job == "job-1" else None)
+    monkeypatch.setattr(
+        provenance,
+        "classify",
+        lambda _, p, o: "response" if o in p.originals else "independent",
+    )
+    response = refresh.collection_origin(market, generation, saved, followup)
+    witness = refresh.collection_origin(market, generation, independent, followup)
+    assert response and response.classification == "response"
+    assert witness and witness.classification == "independent"
+    assert witness.result_hash == canonical_sha256(proof.model_dump(mode="json"))
+    frame = Frame(
+        run_id="run",
+        ordinal=3,
+        as_of=base + timedelta(seconds=2),
+        approval_hash="4" * 64,
+        receipt_merge=True,
+        pending_refresh=generation.generation,
+        points={sid: FramePoint(version=3, reason="ready")},
+        collection_origin=witness,
+    )
+    assert refresh.independent_advance(frame, sid, {})
+    assert not refresh.independent_advance(
+        frame.model_copy(update={"collection_origin": response}),
+        sid,
+        {},
+    )
+    assert "collection_origin" not in frame.model_copy(
+        update={"collection_origin": None}
+    ).model_dump(mode="json")
+    with pytest.raises(ValueError, match="job or generation binding"):
+        refresh.collection_origin(market, generation, saved, base + timedelta(seconds=3))
+    with pytest.raises(ValueError, match="job or generation binding"):
+        refresh.collection_origin(market, generation, {**saved, "permission_version": 9}, followup)
+    market.admission = ref.model_dump(mode="json"), base - timedelta(seconds=1)
+    with pytest.raises(ValueError, match="job or generation binding"):
+        refresh.collection_origin(market, generation, saved, followup)
+    market.admission = (
+        ref.model_copy(update={"decision": "cadence", "job_id": None}).model_dump(mode="json"),
+        admitted_at,
+    )
+    assert refresh.collection_origin(market, generation, saved, followup) is None
+    market.admission = ref.model_dump(mode="json"), admitted_at
+    monkeypatch.setattr(provenance, "read", lambda *_: None)
+    assert refresh.collection_origin(market, generation, saved, followup) is None
 
 
 def test_ingress_condition_replay_crossing_gap_and_no_side_effect():

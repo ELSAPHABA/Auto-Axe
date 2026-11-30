@@ -4,6 +4,8 @@
 
 ## METADATA (메타데이터)
 
+- **최신 Phase 3 Session 62 (2026-11-30):** [admitted collection attribution in scalar receipt replay](phases/phase-03/2026-11-30-62.md). Base b291ed6 local/remote matched; [Session61 Actions 46429875921](https://github.com/ELSAPHABA/Auto-Axe/actions/runs/46429875921) success, Docker recovered. Migration 0062 market read-only admission query, exact generation/admission/job/original proof in pending scalar receipt frame; postcreation target independent hits eligible, response excluded, bounded replay and audit/checkpoint validation. Final PG17 8 passed (608.01s), nonintegration 525 passed (32.93s), static pass. Phase3 IN_PROGRESS. **Session62 NEXT 우선**.
+
 - **최신 Phase 3 Session 61 (2026-11-30):** [lease-fenced collection original provenance](phases/phase-03/2026-11-30-61.md). Base adcf341 local/remote matched; Session58–60 push recovered, [Session60 Actions 46424860766](https://github.com/ELSAPHABA/Auto-Axe/actions/runs/46424860766) success. Migration 0061 market-only append-only complete job original manifest, exact source/permission/mapping and original envelope binding, job result digest, duplicate/empty/failure semantics, shared refresh requires successful proof visible in evaluation snapshot. Phase1 PG17 1 passed (27.84s), nonintegration 524 passed/21 deselected/2 warnings (65.11s), static pass. Target Phase3 regression interrupted after two pass markers; final status unavailable, Docker engine unavailable. No deferred selector integration yet. Phase3 IN_PROGRESS. **Session61 NEXT 우선**.
 
 - **최신 Phase 3 Session 60 (2026-11-30):** [independent Interrupt enrollment origins](phases/phase-03/2026-11-30-60.md). Base ba6fb21 local, origin 16d3ded (2 local commits ahead). Migration 0060 required flag and append-only proof binds seed/policy/authority and first independent frame/result per path; validate original even outside checkpoint suffix. Terminal enrollment audit bound, direct current TRUE priority retained; no retroactive legacy proof. PG17 2 passed (245.51s), nonintegration 524 passed (22.71s), focused 23 passed, static pass. Phase3 IN_PROGRESS. **Session60 NEXT 우선**.
@@ -246,6 +248,8 @@
 
 ## CURRENT STATE (현재 상태)
 
+**Session62 최신 보강:** Scalar Ingress pending merge uses exact admitted job producer proof and per-origin frame marker to distinguish independently witnessed target receipts after generation creation from the actual collection response. Deferred independent hits carry forward, one fresh followup, admission/job/original audit including checkpoint restore. Legacy/cadence/unwitnessed paths remain conservative. Mixed/Group/Interrupt chronological replay remains open.
+
 **Session61 최신 보강:** generic market collection producer records complete lease-fenced new-original sets and binds job result hash, refresh completion checks same evidence in evaluation snapshot. Exact job-relative response/independent classification available; deferred merge selector binding and chronological Group/Mixed/Interrupt replay remain open. Prior push authentication recovered at entry.
 
 **Session60 최신 보강:** new managed action enrollment manifest binds verified seed and first independent Interrupt journal per path; required missing/changed origin blocks normal evaluation, even outside bounded replay suffix. Legacy enrollments retain existing proof semantics. No arbitrary historical event reconstruction.
@@ -375,6 +379,8 @@ Local workspace /elsaphaba/Auto-Axe; main at Phase 0 entry clean 577b6533d5a0938
 Planning performed by one assistant through GitHub connector; Phase 0 by one assistant through local coding tools. No delegated coding agents. Local process/cleanup evidence in phase log.
 
 ## NEXT (후속 작업)
+
+**Session62 최신 재개 순서:** [Session62 NEXT](phases/phase-03/2026-11-30-62.md#next) 우선. Verify exact CI, reuse admitted-job attribution in Mixed witness replay, then chronological independently witnessed Group/Mixed/Interrupt earliest terminal prefix, activation/ordinals/editor/full acceptance.
 
 **Session61 최신 재개 순서:** [Session61 NEXT](phases/phase-03/2026-11-30-61.md#next) 우선. Exact CI, bind admission/job/result provenance in Scalar Ingress pending merge and audit, then Mixed and independent chronological Stop prefix, activation/ordinals/editor/full acceptance.
 

@@ -1,7 +1,7 @@
 """Committed ingress refresh: real queue/ledger, no external transport."""
 
 import secrets
-from datetime import timedelta
+from datetime import UTC, datetime, time, timedelta
 from pathlib import Path
 
 import psycopg
@@ -13,6 +13,8 @@ from test_workflow_intraday_market import NOW
 from test_workflow_market_ingress import market_graph
 from testcontainers.postgres import PostgresContainer
 
+from autoaxe.application.market_worker import record_health, run_one, submit_collection
+from autoaxe.domain import workflow_calendar, workflow_committed_clock
 from autoaxe.domain.canonical import canonical_sha256
 from autoaxe.domain.market import Candidate
 from autoaxe.domain.workflow_core import Graph
@@ -814,3 +816,129 @@ def test_ingress_refresh_journal_and_barrier(monkeypatch):
                     (first.received_at, prefix_run, first.series_id, first.version),
                 )
         assert audit(6, prefix_run, prefix_digest).ordinal == 6
+
+        # Real job, receipt, admission and database timestamps. Only the
+        # trading-session calendar is replaced for this disposable scenario
+        # so it also runs outside regular US trading hours.
+        with monkeypatch.context() as live_clock:
+            live_clock.setattr(ingress, "market_snapshot", original_snapshot)
+
+            def session(day, _version):
+                start = datetime.combine(day, time.min, tzinfo=workflow_calendar.NY)
+                return start.astimezone(UTC), (start + timedelta(days=1)).astimezone(UTC)
+
+            live_clock.setattr(workflow_calendar, "bounds", session)
+            live_clock.setattr(workflow_committed_clock, "bounds", session)
+            prefix_run = "refresh-admitted-job-originals"
+            prefix_args = (app, dry, reader, OWNER, prefix_run)
+            with psycopg.connect(app) as c:
+                imported = store.reserve_run(
+                    c, OWNER, prefix_run, graph.workflow_id, 1, graph.approval_hash()
+                )
+            with psycopg.connect(dry) as c:
+                store.import_run(c, OWNER, prefix_run, imported)
+            with psycopg.connect(app) as c:
+                store.acknowledge_run(c, OWNER, prefix_run, imported)
+                prefix_digest = store.check_import(c, OWNER, prefix_run)
+            assert run_once(*prefix_args, enroll=True, refresh_scope=scope) == "active"
+
+            def candidate(sid, key, value):
+                at = datetime.now(UTC)
+                return Candidate(sid, key, value, at, at, at)
+
+            def write_real(sid, key, value):
+                with psycopg.connect(writer) as c:
+                    ingest(c, candidate(sid, key, value))
+                    record_health(c, sid, "healthy", "disposable-real-time")
+
+            def drain_real():
+                assert run_once(*prefix_args) == "received"
+                assert run_once(*prefix_args, clock=True) == "idle"
+
+            for sid, value in (("UST_10Y", "3.8"), ("UST_5Y", "2.8"), ("UST_3M", "2.8")):
+                write_real(sid, "real-base-" + sid, value)
+            drain_real()
+            assert run_once(*prefix_args, **evaluate) == "evaluated"
+            write_real("UST_10Y", "real-trigger", "4.2")
+            drain_real()
+            assert run_once(*prefix_args, **evaluate) == "evaluated"
+            with psycopg.connect(dry) as c:
+                gen = refresh.pending(c, prefix_run)
+                assert gen and gen.targets == ("UST_5Y",)
+                parent = gen.parent_ordinal
+                assert parent == len(prefix_history())
+            with psycopg.connect(writer) as c:
+                job_id = submit_collection(
+                    c, "UST_5Y", "poll:yfinance", "real-attribution-disposable"
+                )
+            assert run_once(*prefix_args, **evaluate) == "waiting_refresh"
+            # These are received after generation creation, not part of
+            # the already admitted job's eventual original set.
+            write_real("UST_5Y", "real-independent-high", "3.2")
+            drain_real()
+            write_real("UST_5Y", "real-independent-low", "2.8")
+            drain_real()
+            assert (
+                run_one(
+                    writer,
+                    lambda sid: [candidate(sid, "real-job-high", "3.3")],
+                    owner="poll:yfinance",
+                    series=["UST_5Y"],
+                )
+                == "succeeded"
+            )
+            drain_real()
+            assert run_once(*prefix_args, **evaluate) == "evaluated"
+            rows = prefix_history()
+            assert len(rows) == parent + 4
+            origins = rows[parent:-1]
+            assert [f["collection_origin"]["classification"] for _, f, _ in origins] == [
+                "independent",
+                "independent",
+                "response",
+            ]
+            assert all(f["collection_origin"]["job_id"] == job_id for _, f, _ in origins)
+            assert [g["ordinal"] for g in rows[-1][1]["deferred_refresh"]] == [parent + 1]
+            assert [p["nodes"]["target"]["raw"] for _, _, p in origins] == [
+                "TRUE",
+                "FALSE",
+                "TRUE",
+            ]
+            with psycopg.connect(dry) as c:
+                next_gen = refresh.pending(c, prefix_run)
+                assert next_gen and next_gen.parent_ordinal == parent + 4
+                assert set(next_gen.targets) == {"UST_10Y", "UST_3M"}
+            for ordinal in range(parent + 1, parent + 5):
+                assert audit(ordinal, prefix_run, prefix_digest).ordinal == ordinal
+            assert run_once(*prefix_args, audit_through=(parent // 4 + 1) * 4) == "audited"
+            # Admission proof is part of the origin frame, including its
+            # original DB timestamp. Reader cannot alter the admission.
+            request_hash = canonical_sha256(
+                ["mixed-refresh-admission-v1", gen.generation, "UST_5Y"]
+            )
+            with psycopg.connect(reader) as c:
+                with pytest.raises(InsufficientPrivilege), c.transaction():
+                    c.execute(
+                        "UPDATE ops.workflow_refresh_admissions SET receipt=receipt WHERE false"
+                    )
+            with psycopg.connect(admin, dbname="autoaxe_market") as c:
+                old_stamp = c.execute(
+                    "SELECT created_at FROM ops.workflow_refresh_admissions WHERE request_hash=%s",
+                    (request_hash,),
+                ).fetchone()[0]
+                c.execute(
+                    "UPDATE ops.workflow_refresh_admissions "
+                    "SET created_at=created_at+interval '1 microsecond' WHERE request_hash=%s",
+                    (request_hash,),
+                )
+            try:
+                with pytest.raises(ValueError, match="collection origin proof binding"):
+                    audit(parent + 2, prefix_run, prefix_digest)
+            finally:
+                with psycopg.connect(admin, dbname="autoaxe_market") as c:
+                    c.execute(
+                        "UPDATE ops.workflow_refresh_admissions SET created_at=%s "
+                        "WHERE request_hash=%s",
+                        (old_stamp, request_hash),
+                    )
+            assert audit(parent + 4, prefix_run, prefix_digest).ordinal == parent + 4

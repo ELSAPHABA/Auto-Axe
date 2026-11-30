@@ -96,6 +96,9 @@ class Frame(Model):
     # Historical receipt replay inside a completed refresh barrier. This is
     # never the generation's single fresh followup evaluation.
     pending_refresh: Hash | None = Field(default=None, exclude_if=lambda v: v is None)
+    collection_origin: refresh.CollectionOrigin | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
     refresh_prefix: Literal[True] | None = Field(default=None, exclude_if=lambda v: v is None)
     refresh_start: RefreshStart | None = Field(default=None, exclude_if=lambda v: v is None)
     deferred_refresh: (
@@ -303,6 +306,7 @@ def load_anchor(
     now: datetime,
     *,
     through: int = MAX_LEDGER_FRAMES,
+    market: Connection[Any] | None = None,
 ) -> tuple[Anchor, str, Frame] | None:
     row = mode.execute(
         """SELECT ordinal,anchor,anchor_hash FROM workflow.market_ingress_anchors
@@ -345,7 +349,7 @@ def load_anchor(
     for expected, item in enumerate(rows, anchor.previous_ordinal + 1):
         if item[0] != expected or canonical_sha256(item[2]) != item[3]:
             raise store.Conflict("reset anchor retained frame mismatch")
-        refresh.verify_outcome(mode, Frame.model_validate(item[2]))
+        refresh.verify_outcome(mode, Frame.model_validate(item[2]), market=market)
         chain = extend(chain, item[0], item[3], item[4], item[5])
     last = rows[-1]
     frame = Frame.model_validate(last[2])
@@ -520,6 +524,10 @@ def verify_merge_frame(
     ):
         raise store.Conflict("invalid merged ingress frame")
     sid, point = advanced[0]
+    if frame.collection_origin and (
+        not frame.pending_refresh or frame.collection_origin.series_id != sid
+    ):
+        raise store.Conflict("collection origin advanced series mismatch")
     if receipt_time(mode, frame.run_id, sid, point.version) != frame.as_of:
         raise store.Conflict("merged ingress receipt time mismatch")
     for key, p in frame.points.items():
@@ -600,6 +608,8 @@ def step(
         not frame.receipt_merge or frame.kind or frame.refresh_generation or frame.refresh_rejected
     ):
         raise store.Conflict("invalid pending receipt merge")
+    if frame.collection_origin and not frame.pending_refresh:
+        raise store.Conflict("collection origin outside pending replay")
     if frame.refresh_prefix and (
         not frame.receipt_merge
         or frame.pending_refresh
@@ -761,8 +771,16 @@ def build_merged_batch(
     targets: set[str] = set()
     hit_groups: list[DeferredHitGroup] = []
     preexisting = refresh.preexisting_receipts(mode, run_id, generation) if generation else {}
-    if len(order) == 1 and (order[0][1], order[0][2]) not in preexisting:
-        return None
+    origins = {
+        (sid, version): refresh.collection_origin(market, generation, saved, now)
+        for _, sid, version, saved in order
+        if generation is not None and sid in generation.targets
+    }
+    if len(order) == 1:
+        key = order[0][1], order[0][2]
+        origin = origins.get(key)
+        if key not in preexisting and not (origin and origin.classification == "independent"):
+            return None
 
     def append(frame: Frame, observations: list[CommittedObservation]) -> dict[str, Any]:
         nonlocal state, chain, previous_ordinal, previous_hash, evidence_pool
@@ -790,7 +808,7 @@ def build_merged_batch(
                 excluded=frozenset(
                     sid
                     for sid in generation.targets
-                    if not refresh.preexisting_advance(frame, sid, preexisting)
+                    if not refresh.independent_advance(frame, sid, preexisting)
                 )
                 if generation
                 else frozenset(),
@@ -924,6 +942,7 @@ def build_merged_batch(
             points=next_points,
             receipt_merge=True,
             pending_refresh=generation.generation if generation else None,
+            collection_origin=origins.get((changed, version)),
             refresh_prefix=True if enrolled else None,
         )
         verify_merge_frame(mode, frame)
@@ -1093,7 +1112,7 @@ def recover_state_anchor(
                 raise store.Conflict("checkpoint evidence frame binding")
             frames[evidence.ordinal] = origin
             if origin.pending_refresh or origin.refresh_prefix:
-                refresh.verify_outcome(mode, origin)
+                refresh.verify_outcome(mode, origin, market=market)
         point = origin.points.get(sid)
         if point is None or (
             point.reason,
@@ -1321,11 +1340,11 @@ def _consume(
         if history_ordinal is not None:
             if not 1 <= history_ordinal <= totals[1]:
                 raise KeyError("ingress history ordinal not found")
-            target = load_anchor(mode, payload, run_id, now, through=history_ordinal)
+            target = load_anchor(mode, payload, run_id, now, through=history_ordinal, market=market)
             if target is not None and target[0].ordinal == history_ordinal:
                 audit_target = target[0]
         if audit_through is not None:
-            target = load_anchor(mode, payload, run_id, now, through=audit_through)
+            target = load_anchor(mode, payload, run_id, now, through=audit_through, market=market)
             if target is None or target[0].ordinal != audit_through:
                 # A bad audit request does not block a valid run.
                 return "audit_not_found"
@@ -1335,6 +1354,7 @@ def _consume(
             payload,
             run_id,
             now,
+            market=market,
             through=(
                 history_ordinal - 1
                 if history_ordinal is not None
@@ -1356,7 +1376,7 @@ def _consume(
             and base[2].kind is None
         ):
             tail_anchor = base
-            base = load_anchor(mode, payload, run_id, now, through=totals[1] - 1)
+            base = load_anchor(mode, payload, run_id, now, through=totals[1] - 1, market=market)
         if base:
             anchor, previous_hash, frame = base
             previous_ordinal = anchor.ordinal
@@ -1415,7 +1435,7 @@ def _consume(
             raise store.Conflict("consumer replay segment gap")
         for ordinal, at, raw, frame_hash, result_hash, projection in history:
             frame = Frame.model_validate(raw)
-            refresh.verify_outcome(mode, frame)
+            refresh.verify_outcome(mode, frame, market=market)
             if (
                 frame.ordinal != ordinal
                 or frame.as_of != at
