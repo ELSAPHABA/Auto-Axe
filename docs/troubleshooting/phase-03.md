@@ -1,5 +1,11 @@
 # Phase 3 트러블슈팅
 
+## TS-03-55 — 최초 Interrupt 등록 증거의 체크포인트 외부 검증
+
+- 0060 append-only enrollment proof 및 신규 worker required flag. Seed/policy/authority/최초 path frame+result hash를 동일 enrollment transaction으로 결합; 최초 terminal audit도 연결. 이후 bounded restore에서도 최초 원본 검증, 누락/변조 차단, legacy 등록 소급 복원 없음.
+- 초기 mypy indirect readiness import 오류 수정. Focused 23 passed (8.31s), PG17 2 passed (245.51s), static pass. Runtime UPDATE 거부, 오래된 원본 변조 및 terminal enrollment 검증. [Session60](../../.ai-context/phases/phase-03/2026-11-30-60.md) 상세 한계 및 결과.
+- 비통합 524 passed (22.71s). HTTPS push 인증 재실패(exit128), Session58–60 로컬 커밋 보존. 인증 복구 필요.
+
 ## TS-03-54 — Worker 등록부터 최초 독립 Interrupt 감시
 
 - 신규 managed action enrollment에서 검증된 seed/동일 market snapshot으로 independent Stop 최초 평가. Worker 등록 FK를 먼저 저장하되 동일 transaction 내에서 journal/terminal audit/stop 처리. 실패하면 등록과 원장 함께 rollback, 최초 TRUE는 active return 없이 stopped, 반복 등록은 기준점을 갱신하지 않음.

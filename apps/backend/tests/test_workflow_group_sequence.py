@@ -1866,6 +1866,28 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
             assert len(initial_history) == 1
             assert initial_history[0][1]["as_of"] == simulated.isoformat().replace("+00:00", "Z")
             assert initial_history[0][1]["coverage"] == "observed"
+            with psycopg.connect(dry) as c:
+                manifest, digest = c.execute(
+                    "SELECT proof,proof_hash FROM workflow.committed_interrupt_enrollments "
+                    "WHERE run_id=%s",
+                    (level_run,),
+                ).fetchone()
+                assert canonical_sha256(manifest) == digest
+                assert manifest["terminal_hash"] is None
+                assert manifest["seed_ordinal"] == 1
+                assert manifest["paths"]["interrupt"]["frame_hash"] == canonical_sha256(
+                    initial_history[0][1]
+                )
+                assert c.execute(
+                    "SELECT interrupt_baseline_required FROM workflow.committed_mixed_workers "
+                    "WHERE run_id=%s",
+                    (level_run,),
+                ).fetchone() == (True,)
+                with pytest.raises(InsufficientPrivilege), c.transaction():
+                    c.execute(
+                        "UPDATE workflow.committed_interrupt_enrollments "
+                        "SET proof=proof WHERE false"
+                    )
             assert (
                 mixed_clock_once(
                     *level_args,
@@ -1915,6 +1937,26 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
                     assert anchor["node"]["reason"] == "interrupt_coverage_uncertain"
                 history = level_history()
                 assert [f["coverage"] for _, f in history] == ["observed"] * 3 + ["uncertain"] * 3
+                # The original frame is older than the bounded replay suffix.
+                # Its independent enrollment link must still reject tampering.
+                with psycopg.connect(admin, dbname="autoaxe_dry_run") as c:
+                    c.execute(
+                        "UPDATE workflow.committed_scalar_interrupt_history SET frame_hash=%s "
+                        "WHERE run_id=%s AND ordinal=1",
+                        ("0" * 64, level_run),
+                    )
+                simulated += timedelta(milliseconds=10)
+                try:
+                    with pytest.raises(store.Conflict, match="interrupt enrollment origin binding"):
+                        mixed_clock_once(*level_args)
+                finally:
+                    with psycopg.connect(admin, dbname="autoaxe_dry_run") as c:
+                        c.execute(
+                            "UPDATE workflow.committed_scalar_interrupt_history SET frame_hash=%s "
+                            "WHERE run_id=%s AND ordinal=1",
+                            (manifest["paths"]["interrupt"]["frame_hash"], level_run),
+                        )
+                assert level_history() == history
                 # A currently proven stateless TRUE keeps its direct priority
                 # even if the historical proof lane is itself corrupt.
                 with psycopg.connect(admin, dbname="autoaxe_dry_run") as c:
@@ -1985,6 +2027,14 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
                 ).fetchone()[0]
                 assert proof["stops"]["interrupt"]["effective"] == "TRUE"
                 assert "scalar_history" not in proof
+                enrollment, enrollment_hash = c.execute(
+                    "SELECT proof,proof_hash FROM workflow.committed_interrupt_enrollments "
+                    "WHERE run_id=%s",
+                    (initial_stop_run,),
+                ).fetchone()
+                assert canonical_sha256(enrollment) == enrollment_hash
+                assert enrollment["terminal_hash"] == canonical_sha256(proof)
+                assert enrollment["paths"] == {}
             assert mixed_clock_once(*initial_stop_args) == "stopped"
             # Distinct originals missed after enrollment, before the first
             # Clock poll, must be fenced from the enrolled starting vector.
@@ -2033,6 +2083,10 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
                 assert c.execute(
                     "SELECT count(*) FROM workflow.committed_scalar_interrupt_history "
                     "WHERE run_id=%s",
+                    (first_gap_run,),
+                ).fetchone() == (0,)
+                assert c.execute(
+                    "SELECT count(*) FROM workflow.committed_interrupt_enrollments WHERE run_id=%s",
                     (first_gap_run,),
                 ).fetchone() == (0,)
             assert (

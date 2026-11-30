@@ -108,6 +108,8 @@ def test_stateful_stop_path_savepoints(monkeypatch, failure_kind):
         graph,
         children,
         policies,
+        *,
+        initial_enrollment=False,
     ):
         calls.append(stop_id)
         writes.append(stop_id)
@@ -141,8 +143,8 @@ def test_stateful_stop_path_savepoints(monkeypatch, failure_kind):
         calls.clear()
         writes.clear()
 
-        def nonterminal(*args):
-            result = original(*args)
+        def nonterminal(*args, **kwargs):
+            result = original(*args, **kwargs)
             return result.model_copy(update={"raw": Truth.FALSE, "effective": Truth.FALSE})
 
         monkeypatch.setattr(scalar_interrupt, "poll_path", nonterminal)
@@ -156,6 +158,64 @@ def test_stateful_stop_path_savepoints(monkeypatch, failure_kind):
             scalar_interrupt.poll(*args)
         assert calls == ["stop", "stop-backup", "stop-unused"]
         assert writes == []
+
+
+def test_interrupt_enrollment_origin_and_legacy_marker():
+    payload = Imported(graph=graph(), groups=())
+    frame = scalar_interrupt.Frame(
+        run_id="enrollment-test",
+        stop_id="stop",
+        ordinal=1,
+        as_of=NOW,
+        approval_hash=payload.graph.approval_hash(),
+        authority_hash="a" * 64,
+        auth_version=1,
+        refs={},
+        reason="unknown",
+        previous_hash=None,
+        coverage="uncertain",
+    )
+    raw = frame.model_dump(mode="json")
+    digest = canonical_sha256(raw)
+    proof = scalar_interrupt.Enrollment(
+        run_id=frame.run_id,
+        as_of=NOW,
+        approval_hash=frame.approval_hash,
+        authority_hash=frame.authority_hash,
+        auth_version=1,
+        policy_hash="b" * 64,
+        scope="yahoo-treasury",
+        seed_ordinal=1,
+        seed_hash="c" * 64,
+        paths={"stop": scalar_interrupt.EnrollmentLink(frame_hash=digest, result_hash="d" * 64)},
+    )
+    row = (1, NOW, raw, digest, "d" * 64)
+    scalar_interrupt.verify_enrollment_origin(proof, "stop", row)
+    with pytest.raises(store.Conflict, match="origin missing"):
+        scalar_interrupt.verify_enrollment_origin(proof, "stop", None)
+    altered = {**raw, "coverage": "observed"}
+    with pytest.raises(store.Conflict, match="origin binding"):
+        scalar_interrupt.verify_enrollment_origin(
+            proof, "stop", (1, NOW, altered, canonical_sha256(altered), row[4])
+        )
+    with pytest.raises(store.Conflict, match="origin binding"):
+        scalar_interrupt.verify_enrollment_origin(proof, "stop", (*row[:4], "e" * 64))
+
+    class Mode:
+        def __init__(self, required):
+            self.required = required
+
+        def execute(self, query, params):
+            assert params == (frame.run_id,)
+            return self
+
+        def fetchone(self):
+            return self.required, 1, "b" * 64, "yahoo-treasury", True, None, None
+
+    args = (payload, frame.run_id, 1, frame.authority_hash, NOW)
+    assert scalar_interrupt.read_enrollment(Mode(False), *args) is None
+    with pytest.raises(store.Conflict, match="proof missing"):
+        scalar_interrupt.read_enrollment(Mode(True), *args)
 
 
 def test_independent_intent_risk_and_deterministic_identity():

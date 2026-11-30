@@ -17,6 +17,8 @@
 
 ## 현재 구조
 
+Session 60: migration 0060 new managed action enrollment requires immutable reference-only proof (seed ordinal/hash, authority/policy/scope, initial Stop path frame/result hashes and optional terminal audit hash). Independent restoration verifies original even outside checkpoint suffix; missing/corrupt required proof fails closed, direct proven current TRUE priority retained. Legacy enrollment has no retrospective evidence. [Session60](../../.ai-context/phases/phase-03/2026-11-30-60.md). Phase3 IN_PROGRESS.
+
 Session 59: new managed action enrollment atomically registers worker and first independent Stop observation under run lock and verified latest seed/market snapshot. Current TRUE commits stopped instead of active, initial proof failure rolls back registration/journal, repeated enrollment preserves baseline. Seed remains preparatory; no pre-enrollment or legacy backfill. No schema/API/legacy hash change. [Session59](../../.ai-context/phases/phase-03/2026-11-30-59.md). Phase3 IN_PROGRESS.
 
 Session 58: managed mixed action worker extends independent reference-only Interrupt journal and sticky coverage to nonterminal stateless level/composite Stop paths. Detected gap cannot clear to FALSE; pending/new actions denied; directly proven current stateless TRUE retains existing fast priority even with corrupt history. Existing stateful/error-isolation contracts retained. No schema/API/legacy hash change. Initial-poll and arbitrary unobserved event coverage and complete acceptance remain open. [Session58](../../.ai-context/phases/phase-03/2026-11-30-58.md). Phase3 IN_PROGRESS.

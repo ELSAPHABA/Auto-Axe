@@ -1262,6 +1262,8 @@ def check_interrupts(
     deps: dict[str, tuple[str, int]],
     policies: dict[tuple[str, int], GroupPolicy],
     now: datetime,
+    *,
+    initial_enrollment: bool = False,
 ) -> tuple[bool, bool]:
     """Independent Stop evaluation, under the caller's mode run lock."""
     stops = actions.stop_results(payload, captured, now, defer_scalar_stateful=True)
@@ -1286,6 +1288,7 @@ def check_interrupts(
             now,
             policies=policies,
             include_stateless=True,
+            initial_enrollment=initial_enrollment,
         )
         stops.update(journal_stops)
     if any(v.effective == Truth.TRUE for v in stops.values()):
@@ -1516,8 +1519,9 @@ def replay(
                 # commits; a failed initial proof rolls registration back too.
                 mode.execute(
                     "INSERT INTO workflow.committed_mixed_workers "
-                    "(run_id,auth_version,policy_hash,refresh_scope,intent_enabled) "
-                    "VALUES (%s,%s,%s,%s,true)",
+                    "(run_id,auth_version,policy_hash,refresh_scope,intent_enabled,"
+                    "interrupt_baseline_required) "
+                    "VALUES (%s,%s,%s,%s,true,true)",
                     (
                         run_id,
                         auth_version,
@@ -1525,7 +1529,7 @@ def replay(
                         initial_enrollment_scope,
                     ),
                 )
-                check_interrupts(
+                _, stopped = check_interrupts(
                     mode,
                     market,
                     payload,
@@ -1538,6 +1542,18 @@ def replay(
                     deps,
                     policies,
                     now,
+                    initial_enrollment=True,
+                )
+                from autoaxe.infrastructure import workflow_scalar_interrupt
+
+                workflow_scalar_interrupt.record_enrollment(
+                    mode,
+                    payload,
+                    frame,
+                    auth_version,
+                    initial_enrollment_scope,
+                    now,
+                    stopped=stopped,
                 )
             result = result.model_copy(
                 update={

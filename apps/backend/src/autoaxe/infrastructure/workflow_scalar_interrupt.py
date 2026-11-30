@@ -35,6 +35,7 @@ from autoaxe.domain.workflow_core import (
 )
 from autoaxe.infrastructure import workflow_group_sequence as groups
 from autoaxe.infrastructure import workflow_mixed_preview as mixed
+from autoaxe.infrastructure import workflow_mixed_readiness as readiness
 from autoaxe.infrastructure import workflow_mixed_sequence as sequence
 from autoaxe.infrastructure import workflow_store as store
 from autoaxe.infrastructure.market_store import PermissionDenied
@@ -82,6 +83,186 @@ class Anchor(Model):
     state: checkpoint.ReferenceState
     reference_hashes: dict[int, Hash]
     node: NodeResult
+
+
+class EnrollmentLink(Model):
+    frame_hash: Hash
+    result_hash: Hash
+
+
+class Enrollment(Model):
+    run_id: Id
+    as_of: Time
+    approval_hash: Hash
+    authority_hash: Hash
+    auth_version: int
+    policy_hash: Hash
+    scope: str
+    seed_ordinal: int
+    seed_hash: Hash
+    paths: dict[Id, EnrollmentLink]
+    terminal_hash: Hash | None = None
+
+
+def enrollment_paths(payload: store.Imported) -> set[str]:
+    return set(
+        stop_graphs(
+            payload.graph,
+            mixed.workflows(payload),
+            allow_scalar_stateful=True,
+            allow_group_stateful=True,
+            allow_temporal=True,
+        )
+    )
+
+
+def verify_enrollment_origin(
+    proof: Enrollment,
+    stop_id: str,
+    row: tuple[Any, ...] | None,
+) -> None:
+    link = proof.paths.get(stop_id)
+    if row is None or link is None:
+        raise store.Conflict("interrupt enrollment origin missing")
+    frame = Frame.model_validate(row[2])
+    if (
+        (row[0], row[1], frame.run_id, frame.stop_id, frame.ordinal, frame.as_of)
+        != (1, proof.as_of, proof.run_id, stop_id, 1, proof.as_of)
+        or frame.previous_hash is not None
+        or frame.coverage is None
+        or frame.reason == "clock"
+        or (frame.approval_hash, frame.authority_hash, frame.auth_version)
+        != (proof.approval_hash, proof.authority_hash, proof.auth_version)
+        or frame.model_dump(mode="json") != row[2]
+        or canonical_sha256(row[2]) != row[3]
+        or (row[3], row[4]) != (link.frame_hash, link.result_hash)
+    ):
+        raise store.Conflict("interrupt enrollment origin binding")
+
+
+def first_row(mode: Connection[Any], run_id: str, stop_id: str) -> tuple[Any, ...] | None:
+    return mode.execute(
+        "SELECT ordinal,as_of,frame,frame_hash,result_hash "
+        "FROM workflow.committed_scalar_interrupt_history "
+        "WHERE run_id=%s AND stop_id=%s AND ordinal=1",
+        (run_id, stop_id),
+    ).fetchone()
+
+
+def record_enrollment(
+    mode: Connection[Any],
+    payload: store.Imported,
+    seed: sequence.Frame,
+    auth_version: int,
+    scope: str,
+    now: datetime,
+    *,
+    stopped: bool,
+) -> None:
+    rows = mode.execute(
+        "SELECT stop_id,ordinal,as_of,frame,frame_hash,result_hash "
+        "FROM workflow.committed_scalar_interrupt_history WHERE run_id=%s ORDER BY stop_id,ordinal",
+        (seed.run_id,),
+    ).fetchall()
+    expected = enrollment_paths(payload)
+    paths = {r[0]: EnrollmentLink(frame_hash=r[4], result_hash=r[5]) for r in rows}
+    if (
+        len(paths) != len(rows)
+        or not paths.keys() <= expected
+        or (not stopped and paths.keys() != expected)
+    ):
+        raise store.Conflict("interrupt enrollment path set")
+    terminal = None
+    if stopped:
+        terminal_row = mode.execute(
+            "SELECT as_of,evidence,evidence_hash FROM workflow.committed_mixed_interrupts "
+            "WHERE run_id=%s",
+            (seed.run_id,),
+        ).fetchone()
+        if (
+            terminal_row is None
+            or terminal_row[0] != now
+            or canonical_sha256(terminal_row[1]) != terminal_row[2]
+        ):
+            raise store.Conflict("interrupt enrollment terminal evidence")
+        terminal = terminal_row[2]
+    proof = Enrollment(
+        run_id=seed.run_id,
+        as_of=now,
+        approval_hash=seed.approval_hash,
+        authority_hash=seed.authority_hash,
+        auth_version=auth_version,
+        policy_hash=readiness.policy_hash(seed.policies),
+        scope=scope,
+        seed_ordinal=seed.ordinal,
+        seed_hash=canonical_sha256(seed.model_dump(mode="json")),
+        paths=paths,
+        terminal_hash=terminal,
+    )
+    for row in rows:
+        verify_enrollment_origin(proof, row[0], row[1:])
+    raw = proof.model_dump(mode="json")
+    mode.execute(
+        "INSERT INTO workflow.committed_interrupt_enrollments (run_id,proof,proof_hash) "
+        "VALUES (%s,%s,%s)",
+        (seed.run_id, Jsonb(raw), canonical_sha256(raw)),
+    )
+
+
+def read_enrollment(
+    mode: Connection[Any],
+    payload: store.Imported,
+    run_id: str,
+    auth_version: int,
+    authority: str,
+    now: datetime,
+) -> Enrollment | None:
+    row = mode.execute(
+        """SELECT w.interrupt_baseline_required,w.auth_version,w.policy_hash,w.refresh_scope,
+                  w.intent_enabled,e.proof,e.proof_hash
+           FROM workflow.committed_mixed_workers w
+           LEFT JOIN workflow.committed_interrupt_enrollments e ON e.run_id=w.run_id
+           WHERE w.run_id=%s""",
+        (run_id,),
+    ).fetchone()
+    if row is None:
+        raise store.Conflict("interrupt enrollment missing worker")
+    if not row[0] and row[5] is None:
+        return None  # Legacy enrollment, never fabricate its starting point.
+    if not row[0] or not row[4] or row[5] is None:
+        raise store.Conflict("interrupt enrollment proof missing")
+    proof = Enrollment.model_validate(row[5])
+    if (
+        proof.model_dump(mode="json") != row[5]
+        or canonical_sha256(row[5]) != row[6]
+        or proof.run_id != run_id
+        or proof.as_of > now
+        or proof.approval_hash != payload.graph.approval_hash()
+        or proof.authority_hash != authority
+        or (proof.auth_version, proof.policy_hash, proof.scope) != (row[1], row[2], row[3])
+        or proof.auth_version != auth_version
+        or proof.terminal_hash is not None
+        or proof.paths.keys() != enrollment_paths(payload)
+        or not 1 <= proof.seed_ordinal <= sequence.MAX_FRAMES
+    ):
+        raise store.Conflict("interrupt enrollment proof binding")
+    seed = mode.execute(
+        "SELECT ordinal,request_id,auth_version,as_of,frame,frame_hash,result_hash "
+        "FROM workflow.committed_mixed_history WHERE run_id=%s AND ordinal=%s",
+        (run_id, proof.seed_ordinal),
+    ).fetchone()
+    if seed is None:
+        raise store.Conflict("interrupt enrollment seed missing")
+    frame = sequence.checked_frame(seed, run_id, auth_version)
+    if (
+        seed[5] != proof.seed_hash
+        or frame.as_of > proof.as_of
+        or frame.approval_hash != proof.approval_hash
+        or frame.authority_hash != authority
+        or readiness.policy_hash(frame.policies) != proof.policy_hash
+    ):
+        raise store.Conflict("interrupt enrollment seed binding")
+    return proof
 
 
 def resolve(
@@ -795,6 +976,7 @@ def poll(
     *,
     policies: GroupPolicies | None = None,
     include_stateless: bool = False,
+    initial_enrollment: bool = False,
 ) -> dict[str, NodeResult]:
     children = {(g.workflow_id, g.workflow_version): g for g in payload.children}
     with mode.transaction():
@@ -827,6 +1009,7 @@ def poll(
                         graph,
                         children,
                         policies,
+                        initial_enrollment=initial_enrollment,
                     )
             except (store.Conflict, PermissionDenied, ValidationError) as exc:
                 if failure is None:
@@ -863,7 +1046,13 @@ def poll_path(
     graph: Graph,
     children: dict[tuple[str, int], Graph],
     policies: GroupPolicies | None,
+    *,
+    initial_enrollment: bool = False,
 ) -> NodeResult:
+    if not initial_enrollment:
+        proof = read_enrollment(mode, payload, run_id, auth_version, authority, now)
+        if proof is not None:
+            verify_enrollment_origin(proof, stop_id, first_row(mode, run_id, stop_id))
     referenced = validate_dependencies(graph, children)
     workflows = {(g.workflow_id, g.workflow_version): g for g in referenced}
     series = {
@@ -901,6 +1090,8 @@ def poll_path(
         policies=group_policies,
     )
     end = ledger.load()
+    if initial_enrollment and end:
+        raise store.Conflict("interrupt enrollment history already exists")
     previous, last_hash, last_node = ledger.previous, ledger.last_hash, ledger.last_node
     refs = {}
     group_refs: dict[tuple[str, int], groups.Frame] = {}
