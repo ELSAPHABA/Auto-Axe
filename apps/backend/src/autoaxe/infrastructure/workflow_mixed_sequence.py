@@ -716,7 +716,7 @@ def replay(
         raise readiness.ClockPollPending("mixed clock transition due")
     body = normalized(body, now)
     pin = authority(market, payload, body)
-    _, definitions, deps = mixed.contracts(payload, body)
+    policies, definitions, deps = mixed.contracts(payload, body)
     can_capture = not (clock_only or automatic) or (
         boundary(graph, state, now)[1]
         and all(now - timedelta(days=1) <= p.policy.reference_at < now for p in body.policies)
@@ -732,7 +732,16 @@ def replay(
         # unavailable or corrupt history. Never delay an already proven Stop.
         if not any(v.effective == Truth.TRUE for v in stops.values()):
             stateful_stops = workflow_scalar_interrupt.poll(
-                mode, market, payload, run_id, auth_version, pin, captured, deps, now
+                mode,
+                market,
+                payload,
+                run_id,
+                auth_version,
+                pin,
+                captured,
+                deps,
+                now,
+                policies=policies,
             )
             stops.update(stateful_stops)
         if any(v.effective == Truth.TRUE for v in stops.values()):

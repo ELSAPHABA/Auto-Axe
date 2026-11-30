@@ -1,5 +1,10 @@
 # Phase 3 트러블슈팅
 
+## TS-03-42 — stateful Group/Mixed Interrupt의 original pair/checkpoint 확장
+
+- 기존 0057/0058에 optional group refs만 추가하고 empty key 생략, scalar hash/DB schema 보존. Pinned group/member/relative 원본 resolution 및 source version/baseline/TTL gap, group-aware reference checkpoint. 기존 Stop lock/cancel/authority 및 speed/latch/timer 제한 유지.
+- 초기 policies binding 위치 오류, Ruff E501, Frame.groups 필드가 module alias를 가린 AttributeError, test closure B023을 binding/format/명시 GroupFrame import/default arg로 수정. 두 PG17 실행의 뒤쪽 group duplicate assertion 실패(200 vs 409)는 독립 Stop 시나리오가 실제 새 NVDA/QLD 원본을 추가한 결과. 기존 duplicate/health gap/unchanged pair recovery 검증을 가격 advance 전으로 재배치, 기대값 및 안전 계약 유지. Pure 11 passed, nonintegration 508 passed, 최종 PG17 2 passed (207.17s), static pass. [Session 47](../../.ai-context/phases/phase-03/2026-11-30-47.md).
+
 ## TS-03-41 — independent scalar Interrupt checkpoint 및 cold replay
 
 - 0057의 64-frame bounded full replay를 0058 reference-only anchor(32 interval, 65536 cap)로 확장. 기존 row/hash 보존, old prefix atomic backfill. prior/segment/reference/hash 및 최신 구간 독립 재평가, numeric state 미저장. 상한/누락/훼손/권한 오류 fail closed. 최대 용량 실운영 부하 및 stateful group/latch/timer 미완료.

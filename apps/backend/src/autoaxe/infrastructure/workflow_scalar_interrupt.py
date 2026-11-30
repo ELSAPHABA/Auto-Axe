@@ -1,4 +1,4 @@
-"""Bounded independent original-reference replay for scalar stateful Stop paths.
+"""Bounded independent original-reference replay for stateful Stop paths.
 
 No persisted numerical memory. Reference-only anchors and a bounded suffix
 are verified under the mode run lock before admitting another observation.
@@ -9,10 +9,11 @@ from typing import Any, Literal
 
 from psycopg import Connection
 from psycopg.types.json import Jsonb
+from pydantic import Field
 
 from autoaxe.domain import workflow_mixed_checkpoint as checkpoint
 from autoaxe.domain.canonical import canonical_sha256
-from autoaxe.domain.stock_groups import Id, Model, Time
+from autoaxe.domain.stock_groups import GroupPolicy, Id, Model, StockGroup, Time
 from autoaxe.domain.workflow_committed_actions import stateful_stop, stop_graphs
 from autoaxe.domain.workflow_committed_clock import boundary
 from autoaxe.domain.workflow_core import (
@@ -24,12 +25,15 @@ from autoaxe.domain.workflow_core import (
     RunState,
     Truth,
     evaluate,
+    group_pins,
     validate_dependencies,
 )
+from autoaxe.infrastructure import workflow_group_sequence as groups
 from autoaxe.infrastructure import workflow_mixed_preview as mixed
 from autoaxe.infrastructure import workflow_mixed_sequence as sequence
 from autoaxe.infrastructure import workflow_store as store
 from autoaxe.infrastructure.market_store import PermissionDenied
+from autoaxe.infrastructure.workflow_group_sequence import Frame as GroupFrame
 
 MAX_FRAMES = 65536
 CHECKPOINT_INTERVAL = 32
@@ -48,6 +52,12 @@ class Frame(Model):
     refs: dict[Id, sequence.ScalarRef]
     reason: Literal["ready", "unknown"]
     previous_hash: Hash | None
+    # Empty for historical scalar-only frames: preserve their canonical hashes.
+    groups: tuple[GroupFrame, ...] = Field(default=(), exclude_if=lambda v: not v)
+
+
+GroupDefinitions = dict[tuple[str, int], StockGroup]
+GroupPolicies = dict[tuple[str, int], GroupPolicy]
 
 
 class Anchor(Model):
@@ -65,22 +75,125 @@ class Anchor(Model):
 
 
 def resolve(
-    market: Connection[Any], deps: dict[str, tuple[str, int]], frame: Frame, now: datetime
+    market: Connection[Any],
+    deps: dict[str, tuple[str, int]],
+    frame: Frame,
+    now: datetime,
+    *,
+    definitions: GroupDefinitions | None = None,
+    policies: GroupPolicies | None = None,
 ) -> checkpoint.Evidence:
+    definitions, policies = definitions or {}, policies or {}
     if (
         frame.as_of > now
         or (frame.reason == "ready" and frame.refs.keys() != deps.keys())
-        or (frame.reason == "unknown" and frame.refs)
+        or (frame.reason == "unknown" and (frame.refs or frame.groups))
+        or (frame.reason == "ready" and len(frame.groups) != len(definitions))
+        or definitions.keys() != policies.keys()
         or any(ref.series_id != sid for sid, ref in frame.refs.items())
     ):
         raise store.Conflict("scalar interrupt source binding")
+    snapshots = []
+    if frame.reason == "ready":
+        for (key, definition), saved in zip(sorted(definitions.items()), frame.groups, strict=True):
+            if (
+                saved.run_id != frame.run_id
+                or saved.approval_hash != frame.approval_hash
+                or saved.policy != policies[key].model_copy(update={"as_of": frame.as_of})
+                or saved.reason != "ready"
+                or saved.request_id != "mixed-preview"
+                or saved.ordinal != 1
+                or saved.speed_prior is not None
+                or saved.discontinuity is not None
+                or saved.refresh_generation is not None
+                or saved.refresh_reason is not None
+            ):
+                raise store.Conflict("interrupt group frame binding")
+            snapshot = groups.resolve(
+                market, definition, saved, groups.bindings(market, definition), now
+            )
+            assert snapshot is not None
+            snapshots.append(
+                snapshot.model_copy(
+                    update={
+                        "baseline_times": {
+                            i: p.baseline.source_event_at for i, p in saved.pairs.items()
+                        }
+                    }
+                )
+            )
+    source_vector(frame)
     return (
         tuple(
             sequence.scalar_value(market, ref, *deps[sid], frame.as_of, now)
             for sid, ref in sorted(frame.refs.items())
         ),
-        (),
+        tuple(snapshots),
     )
+
+
+def source_vector(frame: Frame) -> dict[str, tuple[int, datetime, str]]:
+    result = {
+        sid: (r.series_version, r.source_event_at, r.observation_id)
+        for sid, r in frame.refs.items()
+    }
+    for g in frame.groups:
+        for pair in g.pairs.values():
+            r = pair.current
+            item = (r.series_version, r.source_event_at, r.observation_id)
+            if r.series_id in result and result[r.series_id] != item:
+                raise store.Conflict("inconsistent interrupt source identity")
+            result[r.series_id] = item
+    return result
+
+
+def group_identity(frames: tuple[groups.Frame, ...]) -> tuple[Any, ...]:
+    # as_of advances each poll; it is not a new observation.
+    return tuple((g.group_checksum, g.policy.checksum(), g.permissions, g.pairs) for g in frames)
+
+
+def group_gap(old: Frame, new: Frame) -> bool:
+    before, after = source_vector(old), source_vector(new)
+    if before.keys() != after.keys() or len(old.groups) != len(new.groups):
+        raise store.Conflict("interrupt source set changed")
+    if any(
+        after[k][0] < before[k][0]
+        or after[k][1] < before[k][1]
+        or (after[k][0] == before[k][0] and after[k] != before[k])
+        for k in before
+    ):
+        raise store.Conflict("interrupt source regression")
+    gap = any(
+        after[k][0] - before[k][0] > 1 or (after[k] != before[k] and after[k][1] <= before[k][1])
+        for k in before
+    )
+    for prior, current in zip(old.groups, new.groups, strict=True):
+        if (
+            prior.group_checksum,
+            prior.policy.checksum(),
+            prior.permissions,
+            prior.pairs.keys(),
+        ) != (
+            current.group_checksum,
+            current.policy.checksum(),
+            current.permissions,
+            current.pairs.keys(),
+        ):
+            raise store.Conflict("interrupt group identity changed")
+        for i, pair in prior.pairs.items():
+            next_pair = current.pairs[i]
+            if (
+                pair.current.series_version == next_pair.current.series_version
+                and pair.current != next_pair.current
+            ):
+                raise store.Conflict("interrupt group reference regression")
+            gap |= (
+                pair.baseline != next_pair.baseline
+                or not 0
+                <= (new.as_of - pair.current.source_event_at).total_seconds()
+                <= prior.policy.max_age_seconds
+            )
+    return gap
 
 
 def advance(
@@ -94,20 +207,28 @@ def advance(
     now: datetime,
     *,
     evidence: checkpoint.Evidence | None = None,
+    definitions: GroupDefinitions | None = None,
+    policies: GroupPolicies | None = None,
 ) -> tuple[RunState, NodeResult, str]:
     if (
         frame.as_of > now
         or (frame.reason == "ready" and frame.refs.keys() != deps.keys())
-        or (frame.reason == "unknown" and frame.refs)
+        or (frame.reason == "unknown" and (frame.refs or frame.groups))
         or (previous is not None and frame.as_of <= previous.as_of)
     ):
         raise store.Conflict("scalar interrupt frame integrity")
-    observations, snapshots = resolve(market, deps, frame, now) if evidence is None else evidence
-    if snapshots or len(observations) != len(frame.refs):
+    observations, snapshots = (
+        resolve(market, deps, frame, now, definitions=definitions, policies=policies)
+        if evidence is None
+        else evidence
+    )
+    if len(snapshots) != len(frame.groups) or len(observations) != len(frame.refs):
         raise store.Conflict("scalar interrupt source binding")
     if previous is not None:
         gap = previous.reason != "ready" or frame.reason != "ready"
         if not gap:
+            if previous.groups or frame.groups:
+                gap |= group_gap(previous, frame)
             for sid, old in previous.refs.items():
                 new = frame.refs[sid]
                 if (
@@ -132,8 +253,9 @@ def advance(
             event_id=digest,
             evaluation_at=frame.as_of,
             observations=observations,
-            snapshots=(),
+            snapshots=snapshots,
         ),
+        groups=definitions or {},
         workflows=workflows,
     )
     if (
@@ -171,6 +293,9 @@ class Ledger:
         authority: str,
         auth_version: int,
         now: datetime,
+        *,
+        definitions: GroupDefinitions | None = None,
+        policies: GroupPolicies | None = None,
     ) -> None:
         self.mode, self.market, self.graph, self.workflows, self.deps = (
             mode,
@@ -181,6 +306,7 @@ class Ledger:
         )
         self.run_id, self.stop_id, self.now = run_id, stop_id, now
         self.pin = approval, authority, auth_version
+        self.definitions, self.policies = definitions or {}, policies or {}
         self.state = RunState(run_id=canonical_sha256([run_id, "scalar-interrupt", stop_id]))
         self.previous: Frame | None = None
         self.last_hash: str | None = None
@@ -275,12 +401,21 @@ class Ledger:
         for i in sorted(refs | {a.ordinal}):
             row = self.rows(i - 1, i)[0]
             frame = self.checked(row)
-            evidence = resolve(self.market, self.deps, frame, self.now)
+            evidence = resolve(
+                self.market,
+                self.deps,
+                frame,
+                self.now,
+                definitions=self.definitions,
+                policies=self.policies,
+            )
             if i in refs:
                 if frame.reason != "ready" or row[3] != a.reference_hashes[i]:
                     raise store.Conflict("scalar interrupt anchor reference binding")
                 self.pool[i], self.hashes[i] = evidence, row[3]
-        self.state = checkpoint.unpack(self.graph, {}, a.state, self.pool, self.workflows)
+        self.state = checkpoint.unpack(
+            self.graph, self.definitions, a.state, self.pool, self.workflows
+        )
         assert previous is not None
         if (self.state.run_id, self.state.evaluation_seq, self.state.evaluation_at) != (
             canonical_sha256([self.run_id, "scalar-interrupt", self.stop_id]),
@@ -295,7 +430,14 @@ class Ledger:
     def advance_frame(self, frame: Frame) -> str:
         if frame.previous_hash != self.last_hash:
             raise store.Conflict("scalar interrupt frame predecessor")
-        evidence = resolve(self.market, self.deps, frame, self.now)
+        evidence = resolve(
+            self.market,
+            self.deps,
+            frame,
+            self.now,
+            definitions=self.definitions,
+            policies=self.policies,
+        )
         self.state, self.last_node, result_hash = advance(
             self.market,
             self.graph,
@@ -306,6 +448,8 @@ class Ledger:
             frame,
             self.now,
             evidence=evidence,
+            definitions=self.definitions,
+            policies=self.policies,
         )
         digest = canonical_sha256(frame.model_dump(mode="json"))
         if frame.reason == "ready":
@@ -321,12 +465,15 @@ class Ledger:
             return
         if frame.ordinal - self.anchor_ordinal != CHECKPOINT_INTERVAL or node.value is not None:
             raise store.Conflict("scalar interrupt checkpoint boundary")
-        packed = checkpoint.pack(self.graph, {}, self.state, self.pool, self.workflows)
+        packed = checkpoint.pack(
+            self.graph, self.definitions, self.state, self.pool, self.workflows
+        )
         refs = {link.ordinal for link in packed.links}
         pool = {i: self.pool[i] for i in refs}
         if (
             len(refs) > MAX_CHECKPOINT_REFS
-            or checkpoint.unpack(self.graph, {}, packed, pool, self.workflows) != self.state
+            or checkpoint.unpack(self.graph, self.definitions, packed, pool, self.workflows)
+            != self.state
         ):
             raise store.Conflict("scalar interrupt checkpoint roundtrip")
         anchor = Anchor(
@@ -392,7 +539,9 @@ class Ledger:
                 if expected is not None and row[0] == expected.ordinal:
                     # Check the entire anchor against independently replayed
                     # control, original refs and last result before reuse.
-                    packed = checkpoint.pack(self.graph, {}, self.state, self.pool, self.workflows)
+                    packed = checkpoint.pack(
+                        self.graph, self.definitions, self.state, self.pool, self.workflows
+                    )
                     refs = {link.ordinal for link in packed.links}
                     if (
                         expected.previous_ordinal != self.anchor_ordinal
@@ -429,10 +578,14 @@ def poll(
     capture: mixed.Capture | None,
     deps: dict[str, tuple[str, int]],
     now: datetime,
+    *,
+    policies: GroupPolicies | None = None,
 ) -> dict[str, NodeResult]:
     children = {(g.workflow_id, g.workflow_version): g for g in payload.children}
     results = {}
-    for stop_id, graph in stop_graphs(payload.graph, children, allow_scalar_stateful=True).items():
+    for stop_id, graph in stop_graphs(
+        payload.graph, children, allow_scalar_stateful=True, allow_group_stateful=True
+    ).items():
         if not stateful_stop(graph, children):
             continue
         referenced = validate_dependencies(graph, children)
@@ -444,6 +597,18 @@ def poll(
             if isinstance(n, IndicatorNode)
         }
         required = {sid: deps[sid] for sid in series}
+        keys = {
+            (p.group_id, p.group_version)
+            for g in (graph, *referenced)
+            for n in g.nodes
+            for p in group_pins(n)
+        }
+        definitions = {
+            (g.group_id, g.version): g for g in payload.groups if (g.group_id, g.version) in keys
+        }
+        group_policies = {k: v for k, v in (policies or {}).items() if k in keys}
+        if definitions.keys() != keys or group_policies.keys() != keys:
+            raise store.Conflict("interrupt pinned group dependency mismatch")
         ledger = Ledger(
             mode,
             market,
@@ -456,10 +621,13 @@ def poll(
             authority,
             auth_version,
             now,
+            definitions=definitions,
+            policies=group_policies,
         )
         end = ledger.load()
         previous, last_hash, last_node = ledger.previous, ledger.last_hash, ledger.last_node
         refs = {}
+        group_refs: dict[tuple[str, int], groups.Frame] = {}
         if capture is not None:
             ready_ids = {o.series_id for o in capture.observations}
             for ref in capture.evidence:
@@ -468,19 +636,35 @@ def poll(
                     refs[sid] = sequence.ScalarRef.model_validate(
                         {k: ref[k] for k in sequence.ScalarRef.model_fields}
                     )
-        reason: Literal["ready", "unknown"] = "ready" if refs.keys() == series else "unknown"
+            for key, definition in definitions.items():
+                candidates = [
+                    ref
+                    for ref in capture.evidence
+                    if ref.get("group_checksum") == definition.checksum()
+                ]
+                ready = [s for s in capture.snapshots if (s.group_id, s.version) == key]
+                if len(candidates) > 1 or len(ready) > 1:
+                    raise store.Conflict("duplicate interrupt group evidence")
+                if candidates and ready:
+                    group_refs[key] = groups.Frame.model_validate(candidates[0])
+        reason: Literal["ready", "unknown"] = (
+            "ready" if refs.keys() == series and group_refs.keys() == keys else "unknown"
+        )
         if reason == "unknown":
             refs = {}
+            group_refs = {}
+        group_frames = tuple(group_refs[k] for k in sorted(group_refs))
         if previous is not None:
             if now < previous.as_of:
                 raise store.Conflict("scalar interrupt time regression")
-            if now == previous.as_of or (
+            same = (
                 previous.refs == refs
                 and previous.reason == reason
-                and not boundary(graph, ledger.state, now)[2]
-            ):
+                and group_identity(previous.groups) == group_identity(group_frames)
+            )
+            if now == previous.as_of or (same and not boundary(graph, ledger.state, now)[2]):
                 assert last_node is not None
-                if now == previous.as_of and (previous.refs != refs or previous.reason != reason):
+                if now == previous.as_of and not same:
                     raise store.Conflict("scalar interrupt conflicting same-time snapshot")
                 results[stop_id] = last_node
                 continue
@@ -497,6 +681,7 @@ def poll(
             refs=refs,
             reason=reason,
             previous_hash=last_hash,
+            groups=group_frames,
         )
         result_hash = ledger.advance_frame(current)
         node = ledger.last_node

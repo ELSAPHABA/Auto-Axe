@@ -4,6 +4,8 @@
 
 ## METADATA (메타데이터)
 
+- **최신 Phase 3 Session 47 (2026-11-30):** [independent stateful Group/Mixed Interrupt](phases/phase-03/2026-11-30-47.md). 시작 local/origin main 70cc7f5 clean; Session46 Actions [46370283540](https://github.com/ELSAPHABA/Auto-Axe/actions/runs/46370283540) success. Existing 0057/0058 journal/anchors extended with optional exact group pair refs, group aggregate/member/relative stateful comparison, pinned mixed child, source identity/baseline/version/TTL gaps, duplicate vector and ref-only checkpoint; no schema/API/legacy scalar hash change. Pure 11 passed, nonintegration 508 passed (37.37s), final PG17 group/mixed 2 passed (207.17s), static pass. Phase3 IN_PROGRESS: independent speed/latch/timer, lossless events, activation/ordinal, editor/acceptance/operation. 실제 provider/거래/배포 없음. **Session47 NEXT 우선**.
+
 - **최신 Phase 3 Session 46 (2026-11-30):** [independent scalar Interrupt reference checkpoints](phases/phase-03/2026-11-30-46.md). Session45 actual local/origin/GitHub main 2b48498 일치, Actions [46369063981](https://github.com/ELSAPHABA/Auto-Axe/actions/runs/46369063981) success. 0058 append-only anchors, 32 frame interval, 65536 frame/path cap, reference-only child/root memory, prior/segment/ref/result hash and latest segment re-evaluation, legacy 0057 prefix backfill. 99-frame synthetic replay equality, PG17 group/mixed 2 passed (231.35s), populated legacy upgrade 1 passed, backend nonintegration 505 passed; Ruff/mypy/schema pass. Phase3 IN_PROGRESS: stateful group/mixed/latch/timer, lossless merge, activation/ordinal, editor 및 전체 acceptance/operation. 실제 provider/거래/배포 없음. **Session46 NEXT 우선**.
 
 - **최신 Phase 3 Session 45 (2026-11-30):** [bounded scalar stateful Interrupt journal](phases/phase-03/2026-11-30-45.md). 시작 local/origin main 7767327 clean; Session44 Actions [46366965340](https://github.com/ELSAPHABA/Auto-Axe/actions/runs/46366965340) completed/success 확인. 0057 DRY_RUN-only independent per-Stop scalar reference history, pinned child scalar comparisons, exact original replay/hash/authority, dedupe/gap/TTL/reset, terminal proof link and atomic Stop/cancel. 64 distinct frames/path fail-closed cap, no checkpoint yet. Pure 7 passed, backend nonintegration 504 passed, populated legacy upgrade 1 passed, final PG17 group/mixed 2 passed (162.27s). Phase3 IN_PROGRESS: checkpoint, stateful group/latch/timer, lossless merge, activation/ordinal, editor 및 전체 acceptance/operation. Phase2 운영 exit BLOCKED, Phase4~8 NOT_STARTED. 실제 provider/거래/배포 없음. **Session45 NEXT 우선**.
@@ -216,6 +218,8 @@
 
 ## CURRENT STATE (현재 상태)
 
+**Session47 최신 보강:** independent stateful group aggregate/member/relative 및 mixed scalar/group child Interrupt reference replay/checkpoint 구현. 기존 scalar-only 기록과 증거 형식 유지. speed/latch/timer 및 전체 운영 수용 조건 미완료. Phase3 IN_PROGRESS.
+
 **Session46 최신 보강:** independent scalar Stop reference checkpoint 0058, 32-frame cadence 및 65536 frame/path cap, legacy 0057 replay/backfill, bounded latest segment re-evaluation 구현/대상 검증. 장기 최대 용량 운영 부하, stateful group/latch/timer 미완료. Phase3 IN_PROGRESS.
 
 **Session45 최신 보강:** mixed committed independent Stop은 scalar-only stateful 비교의 참조 원장과 bounded replay까지 확장. 0057, 경로별 64 frame 상한, 장기 실행용 checkpoint 및 stateful group/latch/timer 미완료. Phase3 IN_PROGRESS 유지.
@@ -315,6 +319,8 @@ Local workspace /elsaphaba/Auto-Axe; main at Phase 0 entry clean 577b6533d5a0938
 Planning performed by one assistant through GitHub connector; Phase 0 by one assistant through local coding tools. No delegated coding agents. Local process/cleanup evidence in phase log.
 
 ## NEXT (후속 작업)
+
+**Session47 최신 재개 순서:** [Session47 NEXT](phases/phase-03/2026-11-30-47.md#next) 우선. 새 CI 확인, independent latch/timer clock 및 group speed 계약, lossless event/activation/ordinal, editor/acceptance.
 
 **Session46 최신 재개 순서:** [Session46 NEXT](phases/phase-03/2026-11-30-46.md#next) 우선. 새 원격 CI 확인, stateful group/mixed Interrupt original pair history/checkpoint, latch/timer clock 및 lossless events, activation/ordinal, editor/acceptance. 기존 scalar/legacy hash 및 안전 계약 유지.
 

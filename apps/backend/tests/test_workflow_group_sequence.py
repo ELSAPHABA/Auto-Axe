@@ -350,6 +350,26 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
         assert next(r for r in overview["data"] if r["run_id"] == run_id)["status"] == "COMMITTED"
         assert overview["active_runs"] == 0
         assert other.get(live_path).status_code in (401, 403, 404)
+        # Duplicate and gap checks must use the original unchanged price
+        # vector, before the separate stateful Interrupt scenario advances it.
+        simulated += timedelta(milliseconds=50)
+        assert owner.post(path + "duplicate", json=body).status_code == 409
+        with psycopg.connect(admin, dbname="autoaxe_market") as c:
+            c.execute(
+                "UPDATE ops.collector_health SET status='failed' "
+                "WHERE series_id='NVDA_REGULAR_PRICE'"
+            )
+        simulated += timedelta(seconds=1)
+        gap = append(6)
+        assert gap["reason"] == "unknown"
+        assert not gap["source_quality_ok"]
+        assert gap["nodes"]["out"]["effective"] == "UNKNOWN"
+        simulated += timedelta(seconds=1)
+        with psycopg.connect(admin, dbname="autoaxe_market") as c:
+            c.execute(
+                "UPDATE ops.collector_health SET status='healthy',checked_at=%s", (simulated,)
+            )
+        assert append(7)["reason"] == "unknown"
         # A separate condition-only run uses the same market snapshot for
         # a scalar and two pinned groups, without changing either ledger.
         mixed_groups = mixed_definitions()
@@ -926,7 +946,12 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
                         {
                             **halt_group,
                             "node_id": "group-stop",
-                            "config": {**halt_group["config"], "threshold": "-99"},
+                            "config": {
+                                **halt_group["config"],
+                                "threshold": "-99",
+                                "trigger": "reverse_down",
+                                "reversal": "1",
+                            },
                         },
                         node("both", "logic", operator="AND"),
                         node("out", "condition_result"),
@@ -992,6 +1017,10 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
                 == "active"
             )
             action_opts = {**opts, "intent_enabled": True}
+            from autoaxe.infrastructure import workflow_scalar_interrupt
+
+            interrupt_interval = workflow_scalar_interrupt.CHECKPOINT_INTERVAL
+            monkeypatch.setattr(workflow_scalar_interrupt, "CHECKPOINT_INTERVAL", 2)
             simulated += timedelta(milliseconds=10)
             assert mixed_clock_once(*action_args) == "clocked"
             next_scalar("action-low", "4.41")
@@ -1126,6 +1155,8 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
                 ).fetchone() == (1,)
             # Independent Clock checks a fresh interrupt even while refresh is pending.
             next_scalar("action-stop", "5.1")
+            write(price("NVDA", "98", simulated - timedelta(milliseconds=5)))
+            write(price("QLD", "49", simulated - timedelta(milliseconds=5)))
             assert mixed_clock_once(*action_args) == "stopped"
             with psycopg.connect(dry) as c:
                 assert c.execute(
@@ -1144,6 +1175,34 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
                 assert proof[1] == canonical_sha256(proof[0])
                 assert proof[0]["stops"]["interrupt"]["effective"] == "TRUE"
                 assert len(proof[0]["stops"]["interrupt"]["input_refs"]) >= 3
+                history = c.execute(
+                    "SELECT ordinal,frame,frame_hash,result_hash "
+                    "FROM workflow.committed_scalar_interrupt_history "
+                    "WHERE run_id='mixed-action-run' ORDER BY ordinal"
+                ).fetchall()
+                assert len(history) >= 5
+                assert all(len(row[1]["groups"]) == 1 for row in history)
+                assert all(
+                    "value" not in p["current"] and "price" not in p["baseline"]
+                    for row in history
+                    for g in row[1]["groups"]
+                    for p in g["pairs"].values()
+                )
+                assert proof[0]["scalar_history"]["interrupt"] == {
+                    "ordinal": history[-1][0],
+                    "frame_hash": history[-1][2],
+                    "result_hash": history[-1][3],
+                }
+                anchors = c.execute(
+                    "SELECT anchor FROM workflow.committed_scalar_interrupt_anchors "
+                    "WHERE run_id='mixed-action-run' ORDER BY ordinal"
+                ).fetchall()
+                assert len(anchors) >= 2
+                assert any(
+                    link["node_id"] == "group-stop" and link["path"] == ["halt"]
+                    for (a,) in anchors
+                    for link in a["state"]["links"]
+                )
                 assert mixed_refresh.pending(c, "mixed-action-run") is None
                 with pytest.raises(InsufficientPrivilege), c.transaction():
                     c.execute(
@@ -1151,6 +1210,9 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
                         "SET epoch=epoch WHERE false"
                     )
             assert mixed_clock_once(*action_args, **action_opts) == "stopped"
+            monkeypatch.setattr(
+                workflow_scalar_interrupt, "CHECKPOINT_INTERVAL", interrupt_interval
+            )
             # A single related source requires no collection target, but
             # still must pass a separate fresh snapshot and independent risk.
             single_raw = action_graph.model_dump(mode="json")
@@ -1496,24 +1558,6 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
             ).fetchone() == (0,)
             assert c.execute("SELECT count(*) FROM workflow.intents").fetchone() == (0,)
         assert owner.post(path + "r5", json=body).json() == recorded[4]
-        simulated += timedelta(milliseconds=50)
-        assert owner.post(path + "duplicate", json=body).status_code == 409
-        with psycopg.connect(admin, dbname="autoaxe_market") as c:
-            c.execute(
-                "UPDATE ops.collector_health SET status='failed' "
-                "WHERE series_id='NVDA_REGULAR_PRICE'"
-            )
-        simulated += timedelta(seconds=1)
-        gap = append(6)
-        assert gap["reason"] == "unknown"
-        assert not gap["source_quality_ok"]
-        assert gap["nodes"]["out"]["effective"] == "UNKNOWN"
-        simulated += timedelta(seconds=1)
-        with psycopg.connect(admin, dbname="autoaxe_market") as c:
-            c.execute(
-                "UPDATE ops.collector_health SET status='healthy',checked_at=%s", (simulated,)
-            )
-        assert append(7)["reason"] == "unknown"
         simulated += timedelta(seconds=1)
         write(price("NVDA", "104", simulated - timedelta(milliseconds=100)))
         write(price("QLD", "52", simulated - timedelta(milliseconds=100)))

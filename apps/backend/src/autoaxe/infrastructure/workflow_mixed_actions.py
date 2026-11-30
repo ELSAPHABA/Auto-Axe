@@ -45,7 +45,10 @@ def stop_results(
     results = {}
     children = {(g.workflow_id, g.workflow_version): g for g in payload.children}
     for key, graph in action.stop_graphs(
-        payload.graph, children, allow_scalar_stateful=defer_scalar_stateful
+        payload.graph,
+        children,
+        allow_scalar_stateful=defer_scalar_stateful,
+        allow_group_stateful=defer_scalar_stateful,
     ).items():
         if action.stateful_stop(graph, children):
             results[key] = NodeResult(

@@ -53,6 +53,7 @@ def stop_graphs(
     workflows: dict[tuple[str, int], Graph] | None = None,
     *,
     allow_scalar_stateful: bool = False,
+    allow_group_stateful: bool = False,
 ) -> dict[str, Graph]:
     """Independent paths, including pinned condition-only invocations.
 
@@ -69,7 +70,10 @@ def stop_graphs(
         if isinstance(n, (IndicatorNode, GroupNode, GroupMemberNode, GroupCompareNode)):
             if (
                 n.config.trigger != "level"
-                and not (allow_scalar_stateful and isinstance(n, IndicatorNode))
+                and not (
+                    (allow_scalar_stateful and isinstance(n, IndicatorNode))
+                    or (allow_group_stateful and not isinstance(n, IndicatorNode))
+                )
             ) or (isinstance(n, GroupNode) and n.config.metric == "GROUP_RETURN_SPEED"):
                 raise ValueError("committed interrupt requires stateless level sources")
         elif isinstance(n, WorkflowConditionNode):
@@ -113,7 +117,9 @@ def stop_graphs(
             check_node(nodes[key])
         result[stop.node_id] = independent
         subtree = tuple(n for g in (independent, *referenced) for n in g.nodes)
-        if any(isinstance(n, IndicatorNode) and n.config.trigger != "level" for n in subtree):
+        if not allow_group_stateful and any(
+            isinstance(n, IndicatorNode) and n.config.trigger != "level" for n in subtree
+        ):
             if any(group_pins(n) for n in subtree):
                 raise ValueError("stateful committed interrupt requires scalar-only subtree")
     return result
@@ -123,7 +129,8 @@ def stateful_stop(graph: Graph, workflows: dict[tuple[str, int], Graph]) -> bool
     """Classify an already validated projected Stop path."""
     referenced = validate_dependencies(graph, workflows)
     return any(
-        isinstance(n, IndicatorNode) and n.config.trigger != "level"
+        isinstance(n, (IndicatorNode, GroupNode, GroupMemberNode, GroupCompareNode))
+        and n.config.trigger != "level"
         for g in (graph, *referenced)
         for n in g.nodes
     )

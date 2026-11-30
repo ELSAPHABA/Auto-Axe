@@ -19,10 +19,12 @@ from autoaxe.domain.workflow_core import (
     RunState,
     Truth,
 )
+from autoaxe.infrastructure import workflow_group_sequence as group_sequence
 from autoaxe.infrastructure import workflow_mixed_actions as journal
 from autoaxe.infrastructure import workflow_mixed_sequence as sequence
 from autoaxe.infrastructure import workflow_scalar_interrupt as scalar_interrupt
 from autoaxe.infrastructure import workflow_store as store
+from autoaxe.infrastructure.workflow_intraday_market import PriceRef
 from autoaxe.infrastructure.workflow_mixed_preview import Capture
 from autoaxe.infrastructure.workflow_store import Imported
 
@@ -466,3 +468,175 @@ def test_scalar_interrupt_checkpoint_production_interval(monkeypatch):
         scalar_interrupt.Ledger(
             mode, None, projected, {}, deps, "long-run", "stop", approval, authority, 1, now
         ).load()
+
+
+@pytest.mark.parametrize("kind", ["group_condition", "group_member_condition", "group_comparison"])
+def test_stateful_group_interrupt_reference_replay(monkeypatch, kind):
+    gs, p = definitions(), policy()
+    pins = [
+        dict(
+            group_id=g.group_id,
+            group_version=g.version,
+            group_checksum=g.checksum(),
+            policy_checksum=p.checksum(),
+        )
+        for g in gs
+    ]
+    extra = (
+        {"metric": "GROUP_AVG_RETURN"}
+        if kind != "group_member_condition"
+        else {"aggregation": "ALL"}
+    )
+    if kind == "group_comparison":
+        extra["benchmark"] = pins[1]
+    raw = graph().model_dump(mode="json")
+    raw["nodes"] = [
+        node("halt", kind, **pins[0], **extra, threshold="2", trigger="cross_up")
+        if n["node_id"] == "halt"
+        else n
+        for n in raw["nodes"]
+    ]
+    g = Graph.model_validate(raw)
+    with pytest.raises(ValueError, match="stateless"):
+        action.stop_graphs(g)
+    projected = action.stop_graphs(g, allow_group_stateful=True)["stop"]
+    assert action.stateful_stop(projected, {})
+    used = gs if kind == "group_comparison" else gs[:1]
+    mapping = {(d.group_id, d.version): d for d in used}
+    policies = {k: p for k in mapping}
+    originals = {}
+
+    def original(_market, definition, saved, info, now):
+        assert saved.policy.as_of <= now
+        assert saved.permissions == {i: v["permission_version"] for i, v in info.items()}
+        return originals[(definition.group_id, saved.policy.as_of)]
+
+    monkeypatch.setattr(group_sequence, "resolve", original)
+    monkeypatch.setattr(
+        group_sequence,
+        "bindings",
+        lambda _, d: {m.instrument_id: {"permission_version": 1} for m in d.members},
+    )
+
+    def frame(ordinal, seq, value, *, version=None, baseline_revision=0, previous=None):
+        e = event(gs, p, seq, value, "0", baseline_revision=baseline_revision)
+        frames = []
+        for d, s in zip(used, e.snapshots[: len(used)], strict=True):
+            ident = d.members[0].instrument_id
+            cur, base = s.input_refs[ident]
+
+            def ref(oid, at, ver, ident=ident):
+                return PriceRef(
+                    series_id=ident.split(":")[1] + "_REGULAR_PRICE",
+                    observation_id=oid,
+                    revision=1,
+                    series_version=ver,
+                    permission_version=1,
+                    mapping_version=1,
+                    source_event_at=at,
+                    available_at=at,
+                    ingested_at=at,
+                    calendar_version=XNYS_VERSION,
+                )
+
+            pair = group_sequence.PairRef(
+                current=ref(cur, e.evaluation_at, version or seq + 1),
+                baseline=ref(base, p.reference_at, 1),
+            )
+            originals[(d.group_id, e.evaluation_at)] = s
+            frames.append(
+                group_sequence.Frame(
+                    run_id="group-run",
+                    request_id="mixed-preview",
+                    ordinal=1,
+                    approval_hash=g.approval_hash(),
+                    group_checksum=d.checksum(),
+                    policy=s.policy,
+                    permissions={ident: 1},
+                    pairs={ident: pair},
+                    reason="ready",
+                )
+            )
+        return scalar_interrupt.Frame(
+            run_id="group-run",
+            stop_id="stop",
+            ordinal=ordinal,
+            as_of=e.evaluation_at,
+            approval_hash=g.approval_hash(),
+            authority_hash="a" * 64,
+            auth_version=1,
+            refs={},
+            reason="ready",
+            previous_hash=previous,
+            groups=tuple(frames),
+        )
+
+    first = frame(1, 1, "1")
+    initial = RunState(run_id="group-run")
+
+    def step(state, previous, f):
+        return scalar_interrupt.advance(
+            None,
+            projected,
+            {},
+            {},
+            state,
+            previous,
+            f,
+            f.as_of,
+            definitions=mapping,
+            policies=policies,
+        )
+
+    state, low, _ = step(initial, None, first)
+    assert low.effective == Truth.UNKNOWN
+    high = frame(2, 2, "3")
+    assert step(state, first, high)[1].effective == Truth.TRUE
+    assert step(state, first, frame(2, 3, "3", version=4))[1].effective != Truth.TRUE
+    assert (
+        step(state, first, frame(2, 4, "3", version=3, baseline_revision=1))[1].effective
+        != Truth.TRUE
+    )
+    assert step(state, first, frame(2, 12, "3", version=3))[1].effective != Truth.TRUE
+    with pytest.raises(store.Conflict, match="source regression"):
+        step(state, first, frame(2, 13, "3", version=1))
+    with pytest.raises(store.Conflict, match="source binding"):
+        step(state, first, high.model_copy(update={"groups": ()}))
+    malformed = high.model_copy(
+        update={
+            "groups": (
+                high.groups[0].model_copy(update={"approval_hash": "f" * 64}),
+                *high.groups[1:],
+            )
+        }
+    )
+    with pytest.raises(store.Conflict, match="group frame binding"):
+        step(state, first, malformed)
+    unknown = high.model_copy(update={"groups": (), "reason": "unknown"})
+    missing_state, missing, _ = step(state, first, unknown)
+    assert missing.effective == Truth.UNKNOWN
+    assert step(missing_state, unknown, frame(3, 5, "3"))[1].effective != Truth.TRUE
+    assert scalar_interrupt.group_identity(first.groups) == scalar_interrupt.group_identity(
+        tuple(
+            f.model_copy(
+                update={
+                    "policy": f.policy.model_copy(
+                        update={"as_of": f.policy.as_of + timedelta(milliseconds=1)}
+                    )
+                }
+            )
+            for f in first.groups
+        )
+    )
+    # No numeric values in the durable checkpoint: both relative pins and
+    # individual member memory are restored from the original evidence pool.
+    pool = {
+        1: scalar_interrupt.resolve(
+            None, {}, first, first.as_of, definitions=mapping, policies=policies
+        )
+    }
+    packed = scalar_interrupt.checkpoint.pack(projected, mapping, state, pool)
+    assert packed.links
+    assert scalar_interrupt.checkpoint.unpack(projected, mapping, packed, pool) == state
+    # Legacy scalar frame serialization remains byte-for-byte compatible.
+    assert "groups" not in first.model_copy(update={"groups": ()}).model_dump(mode="json")
