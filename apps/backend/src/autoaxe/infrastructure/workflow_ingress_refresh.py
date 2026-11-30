@@ -102,7 +102,7 @@ def select(
     return hits, refresh_targets(series, links, set(hits), advanced) if hits else set()
 
 
-def queue(
+def select_unseen(
     mode: Connection[Any],
     payload: "Imported",
     before: RunState,
@@ -111,12 +111,12 @@ def queue(
     frame: "Frame",
     nodes: dict[str, NodeResult],
     trace: Trace,
-    now: datetime,
     *,
     previous_nodes: dict[str, NodeResult] | None = None,
     previous_trace: Trace | None = None,
     excluded: frozenset[str] = frozenset(),
-) -> None:
+    seen_keys: frozenset[str] = frozenset(),
+) -> tuple[set[str], set[str]]:
     hits, targets = select(
         payload,
         before,
@@ -128,9 +128,10 @@ def queue(
         previous_nodes=previous_nodes,
         previous_trace=previous_trace,
         excluded=excluded,
+        seen_keys=seen_keys,
     )
     if not hits or not targets:
-        return
+        return set(), set()
     seen = mode.execute(
         "SELECT trigger_key FROM workflow.market_ingress_refresh_hits "
         "WHERE run_id=%s AND trigger_key=ANY(%s)",
@@ -148,15 +149,46 @@ def queue(
             previous_nodes=previous_nodes,
             previous_trace=previous_trace,
             excluded=excluded,
-            seen_keys=frozenset(r[0] for r in seen),
+            seen_keys=seen_keys | frozenset(r[0] for r in seen),
         )
         if not hits or not targets:
-            return
+            return set(), set()
+    return set(hits.values()), targets
+
+
+def queue(
+    mode: Connection[Any],
+    payload: "Imported",
+    before: RunState,
+    after: RunState,
+    previous: dict[str, "FramePoint"],
+    frame: "Frame",
+    nodes: dict[str, NodeResult],
+    trace: Trace,
+    now: datetime,
+    *,
+    previous_nodes: dict[str, NodeResult] | None = None,
+    previous_trace: Trace | None = None,
+    excluded: frozenset[str] = frozenset(),
+) -> None:
+    hits, targets = select_unseen(
+        mode,
+        payload,
+        before,
+        after,
+        previous,
+        frame,
+        nodes,
+        trace,
+        previous_nodes=previous_nodes,
+        previous_trace=previous_trace,
+        excluded=excluded,
+    )
     queue_selected(
         mode,
         after.reset_epoch,
         frame,
-        set(hits.values()),
+        hits,
         targets,
         now,
         payload.graph.risk.refresh_timeout_seconds,
@@ -194,6 +226,12 @@ def queue_selected(
 ) -> None:
     if frame.deferred_refresh and (hits, targets) != deferred_selection(frame):
         raise ValueError("deferred refresh selection mismatch")
+    if frame.refresh_start and (
+        epoch != frame.refresh_start.epoch
+        or tuple(sorted(hits)) != frame.refresh_start.keys
+        or tuple(sorted(targets)) != frame.refresh_start.targets
+    ):
+        raise ValueError("refresh start selection mismatch")
     if not hits or not targets:
         return
     if len(hits) > 300 or len(targets) > 32:
@@ -300,7 +338,67 @@ def cancel(mode: Connection[Any], run_id: str, reason: str) -> None:
     )
 
 
+def verify_prefix(mode: Connection[Any], frame: "Frame") -> None:
+    """The first-hit prefix must end at its own durable generation boundary."""
+    if not frame.refresh_prefix:
+        if frame.refresh_start:
+            raise ValueError("refresh start without prefix")
+        return
+    if (
+        not frame.receipt_merge
+        or frame.pending_refresh
+        or frame.refresh_generation
+        or frame.kind
+        or frame.refresh_rejected
+        or frame.deferred_refresh
+    ):
+        raise ValueError("invalid refresh prefix")
+    crossing = mode.execute(
+        """SELECT 1 FROM workflow.market_ingress_refresh g
+           LEFT JOIN workflow.market_ingress_refresh_outcomes o USING(run_id,generation)
+           WHERE g.run_id=%s AND g.parent_ordinal<%s
+             AND (o.generation IS NULL OR o.ordinal >= %s) LIMIT 1""",
+        (frame.run_id, frame.ordinal, frame.ordinal),
+    ).fetchone()
+    if crossing is not None:
+        raise ValueError("refresh prefix crossed a pending generation")
+    row = mode.execute(
+        """SELECT generation,frame_hash,epoch,trigger_keys,targets
+           FROM workflow.market_ingress_refresh WHERE run_id=%s AND parent_ordinal=%s""",
+        (frame.run_id, frame.ordinal),
+    ).fetchone()
+    start = frame.refresh_start
+    if start is None:
+        if row is not None:
+            raise ValueError("unexpected refresh prefix generation")
+        return
+    keys, targets = list(start.keys), list(start.targets)
+    if (
+        keys != sorted(set(keys))
+        or targets != sorted(set(targets))
+        or not targets
+        or not set(targets) <= frame.points.keys()
+        or any(p.reason != "ready" for p in frame.points.values())
+        or any(frame.points[sid].advanced_hashes for sid in targets)
+    ):
+        raise ValueError("invalid refresh start selection")
+    digest = canonical_sha256(frame.model_dump(mode="json"))
+    generation = canonical_sha256(
+        ["ingress-refresh-v1", frame.run_id, start.epoch, digest, keys, targets]
+    )
+    if row != (generation, digest, start.epoch, keys, targets):
+        raise ValueError("refresh start generation binding")
+    indexed = mode.execute(
+        """SELECT trigger_key FROM workflow.market_ingress_refresh_hits
+           WHERE run_id=%s AND generation=%s ORDER BY trigger_key""",
+        (frame.run_id, generation),
+    ).fetchall()
+    if [r[0] for r in indexed] != keys:
+        raise ValueError("refresh start hit index binding")
+
+
 def verify_outcome(mode: Connection[Any], frame: "Frame") -> None:
+    verify_prefix(mode, frame)
     rows = mode.execute(
         """SELECT o.generation,o.status,g.parent_ordinal,g.epoch,g.frame_hash,
                   g.trigger_keys,g.targets,h.frame_hash,h.frame,h.projection,o.ordinal

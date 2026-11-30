@@ -4,6 +4,8 @@
 
 ## METADATA (메타데이터)
 
+- **최신 Phase 3 Session 52 (2026-11-30):** [first-hit Refresh boundary and Clock deferral](phases/phase-03/2026-11-30-52.md). 시작 local/origin main c14efab clean; Session51 Actions [46386803227](https://github.com/ELSAPHABA/Auto-Axe/actions/runs/46386803227) success. Enrolled scalar receipt replay stops at first new refresh hit, suffix retained; exact start evidence/generation/index audit; Clock idle only with fully witnessed fresh continuous backlog and no due/reset/deadline. Pure 3 passed, nonintegration 515 passed (38.61s), final PG17 5 passed (190.40s), static pass. No migration/public API/legacy hash change. Phase3 IN_PROGRESS; group/mixed/Interrupt lossless, target provenance, activation/ordinal/editor/full acceptance remain. **Session52 NEXT 우선**.
+
 - **최신 Phase 3 Session 51 (2026-11-30):** [pending Scalar Ingress Refresh receipt replay](phases/phase-03/2026-11-30-51.md). 시작 local/origin main d9d52d2 clean; Session50 Actions [46383600277](https://github.com/ELSAPHABA/Auto-Axe/actions/runs/46383600277) success. Pending scalar condition-only Refresh: separately witnessed ordered ready receipt prefix, one fresh followup, deferred independent hits grouped by original frame hash, next generation/index audit, atomic deadline-aware commit. No migration/public API/legacy hash change. Phase3 IN_PROGRESS; final verification and remaining scope in Session51 log. **Session51 NEXT 우선**.
 
 - **최신 Phase 3 Session 50 (2026-11-30):** [bounded durable ready-receipt merge](phases/phase-03/2026-11-30-50.md). 시작 local/origin main 296c64a clean; Session49 Actions [46379518189](https://github.com/ELSAPHABA/Auto-Axe/actions/runs/46379518189) success. Scalar condition-only Ingress: separately witnessed ready receipts, exact receipt-time order, bounded atomic per-event replay, ref-only anchors/audit, conservative fallback. Outbox recorded time DB-clock correction with host skew regression. Nonintegration 514 passed; PG17/static evidence and remaining scope in Session50 log. No migration/API/legacy receipt hash change. Phase3 IN_PROGRESS; actual provider/trading/deployment 없음. **Session50 NEXT 우선**.
@@ -226,6 +228,8 @@
 
 ## CURRENT STATE (현재 상태)
 
+**Session52 최신 보강:** enrolled scalar no-pending first-hit receipt prefix, atomic generation start and suffix retention; no-hit replay; bounded witnessed backlog Clock deferral, otherwise conservative invalidation. Final verification in Session52. Phase3 IN_PROGRESS.
+
 **Session51 최신 보강:** pending scalar condition-only Refresh의 ordered ready receipt prefix + single fresh followup, original-frame-bound deferred hit groups and next generation audit. No-pending refresh-enrolled lane, independent Clock/Group/Mixed/Interrupt lossless, activation/ordinal and full acceptance remain open. Phase3 IN_PROGRESS.
 
 **Session50 최신 보강:** no-refresh scalar condition-only Ingress의 individually witnessed ready receipt backlog merge/replay, atomic frames/anchors, DB-clock envelope time 구현. Pending refresh, group/mixed/Interrupt intermediate events 및 전체 acceptance 미완료. Phase3 IN_PROGRESS.
@@ -335,6 +339,8 @@ Local workspace /elsaphaba/Auto-Axe; main at Phase 0 entry clean 577b6533d5a0938
 Planning performed by one assistant through GitHub connector; Phase 0 by one assistant through local coding tools. No delegated coding agents. Local process/cleanup evidence in phase log.
 
 ## NEXT (후속 작업)
+
+**Session52 최신 재개 순서:** [Session52 NEXT](phases/phase-03/2026-11-30-52.md#next) 우선. 신규 CI 확인, target provenance, group/mixed/independent Interrupt lossless ordering/Stop priority, activation/ordinal/editor/full acceptance.
 
 **Session51 최신 재개 순서:** [Session51 NEXT](phases/phase-03/2026-11-30-51.md#remaining--next) 우선. 정확한 신규 CI 확인, no-pending refresh-enrolled receipt replay/first-hit boundary, Clock/Group/Mixed/Interrupt ordering 및 Stop, activation/ordinal, editor/full acceptance.
 

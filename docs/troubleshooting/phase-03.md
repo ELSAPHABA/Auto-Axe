@@ -1,5 +1,10 @@
 # Phase 3 트러블슈팅
 
+## TS-03-47 — 최초 Refresh 달성 경계 및 검증 backlog Clock 처리
+
+- 개별 ready receipt가 first hit 전후에 쌓이면 실제 최초 달성 frame까지만 저장하고 atomically generation/index 생성; 뒤 원본은 pending barrier에 남김. No-hit prefix는 전체 replay. First-hit frame evidence 및 index audit, DB creation time distinct from historical evaluation time.
+- Clock CLI에는 dispatch refresh_scope가 없으므로 stored enrollment로 분기. Ready original이 전부 유효하고 완전히 수신된 backlog에서만 idle (새 hit/memory/cursor 없음); stale, unreceived, unknown, tied/regressed receipt, due/session/deadline/worker gap은 기존 conservative path. [Session52](../../.ai-context/phases/phase-03/2026-11-30-52.md) 검증 및 잔여 한계.
+
 ## TS-03-46 — pending Refresh 원본 재생 및 다음 세대 증거
 
 - 개별 ready 원본이 pending Refresh 중 여러 버전 쌓이면 실제 refresh ready 이후에만 원본별 조건 재생, fresh followup 1회, non-target 달성의 원본 해시/ordinal·키·대상 결합, next-generation 및 hit index 검증. 장벽/TTL/시간·권한/기한 불확실 시 기존 UNKNOWN/rejection 유지, 원자적 savepoint.

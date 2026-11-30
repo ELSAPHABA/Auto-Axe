@@ -65,6 +65,12 @@ class DeferredHitGroup(Model):
     targets: Annotated[tuple[Id, ...], Field(min_length=1, max_length=MAX_ADVANCE)]
 
 
+class RefreshStart(Model):
+    epoch: Annotated[int, Field(strict=True, ge=0)]
+    keys: Annotated[tuple[Hash, ...], Field(min_length=1, max_length=300)]
+    targets: Annotated[tuple[Id, ...], Field(min_length=1, max_length=MAX_ADVANCE)]
+
+
 class Frame(Model):
     run_id: Id
     ordinal: int
@@ -79,6 +85,8 @@ class Frame(Model):
     # Historical receipt replay inside a completed refresh barrier. This is
     # never the generation's single fresh followup evaluation.
     pending_refresh: Hash | None = Field(default=None, exclude_if=lambda v: v is None)
+    refresh_prefix: Literal[True] | None = Field(default=None, exclude_if=lambda v: v is None)
+    refresh_start: RefreshStart | None = Field(default=None, exclude_if=lambda v: v is None)
     deferred_refresh: (
         Annotated[tuple[DeferredHitGroup, ...], Field(min_length=1, max_length=MAX_ADVANCE)] | None
     ) = Field(default=None, exclude_if=lambda v: v is None)
@@ -581,6 +589,17 @@ def step(
         not frame.receipt_merge or frame.kind or frame.refresh_generation or frame.refresh_rejected
     ):
         raise store.Conflict("invalid pending receipt merge")
+    if frame.refresh_prefix and (
+        not frame.receipt_merge
+        or frame.pending_refresh
+        or frame.refresh_generation
+        or frame.kind
+        or frame.refresh_rejected
+        or frame.deferred_refresh
+    ):
+        raise store.Conflict("invalid enrolled receipt prefix")
+    if frame.refresh_start and not frame.refresh_prefix:
+        raise store.Conflict("invalid refresh start evidence")
     if frame.deferred_refresh and (
         not frame.refresh_generation
         or frame.pending_refresh
@@ -650,6 +669,10 @@ def step(
         or result.state.evaluation_seq != frame.ordinal
     ):
         raise store.Conflict("invalid committed condition transition")
+    if frame.refresh_start and (
+        result.state.reset_epoch != frame.refresh_start.epoch or not result.source_quality_ok
+    ):
+        raise store.Conflict("refresh start state binding")
     projection = {
         "execution_allowed": False,
         "reset_epoch": result.state.reset_epoch,
@@ -683,16 +706,20 @@ def build_merged_batch(
     pool: checkpoint.EvidencePool,
     *,
     generation: dispatch.Generation | None = None,
+    enrolled: bool = False,
     previous_nodes: dict[str, NodeResult] | None = None,
     previous_trace: Trace | None = None,
 ) -> list[MergedEntry] | None:
     """Plan all frames before writing any: no partial replay on ambiguity.
 
-    The optional pending-generation lane additionally plans exactly one fresh
+    An enrolled prefix stops at the first independently witnessed achievement
+    that needs a refresh. The pending-generation lane instead plans one fresh
     followup and collects independent achievements for the next generation.
     No historical evaluation dispatches provider IO or emits actions.
     """
     run_id = state.run_id
+    if enrolled and generation is not None:
+        raise store.Conflict("ambiguous merged refresh lane")
     order = ordered_receipts(mode, run_id, cursor, latest, state.evaluation_at, now)
     if not order or len(order) < 2:
         return None
@@ -732,8 +759,11 @@ def build_merged_batch(
             payload, state, frame, tuple(observations), trace=trace
         )
         nodes = {k: NodeResult.model_validate(v) for k, v in projection["nodes"].items()}
-        if generation is not None and frame.pending_refresh and projection["source_quality_ok"]:
-            selected, selected_targets = refresh.select(
+        if (enrolled or generation is not None and frame.pending_refresh) and projection[
+            "source_quality_ok"
+        ]:
+            selected, selected_targets = refresh.select_unseen(
+                mode,
                 payload,
                 before,
                 state,
@@ -743,37 +773,38 @@ def build_merged_batch(
                 trace,
                 previous_nodes=previous_nodes,
                 previous_trace=previous_trace,
-                excluded=frozenset(generation.targets),
+                excluded=frozenset(generation.targets) if generation else frozenset(),
                 seen_keys=frozenset(hits),
             )
             if selected and selected_targets:
-                seen = mode.execute(
-                    "SELECT trigger_key FROM workflow.market_ingress_refresh_hits "
-                    "WHERE run_id=%s AND trigger_key=ANY(%s)",
-                    (run_id, list(selected.values())),
-                ).fetchall()
-                if seen:
-                    selected, selected_targets = refresh.select(
-                        payload,
-                        before,
-                        state,
-                        points,
-                        frame,
-                        nodes,
-                        trace,
-                        previous_nodes=previous_nodes,
-                        previous_trace=previous_trace,
-                        excluded=frozenset(generation.targets),
-                        seen_keys=frozenset(hits | {r[0] for r in seen}),
+                if enrolled:
+                    if len(selected) > 300 or len(selected_targets) > MAX_ADVANCE:
+                        raise store.Conflict("ingress refresh start capacity")
+                    # The frame hash is the evaluation event ID. Bind the
+                    # chosen generation in the frame before final evaluation.
+                    frame = frame.model_copy(
+                        update={
+                            "refresh_start": RefreshStart(
+                                epoch=state.reset_epoch,
+                                keys=tuple(sorted(selected)),
+                                targets=tuple(sorted(selected_targets)),
+                            )
+                        }
                     )
-                if selected and selected_targets:
-                    hits.update(selected.values())
+                    trace = {}
+                    state, result_hash, final_projection = step(
+                        payload, before, frame, tuple(observations), trace=trace
+                    )
+                    if final_projection != projection:
+                        raise store.Conflict("refresh start projection changed")
+                else:
+                    hits.update(selected)
                     targets.update(selected_targets)
                     hit_groups.append(
                         DeferredHitGroup(
                             ordinal=frame.ordinal,
                             frame_hash=canonical_sha256(frame.model_dump(mode="json")),
-                            keys=tuple(sorted(set(selected.values()))),
+                            keys=tuple(sorted(selected)),
                             targets=tuple(sorted(selected_targets)),
                         )
                     )
@@ -862,12 +893,17 @@ def build_merged_batch(
             points=next_points,
             receipt_merge=True,
             pending_refresh=generation.generation if generation else None,
+            refresh_prefix=True if enrolled else None,
         )
         verify_merge_frame(mode, frame)
         projection = append(frame, observations)
         if generation is not None and not projection["source_quality_ok"]:
             return None
         points = next_points
+        if entries[-1][0].refresh_start:
+            # Leave every later receipt unconsumed. The generation is created
+            # at actual persistence time, not at the historical receipt time.
+            return None if clock.due(payload.graph, state, now, workflows) else entries
     # Do not jump an expiry/reset that would have needed a real Clock event
     # before the current snapshot. The caller keeps the conservative gap lane.
     if clock.due(payload.graph, state, now, workflows):
@@ -925,6 +961,63 @@ def insert_merged_batch(
             insert_anchor(mode, anchor)
 
 
+def clock_can_defer_receipts(
+    mode: Connection[Any],
+    market: Connection[Any],
+    state: RunState,
+    cursor: dict[str, int],
+    latest: dict[str, int],
+    prior: dict[str, FramePoint],
+    bindings: dict[str, tuple[str, int, int]],
+    deps: dict[str, tuple[str, int]],
+    now: datetime,
+) -> bool:
+    """A fully witnessed, still-fresh backlog needs an event poll, not a clock hit.
+
+    Never advance a cursor or change memory on this path. The next event poll
+    must still validate and replay the original receipts.
+    """
+    if (
+        not prior
+        or prior.keys() != deps.keys()
+        or any(p.version <= 0 for p in prior.values())
+        or any(p.reason != "ready" for p in prior.values())
+        or not 0 < sum(latest[s] - cursor[s] for s in deps) <= MAX_ADVANCE
+    ):
+        return False
+    ordered = ordered_receipts(mode, state.run_id, cursor, latest, state.evaluation_at, now)
+    if not ordered:
+        return False
+    previous = {}
+    for sid, version in sorted(cursor.items()):
+        saved = receipt(mode, state.run_id, sid, version)
+        if resolve(market, saved, bindings[sid], *deps[sid], now, now, current=False) is None:
+            return False
+        previous[sid] = saved["source_event_at"]
+    for at, sid, _, saved in ordered:
+        if (
+            saved["source_event_at"] <= previous[sid]
+            or resolve(
+                market,
+                saved,
+                bindings[sid],
+                *deps[sid],
+                at,
+                now,
+                current=False,
+                receipt_merge=True,
+            )
+            is None
+        ):
+            return False
+        previous[sid] = saved["source_event_at"]
+    for sid, version in sorted(latest.items()):
+        saved = receipt(mode, state.run_id, sid, version)
+        if resolve(market, saved, bindings[sid], *deps[sid], now, now, current=True) is None:
+            return False
+    return True
+
+
 def recover_state_anchor(
     mode: Connection[Any],
     market: Connection[Any],
@@ -968,7 +1061,7 @@ def recover_state_anchor(
             ):
                 raise store.Conflict("checkpoint evidence frame binding")
             frames[evidence.ordinal] = origin
-            if origin.pending_refresh:
+            if origin.pending_refresh or origin.refresh_prefix:
                 refresh.verify_outcome(mode, origin)
         point = origin.points.get(sid)
         if point is None or (
@@ -1305,9 +1398,9 @@ def _consume(
             observations = []
             advanced = 0
             if frame.receipt_merge:
-                if (config[1] is None) != (frame.pending_refresh is None) or clock.due(
-                    payload.graph, state, at, workflows
-                ):
+                if (config[1] is not None) != bool(
+                    frame.pending_refresh or frame.refresh_prefix
+                ) or clock.due(payload.graph, state, at, workflows):
                     raise store.Conflict("merged ingress clock or refresh boundary")
                 verify_merge_frame(mode, frame, cursor=cursor, latest=latest)
             for sid, point in sorted(frame.points.items()):
@@ -1539,6 +1632,32 @@ def _consume(
             if wait is not None:
                 return wait
         generation = refresh.pending(mode, run_id)
+        # A refresh-enrolled condition-only run with fully witnessed pending
+        # originals may wait for event replay. No clock transition or hit is
+        # fabricated. Unreceived heads, expiry, reset, stale input, and worker
+        # continuity loss still take the existing invalidation path.
+        if (
+            clock_only
+            and config[1] is not None
+            and not gap
+            and not ahead
+            and state.evaluation_at is not None
+            and now > state.evaluation_at
+            and clock.boundary(payload.graph, state, now)[1]
+            and not clock.due(payload.graph, state, now, workflows)
+            and (
+                generation is None
+                or (
+                    generation.parent_ordinal == state.evaluation_seq
+                    and generation.epoch == state.reset_epoch
+                    and poll_now < generation.deadline_at
+                )
+            )
+            and clock_can_defer_receipts(
+                mode, market, state, cursor, latest, prior_points, bindings, deps, now
+            )
+        ):
+            return "idle"
         if not clock_only and cursor == latest and generation is None:
             return "idle"
         resetting = bool(prior_points and clock.boundary(payload.graph, state, now)[0])
@@ -1568,7 +1687,6 @@ def _consume(
             not clock_only
             and not gap
             and generation is None
-            and refresh_scope is None
             and sum(latest[s] - cursor[s] for s in deps) > 1
         ):
             merged = build_merged_batch(
@@ -1587,12 +1705,26 @@ def _consume(
                 previous_hash,
                 chain,
                 pool,
+                enrolled=refresh_scope is not None,
+                previous_nodes=previous_nodes,
+                previous_trace=previous_trace,
             )
             if merged is not None:
                 # The surrounding consumer catches integrity errors to block
                 # the run. A savepoint prevents that path committing half a batch.
                 with mode.transaction():
                     insert_merged_batch(mode, merged)
+                    tail = merged[-1][0]
+                    if tail.refresh_start:
+                        refresh.queue_selected(
+                            mode,
+                            tail.refresh_start.epoch,
+                            tail,
+                            set(tail.refresh_start.keys),
+                            set(tail.refresh_start.targets),
+                            store.db_now(mode),
+                            payload.graph.risk.refresh_timeout_seconds,
+                        )
                 return "evaluated"
         refresh_status = None
         if generation is not None and not clock_only:
@@ -1618,7 +1750,7 @@ def _consume(
             if (
                 refresh_status == "ready"
                 and not gap
-                and any(latest[s] - cursor[s] > 1 for s in deps)
+                and sum(latest[s] - cursor[s] for s in deps) > 1
             ):
                 merged = build_merged_batch(
                     mode,

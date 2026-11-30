@@ -183,7 +183,7 @@ def test_ready_receipt_merge_preserves_cross_series_order_and_crossings(monkeypa
         if current:
             assert latest[key[0]] == key[1]
         else:
-            assert receipt_merge and stamps[key] <= at
+            assert stamps[key] <= at
         if not 0 <= (at - saved["source_event_at"]).total_seconds() <= ttl:
             return None
         return CommittedObservation(
@@ -228,6 +228,17 @@ def test_ready_receipt_merge_preserves_cross_series_order_and_crossings(monkeypa
     assert all(not p["execution_allowed"] for _, _, p, _ in entries)
     assert all(n["value"] is None for _, _, p, _ in entries for n in p["nodes"].values())
     assert all(f.receipt_merge is True for f, *_ in entries)
+    prior = entries[1][0]
+    cursor = {sid: p.version for sid, p in prior.points.items()}
+    prior_state = RunState(run_id="run", evaluation_at=prior.as_of, evaluation_seq=2)
+
+    def clock_defer(at=now):
+        return evaluation.clock_can_defer_receipts(
+            None, None, prior_state, cursor, latest, prior.points, bindings, deps, at
+        )
+
+    assert clock_defer()
+    assert not clock_defer(base + timedelta(seconds=20))
     assert "receipt_merge" not in entries[0][0].model_copy(
         update={"receipt_merge": None}
     ).model_dump(mode="json")
@@ -247,10 +258,13 @@ def test_ready_receipt_merge_preserves_cross_series_order_and_crossings(monkeypa
     key = "UST_10Y", 2
     receipts[key]["status"] = "unknown"
     assert build() is None
+    assert not clock_defer()
     receipts[key]["status"] = "ready"
     original_stamp = stamps[key]
     stamps[key] = stamps[("UST_10Y", 1)]
     assert build() is None
+    assert not clock_defer()
     stamps[key] = original_stamp
     receipts[key]["source_event_at"] = receipts[("UST_10Y", 1)]["source_event_at"]
     assert build() is None
+    assert not clock_defer()

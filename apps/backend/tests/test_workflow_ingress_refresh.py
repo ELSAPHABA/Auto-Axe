@@ -542,3 +542,178 @@ def test_ingress_refresh_journal_and_barrier(monkeypatch):
         assert batch_tick() == "evaluated"
         assert batch_tick() == "idle"
         assert len(batch_history()) == 9
+
+        # A backlog can already contain the first refresh achievement and
+        # subsequent originals before any generation has been created.
+        # Stop at that exact receipt and leave the suffix behind the barrier.
+        prefix_run = "refresh-first-hit-prefix"
+        prefix_args = (app, dry, reader, OWNER, prefix_run)
+        with psycopg.connect(app) as c:
+            imported = store.reserve_run(
+                c, OWNER, prefix_run, graph.workflow_id, 1, graph.approval_hash()
+            )
+        with psycopg.connect(dry) as c:
+            store.import_run(c, OWNER, prefix_run, imported)
+        with psycopg.connect(app) as c:
+            store.acknowledge_run(c, OWNER, prefix_run, imported)
+            prefix_digest = store.check_import(c, OWNER, prefix_run)
+        assert run_once(*prefix_args, enroll=True, refresh_scope=scope) == "active"
+
+        def prefix_drain():
+            assert run_once(*prefix_args) == "received"
+            with psycopg.connect(admin, dbname="autoaxe_dry_run") as c:
+                c.execute(
+                    "UPDATE workflow.market_ingress_refs SET received_at=%s "
+                    "WHERE run_id=%s AND received_at>%s",
+                    (simulated, prefix_run, simulated),
+                )
+
+        def prefix_tick():
+            nonlocal simulated
+            simulated += timedelta(milliseconds=10)
+            return run_once(*prefix_args, **evaluate)
+
+        def prefix_history():
+            with psycopg.connect(dry) as c:
+                return c.execute(
+                    "SELECT ordinal,frame,projection FROM workflow.market_ingress_evaluations "
+                    "WHERE run_id=%s ORDER BY ordinal",
+                    (prefix_run,),
+                ).fetchall()
+
+        write("UST_10Y", "prefix-base-10", "3.8")
+        write("UST_5Y", "prefix-base-5", "2.8")
+        write("UST_3M", "prefix-base-3", "2.8")
+        prefix_drain()
+        assert run_once(*prefix_args, clock=True) == "idle"
+        assert prefix_tick() == "evaluated"
+        for sid, key, value in (
+            ("UST_10Y", "prefix-low-10", "3.85"),
+            ("UST_3M", "prefix-low-3", "2.85"),
+            ("UST_10Y", "prefix-first-hit", "4.2"),
+            ("UST_10Y", "prefix-after-hit", "3.8"),
+            ("UST_3M", "prefix-independent-hit", "3.2"),
+            ("UST_3M", "prefix-independent-low", "2.8"),
+        ):
+            write(sid, key, value)
+            prefix_drain()
+        assert run_once(*prefix_args, clock=True) == "idle"
+        assert len(prefix_history()) == 1
+        simulated += timedelta(milliseconds=10)
+        with (
+            psycopg.connect(app) as a,
+            psycopg.connect(dry) as m,
+            psycopg.connect(reader) as r,
+            psycopg.connect(writer) as w,
+        ):
+            assert (
+                evaluation.consume(
+                    a,
+                    m,
+                    r,
+                    OWNER,
+                    prefix_run,
+                    prefix_digest,
+                    refresh_scope=scope,
+                    dispatch_writer=w,
+                    refresh_series=frozenset(POLL_SCOPES[scope]),
+                )
+                == "evaluated"
+            )
+            trial_prefix = m.execute(
+                "SELECT ordinal,frame,projection FROM workflow.market_ingress_evaluations "
+                "WHERE run_id=%s ORDER BY ordinal",
+                (prefix_run,),
+            ).fetchall()
+            trial_gen = refresh.pending(m, prefix_run)
+            assert trial_gen and trial_gen.parent_ordinal == 4
+            assert len(trial_prefix) == 4
+            m.rollback()
+        assert len(prefix_history()) == 1
+        assert run_once(*prefix_args, **evaluate) == "evaluated"
+        committed_prefix = prefix_history()
+        assert committed_prefix == trial_prefix
+        assert all(f["refresh_prefix"] for _, f, _ in committed_prefix[1:])
+        assert all("refresh_start" not in f for _, f, _ in committed_prefix[:-1])
+        start_frame = committed_prefix[-1][1]
+        assert start_frame["refresh_start"]["targets"] == ["UST_5Y"]
+        assert committed_prefix[-1][2]["nodes"]["c"]["raw"] == "TRUE"
+        with psycopg.connect(dry) as c:
+            first_gen = refresh.pending(c, prefix_run)
+            assert first_gen and first_gen.generation == trial_gen.generation
+            assert first_gen.created_at >= evaluation.Frame.model_validate(start_frame).as_of
+            assert c.execute(
+                "SELECT count(*) FROM workflow.market_ingress_refresh_outcomes WHERE run_id=%s",
+                (prefix_run,),
+            ).fetchone() == (0,)
+        assert run_once(*prefix_args, audit_through=4) == "audited"
+        assert audit(4, prefix_run, prefix_digest).ordinal == 4
+        start_key = start_frame["refresh_start"]["keys"][0]
+        with psycopg.connect(admin, dbname="autoaxe_dry_run") as c:
+            c.execute(
+                "UPDATE workflow.market_ingress_refresh_hits SET trigger_key=%s "
+                "WHERE run_id=%s AND trigger_key=%s",
+                ("0" * 64, prefix_run, start_key),
+            )
+        try:
+            with pytest.raises(ValueError, match="refresh start hit index binding"):
+                audit(4, prefix_run, prefix_digest)
+        finally:
+            with psycopg.connect(admin, dbname="autoaxe_dry_run") as c:
+                c.execute(
+                    "UPDATE workflow.market_ingress_refresh_hits SET trigger_key=%s "
+                    "WHERE run_id=%s AND trigger_key=%s",
+                    (start_key, prefix_run, "0" * 64),
+                )
+        assert run_once(*prefix_args, clock=True) == "idle"
+        assert len(prefix_history()) == 4
+        with psycopg.connect(admin, dbname="autoaxe_market") as c:
+            c.execute(
+                "UPDATE ops.jobs SET status='queued',finished_at=NULL WHERE id=%s", (jobs[0][0],)
+            )
+        assert prefix_tick() == "waiting_refresh"
+        write("UST_5Y", "prefix-target-response", "3.2")
+        prefix_drain()
+        assert run_once(*prefix_args, clock=True) == "idle"
+        assert prefix_tick() == "waiting_refresh"
+        assert len(prefix_history()) == 4
+        with psycopg.connect(admin, dbname="autoaxe_market") as c:
+            c.execute(
+                "UPDATE ops.jobs SET status='succeeded',finished_at=%s WHERE id=%s",
+                (simulated, jobs[0][0]),
+            )
+        assert prefix_tick() == "evaluated"
+        complete = prefix_history()
+        assert len(complete) == 9
+        assert complete[:4] == committed_prefix
+        assert all(f["pending_refresh"] == first_gen.generation for _, f, _ in complete[4:8])
+        assert complete[5][2]["nodes"]["other"]["raw"] == "TRUE"
+        assert complete[6][2]["nodes"]["other"]["raw"] == "FALSE"
+        assert complete[-1][1]["refresh_generation"] == first_gen.generation
+        assert [g["ordinal"] for g in complete[-1][1]["deferred_refresh"]] == [6]
+        assert complete[-1][2]["nodes"]["c"]["raw"] == "FALSE"
+        with psycopg.connect(dry) as c:
+            later = refresh.pending(c, prefix_run)
+            assert later and later.parent_ordinal == 9 and later.targets == ("UST_5Y",)
+        for ordinal in range(2, 10):
+            assert audit(ordinal, prefix_run, prefix_digest).ordinal == ordinal
+        assert prefix_tick() == "evaluated"
+        assert prefix_tick() == "idle"
+        assert len(prefix_history()) == 10
+        # A no-hit prefix consumes every ready receipt without a generation.
+        write("UST_10Y", "prefix-no-hit1", "3.7")
+        prefix_drain()
+        write("UST_10Y", "prefix-no-hit2", "3.6")
+        prefix_drain()
+        assert prefix_tick() == "evaluated"
+        no_hit = prefix_history()
+        assert len(no_hit) == 12
+        assert all(f["refresh_prefix"] and "refresh_start" not in f for _, f, _ in no_hit[-2:])
+        with psycopg.connect(dry) as c:
+            assert refresh.pending(c, prefix_run) is None
+        assert run_once(*prefix_args, audit_through=12) == "audited"
+        # An unreceived source head must not be treated as a witnessed backlog.
+        write("UST_10Y", "prefix-unreceived", "3.5")
+        simulated += timedelta(milliseconds=10)
+        assert run_once(*prefix_args, clock=True) == "clocked"
+        assert prefix_history()[-1][1]["points"]["UST_10Y"]["reason"] == "await_new_event"
