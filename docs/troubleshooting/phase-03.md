@@ -1,5 +1,10 @@
 # Phase 3 트러블슈팅
 
+## TS-03-48 — Refresh 대상 시리즈의 생성 전 수신 증거
+
+- 최초 달성 frame 이후 실제 generation 생성 이전 수신 완료된 target receipt는 생성 후 응답과 구분. Frame-bound version/hash/received_at witness 및 per-target 연속성/생성 경계/원본 ready 검증. 해당 원본 advance만 독립 달성 후보, 이후 동일 target 응답은 보수적 제외. Receipt time 변조 시 감사 거부. 기존 one-followup/deadline/dedupe 유지.
+- 초기 시험 Ruff E501 긴 SQL literal 분리로 해결. 병렬 비통합 재시험 4분 이상 정체, 해당 pytest process만 종료 후 순차 재시험 515 passed (24.65s), PG17 5 passed (192.36s). 정체 원인 미확정, 제품 정책 변경 없음. 상세 검증 및 postcreation job/event 인과관계 미지원 한계는 [Session53](../../.ai-context/phases/phase-03/2026-11-30-53.md).
+
 ## TS-03-47 — 최초 Refresh 달성 경계 및 검증 backlog Clock 처리
 
 - 개별 ready receipt가 first hit 전후에 쌓이면 실제 최초 달성 frame까지만 저장하고 atomically generation/index 생성; 뒤 원본은 pending barrier에 남김. No-hit prefix는 전체 replay. First-hit frame evidence 및 index audit, DB creation time distinct from historical evaluation time.

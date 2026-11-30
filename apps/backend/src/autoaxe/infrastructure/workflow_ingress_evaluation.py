@@ -65,10 +65,21 @@ class DeferredHitGroup(Model):
     targets: Annotated[tuple[Id, ...], Field(min_length=1, max_length=MAX_ADVANCE)]
 
 
+class PreexistingReceipt(Model):
+    series_id: Id
+    version: Annotated[int, Field(strict=True, ge=1)]
+    receipt_hash: Hash
+    received_at: Time
+
+
 class RefreshStart(Model):
     epoch: Annotated[int, Field(strict=True, ge=0)]
     keys: Annotated[tuple[Hash, ...], Field(min_length=1, max_length=300)]
     targets: Annotated[tuple[Id, ...], Field(min_length=1, max_length=MAX_ADVANCE)]
+    preexisting: (
+        Annotated[tuple[PreexistingReceipt, ...], Field(min_length=1, max_length=MAX_ADVANCE)]
+        | None
+    ) = Field(default=None, exclude_if=lambda v: v is None)
 
 
 class Frame(Model):
@@ -721,7 +732,7 @@ def build_merged_batch(
     if enrolled and generation is not None:
         raise store.Conflict("ambiguous merged refresh lane")
     order = ordered_receipts(mode, run_id, cursor, latest, state.evaluation_at, now)
-    if not order or len(order) < 2:
+    if not order or (len(order) < 2 and generation is None):
         return None
     workflows = {(g.workflow_id, g.workflow_version): g for g in payload.children}
     if state.evaluation_seq + len(order) + int(generation is not None) > MAX_LEDGER_FRAMES:
@@ -749,6 +760,9 @@ def build_merged_batch(
     hits: set[str] = set()
     targets: set[str] = set()
     hit_groups: list[DeferredHitGroup] = []
+    preexisting = refresh.preexisting_receipts(mode, run_id, generation) if generation else {}
+    if len(order) == 1 and (order[0][1], order[0][2]) not in preexisting:
+        return None
 
     def append(frame: Frame, observations: list[CommittedObservation]) -> dict[str, Any]:
         nonlocal state, chain, previous_ordinal, previous_hash, evidence_pool
@@ -773,7 +787,13 @@ def build_merged_batch(
                 trace,
                 previous_nodes=previous_nodes,
                 previous_trace=previous_trace,
-                excluded=frozenset(generation.targets) if generation else frozenset(),
+                excluded=frozenset(
+                    sid
+                    for sid in generation.targets
+                    if not refresh.preexisting_advance(frame, sid, preexisting)
+                )
+                if generation
+                else frozenset(),
                 seen_keys=frozenset(hits),
             )
             if selected and selected_targets:
@@ -788,6 +808,17 @@ def build_merged_batch(
                                 epoch=state.reset_epoch,
                                 keys=tuple(sorted(selected)),
                                 targets=tuple(sorted(selected_targets)),
+                                preexisting=tuple(
+                                    PreexistingReceipt(
+                                        series_id=sid,
+                                        version=version,
+                                        receipt_hash=receipt_hash(saved),
+                                        received_at=at,
+                                    )
+                                    for at, sid, version, saved in order
+                                    if at > frame.as_of and sid in selected_targets
+                                )
+                                or None,
                             )
                         }
                     )
@@ -1750,7 +1781,7 @@ def _consume(
             if (
                 refresh_status == "ready"
                 and not gap
-                and sum(latest[s] - cursor[s] for s in deps) > 1
+                and sum(latest[s] - cursor[s] for s in deps) > 0
             ):
                 merged = build_merged_batch(
                     mode,

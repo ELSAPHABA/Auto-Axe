@@ -717,3 +717,100 @@ def test_ingress_refresh_journal_and_barrier(monkeypatch):
         simulated += timedelta(milliseconds=10)
         assert run_once(*prefix_args, clock=True) == "clocked"
         assert prefix_history()[-1][1]["points"]["UST_10Y"]["reason"] == "await_new_event"
+
+        # A target receipt already witnessed before generation creation is
+        # independent of that generation's future collection response.
+        prefix_run = "refresh-preexisting-target"
+        prefix_args = (app, dry, reader, OWNER, prefix_run)
+        with psycopg.connect(app) as c:
+            imported = store.reserve_run(
+                c, OWNER, prefix_run, graph.workflow_id, 1, graph.approval_hash()
+            )
+        with psycopg.connect(dry) as c:
+            store.import_run(c, OWNER, prefix_run, imported)
+        with psycopg.connect(app) as c:
+            store.acknowledge_run(c, OWNER, prefix_run, imported)
+            prefix_digest = store.check_import(c, OWNER, prefix_run)
+        assert run_once(*prefix_args, enroll=True, refresh_scope=scope) == "active"
+        for sid, key, value in (
+            ("UST_10Y", "witness-base-10", "3.8"),
+            ("UST_5Y", "witness-base-5", "2.8"),
+            ("UST_3M", "witness-base-3", "2.8"),
+        ):
+            write(sid, key, value)
+        prefix_drain()
+        assert run_once(*prefix_args, clock=True) == "idle"
+        assert prefix_tick() == "evaluated"
+        for sid, key, value in (
+            ("UST_10Y", "witness-trigger", "4.2"),
+            ("UST_5Y", "witness-independent", "3.2"),
+            ("UST_5Y", "witness-low", "2.8"),
+        ):
+            write(sid, key, value)
+            prefix_drain()
+        assert prefix_tick() == "evaluated"
+        initial = prefix_history()
+        assert len(initial) == 2
+        parent = evaluation.Frame.model_validate(initial[-1][1])
+        with psycopg.connect(dry) as c:
+            gen = refresh.pending(c, prefix_run)
+            assert gen and gen.targets == ("UST_5Y",)
+            witness = refresh.preexisting_receipts(c, prefix_run, gen)
+            assert list(witness) == [
+                ("UST_5Y", parent.points["UST_5Y"].version + i) for i in (1, 2)
+            ]
+            assert all(w.received_at < gen.created_at for w in witness.values())
+        with psycopg.connect(admin, dbname="autoaxe_market") as c:
+            c.execute(
+                "UPDATE ops.jobs SET status='queued',finished_at=NULL WHERE id=%s", (jobs[0][0],)
+            )
+        assert prefix_tick() == "waiting_refresh"
+        write("UST_5Y", "witness-own-response", "3.3")
+        prefix_drain()
+        with psycopg.connect(admin, dbname="autoaxe_market") as c:
+            c.execute(
+                "UPDATE ops.jobs SET status='succeeded',finished_at=%s WHERE id=%s",
+                (simulated, jobs[0][0]),
+            )
+        assert prefix_tick() == "evaluated"
+        result = prefix_history()
+        assert len(result) == 6
+        assert result[:2] == initial
+        assert [p["nodes"]["target"]["raw"] for _, _, p in result[2:5]] == [
+            "TRUE",
+            "FALSE",
+            "TRUE",
+        ]
+        followup = result[-1][1]
+        assert [g["ordinal"] for g in followup["deferred_refresh"]] == [3]
+        assert followup["deferred_refresh"][0]["frame_hash"] == canonical_sha256(result[2][1])
+        with psycopg.connect(dry) as c:
+            next_gen = refresh.pending(c, prefix_run)
+            assert next_gen and next_gen.parent_ordinal == 6
+            assert set(next_gen.targets) == {"UST_10Y", "UST_3M"}
+            for _, raw, _ in result[2:5]:
+                part = evaluation.Frame.model_validate(raw)
+                assert refresh.preexisting_advance(part, "UST_5Y", witness) == (part.ordinal < 5)
+        for ordinal in range(2, 7):
+            assert audit(ordinal, prefix_run, prefix_digest).ordinal == ordinal
+        # A changed receipt timestamp invalidates the creation witness even
+        # if the legacy receipt hash (which omits received_at) still matches.
+        first = next(iter(witness.values()))
+        with psycopg.connect(admin, dbname="autoaxe_dry_run") as c:
+            c.execute(
+                "UPDATE workflow.market_ingress_refs "
+                "SET received_at=received_at+interval '1 microsecond' "
+                "WHERE run_id=%s AND series_id=%s AND series_version=%s",
+                (prefix_run, first.series_id, first.version),
+            )
+        try:
+            with pytest.raises(ValueError, match="preexisting refresh receipt binding"):
+                audit(2, prefix_run, prefix_digest)
+        finally:
+            with psycopg.connect(admin, dbname="autoaxe_dry_run") as c:
+                c.execute(
+                    "UPDATE workflow.market_ingress_refs SET received_at=%s "
+                    "WHERE run_id=%s AND series_id=%s AND series_version=%s",
+                    (first.received_at, prefix_run, first.series_id, first.version),
+                )
+        assert audit(6, prefix_run, prefix_digest).ordinal == 6

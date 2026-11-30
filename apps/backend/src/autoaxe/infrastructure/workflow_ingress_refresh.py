@@ -17,7 +17,11 @@ from autoaxe.domain.workflow_refresh_scope import (
 from autoaxe.infrastructure.workflow_mixed_refresh import Generation, prior_memory
 
 if TYPE_CHECKING:
-    from autoaxe.infrastructure.workflow_ingress_evaluation import Frame, FramePoint
+    from autoaxe.infrastructure.workflow_ingress_evaluation import (
+        Frame,
+        FramePoint,
+        PreexistingReceipt,
+    )
     from autoaxe.infrastructure.workflow_store import Imported
 
 
@@ -232,6 +236,8 @@ def queue_selected(
         or tuple(sorted(targets)) != frame.refresh_start.targets
     ):
         raise ValueError("refresh start selection mismatch")
+    if frame.refresh_start:
+        verify_preexisting(mode, frame, now)
     if not hits or not targets:
         return
     if len(hits) > 300 or len(targets) > 32:
@@ -338,6 +344,74 @@ def cancel(mode: Connection[Any], run_id: str, reason: str) -> None:
     )
 
 
+def verify_preexisting(
+    mode: Connection[Any], frame: "Frame", created_at: datetime
+) -> dict[tuple[str, int], "PreexistingReceipt"]:
+    from autoaxe.infrastructure.workflow_ingress_evaluation import (
+        receipt,
+        receipt_hash,
+        receipt_time,
+    )
+
+    start = frame.refresh_start
+    if start is None:
+        return {}
+    versions = {sid: frame.points[sid].version for sid in start.targets}
+    result = {}
+    previous = frame.as_of
+    for item in start.preexisting or ():
+        sid, version = item.series_id, item.version
+        if (
+            sid not in versions
+            or version != versions[sid] + 1
+            or not previous < item.received_at <= created_at
+        ):
+            raise ValueError("preexisting refresh receipt order or boundary")
+        saved = receipt(mode, frame.run_id, sid, version)
+        if (
+            saved["status"] != "ready"
+            or saved["reason"] != "ready_reference"
+            or receipt_hash(saved) != item.receipt_hash
+            or receipt_time(mode, frame.run_id, sid, version) != item.received_at
+        ):
+            raise ValueError("preexisting refresh receipt binding")
+        result[(sid, version)] = item
+        versions[sid] = version
+        previous = item.received_at
+    return result
+
+
+def preexisting_receipts(
+    mode: Connection[Any], run_id: str, generation: Generation
+) -> dict[tuple[str, int], "PreexistingReceipt"]:
+    from autoaxe.infrastructure.workflow_ingress_evaluation import Frame
+
+    row = mode.execute(
+        "SELECT frame FROM workflow.market_ingress_evaluations WHERE run_id=%s AND ordinal=%s",
+        (run_id, generation.parent_ordinal),
+    ).fetchone()
+    if row is None or canonical_sha256(row[0]) != generation.frame_hash:
+        raise ValueError("preexisting refresh parent binding")
+    parent = Frame.model_validate(row[0])
+    verify_prefix(mode, parent)
+    return verify_preexisting(mode, parent, generation.created_at)
+
+
+def preexisting_advance(
+    frame: "Frame", sid: str, witnesses: dict[tuple[str, int], "PreexistingReceipt"]
+) -> bool:
+    point = frame.points[sid]
+    witness = witnesses.get((sid, point.version))
+    return bool(
+        witness
+        and frame.receipt_merge
+        and frame.pending_refresh
+        and point.advanced_hashes == (witness.receipt_hash,)
+        and point.receipt_hash == witness.receipt_hash
+        and frame.as_of == witness.received_at
+    )
+
+
 def verify_prefix(mode: Connection[Any], frame: "Frame") -> None:
     """The first-hit prefix must end at its own durable generation boundary."""
     if not frame.refresh_prefix:
@@ -363,7 +437,7 @@ def verify_prefix(mode: Connection[Any], frame: "Frame") -> None:
     if crossing is not None:
         raise ValueError("refresh prefix crossed a pending generation")
     row = mode.execute(
-        """SELECT generation,frame_hash,epoch,trigger_keys,targets
+        """SELECT generation,frame_hash,epoch,trigger_keys,targets,created_at
            FROM workflow.market_ingress_refresh WHERE run_id=%s AND parent_ordinal=%s""",
         (frame.run_id, frame.ordinal),
     ).fetchone()
@@ -386,8 +460,9 @@ def verify_prefix(mode: Connection[Any], frame: "Frame") -> None:
     generation = canonical_sha256(
         ["ingress-refresh-v1", frame.run_id, start.epoch, digest, keys, targets]
     )
-    if row != (generation, digest, start.epoch, keys, targets):
+    if row is None or row[:5] != (generation, digest, start.epoch, keys, targets):
         raise ValueError("refresh start generation binding")
+    verify_preexisting(mode, frame, row[5])
     indexed = mode.execute(
         """SELECT trigger_key FROM workflow.market_ingress_refresh_hits
            WHERE run_id=%s AND generation=%s ORDER BY trigger_key""",
@@ -401,7 +476,7 @@ def verify_outcome(mode: Connection[Any], frame: "Frame") -> None:
     verify_prefix(mode, frame)
     rows = mode.execute(
         """SELECT o.generation,o.status,g.parent_ordinal,g.epoch,g.frame_hash,
-                  g.trigger_keys,g.targets,h.frame_hash,h.frame,h.projection,o.ordinal
+                  g.trigger_keys,g.targets,h.frame_hash,h.frame,h.projection,o.ordinal,g.created_at
            FROM workflow.market_ingress_refresh_outcomes o
            JOIN workflow.market_ingress_refresh g USING(run_id,generation)
            JOIN workflow.market_ingress_evaluations h
@@ -480,6 +555,8 @@ def verify_outcome(mode: Connection[Any], frame: "Frame") -> None:
             or previous.approval_hash != frame.approval_hash
         ):
             raise ValueError("ingress refresh merge parent binding")
+        verify_prefix(mode, previous)
+        witnesses = verify_preexisting(mode, previous, row[11])
         independent: dict[int, str] = {}
         for index, (ordinal, raw, digest, projection) in enumerate(span, row[2] + 1):
             part = Frame.model_validate(raw)
@@ -517,7 +594,11 @@ def verify_outcome(mode: Connection[Any], frame: "Frame") -> None:
                     )
                 ):
                     raise ValueError("ingress refresh merge prefix binding")
-                if any(p.advanced_hashes and sid not in row[6] for sid, p in part.points.items()):
+                if any(
+                    p.advanced_hashes
+                    and (sid not in row[6] or preexisting_advance(part, sid, witnesses))
+                    for sid, p in part.points.items()
+                ):
                     independent[index] = digest
             elif (
                 part.refresh_generation != generation
