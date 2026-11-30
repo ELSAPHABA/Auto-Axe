@@ -6,10 +6,14 @@ from decimal import Decimal
 import pytest
 from test_workflow_core import edge, graph_data, node
 from test_workflow_intraday_market import NOW
+from test_workflow_mixed_preview import definitions, event, policy
 
 from autoaxe.domain import workflow_committed_actions as action
 from autoaxe.domain.workflow_calendar import XNYS_VERSION
 from autoaxe.domain.workflow_core import Graph, IntentNode, NodeResult, Truth
+from autoaxe.infrastructure import workflow_mixed_actions as journal
+from autoaxe.infrastructure.workflow_mixed_preview import Capture
+from autoaxe.infrastructure.workflow_store import Imported
 
 
 def graph():
@@ -137,3 +141,87 @@ def test_projection_preserves_original_action_pin_and_independent_stop():
     )
     with pytest.raises(ValueError, match="stateless"):
         action.stop_graphs(changed)
+
+
+def test_independent_nested_group_interrupt_and_missing_input():
+    gs, p = definitions(), policy()
+    group = gs[0]
+    pin = dict(
+        group_id=group.group_id,
+        group_version=group.version,
+        group_checksum=group.checksum(),
+        policy_checksum=p.checksum(),
+    )
+
+    def call(key, child):
+        return node(
+            key,
+            "workflow_condition",
+            workflow_id=child.workflow_id,
+            workflow_version=child.workflow_version,
+            approval_hash=child.approval_hash(),
+        )
+
+    leaf = Graph.model_validate(
+        {
+            **graph_data(),
+            "workflow_id": "interrupt-leaf",
+            "reset_policy": {"calendar_version": XNYS_VERSION},
+            "nodes": [
+                node("group", "group_condition", **pin, metric="GROUP_AVG_RETURN", threshold="2"),
+                node("out", "condition_result"),
+            ],
+            "edges": [edge("group", "out")],
+        }
+    )
+    child = Graph.model_validate(
+        {
+            **graph_data(),
+            "workflow_id": "interrupt-child",
+            "reset_policy": {"calendar_version": XNYS_VERSION},
+            "nodes": [
+                call("left", leaf),
+                call("right", leaf),
+                node("both", "logic", operator="AND"),
+                node("out", "condition_result"),
+            ],
+            "edges": [edge("left", "both"), edge("right", "both"), edge("both", "out")],
+        }
+    )
+    raw = graph().model_dump(mode="json")
+    raw["nodes"] = [n for n in raw["nodes"] if n["node_id"] != "halt"] + [call("halt", child)]
+    root = Graph.model_validate(raw)
+    payload = Imported(graph=root, groups=gs, children=(child, leaf))
+    definitions_by_key = {(g.workflow_id, g.workflow_version): g for g in payload.children}
+    assert {n.node_id for n in action.stop_graphs(root, definitions_by_key)["stop"].nodes} == {
+        "halt",
+        "stop",
+    }
+    with pytest.raises(ValueError, match="missing or mismatched child"):
+        action.stop_graphs(root, {})
+
+    def stop(seq, value, *, missing=False):
+        e = event(gs, p, seq, value, "0")
+        # Deliberately omit the unrelated action's scalar and provide an
+        # unrelated group. Only the interrupt's pinned subtree is evaluated.
+        capture = Capture([], [], list(e.snapshots[1:] if missing else e.snapshots), {}, [])
+        return journal.stop_results(payload, capture, e.evaluation_at)["stop"]
+
+    assert stop(1, "0").effective == Truth.FALSE
+    high = stop(2, "3")
+    assert high.effective == Truth.TRUE and high.input_refs == ("p-0-2", "b-0-0")
+    assert stop(3, "3", missing=True).effective == Truth.UNKNOWN
+    assert journal.stop_results(payload, None, NOW)["stop"].effective == Truth.UNKNOWN
+
+    stateful_raw = leaf.model_dump(mode="json")
+    stateful_raw["nodes"][0]["config"]["trigger"] = "cross_up"
+    stateful = Graph.model_validate(stateful_raw)
+    child_raw = child.model_dump(mode="json")
+    child_raw["nodes"][:2] = [call("left", stateful), call("right", stateful)]
+    stateful_child = Graph.model_validate(child_raw)
+    raw["nodes"][-1] = call("halt", stateful_child)
+    changed = Graph.model_validate(raw)
+    with pytest.raises(ValueError, match="stateless"):
+        action.stop_graphs(
+            changed, {(g.workflow_id, g.workflow_version): g for g in (stateful_child, stateful)}
+        )

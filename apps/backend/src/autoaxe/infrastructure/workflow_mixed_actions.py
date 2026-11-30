@@ -22,6 +22,7 @@ from autoaxe.domain.workflow_core import (
     Truth,
     evaluate,
     group_pins,
+    validate_dependencies,
 )
 from autoaxe.domain.workflow_refresh_scope import Path
 from autoaxe.infrastructure import workflow_intraday_market as price
@@ -38,9 +39,13 @@ def stop_results(
     payload: "Imported", capture: "Capture | None", at: datetime
 ) -> dict[str, NodeResult]:
     results = {}
-    for key, graph in action.stop_graphs(payload.graph).items():
-        series = {n.config.series_id for n in graph.nodes if isinstance(n, IndicatorNode)}
-        groups = {(p.group_id, p.group_version) for n in graph.nodes for p in group_pins(n)}
+    children = {(g.workflow_id, g.workflow_version): g for g in payload.children}
+    for key, graph in action.stop_graphs(payload.graph, children).items():
+        referenced = validate_dependencies(graph, children)
+        workflows = {(g.workflow_id, g.workflow_version): g for g in referenced}
+        nodes = tuple(n for g in (graph, *referenced) for n in g.nodes)
+        series = {n.config.series_id for n in nodes if isinstance(n, IndicatorNode)}
+        groups = {(p.group_id, p.group_version) for n in nodes for p in group_pins(n)}
         result = evaluate(
             graph,
             RunState(run_id="interrupt"),
@@ -59,6 +64,7 @@ def stop_results(
                 for g in payload.groups
                 if (g.group_id, g.version) in groups
             },
+            workflows=workflows,
         )
         results[key] = result.nodes[key]
     return results

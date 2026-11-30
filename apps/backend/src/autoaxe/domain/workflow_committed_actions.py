@@ -19,8 +19,11 @@ from autoaxe.domain.workflow_core import (
     IndicatorNode,
     Intent,
     IntentNode,
+    Node,
     NodeResult,
     Truth,
+    WorkflowConditionNode,
+    validate_dependencies,
 )
 
 
@@ -44,10 +47,40 @@ def condition_graph(graph: Graph) -> Graph:
     )
 
 
-def stop_graphs(graph: Graph) -> dict[str, Graph]:
-    """Independent stateless interrupt paths; unsupported stateful stops fail admission."""
+def stop_graphs(
+    graph: Graph, workflows: dict[tuple[str, int], Graph] | None = None
+) -> dict[str, Graph]:
+    """Independent stateless paths, including pinned condition-only invocations.
+
+    Check the complete child graph, not just its output ancestors: evaluation
+    visits the full pinned definition and requires its complete source set.
+    """
+    definitions = workflows or {}
     nodes = {n.node_id: n for n in graph.nodes}
     result = {}
+    checked: set[tuple[str, int]] = set()
+
+    def check_node(n: Node) -> None:
+        if isinstance(n, (IndicatorNode, GroupNode, GroupMemberNode, GroupCompareNode)):
+            if n.config.trigger != "level" or (
+                isinstance(n, GroupNode) and n.config.metric == "GROUP_RETURN_SPEED"
+            ):
+                raise ValueError("committed interrupt requires stateless level sources")
+        elif isinstance(n, WorkflowConditionNode):
+            key = n.config.workflow_id, n.config.workflow_version
+            child = definitions.get(key)
+            if child is None or child.approval_hash() != n.config.approval_hash:
+                raise ValueError("missing or mismatched interrupt child")
+            if key in checked:
+                return
+            checked.add(key)
+            if any(e.target_port != "condition" or e.source_port != "result" for e in child.edges):
+                raise ValueError("committed interrupt child path must be independent")
+            for child_node in child.nodes:
+                check_node(child_node)
+        elif n.node_type not in {"stop", "logic", "fork", "condition_result"}:
+            raise ValueError("unsupported committed interrupt dependency")
+
     for stop in (n for n in graph.nodes if n.node_type == "stop"):
         seen = {stop.node_id}
         todo = [stop.node_id]
@@ -59,23 +92,20 @@ def stop_graphs(graph: Graph) -> dict[str, Graph]:
                 if e.source_node_id not in seen:
                     seen.add(e.source_node_id)
                     todo.append(e.source_node_id)
-        for key in seen:
-            n = nodes[key]
-            if isinstance(n, (IndicatorNode, GroupNode, GroupMemberNode, GroupCompareNode)):
-                if n.config.trigger != "level" or (
-                    isinstance(n, GroupNode) and n.config.metric == "GROUP_RETURN_SPEED"
-                ):
-                    raise ValueError("committed interrupt requires stateless level sources")
-            elif n.node_type not in {"stop", "logic", "fork"}:
-                raise ValueError("unsupported committed interrupt dependency")
         projected = condition_graph(graph)
-        result[stop.node_id] = projected.model_copy(
+        independent = projected.model_copy(
             update={
                 "nodes": tuple(n for n in projected.nodes if n.node_id in seen),
                 "edges": tuple(e for e in graph.edges if e.target_node_id in seen),
                 "presentation": {},
             }
         )
+        # The original dependency validator enforces pin identity, expanded
+        # size/depth/cycle limits and the child condition-only contract.
+        validate_dependencies(independent, definitions)
+        for key in seen:
+            check_node(nodes[key])
+        result[stop.node_id] = independent
     return result
 
 

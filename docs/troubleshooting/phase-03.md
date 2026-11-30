@@ -1,5 +1,11 @@
 # Phase 3 트러블슈팅
 
+## TS-03-39 — 독립 Interrupt의 pinned child/group 확장
+
+- 기존에는 committed Stop의 root ancestor만 허용하고 child 호출 자체를 거부했다. 단순히 child 노드 타입만 허용하면 하위 원본 series/group 누락 또는 branch/stateful 조건의 임시 재평가가 발생할 수 있다. 기존 dependency validator로 hash/identity/cycle/size/depth/no-side-effect 검증 후 실제 참조된 모든 child definition에 stateless level/logic/fork/result/call 및 independent edge 제한을 적용. 실제 subtree 입력 및 definition만 evaluator에 전달. 누락은 UNKNOWN, TRUE는 기존 원자적 Stop/cancel 경로. 기존 권한/스냅샷/정규장/위험/실거래 차단 유지.
+- 초기 mypy `NodeBase has no attribute node_type [attr-defined]`: NodeBase는 node_type discriminant를 직접 정의하지 않음. 기존 discriminated `Node` union으로 수정하여 163 source files mypy 통과, Ruff 293 files 및 schema check 통과. Pure 3 passed, backend nonintegration 500 passed/21 deselected, actual PG17 group/mixed 2 passed (164.71s), exit0. 기존 deprecation warnings만 관찰.
+- 검증: repeated nested group child TRUE/FALSE/UNKNOWN 및 unrelated action scalar 누락, 잘못된 child pin/상태형 source 거부, PG17 scalar+group child Stop during pending refresh, stop audit/immutable proof hash 및 canceled action. 상태형 Interrupt의 durable state/history 및 clock continuity는 별도 구현 필요. [Session 44](../../.ai-context/phases/phase-03/2026-11-30-44.md).
+
 ## TS-03-38 — Ingress 과거 원본 경로 감사와 정규장 시각
 
 - 증상: 새 explicit ingress history GET의 PG17 통합 시험에서 HTTP 200 및 root projection/hash 일치 후 child invocation set 기대 {(),left,right} vs 실제 {()}; 초기 2 pass/1 fail, 27.29s. 실제 host 시각은 XNYS 정규장 밖. `workflow_core.evaluate`의 session gate가 `outside_regular_session` UNEVALUATED로 반환하여 하위 호출이 실행되지 않음이 확인되었다. 미평가 child를 임의 생성하거나 calendar/권한을 완화하지 않는다.

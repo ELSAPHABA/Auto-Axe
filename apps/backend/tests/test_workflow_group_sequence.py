@@ -906,8 +906,53 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
                 ]
             )
             raw_graph["edges"].extend([edge("and", "order"), edge("halt", "interrupt")])
+            # Stop references a pinned condition-only child with both scalar
+            # and group inputs. Its result is evaluated independently even
+            # while the normal action refresh generation is pending.
+            halt_group = next(n for n in raw_graph["nodes"] if n["node_id"] == "group")
+            halt_child = Graph.model_validate(
+                {
+                    **graph_data(),
+                    "workflow_id": "mixed-interrupt-child",
+                    "reset_policy": {"calendar_version": XNYS_VERSION},
+                    "nodes": [
+                        node(
+                            "scalar-stop",
+                            "indicator",
+                            series_id="UST_10Y",
+                            unit="percent",
+                            threshold="5",
+                        ),
+                        {
+                            **halt_group,
+                            "node_id": "group-stop",
+                            "config": {**halt_group["config"], "threshold": "-99"},
+                        },
+                        node("both", "logic", operator="AND"),
+                        node("out", "condition_result"),
+                    ],
+                    "edges": [
+                        edge("scalar-stop", "both"),
+                        edge("group-stop", "both"),
+                        edge("both", "out"),
+                    ],
+                }
+            )
+            raw_graph["nodes"] = [
+                node(
+                    "halt",
+                    "workflow_condition",
+                    workflow_id=halt_child.workflow_id,
+                    workflow_version=1,
+                    approval_hash=halt_child.approval_hash(),
+                )
+                if n["node_id"] == "halt"
+                else n
+                for n in raw_graph["nodes"]
+            ]
             action_graph = Graph.model_validate(raw_graph)
             with psycopg.connect(app) as c:
+                store.save_definition(c, OWNER, halt_child, 0)
                 store.save_definition(c, OWNER, action_graph, 0)
             next_scalar("action-seed-low", "4.4")
             target_stamp = simulated - timedelta(milliseconds=5)
@@ -1098,6 +1143,7 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
 
                 assert proof[1] == canonical_sha256(proof[0])
                 assert proof[0]["stops"]["interrupt"]["effective"] == "TRUE"
+                assert len(proof[0]["stops"]["interrupt"]["input_refs"]) >= 3
                 assert mixed_refresh.pending(c, "mixed-action-run") is None
                 with pytest.raises(InsufficientPrivilege), c.transaction():
                     c.execute(
