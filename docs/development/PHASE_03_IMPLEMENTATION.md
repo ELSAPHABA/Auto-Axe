@@ -17,6 +17,8 @@
 
 ## 현재 구조
 
+Session 32: 0051 mixed worker opt-in enrollment/immutable policy+auth pin, mode-local clock/event poll, 120초 clock freshness 및 recovery/time-transition fence, managed manual append 차단, DB-only latest scalar/group snapshot evaluation, continuity gap reset 및 동일 관측 idle. 기존 mixed ledger/anchor 호환. mixed REST/SSE/UI, child/speed/Intent/운영은 후속. [Session 32](../../.ai-context/phases/phase-03/2026-11-30-32.md).
+
 Session 31: mixed clock-only frame은 신규 관측 없이 input invalidation/정규장 경계/latch expiry/wait continuity/timer deadline/epoch reset을 처리한다. 기존 hash와 0050 anchor 호환, source/authority replay 유지, 명시 owner workflow_mixed_clock_cli, no TRUE/Intent/refresh. mixed enrollment/event worker/readiness/UI는 후속. [Session 31](../../.ai-context/phases/phase-03/2026-11-30-31.md).
 
 Session 30: 0050 mixed condition anchor 및 ledger cap65536. 매 32 frame scalar/group/member/relative 수치 memory를 original frame refs로 대체해 state hash 복원, previous anchor/segment/last-ready identity 검증. 최신 suffix와 완료 구간별 원본 GET 감사 분리, 기존 0049 hash 유지. mixed clock/worker/readiness/monitor 및 Intent는 후속. [Session 30](../../.ai-context/phases/phase-03/2026-11-30-30.md).

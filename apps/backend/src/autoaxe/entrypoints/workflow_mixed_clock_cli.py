@@ -8,12 +8,24 @@ from uuid import uuid4
 import psycopg
 
 from autoaxe.domain.owner_access import is_configured_owner
+from autoaxe.infrastructure import workflow_mixed_readiness as readiness
 from autoaxe.infrastructure import workflow_mixed_sequence as sequence
 from autoaxe.infrastructure import workflow_store as store
 from autoaxe.infrastructure.market_store import PermissionDenied
 
 
-def run_once(app_dsn: str, dry_dsn: str, market_dsn: str, owner: str, run_id: str) -> str:
+def run_once(
+    app_dsn: str,
+    dry_dsn: str,
+    market_dsn: str,
+    owner: str,
+    run_id: str,
+    *,
+    enroll: bool = False,
+    evaluate: bool = False,
+) -> str:
+    if enroll and evaluate:
+        raise ValueError("enrollment and evaluation are separate operations")
     if not is_configured_owner(owner):
         raise PermissionError("configured owner required")
     with psycopg.connect(app_dsn, connect_timeout=3) as app:
@@ -35,22 +47,68 @@ def run_once(app_dsn: str, dry_dsn: str, market_dsn: str, owner: str, run_id: st
             if fixture.stopped:
                 return "stopped"
             with psycopg.connect(market_dsn, connect_timeout=3) as market:
-                result = sequence.replay(
-                    mode,
-                    market,
-                    owner,
-                    run_id,
-                    digest,
-                    row[0],
-                    "mixed-clock-" + str(uuid4()),
-                    clock_only=True,
-                )
-                return "clocked" if result else "idle"
+                managed = mode.execute(
+                    "SELECT auth_version,policy_hash FROM workflow.committed_mixed_workers "
+                    "WHERE run_id=%s",
+                    (run_id,),
+                ).fetchone()
+                if enroll:
+                    last = mode.execute(
+                        "SELECT request_id,frame FROM workflow.committed_mixed_history "
+                        "WHERE run_id=%s ORDER BY ordinal DESC LIMIT 1",
+                        (run_id,),
+                    ).fetchone()
+                    if last is None:
+                        raise store.Conflict("seed mixed sequence before enrollment")
+                    frame = sequence.Frame.model_validate(last[1])
+                    verified = sequence.replay(mode, market, owner, run_id, digest, row[0], last[0])
+                    assert verified is not None
+                    pin = row[0], readiness.policy_hash(frame.policies)
+                    if managed is not None and managed != pin:
+                        raise store.Conflict("mixed worker enrollment changed")
+                    if managed is None:
+                        mode.execute(
+                            "INSERT INTO workflow.committed_mixed_workers "
+                            "(run_id,auth_version,policy_hash) VALUES (%s,%s,%s)",
+                            (run_id, *pin),
+                        )
+                    return "active"
+                if evaluate and managed is None:
+                    raise store.Conflict("mixed worker not enrolled")
+                if managed and managed[0] != row[0]:
+                    raise PermissionDenied("mixed worker authority changed")
+                admitted_at = store.db_now(mode)
+                try:
+                    result = sequence.replay(
+                        mode,
+                        market,
+                        owner,
+                        run_id,
+                        digest,
+                        row[0],
+                        ("mixed-event-" if evaluate else "mixed-clock-") + str(uuid4()),
+                        clock_only=not evaluate,
+                        automatic=evaluate,
+                    )
+                except readiness.ClockRecoveryPending:
+                    status = "waiting_clock_recovery"
+                except readiness.ClockPollPending:
+                    status = "waiting_clock_poll"
+                else:
+                    status = ("evaluated" if evaluate else "clocked") if result else "idle"
+                if managed:
+                    readiness.record(
+                        mode, run_id, "event" if evaluate else "clock", status, admitted_at
+                    )
+                return status
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("run_id")
+    lane = parser.add_mutually_exclusive_group()
+    lane.add_argument("--enroll", action="store_true")
+    lane.add_argument("--evaluate", action="store_true")
     parser.add_argument("--once", action="store_true")
     parser.add_argument("--interval", type=int, default=5, choices=range(1, 61))
     args = parser.parse_args()
@@ -62,18 +120,20 @@ def main() -> None:
         parser.error("app, dry-run, market read DSNs and configured owner required")
     while True:
         try:
-            result = run_once(app, dry, market, owner, args.run_id)
+            result = run_once(
+                app, dry, market, owner, args.run_id, enroll=args.enroll, evaluate=args.evaluate
+            )
         except (ValueError, KeyError, PermissionError, PermissionDenied):
             print("mixed clock: invalid run or authority unavailable", flush=True)
             raise SystemExit(1) from None
         except psycopg.Error:
             print("mixed clock: store unavailable", flush=True)
-            if args.once:
+            if args.once or args.enroll:
                 raise SystemExit(1) from None
         else:
-            if args.once or result != "idle":
+            if args.once or args.enroll or result != "idle":
                 print("mixed clock: " + result, flush=True)
-            if args.once or result == "stopped":
+            if args.once or args.enroll or result == "stopped":
                 return
         time.sleep(args.interval)
 

@@ -4,6 +4,8 @@
 
 ## METADATA (메타데이터)
 
+- **최신 Phase 3 Session 32 (2026-11-30):** [mixed managed workers/readiness](phases/phase-03/2026-11-30-32.md). 시작 main a559b41 clean. 0051 opt-in mixed enrollment/policy+auth pin, clock/event poll, 120s freshness/recovery/time-transition fence, manual guard, automatic DB snapshot evaluation and continuity gap, original ledger/anchor 유지. Phase3 IN_PROGRESS: mixed monitor UI, child/speed, Intent/risk/active refresh/activation/ordinal·exit. 실제 provider/실거래/운영 배포 없음.
+
 - **최신 Phase 3 Session 31 (2026-11-30):** [mixed independent clock](phases/phase-03/2026-11-30-31.md). 시작 main 6e2d102 clean, Session30 CI success. mixed clock-only frame/optional invalidate 기존 hash 유지, no refs/TRUE/hit/Intent, input/session invalidation, latch expiry/wait continuity/timer due/epoch reset, run-scoped owner CLI, 기존 0050 anchor replay. Phase3 IN_PROGRESS: mixed enrollment/event worker/readiness/UI, child/speed, Intent/risk/active refresh/activation/ordinal·exit. 실제 provider/실거래/운영 배포 없음.
 
 - **최신 Phase 3 Session 30 (2026-11-30):** [mixed reference-only checkpoints](phases/phase-03/2026-11-30-30.md). 0050 mixed ordinal65536/32-frame immutable anchor, scalar/group/member/relative reference codec 연동, state hash/segment chain/last-ready identity, bounded suffix replay 및 anchor GET audit, 0049 hash 유지. Phase3 IN_PROGRESS: mixed clock/worker/readiness/UI, child/speed, Intent/risk/active refresh/activation/ordinal·exit. 실제 provider/실거래/운영 배포 없음.

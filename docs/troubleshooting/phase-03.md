@@ -1,5 +1,10 @@
 # Phase 3 트러블슈팅
 
+## TS-03-28 — 혼합 자동 Worker readiness
+
+- 0051 이후 seed mixed sequence를 --enroll로 명시 등록. 관리형 run의 manual append 금지. --evaluate는 정상 clock poll 120초 이내 및 due clock transition 처리 후 실행. stale/missing poll 또는 time transition 미처리 시 waiting_clock_poll. 시각 증가 전 clock 복구는 waiting_clock_recovery. 동일 transaction에 frame 및 poll 기록, rollback 시 정상 복구 불인정.
+- Contiguous fresh scalar/group versions 및 baseline identity는 memory 유지, gap/정정/TTL 초과 시 보수적 reset. 동일 refs/반복 UNKNOWN idle. 실제 원본 이벤트 stream/운영 가동 보장 아님. [Session 32](../../.ai-context/phases/phase-03/2026-11-30-32.md).
+
 ## TS-03-27 — 혼합 독립 Clock
 
 - mixed clock-only frame은 scalars={} 및 groups=[], reason=clock, optional invalidate. 새 관측 평가 없이 이전 original identities/현재 품질 및 reviewed session/timer/latch를 확인한다. 새 미평가 입력 및 품질 손실은 전체 memory 보수적 무효화, latch/timeout expiry는 wait continuity 초기화. due timer는 다음 시장 평가가 필요하며 Clock 자체는 TRUE/Intent/refresh를 만들지 않는다.

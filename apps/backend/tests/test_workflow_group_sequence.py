@@ -491,6 +491,89 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
 
             args = (app, dry, reader, OWNER, "mixed-run")
             saved_time = simulated
+            from autoaxe.infrastructure import workflow_mixed_readiness as mixed_readiness
+
+            with pytest.raises(store.Conflict, match="not enrolled"):
+                mixed_clock_once(*args, evaluate=True)
+            assert mixed_clock_once(*args, enroll=True) == "active"
+            assert mixed_clock_once(*args, enroll=True) == "active"
+            assert mixed_clock_once(*args, evaluate=True) == "waiting_clock_poll"
+            assert mixed_clock_once(*args) == "waiting_clock_recovery"
+            assert owner.post(sequence_path + "manual-managed", json=mixed_body).status_code == 409
+            simulated += timedelta(milliseconds=10)
+            assert mixed_clock_once(*args) == "clocked"
+            assert mixed_clock_once(*args, evaluate=True) == "idle"
+
+            def mixed_latest():
+                with psycopg.connect(dry) as c:
+                    req, raw = c.execute(
+                        "SELECT request_id,frame FROM workflow.committed_mixed_history "
+                        "WHERE run_id='mixed-run' ORDER BY ordinal DESC LIMIT 1"
+                    ).fetchone()
+                response = owner.get(sequence_path + req)
+                assert response.status_code == 200, response.text
+                return raw, response.json()
+
+            def next_scalar(key, value):
+                nonlocal simulated
+                simulated += timedelta(milliseconds=20)
+                stamp = simulated - timedelta(milliseconds=5)
+                write(Candidate("UST_10Y", key, value, stamp, stamp, stamp))
+                with psycopg.connect(admin, dbname="autoaxe_market") as c:
+                    c.execute(
+                        """UPDATE ops.outbox
+                           SET envelope=jsonb_set(envelope,'{committed_at}',to_jsonb(%s::text))
+                           WHERE aggregate_id='UST_10Y' AND aggregate_version=(
+                             SELECT version FROM market.series_versions WHERE series_id='UST_10Y'
+                           )""",
+                        (simulated.isoformat(),),
+                    )
+
+            next_scalar("managed-36", "4.36")
+            assert mixed_clock_once(*args, evaluate=True) == "evaluated"
+            assert mixed_latest()[1]["ordinal"] == 36
+            next_scalar("managed-37", "4.37")
+            assert mixed_clock_once(*args) == "idle"
+            assert mixed_clock_once(*args, evaluate=True) == "evaluated"
+            raw, result = mixed_latest()
+            assert result["ordinal"] == 37 and result["source_quality_ok"]
+            assert not raw["discontinuity"]
+            next_scalar("managed-skipped", "3.90")
+            next_scalar("managed-38", "4.38")
+            assert mixed_clock_once(*args, evaluate=True) == "evaluated"
+            raw, result = mixed_latest()
+            assert result["ordinal"] == 38 and raw["discontinuity"]
+            with psycopg.connect(admin, dbname="autoaxe_dry_run") as c:
+                c.execute(
+                    "UPDATE workflow.committed_mixed_polls SET "
+                    "checked_at=clock_timestamp()-interval '121 seconds', "
+                    "continuity_since=clock_timestamp()-interval '122 seconds' "
+                    "WHERE run_id='mixed-run' AND kind='clock'"
+                )
+            next_scalar("managed-40", "4.40")
+            assert mixed_clock_once(*args, evaluate=True) == "waiting_clock_poll"
+            assert mixed_latest()[1]["ordinal"] == 38
+            with psycopg.connect(dry) as c, psycopg.connect(reader) as market:
+                recovered = mixed_sequence.replay(
+                    c,
+                    market,
+                    OWNER,
+                    "mixed-run",
+                    mixed_digest,
+                    mixed_auth,
+                    "rollback-managed-clock",
+                    clock_only=True,
+                )
+                assert recovered and recovered.ordinal == 39
+                mixed_readiness.record(c, "mixed-run", "clock", "clocked", store.db_now(c))
+                c.rollback()
+            assert mixed_clock_once(*args, evaluate=True) == "waiting_clock_poll"
+            assert mixed_latest()[1]["ordinal"] == 38
+            assert mixed_clock_once(*args) == "clocked"
+            simulated += timedelta(milliseconds=10)
+            assert mixed_clock_once(*args, evaluate=True) == "evaluated"
+            assert mixed_latest()[1]["ordinal"] == 40
+            assert mixed_clock_once(*args, evaluate=True) == "idle"
             simulated += timedelta(milliseconds=10)
             assert mixed_clock_once(*args) == "idle"
             simulated += timedelta(seconds=11)
@@ -505,7 +588,7 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
                     "rollback-mixed-clock",
                     clock_only=True,
                 )
-                assert tick is not None and tick.reason == "clock" and tick.ordinal == 35
+                assert tick is not None and tick.reason == "clock" and tick.ordinal == 41
                 assert not tick.source_quality_ok
                 assert all(
                     n.effective == "UNKNOWN" and not n.input_refs for n in tick.nodes.values()
@@ -518,7 +601,7 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
             with psycopg.connect(dry) as c:
                 clock_id, raw = c.execute(
                     "SELECT request_id,frame FROM workflow.committed_mixed_history "
-                    "WHERE run_id='mixed-run' AND ordinal=35"
+                    "WHERE run_id='mixed-run' AND ordinal=41"
                 ).fetchone()
                 assert raw["reason"] == "clock" and raw["invalidate"] is True
                 assert raw["scalars"] == {} and raw["groups"] == []
@@ -527,20 +610,22 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
                 == tick.model_dump(mode="json")["nodes"]
             )
             simulated = datetime(2026, 11, 25, 21, tzinfo=UTC)
+            assert mixed_clock_once(*args, evaluate=True) == "waiting_clock_poll"
             assert mixed_clock_once(*args) == "clocked"
             simulated += timedelta(seconds=1)
             assert mixed_clock_once(*args) == "idle"
             with psycopg.connect(dry) as c:
                 reset_id = c.execute(
                     "SELECT request_id FROM workflow.committed_mixed_history "
-                    "WHERE run_id='mixed-run' AND ordinal=36"
+                    "WHERE run_id='mixed-run' AND ordinal=42"
                 ).fetchone()[0]
             reset = owner.get(sequence_path + reset_id).json()
             assert all(n["reason"] == "clock_reset" for n in reset["nodes"].values())
             assert owner.get(sequence_path + "r34").json() == latest_mixed.model_dump(mode="json")
             assert owner.post(ROOT + "/dry-runs/mixed-run/stop").status_code == 200
             assert mixed_clock_once(*args) == "stopped"
-            assert owner.post(sequence_path + "r37", json=mixed_body).status_code == 409
+            assert owner.post(sequence_path + "r43", json=mixed_body).status_code == 409
+            assert mixed_clock_once(*args, evaluate=True) == "stopped"
             assert owner.get(sequence_path + "r1").json() == first
             simulated = saved_time
         with psycopg.connect(dry) as c:

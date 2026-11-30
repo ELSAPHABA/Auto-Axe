@@ -195,3 +195,9 @@ apps/backend/.venv/Scripts/python.exe -m pytest apps/backend/tests/test_workflow
 
 - 0050 이후 기존 mixed-sequence seed가 있는 run에 `python -m autoaxe.entrypoints.workflow_mixed_clock_cli <run_id> --once` 또는 `--interval 5` 명시 실행. 기존 APP_RUNTIME/DRY_RUN_RUNTIME/MARKET_READ DSN 및 configured owner 환경변수 사용. clocked/idle/stopped 결과.
 - 마지막 정책을 사용해 원본 identity/품질/TTL/정규장 경계 확인. 새 가격을 평가하지 않고 이전 입력을 무효화할 수 있다. latch expiry, wait continuity 및 wait/timeout/cooldown deadline, epoch reset 처리. clock frame은 zero refs/실행 불허이며 기존 GET으로 재생 가능. 기준가 자동 변경/공급원 호출/주문 없음. 자동 event worker/readiness/UI는 후속.
+
+## 관리형 혼합 조건 자동 평가 (Session 32)
+
+- 0051 이후 기존 mixed-sequence seed를 생성한 뒤 `python -m autoaxe.entrypoints.workflow_mixed_clock_cli <run_id> --enroll` 명시 등록. 정책 checksum 및 auth_version 고정, 신규 manual append 차단.
+- 별도 process에서 동일 CLI `--interval 5` (clock) 및 `--evaluate --interval 5` (event) 실행. --once 지원. 최근 120초 내 정상 clock poll 및 due time transition 처리 필요. waiting_clock_poll/waiting_clock_recovery는 평가 보류. DB poll 및 frame 같은 transaction; clock은 새로운 시장 조건을 달성시키지 않는다.
+- 기존 source refs 및 current permission/head/TTL/skew/coverage 검증, version gap/이전 TTL 만료/baseline 변경 시 상태 초기화. 누락된 중간 조건 달성을 추정하지 않는다. 자동 실행 등록은 실제 provider 수집/주문/운영 배포가 아니며 다음 거래일 기준가 자동 변경 없음. mixed monitor UI는 후속.

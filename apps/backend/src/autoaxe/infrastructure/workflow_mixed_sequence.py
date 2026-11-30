@@ -27,6 +27,7 @@ from autoaxe.infrastructure import workflow_group_sequence as groups
 from autoaxe.infrastructure import workflow_ingress_evaluation as scalar
 from autoaxe.infrastructure import workflow_market_ingress as ingress
 from autoaxe.infrastructure import workflow_mixed_preview as mixed
+from autoaxe.infrastructure import workflow_mixed_readiness as readiness
 from autoaxe.infrastructure import workflow_store as store
 from autoaxe.infrastructure.market_store import PermissionDenied
 
@@ -228,6 +229,36 @@ def versions(frame: Frame) -> dict[str, tuple[int, datetime, str]]:
                 raise store.Conflict("inconsistent mixed source identity")
             result[r.series_id] = item
     return result
+
+
+def continuity_gap(old: Frame, new: Frame, deps: dict[str, tuple[str, int]]) -> bool:
+    before, after = versions(old), versions(new)
+    if before.keys() != after.keys():
+        raise store.Conflict("mixed source set changed")
+    if any(after[k][0] < before[k][0] or after[k][1] < before[k][1] for k in before):
+        raise store.Conflict("mixed source regressed")
+    if any(
+        after[k][0] - before[k][0] > 1 or (after[k] != before[k] and after[k][1] <= before[k][1])
+        for k in before
+    ):
+        return True
+    if any(
+        not 0 <= (new.as_of - ref.source_event_at).total_seconds() <= deps[sid][1]
+        for sid, ref in old.scalars.items()
+    ):
+        return True
+    for prior, current in zip(old.groups, new.groups, strict=True):
+        if prior.pairs.keys() != current.pairs.keys():
+            raise store.Conflict("mixed group member set changed")
+        if any(
+            pair.baseline != current.pairs[i].baseline
+            or not 0
+            <= (new.as_of - pair.current.source_event_at).total_seconds()
+            <= prior.policy.max_age_seconds
+            for i, pair in prior.pairs.items()
+        ):
+            return True
+    return False
 
 
 def step(
@@ -463,11 +494,13 @@ def replay(
     *,
     body: mixed.MixedPreviewInput | None = None,
     clock_only: bool = False,
+    automatic: bool = False,
 ) -> MixedSequenceResult | None:
-    if clock_only and body is not None:
-        raise ValueError("mixed clock derives policies from committed history")
+    if (clock_only and automatic) or ((clock_only or automatic) and body is not None):
+        raise ValueError("mixed worker derives policies from committed history")
     payload, fixture = store._run(mode, owner, run_id, digest)
-    if (body is not None or clock_only) and (fixture.stopped or fixture.evaluation_seq):
+    append = body is not None or clock_only or automatic
+    if append and (fixture.stopped or fixture.evaluation_seq):
         raise store.Conflict("mixed sequence requires fresh active run")
     if mode.execute(
         "SELECT 1 FROM workflow.market_ingress_runs WHERE run_id=%s "
@@ -478,6 +511,17 @@ def replay(
         (run_id,) * 5,
     ).fetchone():
         raise store.Conflict("mixed evaluation lane conflict")
+    managed = mode.execute(
+        "SELECT auth_version,policy_hash FROM workflow.committed_mixed_workers WHERE run_id=%s",
+        (run_id,),
+    ).fetchone()
+    if automatic and managed is None:
+        raise store.Conflict("mixed worker not enrolled")
+    if managed is not None and append:
+        if managed[0] != auth_version:
+            raise PermissionDenied("mixed worker authority changed")
+        if body is not None:
+            raise store.Conflict("managed mixed run requires worker evaluation")
     now = ingress.market_snapshot(market)
     totals = mode.execute(
         "SELECT count(*),COALESCE(max(ordinal),0),min(auth_version),max(auth_version) "
@@ -496,7 +540,7 @@ def replay(
     ).fetchone()
     if body is not None:
         mixed.contracts(payload, body)
-    if target is None and body is None and not clock_only:
+    if target is None and not append:
         raise KeyError("mixed request not found")
     end = target[0] if target else maximum
     base = read_anchor(mode, run_id, end - 1 if target else end)
@@ -555,17 +599,29 @@ def replay(
             pool = {i: pool[i] for i in {link.ordinal for link in anchor.state.links}}
         if frame.request_id == request_id:
             return result
-    if clock_only:
-        if previous is None or now <= previous.as_of:
+    if clock_only or automatic:
+        if previous is None:
             return None
         body = previous.policies
+        if managed is not None and managed[1] != readiness.policy_hash(body):
+            raise store.Conflict("mixed worker policy changed")
     assert body is not None
+    recent = readiness.clock_recent(mode, run_id, store.db_now(mode)) if managed else False
+    if automatic and not recent:
+        raise readiness.ClockPollPending("mixed clock poll missing or stale")
     if previous and now <= previous.as_of:
+        if clock_only and managed and not recent:
+            raise readiness.ClockRecoveryPending("mixed clock recovery requires increasing time")
+        if clock_only or automatic:
+            return None
         raise store.Conflict("mixed non-increasing time")
+    # Event evaluation cannot bypass a time-only boundary or expired latch/timer.
+    if automatic and clock.needed(payload.graph, state, now, invalidate=False):
+        raise readiness.ClockPollPending("mixed clock transition due")
     body = normalized(body, now)
     pin = authority(market, payload, body)
     _, definitions, deps = mixed.contracts(payload, body)
-    can_capture = not clock_only or (
+    can_capture = not (clock_only or automatic) or (
         boundary(payload.graph, state, now)[1]
         and all(now - timedelta(days=1) <= p.policy.reference_at < now for p in body.policies)
     )
@@ -607,6 +663,12 @@ def replay(
             or frame.scalars != last_ready.scalars
             or tuple(g.pairs for g in frame.groups) != tuple(g.pairs for g in last_ready.groups)
         )
+        if managed and recent and ready and last_ready is not None:
+            # Keep continuity only for contiguous fresh inputs with unchanged
+            # baselines. No new observation is admitted by this clock frame.
+            invalidate = continuity_gap(last_ready, frame, deps)
+        if managed and not recent:
+            invalidate = True
         if not clock.needed(payload.graph, state, now, invalidate=invalidate):
             return None
         frame = frame.model_copy(
@@ -622,6 +684,8 @@ def replay(
         if old.keys() != new.keys():
             raise store.Conflict("mixed source set changed")
         if old == new:
+            if automatic:
+                return None
             raise store.Conflict("no new mixed observation")
         if any(new[k][0] < old[k][0] or new[k][1] < old[k][1] for k in old):
             raise store.Conflict("mixed source regressed")
@@ -631,8 +695,16 @@ def replay(
                     new[k][0] - old[k][0] > 1 or (new[k] != old[k] and new[k][1] <= old[k][1])
                     for k in old
                 )
+                or (automatic and continuity_gap(last_ready, frame, deps))
             }
         )
+    if (
+        automatic
+        and not ready
+        and previous
+        and (previous.reason == "unknown" or previous.invalidate is True)
+    ):
+        return None
     if maximum >= MAX_FRAMES:
         raise store.Conflict("mixed sequence capacity")
     evidence = resolve(market, payload, frame, now)
