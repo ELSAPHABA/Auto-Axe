@@ -1222,7 +1222,7 @@ def test_phase3_versioned_registry_and_durable_dry_run(monkeypatch):
             assert owner.post(path + "initial").status_code == 200
             assert capture_once(app, dry, market_read, "auto") == "captured"
             with monkeypatch.context() as patch:
-                patch.setattr(seq, "trigger", lambda *_: (("c",), ("UST_5Y",), "f" * 64))
+                patch.setattr(seq, "trigger", lambda *_, **_kw: (("c",), ("UST_5Y",), "f" * 64))
                 result = owner.post(path + "initial/sequence", params={"auto_refresh": True})
             assert result.status_code == 200, result.text
             generation = result.json()["generation"]

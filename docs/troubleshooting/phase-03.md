@@ -1,5 +1,10 @@
 # Phase 3 트러블슈팅
 
+## TS-03-32 — 스칼라 활성 경로 갱신 대상
+
+- 기존 scalar capture sequence의 auto_refresh는 실제 평가의 활성 downstream/prerequisite 경로만 선택. 연결되지 않은 series, SKIPPED/UNEVALUATED/비선택 branch 및 ordered switch 미검사 case 제외. Child 호출별 trace는 RAM에서만 사용하고 기존 result hash는 유지한다.
+- 기존 permission/scope/cadence/single-flight/deadline/Stop/one-followup 보존. 전체 snapshot quality gate는 그대로이며 mixed/group/ingress 자동 generation 및 committed Intent는 아직 미지원. [Session 36](../../.ai-context/phases/phase-03/2026-11-30-36.md).
+
 ## TS-03-31 — 확정 그룹 변화속도
 
 - GROUP_RETURN_SPEED는 확정된 두 price-pair snapshot의 평균 수익률 변화량 / 실제 경과 분. 이전 pair refs의 원본/권한/시각/정규장 및 동일 기준가/연속 version을 검증한다. 첫 frame/gap/clock/정정/TTL 만료 시 UNKNOWN. 동일 그룹 관측을 혼합 scalar 변경으로 재평가해도 새 시간을 만들지 않는다.

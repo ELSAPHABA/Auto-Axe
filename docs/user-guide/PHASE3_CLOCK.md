@@ -216,3 +216,8 @@ apps/backend/.venv/Scripts/python.exe -m pytest apps/backend/tests/test_workflow
 
 - GroupCondition에서 GROUP_RETURN_SPEED 선택. group-sequence 또는 mixed-sequence에서 연속된 유효 확정 price-pair 관측 두 개가 있어야 계산한다. 단위 %p/min, 실제 source timestamp 경과시간 사용. 동일 group/version/policy/baseline/정규장 및 TTL/연속 버전 필수.
 - 첫 평가/입력 gap/clock/정정/stale은 UNKNOWN. 동일 pair의 scalar-only 재평가는 원본 속도 참조 유지(새 경과시간으로 계산하지 않음). 이전 pair refs와 checkpoint로 과거 결과 재검증. fresh mixed preview는 speed를 확정할 수 없다. 실행 불허 및 공급원 자동 호출 없음.
+
+## 스칼라 활성 경로 즉시 갱신 (Session 36)
+
+- 기존 scalar market capture sequence의 auto_refresh=true에서 신규 유효 TRUE가 발생하면 활성 연결 조건의 관련 series만 후속 갱신 대상으로 기록한다. 하위 Workflow 호출별 상태 및 실제 선택 branch/switch를 반영한다. 미선택·연결되지 않은 series는 갱신 대상이 아니다.
+- 기존 명시 poll scope, source 권한, cadence, deadline 및 Stop을 준수하고 성공한 갱신 후 전체 committed snapshot을 한 번 재평가한다. 후속 응답으로 무한 generation을 만들지 않는다. mixed/group/ingress 자동 refresh 및 committed 주문 의도는 별도 후속 구현 대상이다.

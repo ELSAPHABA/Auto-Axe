@@ -11,13 +11,13 @@ from autoaxe.domain.stock_groups import Id, Model, Time
 from autoaxe.domain.workflow_core import (
     CommittedSequenceEvaluation,
     Hash,
-    IndicatorNode,
     NodeResult,
     RunState,
     Truth,
     evaluate,
     supports_committed_sequence,
 )
+from autoaxe.domain.workflow_refresh_scope import Trace, active_scope, related
 from autoaxe.infrastructure import workflow_store as store
 from autoaxe.infrastructure.market_store import PermissionDenied, verify_connection
 from autoaxe.infrastructure.workflow_capture import (
@@ -92,18 +92,40 @@ def trigger(
     result: SequenceResult,
     manifest: CaptureManifest,
     now: datetime,
+    *,
+    trace: Trace | None = None,
+    previous_trace: Trace | None = None,
 ) -> tuple[tuple[str, ...], tuple[str, ...], str] | None:
-    """New valid root indicator achievements only; no historical or ack chain."""
+    """New valid achievements in evaluated invocations, scoped to active paths."""
     if not 0 <= (now - result.as_of).total_seconds() <= 15:
         return None
     points = {p.series_id: p for p in manifest.points}
     hits = []
-    for n in payload.graph.nodes:
-        if not isinstance(n, IndicatorNode):
-            continue
-        node = result.nodes[n.node_id]
+    paths = set()
+    current = trace or {}
+    prior = previous_trace or {}
+    sources, links = active_scope(
+        payload.graph,
+        {(g.workflow_id, g.workflow_version): g for g in payload.children},
+        result.nodes,
+        current,
+    )
+    for path, n in sources.items():
+        invocation = current.get(path[:-1])
+        old_invocation = prior.get(path[:-1])
+        node = (invocation.nodes if invocation else result.nodes)[n.node_id]
         old = (
-            previous.nodes.get(n.node_id)
+            (
+                old_invocation.nodes.get(n.node_id)
+                if old_invocation
+                and invocation
+                and previous is not None
+                and previous.reset_epoch == result.reset_epoch
+                and old_invocation.state.reset_epoch == invocation.state.reset_epoch
+                else None
+            )
+            if len(path) > 1
+            else previous.nodes.get(n.node_id)
             if previous and previous.reset_epoch == result.reset_epoch
             else None
         )
@@ -126,11 +148,13 @@ def trigger(
             <= min(series.ttl, n.config.freshness_seconds)
         ):
             continue
-        hits.append((n.node_id, n.config.series_id, p.observation_id))
+        ident = n.node_id if len(path) == 1 else "child:" + canonical_sha256(path)
+        hits.append((ident, n.config.series_id, p.observation_id))
+        paths.add(path)
     if not hits:
         return None
     hits.sort()
-    targets = tuple(sorted(set(points) - {h[1] for h in hits}))
+    targets = tuple(sorted(related(sources, links, paths) & set(points)))
     if not targets:
         return None
     return tuple(h[0] for h in hits), targets, canonical_sha256([result.reset_epoch, hits])
@@ -145,8 +169,19 @@ def queue_generation(
     previous: SequenceResult | None,
     result: SequenceResult,
     manifest: CaptureManifest,
+    *,
+    trace: Trace | None = None,
+    previous_trace: Trace | None = None,
 ) -> None:
-    selected = trigger(payload, previous, result, manifest, store.db_now(mode))
+    selected = trigger(
+        payload,
+        previous,
+        result,
+        manifest,
+        store.db_now(mode),
+        trace=trace,
+        previous_trace=previous_trace,
+    )
     if selected is None or result.ordinal >= MAX_EVENTS:
         return
     nodes, targets, key = selected
@@ -187,6 +222,8 @@ def step(
     manifest: CaptureManifest,
     points: tuple[MarketPoint, ...],
     request_id: str,
+    *,
+    trace: Trace | None = None,
 ) -> tuple[RunState, SequenceResult]:
     if any(not supports_committed_sequence(g) for g in (payload.graph, *payload.children)):
         raise store.Conflict("committed sequence supports scalar condition graphs only")
@@ -200,6 +237,7 @@ def step(
         state,
         event,
         workflows={(g.workflow_id, g.workflow_version): g for g in payload.children},
+        invocation_trace=trace,
     )
     if result.new_intents or result.refresh_requests or result.state.stopped:
         raise store.Conflict("committed condition side effect")
@@ -309,10 +347,13 @@ def replay(
     state = RunState(run_id=run_id)
     previous: SequenceResult | None = None
     result: SequenceResult | None = None
+    trace: Trace = {}
+    previous_trace: Trace = {}
     for row, manifest in zip(rows, manifests, strict=True):
         points = tuple(resolve_point(market, p) for p in manifest.points)
         previous = result
-        state, result = step(payload, state, manifest, points, row[0])
+        previous_trace, trace = trace, {}
+        state, result = step(payload, state, manifest, points, row[0], trace=trace)
         if result.ordinal != row[1] or (row[3] is not None and row[3] != result.result_hash):
             raise store.Conflict("committed sequence replay mismatch")
     assert result is not None
@@ -334,7 +375,16 @@ def replay(
         if auto_refresh:
             assert auth_version is not None
             queue_generation(
-                mode, payload, owner, digest, auth_version, previous, result, manifests[-1]
+                mode,
+                payload,
+                owner,
+                digest,
+                auth_version,
+                previous,
+                result,
+                manifests[-1],
+                trace=trace,
+                previous_trace=previous_trace,
             )
     return result.model_copy(
         update={

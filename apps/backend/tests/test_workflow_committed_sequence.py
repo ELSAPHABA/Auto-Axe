@@ -16,7 +16,7 @@ from autoaxe.infrastructure.workflow_store import Conflict, Imported
 AT = datetime(2026, 11, 25, 16, tzinfo=UTC)
 
 
-def evidence(payload, offset, value, ref=None, *, second=False):
+def evidence(payload, offset, value, ref=None, *, second=False, third=False):
     at = AT + timedelta(seconds=offset)
     source_at = AT + timedelta(seconds=ref if ref is not None else offset)
     p = MarketPoint(
@@ -51,6 +51,15 @@ def evidence(payload, offset, value, ref=None, *, second=False):
                     "ingested_at": at,
                     "series_version": 1,
                     "revision": 1,
+                }
+            ),
+        )
+    if third:
+        points += (
+            points[-1].model_copy(
+                update={
+                    "series_id": "UST_3M",
+                    "observation_id": "third-" + str(offset),
                 }
             ),
         )
@@ -168,3 +177,97 @@ def test_new_achievement_targets_other_series_and_rejects_repeated_or_old_eviden
     m, points = evidence(payload, 2, "4.1", ref=1, second=True)
     _, third = step(payload, state, m, points, "third")
     assert trigger(payload, second, third, m, m.as_of) is None
+
+
+def test_child_achievement_refreshes_related_parent_not_disconnected_series():
+    child = Graph.model_validate(
+        {
+            **child_graph().model_dump(mode="json"),
+            "nodes": [
+                node("c", "indicator", series_id="UST_10Y", unit="percent", threshold="4"),
+                node("out", "condition_result"),
+            ],
+            "edges": [edge("c", "out")],
+        }
+    )
+    parent = Graph.model_validate(
+        {
+            **graph_data(),
+            "workflow_id": "scope-parent",
+            "nodes": [
+                node(
+                    "call",
+                    "workflow_condition",
+                    workflow_id=child.workflow_id,
+                    workflow_version=child.workflow_version,
+                    approval_hash=child.approval_hash(),
+                ),
+                node("other", "indicator", series_id="UST_5Y", unit="percent", threshold="4"),
+                node("unrelated", "indicator", series_id="UST_3M", unit="percent", threshold="4"),
+                node("and", "logic", operator="AND"),
+                node("out", "condition_result"),
+            ],
+            "edges": [edge("call", "and"), edge("other", "and"), edge("and", "out")],
+        }
+    )
+    payload = Imported(graph=parent, groups=(), children=(child,))
+    a, b = {}, {}
+    m, points = evidence(payload, 0, "3.9", second=True, third=True)
+    state, first = step(payload, RunState(run_id="run"), m, points, "first", trace=a)
+    m, points = evidence(payload, 1, "4.1", second=True, third=True)
+    state, second = step(payload, state, m, points, "second", trace=b)
+    assert b[("call",)].nodes["c"].effective == Truth.TRUE
+    hit = trigger(payload, first, second, m, m.as_of, trace=b, previous_trace=a)
+    assert hit is not None
+    assert hit[:2] == (("child:" + canonical_sha256(("call", "c")),), ("UST_5Y",))
+    c = {}
+    m, points = evidence(payload, 2, "4.1", ref=1, second=True, third=True)
+    _, third = step(payload, state, m, points, "third", trace=c)
+    assert trigger(payload, second, third, m, m.as_of, trace=c, previous_trace=b) is None
+
+
+def test_scope_ignores_unselected_branch_and_later_switch_cases():
+    from autoaxe.domain.workflow_core import NodeResult
+    from autoaxe.domain.workflow_refresh_scope import active_scope, related
+
+    graph = Graph.model_validate(
+        {
+            **graph_data(),
+            "nodes": [
+                node("a", "indicator", series_id="UST_10Y", unit="percent", threshold="4"),
+                node("b", "indicator", series_id="UST_5Y", unit="percent", threshold="4"),
+                node("switch", "switch", case_count=2),
+                node("yes", "indicator", series_id="UST_2Y", unit="percent", threshold="4"),
+                node("no", "indicator", series_id="UST_30Y", unit="percent", threshold="4"),
+                node("out", "condition_result"),
+            ],
+            "edges": [
+                edge("a", "switch", target_port="case_1"),
+                edge("b", "switch", target_port="case_2"),
+                edge("switch", "yes", "case_1", "activation"),
+                edge("switch", "no", "case_2", "activation"),
+                edge("yes", "out"),
+            ],
+        }
+    )
+
+    def result(t, **kw):
+        return NodeResult(raw=t, effective=t, reason="test", **kw)
+
+    nodes = {
+        "a": result(Truth.TRUE),
+        "b": result(Truth.FALSE),
+        "switch": result(Truth.TRUE, selected_port="case_1"),
+        "yes": result(Truth.FALSE),
+        "no": result(Truth.SKIPPED),
+        "out": result(Truth.FALSE),
+    }
+    sources, links = active_scope(graph, {}, nodes, {})
+    assert related(sources, links, {("a",)}) == {"UST_2Y"}
+    assert related(sources, links, {("b",)}) == set()
+    nodes["a"] = result(Truth.UNKNOWN)
+    nodes["switch"] = result(Truth.UNKNOWN, selected_port="unknown")
+    nodes["yes"] = result(Truth.SKIPPED)
+    nodes["out"] = result(Truth.SKIPPED)
+    sources, links = active_scope(graph, {}, nodes, {})
+    assert related(sources, links, {("b",)}) == set()

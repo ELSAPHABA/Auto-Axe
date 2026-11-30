@@ -1175,6 +1175,9 @@ def evaluate(
     event: Evaluation | CommittedEvaluation,
     groups: dict[tuple[str, int], StockGroup] | None = None,
     workflows: dict[tuple[str, int], Graph] | None = None,
+    *,
+    invocation_trace: dict[tuple[str, ...], EvaluationResult] | None = None,
+    invocation_path: tuple[str, ...] = (),
 ) -> EvaluationResult:
     if isinstance(event, CommittedSequenceEvaluation) and (
         not supports_committed_sequence(graph)
@@ -1731,7 +1734,11 @@ def evaluate(
                 event.model_copy(update=child_update),
                 group_defs,
                 workflow_defs,
+                invocation_trace=invocation_trace,
+                invocation_path=(*invocation_path, i),
             )
+            if invocation_trace is not None:
+                invocation_trace[(*invocation_path, i)] = evaluated
             children[i] = evaluated.state
             child_quality[i] = evaluated.source_quality_ok
             result_id = next(n.node_id for n in child.nodes if n.node_type == "condition_result")
