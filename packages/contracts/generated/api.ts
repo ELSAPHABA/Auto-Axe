@@ -1175,6 +1175,7 @@ export interface components {
             polls: components["schemas"]["PollView"][];
             /** Reason */
             reason: string | null;
+            refresh?: components["schemas"]["RefreshView"] | null;
             /** Series */
             series: components["schemas"]["SeriesProgress"][];
             /**
@@ -2093,6 +2094,7 @@ export interface components {
              * @default []
              */
             polls: components["schemas"]["GroupPoll"][];
+            refresh?: components["schemas"]["RefreshView"] | null;
             /** Request Id */
             request_id?: string | null;
             /**
@@ -2316,6 +2318,10 @@ export interface components {
             ordinal: number;
             /** Reason */
             reason: string;
+            /** Refresh Generation */
+            refresh_generation?: string | null;
+            /** Refresh Reason */
+            refresh_reason?: string | null;
             /** Request Id */
             request_id: string;
             /** Result Hash */
@@ -3645,6 +3651,36 @@ export interface components {
             generation: string;
             /** Node Id */
             node_id: string;
+        };
+        /** RefreshView */
+        RefreshView: {
+            /** Created At */
+            created_at: string;
+            /** Deadline At */
+            deadline_at: string;
+            /** Deadline Elapsed */
+            deadline_elapsed: boolean;
+            /**
+             * Execution Allowed
+             * @default false
+             * @constant
+             */
+            execution_allowed: false;
+            /** Followup Ordinal */
+            followup_ordinal: number | null;
+            /** Generation */
+            generation: string;
+            /** Parent Ordinal */
+            parent_ordinal: number;
+            /** Reason */
+            reason: string | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "pending" | "applied" | "rejected" | "canceled";
+            /** Target Count */
+            target_count: number;
         };
         /** Reservation */
         Reservation: {

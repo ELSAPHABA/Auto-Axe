@@ -9,6 +9,7 @@ from autoaxe.domain.workflow_core import RunState
 from autoaxe.infrastructure import workflow_mixed_preview as mixed
 from autoaxe.infrastructure import workflow_mixed_readiness as readiness
 from autoaxe.infrastructure import workflow_mixed_sequence as sequence
+from autoaxe.infrastructure import workflow_refresh_monitor
 from autoaxe.infrastructure import workflow_store as store
 from autoaxe.infrastructure.workflow_group_monitor import GroupMonitor, GroupPoll
 from autoaxe.infrastructure.workflow_ingress_readiness import RECENT_SECONDS
@@ -89,4 +90,5 @@ def read(
         frame_kind=frame.reason,
         checkpoint_ordinal=anchor[0].ordinal if anchor else 0,
         polls=tuple(views),
+        refresh=workflow_refresh_monitor.read(mode, "mixed", run_id, frame.ordinal, now),
     )

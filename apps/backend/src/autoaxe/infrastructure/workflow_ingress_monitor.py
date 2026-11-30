@@ -10,6 +10,7 @@ from autoaxe.domain.canonical import canonical_sha256
 from autoaxe.domain.stock_groups import Id, Model, Time
 from autoaxe.domain.workflow_core import NodeResult
 from autoaxe.infrastructure import workflow_ingress_readiness as readiness
+from autoaxe.infrastructure import workflow_refresh_monitor
 from autoaxe.infrastructure import workflow_store as store
 from autoaxe.infrastructure.workflow_ingress_evaluation import Frame
 
@@ -53,6 +54,7 @@ class CommittedMonitor(Model):
     polls: tuple[PollView, ...]
     series: tuple[SeriesProgress, ...]
     poll_recent_seconds: int = Field(default=RECENT_SECONDS)
+    refresh: workflow_refresh_monitor.RefreshView | None = None
 
 
 def record_poll(
@@ -191,4 +193,7 @@ def read(
         historical=historical,
         polls=tuple(views),
         series=tuple(progress),
+        refresh=workflow_refresh_monitor.read(
+            mode, "ingress", run_id, frame.ordinal if frame else 0, now
+        ),
     )

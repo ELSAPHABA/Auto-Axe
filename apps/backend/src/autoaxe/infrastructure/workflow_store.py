@@ -1169,6 +1169,9 @@ def stop_run(
     from autoaxe.infrastructure.workflow_ingress_refresh import cancel as cancel_ingress
 
     cancel_ingress(conn, run_id, reason + "_stop")
+    from autoaxe.infrastructure.workflow_group_refresh import cancel as cancel_group
+
+    cancel_group(conn, run_id, reason + "_stop")
     state = state.model_copy(update={"stopped": True, "stop_reason": reason, "pending": {}})
     conn.execute("INSERT INTO workflow.stop_audit(run_id,reason) VALUES (%s,%s)", (run_id, reason))
     conn.execute(

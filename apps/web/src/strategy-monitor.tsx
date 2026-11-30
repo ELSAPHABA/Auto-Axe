@@ -197,6 +197,39 @@ export function ConditionOverview({
   );
 }
 
+function RefreshAudit({
+  refresh,
+}: {
+  refresh: components["schemas"]["RefreshView"];
+}) {
+  if (
+    refresh.execution_allowed !== false ||
+    !/^[a-f0-9]{64}$/.test(refresh.generation) ||
+    !["pending", "applied", "rejected", "canceled"].includes(refresh.status)
+  )
+    return <small>갱신 원장 정보 확인 불가</small>;
+  return (
+    <section aria-label="갱신 세대 감사" className="strategy-stack">
+      <h4>갱신 세대 감사</h4>
+      <strong>
+        {refresh.status} · 대상 {refresh.target_count}개
+      </strong>
+      <small>
+        시작 평가 #{refresh.parent_ordinal} · 후속 평가 #
+        {refresh.followup_ordinal ?? "—"}
+        {refresh.reason && " · " + refresh.reason}
+      </small>
+      <small>
+        기한 {refresh.deadline_at}
+        {refresh.deadline_elapsed && " · 기한 경과, 최종 처리 대기"}
+      </small>
+      <small>
+        Generation {refresh.generation} · 원장 기록이며 현재 실행 허가 아님
+      </small>
+    </section>
+  );
+}
+
 export function CommittedMonitor({
   view,
 }: {
@@ -218,6 +251,9 @@ export function CommittedMonitor({
         실행 불허 · 마지막 기록 기준 {view.evaluated_at ?? "—"} · 현재 시장
         권한/신호 재검증 결과가 아님
       </small>
+      {view.refresh && view.status !== "authority_changed" && (
+        <RefreshAudit refresh={view.refresh} />
+      )}
       {view.polls.map((p) => (
         <small key={p.kind}>
           {p.kind} Worker · {p.recent ? "최근 poll 확인" : "최근 poll 미확인"} ·{" "}
@@ -301,6 +337,19 @@ function GroupHistory({
         data.frame_hash !== view.frame_hash ||
         data.execution_allowed !== false ||
         Object.values(data.nodes).some((n) => n.value != null) ||
+        ("refresh_generation" in data &&
+          data.refresh_generation != null &&
+          (lane !== "group" ||
+            !/^[a-f0-9]{64}$/.test(data.refresh_generation) ||
+            ![
+              "unsupported_group_transport",
+              "deadline",
+              "clock_or_input_discontinuity",
+            ].includes(data.refresh_reason ?? "") ||
+            data.source_quality_ok !== false ||
+            Object.values(data.nodes).some(
+              (n) => n.effective !== "UNKNOWN" || n.input_refs?.length,
+            ))) ||
         ("action_decisions" in data &&
           (lane !== "mixed" ||
             !Array.isArray(data.action_decisions) ||
@@ -343,6 +392,11 @@ function GroupHistory({
             과거 평가 원본 재생 · 당시 입력 품질{" "}
             {result.source_quality_ok ? "확인" : "불완전"}
           </small>
+          {"refresh_generation" in result && result.refresh_generation && (
+            <small>
+              갱신 차단 · {result.refresh_reason} · {result.refresh_generation}
+            </small>
+          )}
           <div className="strategy-metrics">
             {Object.entries(result.nodes).map(([id, n]) => (
               <div key={id}>
@@ -422,6 +476,9 @@ export function GroupMonitor({
         최근 poll 기준 {view.poll_recent_seconds}초 · 프로세스 가동 및 현재
         공급원 권한을 보장하지 않음
       </small>
+      {view.refresh && view.status !== "authority_changed" && (
+        <RefreshAudit refresh={view.refresh} />
+      )}
       {view.request_id && view.status !== "authority_changed" && (
         <GroupHistory
           key={

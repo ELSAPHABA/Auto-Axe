@@ -807,6 +807,16 @@
             ],
             "title": "Reason"
           },
+          "refresh": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RefreshView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "series": {
             "items": {
               "$ref": "#/components/schemas/SeriesProgress"
@@ -3425,6 +3435,16 @@
             "title": "Polls",
             "type": "array"
           },
+          "refresh": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RefreshView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "request_id": {
             "anyOf": [
               {
@@ -3877,6 +3897,29 @@
           "reason": {
             "title": "Reason",
             "type": "string"
+          },
+          "refresh_generation": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Refresh Generation"
+          },
+          "refresh_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Refresh Reason"
           },
           "request_id": {
             "maxLength": 128,
@@ -7635,6 +7678,87 @@
           "dependencies"
         ],
         "title": "RefreshRequest",
+        "type": "object"
+      },
+      "RefreshView": {
+        "additionalProperties": false,
+        "properties": {
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "deadline_at": {
+            "title": "Deadline At",
+            "type": "string"
+          },
+          "deadline_elapsed": {
+            "title": "Deadline Elapsed",
+            "type": "boolean"
+          },
+          "execution_allowed": {
+            "const": false,
+            "default": false,
+            "title": "Execution Allowed",
+            "type": "boolean"
+          },
+          "followup_ordinal": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Followup Ordinal"
+          },
+          "generation": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Generation",
+            "type": "string"
+          },
+          "parent_ordinal": {
+            "title": "Parent Ordinal",
+            "type": "integer"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "status": {
+            "enum": [
+              "pending",
+              "applied",
+              "rejected",
+              "canceled"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "target_count": {
+            "title": "Target Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "generation",
+          "parent_ordinal",
+          "status",
+          "reason",
+          "followup_ordinal",
+          "created_at",
+          "deadline_at",
+          "target_count",
+          "deadline_elapsed"
+        ],
+        "title": "RefreshView",
         "type": "object"
       },
       "Reservation": {

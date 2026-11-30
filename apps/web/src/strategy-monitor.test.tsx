@@ -271,6 +271,93 @@ test("mixed monitor uses the mixed history endpoint and discards an unbound resp
   expect(screen.queryByText("UNKNOWN / UNKNOWN")).not.toBeInTheDocument();
 });
 
+test("group refresh audit distinguishes a rejected generation from an executable signal", async () => {
+  const view: NonNullable<RunLiveView["committed_group"]> = {
+    status: "managed",
+    ordinal: 5,
+    request_id: "rejected",
+    frame_hash: "a".repeat(64),
+    frame_kind: "unknown",
+    checkpoint_ordinal: 4,
+    execution_allowed: false,
+    poll_recent_seconds: 120,
+    polls: [],
+    refresh: {
+      generation: "b".repeat(64),
+      parent_ordinal: 4,
+      status: "rejected",
+      reason: "unsupported_group_transport",
+      followup_ordinal: 5,
+      created_at: "2026-11-25T16:00:00Z",
+      deadline_at: "2026-11-25T16:00:30Z",
+      target_count: 2,
+      deadline_elapsed: false,
+      execution_allowed: false,
+    },
+  };
+  const response = {
+    run_id: "run",
+    request_id: "rejected",
+    ordinal: 5,
+    frame_hash: view.frame_hash,
+    execution_allowed: false,
+    source_quality_ok: false,
+    refresh_generation: view.refresh!.generation,
+    refresh_reason: view.refresh!.reason,
+    nodes: {
+      cross: {
+        raw: "UNKNOWN",
+        effective: "UNKNOWN",
+        value: null,
+        reason: "refresh_rejected",
+        hits: 0,
+        input_refs: [],
+      },
+    },
+  };
+  vi.stubGlobal(
+    "fetch",
+    vi
+      .fn()
+      .mockResolvedValueOnce({ ok: true, json: async () => response })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ ...response, source_quality_ok: true }),
+      }),
+  );
+  const { rerender } = render(<GroupMonitor runId="run" view={view} />);
+  expect(
+    screen.getByRole("region", { name: "갱신 세대 감사" }),
+  ).toBeInTheDocument();
+  expect(screen.getByText("rejected · 대상 2개")).toBeInTheDocument();
+  const button = screen.getByRole("button", {
+    name: "원본 검증 및 상세 조건 조회",
+  });
+  fireEvent.click(button);
+  expect(
+    await screen.findByText(/갱신 차단 · unsupported_group_transport/),
+  ).toBeInTheDocument();
+  fireEvent.click(button);
+  expect(await screen.findByText(/상세 조회 불가/)).toBeInTheDocument();
+  expect(
+    screen.queryByText(/갱신 차단 · unsupported_group_transport/),
+  ).not.toBeInTheDocument();
+  rerender(
+    <GroupMonitor
+      runId="run"
+      view={{
+        ...view,
+        status: "authority_changed",
+        request_id: null,
+        ordinal: 0,
+      }}
+    />,
+  );
+  expect(
+    screen.queryByRole("region", { name: "갱신 세대 감사" }),
+  ).not.toBeInTheDocument();
+});
+
 test("mixed action audit shows a historical rejection and rejects executable metadata", async () => {
   const view: NonNullable<RunLiveView["committed_mixed"]> = {
     status: "managed",

@@ -9,7 +9,9 @@ from autoaxe.domain.canonical import canonical_sha256
 from autoaxe.domain.stock_groups import Id, Model, Time
 from autoaxe.domain.workflow_core import Hash, RunState
 from autoaxe.infrastructure import workflow_group_readiness as readiness
+from autoaxe.infrastructure import workflow_group_refresh as refresh
 from autoaxe.infrastructure import workflow_group_sequence as sequence
+from autoaxe.infrastructure import workflow_refresh_monitor
 from autoaxe.infrastructure import workflow_store as store
 from autoaxe.infrastructure.workflow_ingress_readiness import RECENT_SECONDS
 
@@ -32,6 +34,7 @@ class GroupMonitor(Model):
     checkpoint_ordinal: int = 0
     polls: tuple[GroupPoll, ...] = ()
     poll_recent_seconds: int = RECENT_SECONDS
+    refresh: workflow_refresh_monitor.RefreshView | None = None
 
 
 def exists(mode: Connection[Any], run_id: str) -> bool:
@@ -65,6 +68,7 @@ def read(
     if row[2] != auth_version or (managed is not None and managed[0] != auth_version):
         return GroupMonitor(status="authority_changed")
     frame = sequence.checked_frame(row, run_id, auth_version)
+    refresh.verify_outcome(mode, frame)
     group = sequence.definition(payload)
     sequence.check_policy(payload, group, frame.policy)
     if (
@@ -120,4 +124,5 @@ def read(
         frame_kind=frame.reason,
         checkpoint_ordinal=anchor[0].ordinal if anchor else 0,
         polls=tuple(views),
+        refresh=workflow_refresh_monitor.read(mode, "group", run_id, frame.ordinal, now),
     )

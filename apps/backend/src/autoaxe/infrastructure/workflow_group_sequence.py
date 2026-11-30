@@ -26,11 +26,13 @@ from autoaxe.domain.workflow_core import (
     Hash,
     NodeResult,
     RunState,
+    Truth,
     evaluate,
     group_pins,
     supports_committed_group,
 )
 from autoaxe.infrastructure import workflow_group_readiness as readiness
+from autoaxe.infrastructure import workflow_group_refresh as refresh
 from autoaxe.infrastructure import workflow_intraday_market as price
 from autoaxe.infrastructure import workflow_store as store
 from autoaxe.infrastructure.market_store import PermissionDenied, gate
@@ -66,6 +68,10 @@ class Frame(Model):
         default=None, exclude_if=lambda value: value is None
     )
     speed_prior: SpeedPrior | None = Field(default=None, exclude_if=lambda v: v is None)
+    refresh_generation: Hash | None = Field(default=None, exclude_if=lambda v: v is None)
+    refresh_reason: (
+        Literal["unsupported_group_transport", "deadline", "clock_or_input_discontinuity"] | None
+    ) = Field(default=None, exclude_if=lambda v: v is None)
 
 
 class Anchor(Model):
@@ -93,6 +99,8 @@ class GroupSequenceResult(Model):
     result_hash: Hash
     source_quality_ok: bool
     nodes: dict[Id, NodeResult]
+    refresh_generation: Hash | None = Field(default=None, exclude_if=lambda v: v is None)
+    refresh_reason: str | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 def definition(payload: store.Imported) -> StockGroup:
@@ -351,6 +359,18 @@ def step(
     if frame.approval_hash != payload.graph.approval_hash() or frame.run_id != state.run_id:
         raise store.Conflict("group frame graph binding mismatch")
     digest = canonical_sha256(frame.model_dump(mode="json"))
+    if (frame.refresh_generation is None) != (frame.refresh_reason is None) or (
+        frame.refresh_generation
+        and (
+            frame.reason != "unknown"
+            or snapshot is not None
+            or frame.pairs
+            or frame.speed_prior
+            or frame.discontinuity
+            or frame.invalidate
+        )
+    ):
+        raise store.Conflict("invalid group refresh frame")
     if frame.discontinuity is not None:
         if frame.reason != "ready" or snapshot is None:
             raise store.Conflict("discontinuity requires a ready market frame")
@@ -370,6 +390,19 @@ def step(
         result = evaluate(
             payload.graph, state, event, groups={(group.group_id, group.version): group}
         )
+        if frame.refresh_generation:
+            result = result.model_copy(
+                update={
+                    "state": result.state.model_copy(update={"memory": {}}),
+                    "source_quality_ok": False,
+                    "nodes": {
+                        n.node_id: NodeResult(
+                            raw=Truth.UNKNOWN, effective=Truth.UNKNOWN, reason="refresh_rejected"
+                        )
+                        for n in payload.graph.nodes
+                    },
+                }
+            )
     if (
         result.new_intents
         or result.refresh_requests
@@ -387,6 +420,8 @@ def step(
         result_hash=canonical_sha256(result.model_dump(mode="json")),
         source_quality_ok=result.source_quality_ok,
         nodes={k: v.model_copy(update={"value": None}) for k, v in result.nodes.items()},
+        refresh_generation=frame.refresh_generation,
+        refresh_reason=frame.refresh_reason,
     )
 
 
@@ -423,6 +458,8 @@ def history_rows(mode: Connection[Any], run_id: str, start: int, end: int) -> li
     ).fetchall()
     if len(rows) != end - start or any(r[0] != i for i, r in enumerate(rows, start + 1)):
         raise store.Conflict("group history gap")
+    for row in rows:
+        refresh.verify_outcome(mode, Frame.model_validate(row[4]))
     return rows
 
 
@@ -571,6 +608,7 @@ def replay(
     policy: GroupPolicy | None = None,
     clock_only: bool = False,
     automatic: bool = False,
+    refresh_audit: bool = False,
 ) -> GroupSequenceResult | None:
     if (clock_only and automatic) or ((clock_only or automatic) and policy is not None):
         raise ValueError("worker derives its policy from committed history")
@@ -591,11 +629,14 @@ def replay(
     if policy is not None:
         check_policy(payload, group, policy)
     managed = mode.execute(
-        "SELECT auth_version,policy_hash FROM workflow.committed_group_workers WHERE run_id=%s",
+        "SELECT auth_version,policy_hash,refresh_audit FROM workflow.committed_group_workers "
+        "WHERE run_id=%s",
         (run_id,),
     ).fetchone()
     if automatic and managed is None:
         raise store.Conflict("group worker not enrolled")
+    if automatic and managed is not None and managed[2] != refresh_audit:
+        raise store.Conflict("group refresh enrollment mismatch")
     if managed is not None and append:
         if managed[0] != auth_version:
             raise PermissionDenied("group worker authority changed")
@@ -686,6 +727,7 @@ def replay(
         if clock_only or automatic:
             return None
         raise store.Conflict("group evaluation time must increase")
+    generation = refresh.pending(mode, run_id) if managed and managed[2] else None
     policy = policy.model_copy(update={"as_of": now})
     pairs: dict[str, PairRef] = {}
     if not (clock_only or automatic) or now - timedelta(days=1) <= policy.reference_at < now:
@@ -734,6 +776,12 @@ def replay(
         pairs = {}
     elif automatic and not clock_recent:
         return None
+    elif automatic and generation is not None:
+        # No group price transport is approved. Never substitute an old quote
+        # or claim successful collection. Produce one auditable rejection.
+        if clock.needed(payload.graph, state, now, invalidate=False):
+            return None
+        pairs = {}
     elif last_ready and pairs and last_ready.pairs == pairs:
         if automatic:
             return None
@@ -744,6 +792,7 @@ def replay(
     if (
         automatic
         and not clock_only
+        and generation is None
         and not pairs
         and previous
         and (previous.reason == "unknown" or previous.invalidate is True)
@@ -763,10 +812,22 @@ def replay(
         reason="clock" if clock_only else "ready" if pairs else "unknown",
         invalidate=True if clock_only and invalidate else None,
         discontinuity=True if automatic and not clock_only and pairs and discontinuity else None,
+        refresh_generation=generation.generation if automatic and generation else None,
+        refresh_reason=(
+            "deadline"
+            if store.db_now(mode) >= generation.deadline_at
+            else "clock_or_input_discontinuity"
+            if generation.parent_ordinal != state.evaluation_seq
+            or generation.epoch != state.reset_epoch
+            else "unsupported_group_transport"
+        )
+        if automatic and generation
+        else None,
     )
     if speed_required(payload, group) and not discontinuity:
         frame = attach_speed(frame, previous)
     snapshot = resolve(market, group, frame, info, now)
+    before = state
     state, result = step(payload, group, state, frame, snapshot)
     mode.execute(
         """INSERT INTO workflow.committed_group_history
@@ -802,4 +863,10 @@ def replay(
                 frame if frame.pairs else last_ready,
             ),
         )
+    if frame.refresh_generation:
+        refresh.reject(mode, frame)
+    elif clock_only and state.reset_epoch != before.reset_epoch:
+        refresh.cancel(mode, run_id, "reset_epoch_changed")
+    elif automatic and refresh_audit and previous is not None:
+        refresh.queue(mode, payload, before, state, previous, frame, result, store.db_now(mode))
     return result

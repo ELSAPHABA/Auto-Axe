@@ -1,5 +1,10 @@
 # Phase 3 트러블슈팅
 
+## TS-03-36 — Group refresh 감사 및 공통 모니터
+
+- 0055 명시 refresh_audit 등록에만 group generation/hit/outcome을 저장. 단일 고정 그룹의 전체 가격 참조를 고정하고 미승인 transport는 성공 처리 없이 UNKNOWN 후속 Frame. Clock/Stop/reset/권한 차단 및 replay 검증. Market 수집 요청 0개. Ingress/group/mixed 공통 latest generation metadata는 과거 원장 표시이며 현재 공급원 권한·실행 허가 아님.
+- Ruff E501 수정. 최초 PG17 신규 시험 통과. 이후 개발 머신 tunnel 끊김으로 실행 세션 결과 유실, worktree 확인 후 Docker Desktop 재기동(29.9.3), TEMP 로그에 최종 결과 저장하며 재검증. 확인되지 않은 이전 실행의 결과는 성공으로 기록하지 않음. [Session 40](../../.ai-context/phases/phase-03/2026-11-30-40.md).
+
 ## TS-03-35 — Ingress Refresh barrier 및 참조 재생
 
 - 0054 explicit scope opt-in, ingress receipt는 계속 수신하되 pending refresh 중 일반 event 평가 보류. 수집 완료 후 원본 version range와 hash를 보존한 한 번의 후속 평가; cadence 재사용은 zero-advance 허용. 만료/실패/coalesced gap/clock interruption은 UNKNOWN 및 memory clear. Stop/reset/권한 또는 원장 차단 시 세대 취소. Legacy hash 및 no-transport 유지.

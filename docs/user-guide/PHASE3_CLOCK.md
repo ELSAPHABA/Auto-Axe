@@ -239,3 +239,9 @@ apps/backend/.venv/Scripts/python.exe -m pytest apps/backend/tests/test_workflow
 - 0054 이후 신규 run에 `python -m autoaxe.entrypoints.workflow_market_ingress_cli <run_id> --enroll --refresh-scope yahoo-treasury`로 명시 등록. Ingress와 Clock 명령은 기존대로; event worker에 `--evaluate --refresh-scope yahoo-treasury` 및 AUTOAXE_MARKET_RUNTIME_DSN 설정. 기존 scope 없는 등록은 변경할 수 없고 새 run이 필요하다.
 - 새 유효 조건의 관련 활성 스칼라 의존성만 기존 승인된 poll queue에 요청. Pending 동안 receipt는 계속 수신하며 event는 waiting_refresh. 완료 후 원본 참조/순번의 한 번의 후속 평가; 기존 cadence와 freshness 유지. 실패/만료/불완전/coalesced 입력/중간 Clock 전이는 UNKNOWN; Stop/reset/block 시 취소. Readiness/ingress 불가 시 검증 가능한 참조 확보 전까지 평가 보류.
 - Scope는 공급원 이용권이나 transport 활성화 승인 자체가 아니다. Ingress는 조건 전용이며 그룹 price transport/실거래를 호출하지 않는다. Dedicated refresh monitor UI는 별도 후속 대상이다.
+
+## 독립 Group 갱신 감사 및 공통 상태 (Session 40)
+
+- 0055 이후 새 group sequence seed run에 `python -m autoaxe.entrypoints.workflow_group_clock_cli <run_id> --enroll --refresh-audit`로 명시 등록. Event worker에 같은 `--evaluate --refresh-audit`, 독립 Clock 명령은 기존대로. 기존 등록은 변경 불가.
+- 신규 유효 그룹 조건 달성에서 고정 그룹 전체 가격 참조를 대상으로 generation을 기록한다. 현재 승인된 regular-price transport가 없으므로 수집 Job 생성 없이 unsupported_group_transport로 단일 UNKNOWN 후속 기록. Stop/reset은 pending 취소. 실제 갱신 성공이나 거래 허가가 아니다.
+- Ingress/Group/Mixed 확정 조건 모니터의 갱신 세대 감사에 pending/applied/rejected/canceled, 시작/후속 평가 순번, 대상 개수, 기한, 차단 사유 표시. 기한 경과는 최종 결과가 커밋되기 전까지 pending 상태로 표시. 원본 상세 조회에서 그룹 거절 확인 가능. 현재 권한/시장 신호 및 실행 허가를 뜻하지 않는다.
