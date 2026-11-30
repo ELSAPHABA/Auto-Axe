@@ -3,12 +3,15 @@
 import argparse
 import os
 import time
+from contextlib import nullcontext
 from uuid import uuid4
 
 import psycopg
 
 from autoaxe.domain.owner_access import is_configured_owner
+from autoaxe.entrypoints.market_poll_cli import SCOPES
 from autoaxe.infrastructure import workflow_mixed_readiness as readiness
+from autoaxe.infrastructure import workflow_mixed_refresh as refresh
 from autoaxe.infrastructure import workflow_mixed_sequence as sequence
 from autoaxe.infrastructure import workflow_store as store
 from autoaxe.infrastructure.market_store import PermissionDenied
@@ -23,9 +26,18 @@ def run_once(
     *,
     enroll: bool = False,
     evaluate: bool = False,
+    poll_scope: str | None = None,
+    dispatch_dsn: str | None = None,
 ) -> str:
     if enroll and evaluate:
         raise ValueError("enrollment and evaluation are separate operations")
+    if (
+        (poll_scope is not None and poll_scope not in SCOPES)
+        or (dispatch_dsn is not None and (not evaluate or poll_scope is None))
+        or (evaluate and poll_scope is not None and dispatch_dsn is None)
+        or (poll_scope is not None and not (enroll or evaluate))
+    ):
+        raise ValueError("explicit mixed refresh scope and dispatch configuration required")
     if not is_configured_owner(owner):
         raise PermissionError("configured owner required")
     with psycopg.connect(app_dsn, connect_timeout=3) as app:
@@ -48,7 +60,8 @@ def run_once(
                 return "stopped"
             with psycopg.connect(market_dsn, connect_timeout=3) as market:
                 managed = mode.execute(
-                    "SELECT auth_version,policy_hash FROM workflow.committed_mixed_workers "
+                    "SELECT auth_version,policy_hash,refresh_scope "
+                    "FROM workflow.committed_mixed_workers "
                     "WHERE run_id=%s",
                     (run_id,),
                 ).fetchone()
@@ -63,13 +76,13 @@ def run_once(
                     frame = sequence.Frame.model_validate(last[1])
                     verified = sequence.replay(mode, market, owner, run_id, digest, row[0], last[0])
                     assert verified is not None
-                    pin = row[0], readiness.policy_hash(frame.policies)
+                    pin = row[0], readiness.policy_hash(frame.policies), poll_scope
                     if managed is not None and managed != pin:
                         raise store.Conflict("mixed worker enrollment changed")
                     if managed is None:
                         mode.execute(
                             "INSERT INTO workflow.committed_mixed_workers "
-                            "(run_id,auth_version,policy_hash) VALUES (%s,%s,%s)",
+                            "(run_id,auth_version,policy_hash,refresh_scope) VALUES (%s,%s,%s,%s)",
                             (run_id, *pin),
                         )
                     return "active"
@@ -78,24 +91,39 @@ def run_once(
                 if managed and managed[0] != row[0]:
                     raise PermissionDenied("mixed worker authority changed")
                 admitted_at = store.db_now(mode)
-                try:
-                    result = sequence.replay(
-                        mode,
-                        market,
-                        owner,
-                        run_id,
-                        digest,
-                        row[0],
-                        ("mixed-event-" if evaluate else "mixed-clock-") + str(uuid4()),
-                        clock_only=not evaluate,
-                        automatic=evaluate,
-                    )
-                except readiness.ClockRecoveryPending:
-                    status = "waiting_clock_recovery"
-                except readiness.ClockPollPending:
-                    status = "waiting_clock_poll"
-                else:
-                    status = ("evaluated" if evaluate else "clocked") if result else "idle"
+                with (
+                    psycopg.connect(dispatch_dsn, connect_timeout=3)
+                    if dispatch_dsn
+                    else nullcontext(None)
+                ) as writer:
+                    if writer is not None:
+                        writer.execute("SET LOCAL statement_timeout='3s'")
+                        writer.execute("SET LOCAL transaction_timeout='5s'")
+                    try:
+                        result = sequence.replay(
+                            mode,
+                            market,
+                            owner,
+                            run_id,
+                            digest,
+                            row[0],
+                            ("mixed-event-" if evaluate else "mixed-clock-") + str(uuid4()),
+                            clock_only=not evaluate,
+                            automatic=evaluate,
+                            dispatch_writer=writer,
+                            poll_scope=poll_scope,
+                            refresh_series=frozenset(SCOPES[poll_scope])
+                            if poll_scope
+                            else frozenset(),
+                        )
+                    except readiness.ClockRecoveryPending:
+                        status = "waiting_clock_recovery"
+                    except readiness.ClockPollPending:
+                        status = "waiting_clock_poll"
+                    except refresh.Waiting:
+                        status = "waiting_refresh"
+                    else:
+                        status = ("evaluated" if evaluate else "clocked") if result else "idle"
                 if managed:
                     readiness.record(
                         mode, run_id, "event" if evaluate else "clock", status, admitted_at
@@ -111,6 +139,7 @@ def main() -> None:
     lane.add_argument("--evaluate", action="store_true")
     parser.add_argument("--once", action="store_true")
     parser.add_argument("--interval", type=int, default=5, choices=range(1, 61))
+    parser.add_argument("--refresh-scope", choices=sorted(SCOPES))
     args = parser.parse_args()
     app = os.getenv("AUTOAXE_APP_RUNTIME_DSN")
     dry = os.getenv("AUTOAXE_DRY_RUN_RUNTIME_DSN")
@@ -121,7 +150,17 @@ def main() -> None:
     while True:
         try:
             result = run_once(
-                app, dry, market, owner, args.run_id, enroll=args.enroll, evaluate=args.evaluate
+                app,
+                dry,
+                market,
+                owner,
+                args.run_id,
+                enroll=args.enroll,
+                evaluate=args.evaluate,
+                poll_scope=args.refresh_scope,
+                dispatch_dsn=os.getenv("AUTOAXE_MARKET_RUNTIME_DSN")
+                if args.evaluate and args.refresh_scope
+                else None,
             )
         except (ValueError, KeyError, PermissionError, PermissionDenied):
             print("mixed clock: invalid run or authority unavailable", flush=True)

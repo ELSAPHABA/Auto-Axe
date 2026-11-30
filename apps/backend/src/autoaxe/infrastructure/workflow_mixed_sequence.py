@@ -22,11 +22,13 @@ from autoaxe.domain.workflow_core import (
     RunState,
     evaluate,
 )
+from autoaxe.domain.workflow_refresh_scope import Trace
 from autoaxe.infrastructure import workflow_group_sequence as groups
 from autoaxe.infrastructure import workflow_ingress_evaluation as scalar
 from autoaxe.infrastructure import workflow_market_ingress as ingress
 from autoaxe.infrastructure import workflow_mixed_preview as mixed
 from autoaxe.infrastructure import workflow_mixed_readiness as readiness
+from autoaxe.infrastructure import workflow_mixed_refresh as refresh
 from autoaxe.infrastructure import workflow_store as store
 from autoaxe.infrastructure.market_store import PermissionDenied
 
@@ -63,6 +65,7 @@ class Frame(Model):
     reason: Literal["ready", "unknown", "clock"]
     discontinuity: bool = False
     invalidate: Literal[True] | None = Field(default=None, exclude_if=lambda v: v is None)
+    refresh_generation: Hash | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 class MixedSequenceResult(Model):
@@ -175,6 +178,7 @@ def resolve(
             or frame.groups
             or frame.discontinuity
             or (frame.reason == "unknown" and frame.invalidate is not None)
+            or (frame.reason == "clock" and frame.refresh_generation is not None)
         ):
             raise store.Conflict("non-market mixed frame contains invalid evidence")
         return (), ()
@@ -268,6 +272,7 @@ def step(
     now: datetime,
     *,
     evidence: checkpoint.Evidence | None = None,
+    trace: Trace | None = None,
 ) -> tuple[RunState, MixedSequenceResult]:
     observations, snapshots = resolve(market, payload, frame, now) if evidence is None else evidence
     if frame.discontinuity:
@@ -296,6 +301,7 @@ def step(
             ),
             groups={(g.group_id, g.version): g for g in payload.groups},
             workflows=workflows,
+            invocation_trace=trace,
         )
     if (
         result.new_intents
@@ -344,13 +350,28 @@ def history_rows(
     if not 0 <= end - start <= CHECKPOINT_INTERVAL:
         raise store.Conflict("mixed replay segment capacity")
     rows = mode.execute(
-        "SELECT ordinal,request_id,auth_version,as_of,frame,frame_hash,result_hash "
-        "FROM workflow.committed_mixed_history WHERE run_id=%s AND ordinal>%s AND ordinal<=%s "
-        "ORDER BY ordinal",
+        """SELECT h.ordinal,h.request_id,h.auth_version,h.as_of,h.frame,h.frame_hash,h.result_hash,
+                  o.generation,o.status,g.parent_ordinal
+           FROM workflow.committed_mixed_history h
+           LEFT JOIN workflow.committed_mixed_refresh_outcomes o
+             ON (o.run_id,o.ordinal)=(h.run_id,h.ordinal)
+           LEFT JOIN workflow.committed_mixed_refresh g
+             ON (g.run_id,g.generation)=(o.run_id,o.generation)
+           WHERE h.run_id=%s AND h.ordinal>%s AND h.ordinal<=%s ORDER BY h.ordinal""",
         (run_id, start, end),
     ).fetchall()
     if len(rows) != end - start or any(r[0] != i for i, r in enumerate(rows, start + 1)):
         raise store.Conflict("mixed history gap")
+    for row in rows:
+        if row[4].get("refresh_generation") != row[7] or (
+            row[7] is not None
+            and (
+                row[9] is None
+                or row[9] >= row[0]
+                or (row[8], row[4]["reason"]) not in {("applied", "ready"), ("rejected", "unknown")}
+            )
+        ):
+            raise store.Conflict("mixed refresh outcome binding")
     return rows
 
 
@@ -505,6 +526,9 @@ def replay(
     body: mixed.MixedPreviewInput | None = None,
     clock_only: bool = False,
     automatic: bool = False,
+    dispatch_writer: Connection[Any] | None = None,
+    poll_scope: str | None = None,
+    refresh_series: frozenset[str] = frozenset(),
 ) -> MixedSequenceResult | None:
     if (clock_only and automatic) or ((clock_only or automatic) and body is not None):
         raise ValueError("mixed worker derives policies from committed history")
@@ -522,11 +546,14 @@ def replay(
     ).fetchone():
         raise store.Conflict("mixed evaluation lane conflict")
     managed = mode.execute(
-        "SELECT auth_version,policy_hash FROM workflow.committed_mixed_workers WHERE run_id=%s",
+        "SELECT auth_version,policy_hash,refresh_scope FROM workflow.committed_mixed_workers "
+        "WHERE run_id=%s",
         (run_id,),
     ).fetchone()
     if automatic and managed is None:
         raise store.Conflict("mixed worker not enrolled")
+    if automatic and managed is not None and managed[2] != poll_scope:
+        raise store.Conflict("mixed refresh scope differs from enrollment")
     if managed is not None and append:
         if managed[0] != auth_version:
             raise PermissionDenied("mixed worker authority changed")
@@ -632,6 +659,30 @@ def replay(
     body = normalized(body, now)
     pin = authority(market, payload, body)
     _, definitions, deps = mixed.contracts(payload, body)
+    generation = refresh.pending(mode, run_id) if automatic else None
+    refresh_status = None
+    if generation is not None:
+        if generation.epoch != state.reset_epoch:
+            refresh.finish(mode, run_id, generation, "canceled", "reset_epoch_changed", None)
+            generation = None
+        elif (
+            previous is None
+            or previous.reason != "ready"
+            or previous.ordinal != generation.parent_ordinal
+        ):
+            refresh_status = "clock_or_input_discontinuity"
+        else:
+            refresh_status = refresh.progress(
+                market,
+                dispatch_writer,
+                generation,
+                refresh_series,
+                deps,
+                now,
+                store.db_now(mode),
+            )
+            if refresh_status == "waiting":
+                raise refresh.Waiting("mixed refresh waiting for committed collection")
     can_capture = not (clock_only or automatic) or (
         boundary(payload.graph, state, now)[1]
         and all(now - timedelta(days=1) <= p.policy.reference_at < now for p in body.policies)
@@ -665,6 +716,15 @@ def replay(
         groups=tuple(group_frames),
         reason="ready" if ready else "unknown",
     )
+    if generation is not None and store.db_now(mode) >= generation.deadline_at:
+        refresh_status = "deadline"
+    if generation is not None and ready and last_ready and continuity_gap(last_ready, frame, deps):
+        refresh_status = "input_discontinuity"
+    if generation is not None and refresh_status != "ready":
+        ready = False
+        frame = frame.model_copy(update={"reason": "unknown", "scalars": {}, "groups": ()})
+    if generation is not None:
+        frame = frame.model_copy(update={"refresh_generation": generation.generation})
     if clock_only:
         # Revalidate current quality and the entire original pair identity.
         # Never adopt new data or promote a previous condition on a clock.
@@ -695,9 +755,10 @@ def replay(
         if old.keys() != new.keys():
             raise store.Conflict("mixed source set changed")
         if old == new:
-            if automatic:
+            if automatic and generation is None:
                 return None
-            raise store.Conflict("no new mixed observation")
+            if not automatic:
+                raise store.Conflict("no new mixed observation")
         if any(new[k][0] < old[k][0] or new[k][1] < old[k][1] for k in old):
             raise store.Conflict("mixed source regressed")
         frame = frame.model_copy(
@@ -711,6 +772,7 @@ def replay(
         )
     if (
         automatic
+        and generation is None
         and not ready
         and previous
         and (previous.reason == "unknown" or previous.invalidate is True)
@@ -740,7 +802,27 @@ def replay(
     if maximum >= MAX_FRAMES:
         raise store.Conflict("mixed sequence capacity")
     evidence = resolve(market, payload, frame, now)
-    state, result = step(market, payload, state, frame, now, evidence=evidence)
+    prior_state = state
+    trace: Trace = {}
+    state, result = step(market, payload, state, frame, now, evidence=evidence, trace=trace)
+    if (
+        generation is not None
+        and frame.reason == "ready"
+        and (not result.source_quality_ok or store.db_now(mode) >= generation.deadline_at)
+    ):
+        refresh_status = (
+            "deadline" if store.db_now(mode) >= generation.deadline_at else "snapshot_incomplete"
+        )
+        frame = frame.model_copy(
+            update={
+                "reason": "unknown",
+                "scalars": {},
+                "groups": (),
+                "discontinuity": False,
+            }
+        )
+        evidence = resolve(market, payload, frame, now)
+        state, result = step(market, payload, prior_state, frame, now, evidence=evidence)
     mode.execute(
         """INSERT INTO workflow.committed_mixed_history
            (run_id,ordinal,request_id,auth_version,as_of,frame,frame_hash,result_hash)
@@ -773,5 +855,36 @@ def replay(
                 chain,
                 frame if frame.reason == "ready" else last_ready,
             ),
+        )
+    if generation is not None:
+        applied = refresh_status == "ready" and result.source_quality_ok
+        refresh.finish(
+            mode,
+            run_id,
+            generation,
+            "applied" if applied else "rejected",
+            "one_followup_evaluation"
+            if applied
+            else "snapshot_incomplete"
+            if refresh_status == "ready"
+            else str(refresh_status),
+            frame.ordinal,
+        )
+    elif clock_only and state.reset_epoch != prior_state.reset_epoch:
+        canceled = refresh.pending(mode, run_id)
+        if canceled is not None:
+            refresh.finish(mode, run_id, canceled, "canceled", "reset_epoch_changed", None)
+    elif automatic and poll_scope is not None and previous is not None and result.source_quality_ok:
+        refresh.queue(
+            mode,
+            payload,
+            prior_state,
+            state,
+            previous,
+            frame,
+            result.nodes,
+            trace,
+            result.frame_hash,
+            store.db_now(mode),
         )
     return result

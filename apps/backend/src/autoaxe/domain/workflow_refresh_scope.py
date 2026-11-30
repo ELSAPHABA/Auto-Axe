@@ -7,6 +7,9 @@ from autoaxe.domain.workflow_core import (
     Edge,
     EvaluationResult,
     Graph,
+    GroupCompareNode,
+    GroupMemberNode,
+    GroupNode,
     IndicatorNode,
     NodeResult,
     SwitchNode,
@@ -16,6 +19,7 @@ from autoaxe.domain.workflow_core import (
 
 Path = tuple[str, ...]
 Trace = dict[Path, EvaluationResult]
+Source = IndicatorNode | GroupNode | GroupMemberNode | GroupCompareNode
 INACTIVE = {Truth.SKIPPED, Truth.UNEVALUATED}
 
 
@@ -24,9 +28,9 @@ def active_scope(
     workflows: dict[tuple[str, int], Graph],
     root: Mapping[str, NodeResult],
     trace: Trace,
-) -> tuple[dict[Path, IndicatorNode], dict[Path, set[Path]]]:
+) -> tuple[dict[Path, Source], dict[Path, set[Path]]]:
     """Expand evaluated invocations; use only edges admitted by this evaluation."""
-    sources: dict[Path, IndicatorNode] = {}
+    sources: dict[Path, Source] = {}
     links: dict[Path, set[Path]] = defaultdict(set)
 
     def walk(g: Graph, path: Path, results: Mapping[str, NodeResult]) -> None:
@@ -43,7 +47,7 @@ def active_scope(
 
         for key in active:
             n = nodes[key]
-            if isinstance(n, IndicatorNode):
+            if isinstance(n, (IndicatorNode, GroupNode, GroupMemberNode, GroupCompareNode)):
                 sources[(*path, key)] = n
             if isinstance(n, WorkflowConditionNode):
                 child_path = (*path, key)
@@ -88,11 +92,10 @@ def active_scope(
     return sources, links
 
 
-def related(
-    sources: dict[Path, IndicatorNode],
+def related_paths(
     links: dict[Path, set[Path]],
     hits: set[Path],
-) -> set[str]:
+) -> set[Path]:
     """Downstream consumers plus their active prerequisites, not other branches."""
 
     def closure(seed: set[Path], edges: dict[Path, set[Path]]) -> set[Path]:
@@ -108,7 +111,19 @@ def related(
     for source, targets in links.items():
         for target in targets:
             reverse[target].add(source)
-    relevant = closure(closure(hits, links), reverse)
-    return {n.config.series_id for p, n in sources.items() if p in relevant} - {
-        sources[p].config.series_id for p in hits
+    return closure(closure(hits, links), reverse)
+
+
+def related(
+    sources: dict[Path, Source],
+    links: dict[Path, set[Path]],
+    hits: set[Path],
+) -> set[str]:
+    relevant = related_paths(links, hits)
+    return {
+        n.config.series_id
+        for p, n in sources.items()
+        if p in relevant and isinstance(n, IndicatorNode)
+    } - {
+        n.config.series_id for p, n in sources.items() if p in hits and isinstance(n, IndicatorNode)
     }

@@ -1,5 +1,10 @@
 # Phase 3 트러블슈팅
 
+## TS-03-33 — 혼합 Worker 즉시 갱신 장벽
+
+- 0052 이후 mixed enrollment에 명시 refresh_scope를 고정. 신규 유효 source achievement의 active paths 및 원본 refs로 per-hit key/generation을 기록. Pending 중 normal evaluation 보류, 기존 Market queue의 permission/cadence/single-flight receipt로 중복 dispatch 방지. 완료 후 one followup, failure/deadline/unsupported/clock discontinuity는 UNKNOWN, Stop/reset 취소.
+- 초기 E501 및 clock.transition에 잘못 전달한 invocation_trace를 수정. 실제 PG17 DB admission/receipt/one followup/Stop 및 기존 회귀 검증. Job 완료는 폐기용 SQL로 제어했고 실제 provider 호출 없음. Group price transport 미승인, standalone group/ingress generation 및 action activation 미완료. [Session 37](../../.ai-context/phases/phase-03/2026-11-30-37.md).
+
 ## TS-03-32 — 스칼라 활성 경로 갱신 대상
 
 - 기존 scalar capture sequence의 auto_refresh는 실제 평가의 활성 downstream/prerequisite 경로만 선택. 연결되지 않은 series, SKIPPED/UNEVALUATED/비선택 branch 및 ordered switch 미검사 case 제외. Child 호출별 trace는 RAM에서만 사용하고 기존 result hash는 유지한다.

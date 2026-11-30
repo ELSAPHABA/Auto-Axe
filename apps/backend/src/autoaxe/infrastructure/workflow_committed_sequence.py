@@ -11,6 +11,7 @@ from autoaxe.domain.stock_groups import Id, Model, Time
 from autoaxe.domain.workflow_core import (
     CommittedSequenceEvaluation,
     Hash,
+    IndicatorNode,
     NodeResult,
     RunState,
     Truth,
@@ -111,6 +112,8 @@ def trigger(
         current,
     )
     for path, n in sources.items():
+        if not isinstance(n, IndicatorNode):
+            continue
         invocation = current.get(path[:-1])
         old_invocation = prior.get(path[:-1])
         node = (invocation.nodes if invocation else result.nodes)[n.node_id]

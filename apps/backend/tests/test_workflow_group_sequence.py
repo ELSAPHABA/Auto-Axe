@@ -688,6 +688,140 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
             assert mixed_clock_once(*args, evaluate=True) == "idle"
             simulated += timedelta(milliseconds=10)
             assert mixed_clock_once(*args) == "idle"
+            # Explicit mixed refresh scope: real DB admission, one followup,
+            # and no dispatch of the disconnected group or its prices.
+            from autoaxe.infrastructure import workflow_mixed_refresh as mixed_refresh
+
+            refresh_graph = Graph.model_validate(
+                {
+                    **graph_data(),
+                    "workflow_id": "mixed-refresh",
+                    "reset_policy": {"calendar_version": XNYS_VERSION},
+                    "risk": {"refresh_timeout_seconds": 60},
+                    "nodes": [
+                        node(
+                            "c", "indicator", series_id="UST_10Y", unit="percent", threshold="4.5"
+                        ),
+                        node(
+                            "target", "indicator", series_id="UST_5Y", unit="percent", threshold="4"
+                        ),
+                        node(
+                            "group",
+                            "group_condition",
+                            group_id=definition.group_id,
+                            group_version=definition.version,
+                            group_checksum=definition.checksum(),
+                            policy_checksum=policy.checksum(),
+                            metric="GROUP_AVG_RETURN",
+                            threshold="99",
+                        ),
+                        node("and", "logic", operator="AND"),
+                        node("out", "condition_result"),
+                    ],
+                    "edges": [edge("c", "and"), edge("target", "and"), edge("and", "out")],
+                }
+            )
+            with psycopg.connect(app) as c:
+                store.save_definition(c, OWNER, refresh_graph, 0)
+            target_stamp = simulated - timedelta(milliseconds=5)
+            write(
+                Candidate(
+                    "UST_5Y", "refresh-target", "3.1", target_stamp, target_stamp, target_stamp
+                )
+            )
+            with psycopg.connect(admin, dbname="autoaxe_market") as c:
+                c.execute(
+                    "UPDATE ops.outbox SET envelope=jsonb_set(envelope,'{committed_at}',"
+                    "to_jsonb(%s::text)) WHERE aggregate_id='UST_5Y'",
+                    (simulated.isoformat(),),
+                )
+            refresh_body = {
+                "policies": [
+                    {"group_id": definition.group_id, "version": definition.version, "policy": body}
+                ]
+            }
+
+            def seed_refresh(run):
+                response = owner.post(
+                    ROOT + "/dry-runs",
+                    json={
+                        "run_id": run,
+                        "workflow_id": refresh_graph.workflow_id,
+                        "workflow_version": 1,
+                        "approval_hash": refresh_graph.approval_hash(),
+                    },
+                )
+                assert response.status_code == 200, response.text
+                response = owner.post(
+                    ROOT + f"/dry-runs/{run}/mixed-sequence/seed", json=refresh_body
+                )
+                assert response.status_code == 200, response.text
+                assert response.json()["source_quality_ok"]
+                run_args = (app, dry, reader, OWNER, run)
+                assert (
+                    mixed_clock_once(*run_args, enroll=True, poll_scope="yahoo-treasury")
+                    == "active"
+                )
+                return run_args
+
+            refresh_args = seed_refresh("mixed-refresh-run")
+            opts = dict(evaluate=True, poll_scope="yahoo-treasury", dispatch_dsn=writer)
+            simulated += timedelta(milliseconds=10)
+            assert mixed_clock_once(*refresh_args) == "clocked"
+            next_scalar("refresh-low", "4.41")
+            assert mixed_clock_once(*refresh_args, **opts) == "evaluated"
+            next_scalar("refresh-high", "4.6")
+            assert mixed_clock_once(*refresh_args, **opts) == "evaluated"
+            with psycopg.connect(dry) as c:
+                generation = mixed_refresh.pending(c, "mixed-refresh-run")
+                assert generation and generation.targets == ("UST_5Y",)
+                assert generation.parent_ordinal == 4
+            simulated += timedelta(milliseconds=10)
+            assert mixed_clock_once(*refresh_args, **opts) == "waiting_refresh"
+            simulated += timedelta(milliseconds=10)
+            assert mixed_clock_once(*refresh_args, **opts) == "waiting_refresh"
+            with psycopg.connect(writer) as c:
+                jobs = c.execute(
+                    "SELECT id FROM ops.jobs WHERE input_ref->>'series_id'='UST_5Y' "
+                    "AND kind='collect'"
+                ).fetchall()
+                assert len(jobs) == 1
+                assert c.execute(
+                    "SELECT count(*) FROM ops.workflow_refresh_admissions"
+                ).fetchone() == (1,)
+            # No transport: complete the disposable job using test-owned SQL
+            # and retain the same original observation and source timestamp.
+            with psycopg.connect(admin, dbname="autoaxe_market") as c:
+                c.execute(
+                    "UPDATE ops.jobs SET status='succeeded',finished_at=%s WHERE id=%s",
+                    (simulated, jobs[0][0]),
+                )
+            simulated += timedelta(milliseconds=10)
+            assert mixed_clock_once(*refresh_args, **opts) == "evaluated"
+            with psycopg.connect(dry) as c:
+                assert mixed_refresh.pending(c, "mixed-refresh-run") is None
+                assert c.execute(
+                    "SELECT status,reason,ordinal FROM workflow.committed_mixed_refresh_outcomes "
+                    "WHERE run_id='mixed-refresh-run'"
+                ).fetchone() == ("applied", "one_followup_evaluation", 5)
+            simulated += timedelta(milliseconds=10)
+            assert mixed_clock_once(*refresh_args, **opts) == "idle"
+            next_scalar("refresh-low2", "4.4")
+            assert mixed_clock_once(*refresh_args, **opts) == "evaluated"
+            next_scalar("refresh-high2", "4.7")
+            assert mixed_clock_once(*refresh_args, **opts) == "evaluated"
+            with psycopg.connect(dry) as c:
+                assert mixed_refresh.pending(c, "mixed-refresh-run") is not None
+            assert owner.post(ROOT + "/dry-runs/mixed-refresh-run/stop").status_code == 200
+            with psycopg.connect(dry) as c:
+                assert mixed_refresh.pending(c, "mixed-refresh-run") is None
+                assert c.execute(
+                    "SELECT status FROM workflow.committed_mixed_refresh_outcomes "
+                    "WHERE run_id='mixed-refresh-run' ORDER BY ordinal NULLS LAST"
+                ).fetchall() == [("applied",), ("canceled",)]
+                with pytest.raises(InsufficientPrivilege), c.transaction():
+                    c.execute("UPDATE workflow.committed_mixed_refresh SET epoch=epoch WHERE false")
+            assert mixed_clock_once(*refresh_args, **opts) == "stopped"
             # A distinct parent imports one pinned group-only child twice.
             # Use a short checkpoint interval in this isolated test run only;
             # the 32-frame production interval is exercised above.

@@ -1140,6 +1140,16 @@ def stop_run(conn: Connection[Any], owner: str, run_id: str, digest: str) -> Run
         "WHERE run_id=%s AND status='pending'",
         (run_id,),
     )
+    conn.execute(
+        """INSERT INTO workflow.committed_mixed_refresh_outcomes
+           (run_id,generation,status,reason,ordinal)
+           SELECT g.run_id,g.generation,'canceled','operator_stop',NULL
+           FROM workflow.committed_mixed_refresh g
+           LEFT JOIN workflow.committed_mixed_refresh_outcomes o
+             ON (o.run_id,o.generation)=(g.run_id,g.generation)
+           WHERE g.run_id=%s AND o.generation IS NULL""",
+        (run_id,),
+    )
     state = state.model_copy(update={"stopped": True, "stop_reason": "operator", "pending": {}})
     conn.execute("INSERT INTO workflow.stop_audit(run_id,reason) VALUES (%s,'operator')", (run_id,))
     conn.execute(

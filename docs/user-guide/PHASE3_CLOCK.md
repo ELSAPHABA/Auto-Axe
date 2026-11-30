@@ -221,3 +221,9 @@ apps/backend/.venv/Scripts/python.exe -m pytest apps/backend/tests/test_workflow
 
 - 기존 scalar market capture sequence의 auto_refresh=true에서 신규 유효 TRUE가 발생하면 활성 연결 조건의 관련 series만 후속 갱신 대상으로 기록한다. 하위 Workflow 호출별 상태 및 실제 선택 branch/switch를 반영한다. 미선택·연결되지 않은 series는 갱신 대상이 아니다.
 - 기존 명시 poll scope, source 권한, cadence, deadline 및 Stop을 준수하고 성공한 갱신 후 전체 committed snapshot을 한 번 재평가한다. 후속 응답으로 무한 generation을 만들지 않는다. mixed/group/ingress 자동 refresh 및 committed 주문 의도는 별도 후속 구현 대상이다.
+
+## 혼합 Worker 즉시 갱신 (Session 37)
+
+- 0052 이후 새 mixed seed run에 `python -m autoaxe.entrypoints.workflow_mixed_clock_cli <run_id> --enroll --refresh-scope yahoo-treasury`로 명시 등록. 별도 clock은 기존대로, event worker는 동일 scope의 `--evaluate --refresh-scope yahoo-treasury --interval 5` 및 AUTOAXE_MARKET_RUNTIME_DSN 설정. scope 없는 기존 등록은 변경되지 않는다.
+- 관련 활성 경로의 신규 source achievement를 원본 refs/호출 경로/epoch로 dedupe하고 pending 중 event worker는 waiting_refresh로 보류. 기존 권한과 cadence 및 수집 job을 재사용하며 실제 외부 호출은 이 Worker가 하지 않는다. 성공 후 단일 최신 committed snapshot 재평가, 원본 시각 유지 및 no-chain. 실패/기한 초과/연속성 손실은 UNKNOWN, Stop/reset은 취소.
+- Group price transport는 미승인으로 해당 갱신 대상이 포함되면 차단된다. Standalone group/ingress refresh, committed Intent 및 독립 activation은 미완료. 기존 source scope 승인이나 운영 배포를 의미하지 않는다.

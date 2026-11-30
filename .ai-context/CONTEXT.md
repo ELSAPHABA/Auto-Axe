@@ -4,6 +4,8 @@
 
 ## METADATA (메타데이터)
 
+- **최신 Phase 3 Session 37 (2026-11-30):** [managed mixed refresh generations](phases/phase-03/2026-11-30-37.md). 0052 mixed opt-in refresh scope/immutable generations/hit keys/outcomes, active scalar/group/member paths, registered scalar DB queue admission, pending barrier/one-followup/UNKNOWN/Stop/reset and history outcome binding. Group price transport unsupported fail-closed. Phase3 IN_PROGRESS: standalone group/ingress refresh, composite/activation generation and event merge, committed Intent/risk/ordinal, UI/exit. 실제 provider/실거래/운영 배포 없음.
+
 - **최신 Phase 3 Session 36 (2026-11-30):** [active-path scalar refresh admission](phases/phase-03/2026-11-30-36.md). Scalar capture sequence refresh now selects active related paths, nested invocation trace and new TRUE evidence; excludes disconnected/unselected dependencies, existing generation/dispatch/cadence/Stop/no-chain retained. Phase3 IN_PROGRESS: mixed/group/ingress refresh generation/barrier, committed Intent/risk/activation/ordinal, branch UI/exit. 실제 provider/실거래/운영 배포 없음.
 
 - **최신 Phase 3 Session 35 (2026-11-30):** [committed group return speed](phases/phase-03/2026-11-30-35.md). Group/mixed committed GROUP_RETURN_SPEED, original previous pair refs 및 실제 source elapsed, contiguous version/same baseline/TTL 검증, gap UNKNOWN, reference-only checkpoint 및 legacy hash 호환. Phase3 IN_PROGRESS: active-path refresh, committed DRY_RUN Intent/risk/activation/ordinal, branch UI/exit. 실제 provider/실거래/운영 배포 없음.
