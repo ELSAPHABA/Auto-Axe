@@ -25,7 +25,7 @@ from autoaxe.domain.workflow_core import (
     Truth,
     evaluate,
 )
-from autoaxe.domain.workflow_refresh_scope import Trace
+from autoaxe.domain.workflow_refresh_scope import Trace, refresh_targets
 from autoaxe.infrastructure import workflow_group_sequence as groups
 from autoaxe.infrastructure import workflow_ingress_evaluation as scalar
 from autoaxe.infrastructure import workflow_market_ingress as ingress
@@ -39,6 +39,7 @@ from autoaxe.infrastructure.market_store import PermissionDenied
 MAX_FRAMES = 65536
 CHECKPOINT_INTERVAL = 32
 MAX_CHECKPOINT_REFS = 128
+MAX_WITNESSES = 32
 
 
 class ScalarRef(Model):
@@ -70,6 +71,17 @@ class Frame(Model):
     discontinuity: bool = False
     invalidate: Literal[True] | None = Field(default=None, exclude_if=lambda v: v is None)
     refresh_generation: Hash | None = Field(default=None, exclude_if=lambda v: v is None)
+    pending_refresh: Hash | None = Field(default=None, exclude_if=lambda v: v is None)
+    witness_hash: Hash | None = Field(default=None, exclude_if=lambda v: v is None)
+    witness_count: Annotated[int, Field(ge=1, le=MAX_WITNESSES)] | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
+    deferred_hits: Annotated[tuple[Hash, ...], Field(max_length=300)] = Field(
+        default=(), exclude_if=lambda v: not v
+    )
+    deferred_targets: Annotated[tuple[Id, ...], Field(max_length=96)] = Field(
+        default=(), exclude_if=lambda v: not v
+    )
 
 
 class MixedSequenceResult(Model):
@@ -273,6 +285,179 @@ def continuity_gap(old: Frame, new: Frame, deps: dict[str, tuple[str, int]]) -> 
     return False
 
 
+def capture_frame(
+    payload: store.Imported,
+    run_id: str,
+    request_id: str,
+    ordinal: int,
+    body: mixed.MixedPreviewInput,
+    pin: str,
+    captured: mixed.Capture | None,
+    deps: dict[str, tuple[str, int]],
+    definitions: dict[Any, Any],
+    now: datetime,
+) -> Frame:
+    ready = (
+        captured is not None
+        and len(captured.observations) == len(deps)
+        and len(captured.snapshots) == len(definitions)
+    )
+    refs = {}
+    group_frames = []
+    if ready:
+        assert captured is not None
+        for ref in captured.evidence:
+            if "pairs" in ref:
+                group_frames.append(groups.Frame.model_validate(ref))
+            else:
+                refs[ref["series_id"]] = ScalarRef.model_validate(
+                    {k: ref[k] for k in ScalarRef.model_fields}
+                )
+    return Frame(
+        run_id=run_id,
+        request_id=request_id,
+        ordinal=ordinal,
+        approval_hash=payload.graph.approval_hash(),
+        as_of=now,
+        policies=body,
+        authority_hash=pin,
+        scalars=refs,
+        groups=tuple(group_frames),
+        reason="ready" if ready else "unknown",
+    )
+
+
+def original_vector(frame: Frame) -> tuple[Any, ...]:
+    return (
+        frame.reason,
+        frame.scalars,
+        tuple(
+            (g.group_checksum, g.permissions, g.policy.checksum(), g.pairs) for g in frame.groups
+        ),
+    )
+
+
+def witness_shape(frame: Frame, ordinal: int) -> Frame:
+    return frame.model_copy(
+        update={
+            "ordinal": ordinal,
+            "request_id": "mixed-refresh-witness",
+            "groups": tuple(g.model_copy(update={"speed_prior": None}) for g in frame.groups),
+            "pending_refresh": None,
+            "witness_hash": None,
+            "witness_count": None,
+            "refresh_generation": None,
+            "discontinuity": False,
+            "invalidate": None,
+            "deferred_hits": (),
+            "deferred_targets": (),
+        }
+    )
+
+
+def read_witnesses(
+    mode: Connection[Any],
+    run_id: str,
+    generation: refresh.Generation,
+    parent: Frame,
+) -> list[tuple[Frame, str]]:
+    if (
+        parent.run_id != run_id
+        or parent.ordinal != generation.parent_ordinal
+        or canonical_sha256(parent.model_dump(mode="json")) != generation.frame_hash
+    ):
+        raise store.Conflict("mixed refresh witness parent binding")
+    rows = mode.execute(
+        """SELECT ordinal,as_of,frame,frame_hash
+           FROM workflow.committed_mixed_refresh_witnesses
+           WHERE run_id=%s AND generation=%s ORDER BY ordinal""",
+        (run_id, generation.generation),
+    ).fetchall()
+    result = []
+    previous = parent
+    for index, row in enumerate(rows, 1):
+        frame = Frame.model_validate(row[2])
+        if (
+            row[0] != index
+            or frame.reason not in {"ready", "unknown"}
+            or frame != witness_shape(frame, index)
+            or frame.run_id != run_id
+            or frame.as_of != row[1]
+            or frame.as_of <= previous.as_of
+            or frame.approval_hash != parent.approval_hash
+            or frame.authority_hash != parent.authority_hash
+            or normalized(parent.policies, frame.as_of) != frame.policies
+            or original_vector(previous) == original_vector(frame)
+            or frame.model_dump(mode="json") != row[2]
+            or canonical_sha256(row[2]) != row[3]
+        ):
+            raise store.Conflict("mixed refresh witness binding")
+        result.append((frame, row[3]))
+        previous = frame
+    return result
+
+
+def record_witness(
+    mode: Connection[Any],
+    market: Connection[Any],
+    payload: store.Imported,
+    generation: refresh.Generation,
+    parent: Frame,
+    captured: Frame,
+) -> None:
+    saved = read_witnesses(mode, parent.run_id, generation, parent)
+    previous = saved[-1][0] if saved else parent
+    if original_vector(previous) == original_vector(captured):
+        return
+    if captured.as_of <= previous.as_of:
+        raise store.Conflict("mixed refresh witness time regression")
+    # The 33rd distinct vector is a durable overflow fence. Never truncate
+    # the first 32 and pretend the remaining stream is complete.
+    if len(saved) > MAX_WITNESSES:
+        return
+    frame = witness_shape(captured, len(saved) + 1)
+    if (
+        frame.run_id != parent.run_id
+        or frame.approval_hash != parent.approval_hash
+        or frame.authority_hash != parent.authority_hash
+        or normalized(parent.policies, frame.as_of) != frame.policies
+    ):
+        raise store.Conflict("mixed refresh witness capture binding")
+    resolve(market, payload, frame, captured.as_of)
+    raw = frame.model_dump(mode="json")
+    mode.execute(
+        """INSERT INTO workflow.committed_mixed_refresh_witnesses
+           (run_id,generation,ordinal,as_of,frame,frame_hash)
+           VALUES (%s,%s,%s,%s,%s,%s)""",
+        (
+            frame.run_id,
+            generation.generation,
+            frame.ordinal,
+            frame.as_of,
+            Jsonb(raw),
+            canonical_sha256(raw),
+        ),
+    )
+
+
+def with_speed(payload: store.Imported, frame: Frame, previous: Frame) -> Frame:
+    previous_groups = {(g.group_checksum, g.policy.checksum()): g for g in previous.groups}
+    definitions = {(g.group_id, g.version): g for g in payload.groups}
+    clean = tuple(g.model_copy(update={"speed_prior": None}) for g in frame.groups)
+    return frame.model_copy(
+        update={
+            "groups": tuple(
+                groups.attach_speed(g, previous_groups.get((g.group_checksum, g.policy.checksum())))
+                if groups.speed_required(payload, definition)
+                else g
+                for definition, g in zip(
+                    (v for _, v in sorted(definitions.items())), clean, strict=True
+                )
+            )
+        }
+    )
+
+
 def step(
     market: Connection[Any],
     payload: store.Imported,
@@ -283,6 +468,21 @@ def step(
     evidence: checkpoint.Evidence | None = None,
     trace: Trace | None = None,
 ) -> tuple[RunState, MixedSequenceResult]:
+    if (
+        bool(frame.pending_refresh) != bool(frame.witness_hash)
+        or (
+            frame.pending_refresh
+            and (
+                frame.refresh_generation
+                or frame.witness_count
+                or frame.discontinuity
+                or frame.reason != "ready"
+            )
+        )
+        or (frame.witness_count and (not frame.refresh_generation or frame.reason != "ready"))
+        or ((frame.deferred_hits or frame.deferred_targets) and not frame.witness_count)
+    ):
+        raise store.Conflict("invalid mixed witness replay frame")
     observations, snapshots = resolve(market, payload, frame, now) if evidence is None else evidence
     if frame.discontinuity:
         state = state.model_copy(update={"memory": {}, "children": {}})
@@ -351,6 +551,127 @@ def checked_frame(row: tuple[Any, ...], run_id: str, auth_version: int) -> Frame
     return frame
 
 
+def verify_witness_merge(mode: Connection[Any], frame: Frame) -> None:
+    if not (frame.pending_refresh or frame.witness_count):
+        return
+    generation_id = frame.pending_refresh or frame.refresh_generation
+    row = mode.execute(
+        """SELECT g.parent_ordinal,g.frame_hash,g.epoch,g.targets,g.created_at,g.deadline_at,
+                  h.frame,h.frame_hash,o.ordinal,o.status,g.trigger_keys
+           FROM workflow.committed_mixed_refresh g
+           JOIN workflow.committed_mixed_history h
+             ON (h.run_id,h.ordinal)=(g.run_id,g.parent_ordinal)
+           JOIN workflow.committed_mixed_refresh_outcomes o
+             ON (o.run_id,o.generation)=(g.run_id,g.generation)
+           WHERE g.run_id=%s AND g.generation=%s""",
+        (frame.run_id, generation_id),
+    ).fetchone()
+    if (
+        row is None
+        or row[9] != "applied"
+        or row[1] != row[7]
+        or row[1] != canonical_sha256(row[6])
+        or generation_id
+        != canonical_sha256(["mixed-refresh-v1", frame.run_id, row[2], row[1], row[10], row[3]])
+    ):
+        raise store.Conflict("mixed witness outcome binding")
+    gen = refresh.Generation(
+        generation=generation_id,
+        parent_ordinal=row[0],
+        frame_hash=row[1],
+        epoch=row[2],
+        targets=tuple(row[3]),
+        created_at=row[4],
+        deadline_at=row[5],
+    )
+    parent = Frame.model_validate(row[6])
+    if parent.run_id != frame.run_id or parent.ordinal != gen.parent_ordinal:
+        raise store.Conflict("mixed witness parent binding")
+    saved = read_witnesses(mode, frame.run_id, gen, parent)
+    if (
+        not 1 <= len(saved) <= MAX_WITNESSES
+        or row[8] != parent.ordinal + len(saved) + 1
+        or not parent.ordinal < frame.ordinal <= row[8]
+    ):
+        raise store.Conflict("mixed witness merge span")
+    if mode.execute(
+        """SELECT 1 FROM workflow.committed_mixed_refresh
+           WHERE run_id=%s AND parent_ordinal>%s AND parent_ordinal<%s LIMIT 1""",
+        (frame.run_id, parent.ordinal, row[8]),
+    ).fetchone():
+        raise store.Conflict("mixed witness crossed refresh generation")
+    span = mode.execute(
+        """SELECT ordinal,frame,frame_hash FROM workflow.committed_mixed_history
+           WHERE run_id=%s AND ordinal>%s AND ordinal<=%s ORDER BY ordinal""",
+        (frame.run_id, parent.ordinal, row[8]),
+    ).fetchall()
+    if len(span) != len(saved) + 1:
+        raise store.Conflict("mixed witness merge gap")
+    previous = parent
+    for index, (ordinal, raw, digest) in enumerate(span, 1):
+        part = Frame.model_validate(raw)
+        if (
+            ordinal != parent.ordinal + index
+            or part.ordinal != ordinal
+            or part.as_of <= previous.as_of
+            or part.run_id != frame.run_id
+            or part.approval_hash != parent.approval_hash
+            or part.authority_hash != parent.authority_hash
+            or part.reason != "ready"
+            or part.discontinuity
+            or part.invalidate
+            or canonical_sha256(raw) != digest
+            or (part.ordinal == frame.ordinal and part != frame)
+        ):
+            raise store.Conflict("mixed witness merge frame binding")
+        if index <= len(saved):
+            witness, witness_hash = saved[index - 1]
+            if (
+                part.pending_refresh != generation_id
+                or part.witness_hash != witness_hash
+                or part.request_id != "mixed-witness-" + witness_hash
+                or witness_shape(part, index) != witness
+                or part.refresh_generation
+                or part.witness_count
+                or part.deferred_hits
+                or part.deferred_targets
+            ):
+                raise store.Conflict("mixed witness original binding")
+        elif (
+            part.refresh_generation != generation_id
+            or part.pending_refresh
+            or part.witness_hash
+            or part.witness_count != len(saved)
+        ):
+            raise store.Conflict("mixed witness followup binding")
+        previous = part
+    tail = previous
+    keys, targets = list(tail.deferred_hits), list(tail.deferred_targets)
+    if keys != sorted(set(keys)) or targets != sorted(set(targets)) or bool(keys) != bool(targets):
+        raise store.Conflict("mixed witness deferred selection")
+    next_row = mode.execute(
+        """SELECT generation,frame_hash,epoch,trigger_keys,targets
+           FROM workflow.committed_mixed_refresh WHERE run_id=%s AND parent_ordinal=%s""",
+        (frame.run_id, tail.ordinal),
+    ).fetchone()
+    if keys:
+        digest = canonical_sha256(tail.model_dump(mode="json"))
+        expected = canonical_sha256(
+            ["mixed-refresh-v1", frame.run_id, gen.epoch, digest, keys, targets]
+        )
+        if next_row != (expected, digest, gen.epoch, keys, targets):
+            raise store.Conflict("mixed witness next generation binding")
+        indexed = mode.execute(
+            """SELECT trigger_key FROM workflow.committed_mixed_refresh_hits
+               WHERE run_id=%s AND generation=%s ORDER BY trigger_key""",
+            (frame.run_id, expected),
+        ).fetchall()
+        if [r[0] for r in indexed] != keys:
+            raise store.Conflict("mixed witness hit index binding")
+    elif next_row is not None:
+        raise store.Conflict("unexpected mixed witness next generation")
+
+
 def history_rows(
     mode: Connection[Any],
     run_id: str,
@@ -372,6 +693,7 @@ def history_rows(
     ).fetchall()
     if len(rows) != end - start or any(r[0] != i for i, r in enumerate(rows, start + 1)):
         raise store.Conflict("mixed history gap")
+    verified: set[str] = set()
     for row in rows:
         if row[4].get("refresh_generation") != row[7] or (
             row[7] is not None
@@ -382,6 +704,11 @@ def history_rows(
             )
         ):
             raise store.Conflict("mixed refresh outcome binding")
+        if row[4].get("pending_refresh") or row[4].get("witness_count"):
+            generation = row[4].get("pending_refresh") or row[4].get("refresh_generation")
+            if generation not in verified:
+                verify_witness_merge(mode, Frame.model_validate(row[4]))
+                verified.add(generation)
     return rows
 
 
@@ -523,6 +850,176 @@ def insert_anchor(mode: Connection[Any], anchor: Anchor) -> None:
     )
 
 
+def plan_witness_merge(
+    mode: Connection[Any],
+    market: Connection[Any],
+    payload: store.Imported,
+    generation: refresh.Generation,
+    state: RunState,
+    parent: Frame,
+    current: Frame,
+    saved: list[tuple[Frame, str]],
+    deps: dict[str, tuple[str, int]],
+    previous_nodes: dict[str, NodeResult],
+    previous_trace: Trace,
+) -> tuple[list[tuple[Frame, MixedSequenceResult, RunState, checkpoint.Evidence]], Trace] | None:
+    """Replay only witnessed complete snapshots, not inferred historical heads."""
+    if (
+        not saved
+        or len(saved) > MAX_WITNESSES
+        or current.reason != "ready"
+        or state.reset_epoch != generation.epoch
+        or parent.ordinal != generation.parent_ordinal
+        or parent.reason != "ready"
+        or state.evaluation_seq != parent.ordinal
+        or parent.ordinal + len(saved) + 1 > MAX_FRAMES
+    ):
+        return None
+    graph, workflows = condition_graph(payload.graph), mixed.workflows(payload)
+    previous = parent
+    entries = []
+    hits: set[str] = set()
+    targets: set[str] = set()
+    trace: Trace = {}
+    # The final fresh snapshot may contain a further contiguous advance. It
+    # is evaluated exactly once, even when its vector matches the last witness.
+    for index, (witness, digest) in enumerate([*saved, (current, "")], 1):
+        final = index == len(saved) + 1
+        if (
+            witness.reason != "ready"
+            or witness.as_of <= previous.as_of
+            or continuity_gap(previous, witness, deps)
+            or clock.needed(graph, state, witness.as_of, invalidate=False, workflows=workflows)
+            or not boundary(graph, state, witness.as_of)[1]
+        ):
+            return None
+        frame = witness.model_copy(
+            update={
+                "ordinal": parent.ordinal + index,
+                "request_id": current.request_id if final else "mixed-witness-" + digest,
+                "pending_refresh": None if final else generation.generation,
+                "witness_hash": None if final else digest,
+                "refresh_generation": generation.generation if final else None,
+                "witness_count": len(saved) if final else None,
+            }
+        )
+        frame = with_speed(payload, frame, previous)
+        evidence = resolve(market, payload, frame, current.as_of)
+        trace = {}
+        next_state, result = step(
+            market, payload, state, frame, current.as_of, evidence=evidence, trace=trace
+        )
+        if not result.source_quality_ok or next_state.reset_epoch != generation.epoch:
+            return None
+        selected, series, links = refresh.select(
+            payload,
+            state,
+            next_state,
+            previous,
+            frame,
+            result.nodes,
+            trace,
+            previous_nodes=previous_nodes,
+            previous_trace=previous_trace,
+            excluded=frozenset(generation.targets),
+        )
+        if selected:
+            seen = {
+                r[0]
+                for r in mode.execute(
+                    "SELECT trigger_key FROM workflow.committed_mixed_refresh_hits "
+                    "WHERE run_id=%s AND trigger_key=ANY(%s)",
+                    (frame.run_id, list(selected.values())),
+                ).fetchall()
+            }
+            selected = {p: k for p, k in selected.items() if k not in hits | seen}
+            old, new = refresh.current_ids(previous), refresh.current_ids(frame)
+            advanced = {
+                sid for sid in new if new[sid] != old.get(sid) and sid not in generation.targets
+            }
+            chosen = refresh_targets(series, links, set(selected), advanced) if selected else set()
+            if chosen:
+                hits.update(selected.values())
+                targets.update(chosen)
+        if len(hits) > 300 or len(targets) > 96:
+            return None
+        if final:
+            frame = frame.model_copy(
+                update={
+                    "deferred_hits": tuple(sorted(hits)),
+                    "deferred_targets": tuple(sorted(targets)),
+                }
+            )
+            trace = {}
+            next_state, marked = step(
+                market, payload, state, frame, current.as_of, evidence=evidence, trace=trace
+            )
+            if marked.nodes != result.nodes or not marked.source_quality_ok:
+                raise store.Conflict("mixed deferred witness result changed")
+            result = marked
+        entries.append((frame, result, next_state, evidence))
+        previous, state, previous_nodes, previous_trace = frame, next_state, result.nodes, trace
+    return entries, trace
+
+
+def persist_witness_merge(
+    mode: Connection[Any],
+    payload: store.Imported,
+    generation: refresh.Generation,
+    entries: list[tuple[Frame, MixedSequenceResult, RunState, checkpoint.Evidence]],
+    auth_version: int,
+    previous_ordinal: int,
+    previous_hash: str | None,
+    chain: str,
+    pool: checkpoint.Pool,
+) -> None:
+    pool = dict(pool)
+    for frame, result, state, evidence in entries:
+        mode.execute(
+            """INSERT INTO workflow.committed_mixed_history
+               (run_id,ordinal,request_id,auth_version,as_of,frame,frame_hash,result_hash)
+               VALUES (%s,%s,%s,%s,%s,%s,%s,%s)""",
+            (
+                frame.run_id,
+                frame.ordinal,
+                frame.request_id,
+                auth_version,
+                frame.as_of,
+                Jsonb(frame.model_dump(mode="json")),
+                result.frame_hash,
+                result.result_hash,
+            ),
+        )
+        pool[frame.ordinal] = evidence
+        chain = groups.chain_next(chain, frame.ordinal, result.frame_hash, result.result_hash)
+        if frame.ordinal - previous_ordinal == CHECKPOINT_INTERVAL:
+            anchor = build_anchor(
+                payload, state, pool, frame, result, previous_ordinal, previous_hash, chain, frame
+            )
+            insert_anchor(mode, anchor)
+            previous_ordinal = anchor.ordinal
+            previous_hash = canonical_sha256(anchor.model_dump(mode="json"))
+            chain = chain_start(previous_hash)
+            pool = {i: pool[i] for i in {link.ordinal for link in anchor.state.links}}
+    tail = entries[-1][0]
+    refresh.finish(
+        mode, tail.run_id, generation, "applied", "one_followup_evaluation", tail.ordinal
+    )
+    refresh.queue_keys(
+        mode,
+        tail,
+        generation.epoch,
+        set(tail.deferred_hits),
+        set(tail.deferred_targets),
+        store.db_now(mode),
+        payload.graph.risk.refresh_timeout_seconds,
+    )
+
+
+class WitnessDeadline(ValueError):
+    """Rollback the batch if its generation expires during persistence."""
+
+
 def replay(
     mode: Connection[Any],
     market: Connection[Any],
@@ -624,6 +1121,23 @@ def replay(
         frame = checked_frame(row, run_id, auth_version)
         if previous and frame.as_of <= previous.as_of:
             raise store.Conflict("mixed frame time regression")
+        if frame.pending_refresh or frame.witness_count:
+            _, _, witness_deps = mixed.contracts(payload, frame.policies)
+            if (
+                previous is None
+                or previous.reason != "ready"
+                or continuity_gap(previous, frame, witness_deps)
+                or with_speed(payload, frame, previous) != frame
+                or not boundary(condition_graph(payload.graph), state, frame.as_of)[1]
+                or clock.needed(
+                    condition_graph(payload.graph),
+                    state,
+                    frame.as_of,
+                    invalidate=False,
+                    workflows=mixed.workflows(payload),
+                )
+            ):
+                raise store.Conflict("mixed witness replay continuity")
         evidence = resolve(market, payload, frame, now)
         previous_trace = {}
         state, result = step(
@@ -765,6 +1279,9 @@ def replay(
         raise readiness.ClockPollPending("mixed clock transition due")
     generation = refresh.pending(mode, run_id) if automatic else None
     refresh_status = None
+    frame = capture_frame(
+        payload, run_id, request_id, maximum + 1, body, pin, captured, deps, definitions, now
+    )
     if generation is not None:
         if generation.epoch != state.reset_epoch:
             refresh.finish(mode, run_id, generation, "canceled", "reset_epoch_changed", None)
@@ -790,35 +1307,105 @@ def replay(
                 store.db_now(mode),
             )
             if refresh_status == "waiting":
+                if not action_mode:
+                    record_witness(mode, market, payload, generation, previous, frame)
                 raise refresh.Waiting("mixed refresh waiting for committed collection")
-    ready = (
-        captured is not None
-        and len(captured.observations) == len(deps)
-        and len(captured.snapshots) == len(definitions)
-    )
-    refs = {}
-    group_frames = []
-    if ready:
-        assert captured is not None
-        for ref in captured.evidence:
-            if "pairs" in ref:
-                group_frames.append(groups.Frame.model_validate(ref))
+    ready = frame.reason == "ready"
+    if (
+        clock_only
+        and managed
+        and not action_mode
+        and recent
+        and previous is not None
+        and previous.reason == "ready"
+        and ready
+        and boundary(graph, state, now)[1]
+        and not clock.needed(graph, state, now, invalidate=False, workflows=workflows)
+    ):
+        waiting = refresh.pending(mode, run_id)
+        if (
+            waiting is not None
+            and waiting.parent_ordinal == previous.ordinal
+            and waiting.epoch == state.reset_epoch
+            and store.db_now(mode) < waiting.deadline_at
+        ):
+            witnessed = read_witnesses(mode, run_id, waiting, previous)
+            prior = previous
+            continuous = len(witnessed) <= MAX_WITNESSES
+            for candidate, _ in [*witnessed, (frame, "")]:
+                if (
+                    not continuous
+                    or candidate.reason != "ready"
+                    or candidate.as_of < prior.as_of
+                    or continuity_gap(prior, candidate, deps)
+                ):
+                    continuous = False
+                    break
+                resolve(market, payload, candidate, now)
+                prior = candidate
+            if continuous:
+                record_witness(mode, market, payload, waiting, previous, frame)
+                # A witness is not a market evaluation or a clock hit.
+                # Preserve the barrier only while the bounded prefix is intact.
+                if len(read_witnesses(mode, run_id, waiting, previous)) <= MAX_WITNESSES:
+                    return None
+    if (
+        generation is not None
+        and not action_mode
+        and refresh_status == "ready"
+        and previous is not None
+    ):
+        witnessed = read_witnesses(mode, run_id, generation, previous)
+        if witnessed:
+            planned = plan_witness_merge(
+                mode,
+                market,
+                payload,
+                generation,
+                state,
+                previous,
+                frame,
+                witnessed,
+                deps,
+                previous_nodes,
+                previous_trace,
+            )
+            if planned is None:
+                refresh_status = "witness_discontinuity"
+            elif store.db_now(mode) >= generation.deadline_at:
+                refresh_status = "deadline"
             else:
-                refs[ref["series_id"]] = ScalarRef.model_validate(
-                    {k: ref[k] for k in ScalarRef.model_fields}
-                )
-    frame = Frame(
-        run_id=run_id,
-        request_id=request_id,
-        ordinal=maximum + 1,
-        approval_hash=payload.graph.approval_hash(),
-        as_of=now,
-        policies=body,
-        authority_hash=pin,
-        scalars=refs,
-        groups=tuple(group_frames),
-        reason="ready" if ready else "unknown",
-    )
+                entries, final_trace = planned
+                try:
+                    with mode.transaction():
+                        persist_witness_merge(
+                            mode,
+                            payload,
+                            generation,
+                            entries,
+                            auth_version,
+                            previous_ordinal,
+                            previous_hash,
+                            chain,
+                            pool,
+                        )
+                        if store.db_now(mode) >= generation.deadline_at:
+                            raise WitnessDeadline("mixed refresh expired during replay")
+                except WitnessDeadline:
+                    refresh_status = "deadline"
+                else:
+                    _, result, final_state, _ = entries[-1]
+                    return result.model_copy(
+                        update={
+                            "paths": path_audit.build(
+                                payload.graph,
+                                workflows,
+                                result.nodes,
+                                final_trace,
+                                final_state.reset_epoch,
+                            )
+                        }
+                    )
     if generation is not None and store.db_now(mode) >= generation.deadline_at:
         refresh_status = "deadline"
     if generation is not None and ready and last_ready and continuity_gap(last_ready, frame, deps):

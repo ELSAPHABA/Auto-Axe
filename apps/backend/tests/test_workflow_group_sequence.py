@@ -849,6 +849,42 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
             # and retain the same original observation and source timestamp.
             independent("3.1", "independent-hit")
             assert mixed_clock_once(*refresh_args, **opts) == "waiting_refresh"
+            simulated += timedelta(milliseconds=10)
+            assert mixed_clock_once(*refresh_args, **opts) == "waiting_refresh"
+            independent("2.9", "independent-rearm")
+            # Both group members also advance to new original quotes while
+            # retaining their values; replay must preserve the actual pair IDs.
+            write(price("NVDA", "101", simulated - timedelta(milliseconds=2)))
+            write(price("QLD", "50.5", simulated - timedelta(milliseconds=2)))
+            assert mixed_clock_once(*refresh_args) == "idle"
+            assert mixed_clock_once(*refresh_args, **opts) == "waiting_refresh"
+            independent("3.2", "independent-second-hit")
+            assert mixed_clock_once(*refresh_args, **opts) == "waiting_refresh"
+            independent("2.8", "independent-final-low")
+            assert mixed_clock_once(*refresh_args, **opts) == "waiting_refresh"
+            with psycopg.connect(dry) as c:
+                originals = c.execute(
+                    "SELECT ordinal,frame,frame_hash "
+                    "FROM workflow.committed_mixed_refresh_witnesses "
+                    "WHERE run_id='mixed-refresh-run' ORDER BY ordinal"
+                ).fetchall()
+                assert [r[0] for r in originals] == [1, 2, 3, 4]
+                assert all(r[1]["reason"] == "ready" and r[1]["groups"] for r in originals)
+                assert (
+                    originals[0][1]["groups"][0]["pairs"] != originals[1][1]["groups"][0]["pairs"]
+                )
+                assert (
+                    originals[1][1]["groups"][0]["pairs"] == originals[2][1]["groups"][0]["pairs"]
+                )
+                assert c.execute(
+                    "SELECT count(*) FROM workflow.committed_mixed_history "
+                    "WHERE run_id='mixed-refresh-run'"
+                ).fetchone() == (4,)
+                with pytest.raises(InsufficientPrivilege), c.transaction():
+                    c.execute(
+                        "UPDATE workflow.committed_mixed_refresh_witnesses "
+                        "SET frame=frame WHERE false"
+                    )
             with psycopg.connect(admin, dbname="autoaxe_market") as c:
                 c.execute(
                     "UPDATE ops.jobs SET status='succeeded',finished_at=%s WHERE id=%s",
@@ -859,13 +895,47 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
             with psycopg.connect(dry) as c:
                 next_generation = mixed_refresh.pending(c, "mixed-refresh-run")
                 assert next_generation and next_generation.generation != generation.generation
-                assert next_generation.parent_ordinal == 5 and next_generation.targets == (
+                assert next_generation.parent_ordinal == 9 and next_generation.targets == (
                     "UST_5Y",
                 )
                 assert c.execute(
                     "SELECT status,reason,ordinal FROM workflow.committed_mixed_refresh_outcomes "
                     "WHERE run_id='mixed-refresh-run'"
-                ).fetchone() == ("applied", "one_followup_evaluation", 5)
+                ).fetchone() == ("applied", "one_followup_evaluation", 9)
+                merged_rows = c.execute(
+                    "SELECT request_id,frame FROM workflow.committed_mixed_history "
+                    "WHERE run_id='mixed-refresh-run' AND ordinal>4 ORDER BY ordinal"
+                ).fetchall()
+                assert [f["witness_hash"] for _, f in merged_rows[:-1]] == [r[2] for r in originals]
+                assert all(
+                    f["pending_refresh"] == generation.generation for _, f in merged_rows[:-1]
+                )
+                tail = merged_rows[-1][1]
+                assert tail["witness_count"] == 4 and len(tail["deferred_hits"]) == 2
+                assert tail["deferred_targets"] == ["UST_5Y"]
+            audit_path = ROOT + "/dry-runs/mixed-refresh-run/mixed-sequence/"
+            for (req, _), expected in zip(
+                merged_rows, ["TRUE", "FALSE", "TRUE", "FALSE", "FALSE"], strict=True
+            ):
+                audited = owner.get(audit_path + req)
+                assert audited.status_code == 200, audited.text
+                assert audited.json()["nodes"]["independent"]["raw"] == expected
+            with psycopg.connect(admin, dbname="autoaxe_dry_run") as c:
+                c.execute(
+                    "UPDATE workflow.committed_mixed_refresh_witnesses SET frame_hash=%s "
+                    "WHERE run_id='mixed-refresh-run' AND generation=%s AND ordinal=1",
+                    ("0" * 64, generation.generation),
+                )
+            try:
+                assert owner.get(audit_path + merged_rows[-1][0]).status_code == 409
+            finally:
+                with psycopg.connect(admin, dbname="autoaxe_dry_run") as c:
+                    c.execute(
+                        "UPDATE workflow.committed_mixed_refresh_witnesses SET frame_hash=%s "
+                        "WHERE run_id='mixed-refresh-run' AND generation=%s AND ordinal=1",
+                        (originals[0][2], generation.generation),
+                    )
+            assert owner.get(audit_path + merged_rows[-1][0]).status_code == 200
             simulated += timedelta(milliseconds=10)
             assert mixed_clock_once(*refresh_args, **opts) == "evaluated"
             with psycopg.connect(dry) as c:

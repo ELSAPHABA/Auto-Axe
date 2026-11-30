@@ -236,9 +236,41 @@ def queue(
         )
     ):
         return None
-    keys = sorted(hits.values())
+    if frame_hash != canonical_sha256(frame.model_dump(mode="json")):
+        raise ValueError("mixed refresh frame hash mismatch")
+    generation = queue_keys(
+        mode,
+        frame,
+        state.reset_epoch,
+        set(hits.values()),
+        set(targets),
+        now,
+        payload.graph.risk.refresh_timeout_seconds,
+        allow_empty=action_mode,
+    )
+    assert generation is not None
+    return generation, relevant
+
+
+def queue_keys(
+    mode: Connection[Any],
+    frame: "Frame",
+    epoch: int,
+    hits: set[str],
+    target_set: set[str],
+    now: datetime,
+    timeout: int,
+    *,
+    allow_empty: bool = False,
+) -> str | None:
+    if not hits or (not target_set and not allow_empty):
+        return None
+    if len(hits) > 300 or len(target_set) > 96:
+        raise ValueError("mixed deferred refresh capacity")
+    keys, targets = sorted(hits), sorted(target_set)
+    frame_hash = canonical_sha256(frame.model_dump(mode="json"))
     generation = canonical_sha256(
-        ["mixed-refresh-v1", frame.run_id, state.reset_epoch, frame_hash, keys, targets]
+        ["mixed-refresh-v1", frame.run_id, epoch, frame_hash, keys, targets]
     )
     mode.execute(
         """INSERT INTO workflow.committed_mixed_refresh
@@ -249,11 +281,11 @@ def queue(
             generation,
             frame.ordinal,
             frame_hash,
-            state.reset_epoch,
+            epoch,
             keys,
             targets,
             now,
-            now + timedelta(seconds=payload.graph.risk.refresh_timeout_seconds),
+            now + timedelta(seconds=timeout),
         ),
     )
     for key in keys:
@@ -261,7 +293,7 @@ def queue(
             "INSERT INTO workflow.committed_mixed_refresh_hits VALUES (%s,%s,%s)",
             (frame.run_id, key, generation),
         )
-    return generation, relevant
+    return generation
 
 
 def pending(mode: Connection[Any], run_id: str) -> Generation | None:

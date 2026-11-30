@@ -1,5 +1,10 @@
 # Phase 3 트러블슈팅
 
+## TS-03-49 — Mixed Refresh 대기 snapshot witness 및 감사 조인
+
+- 0059 별도 append-only 원장에 실제 관측한 원본 참조만 저장, distinct vector dedupe, 32개 + 33번째 overflow fence. 조건 전용 pending Refresh에서 원본별 재생 후 fresh followup 1회 및 independent non-target hit 병합. Clock witness는 평가/달성 아님. UNKNOWN/gap/expiry/time/authority 불연속 시 보수적 차단.
+- 초기 PG17에서 merge/next generation 성공 후 과거 GET 503: 중복 run_id 열의 USING 조인을 explicit ON으로 변경. mypy local 변수 shadowing과 긴 SQL literal 수정. 최종 PG17 2 passed (216.61s), 자세한 결과 [Session54](../../.ai-context/phases/phase-03/2026-11-30-54.md). Action/Interrupt 미관측 원본 재생 및 전체 운영 수용 미완료.
+
 ## TS-03-48 — Refresh 대상 시리즈의 생성 전 수신 증거
 
 - 최초 달성 frame 이후 실제 generation 생성 이전 수신 완료된 target receipt는 생성 후 응답과 구분. Frame-bound version/hash/received_at witness 및 per-target 연속성/생성 경계/원본 ready 검증. 해당 원본 advance만 독립 달성 후보, 이후 동일 target 응답은 보수적 제외. Receipt time 변조 시 감사 거부. 기존 one-followup/deadline/dedupe 유지.
