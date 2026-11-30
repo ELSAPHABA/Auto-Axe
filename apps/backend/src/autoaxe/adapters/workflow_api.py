@@ -948,7 +948,7 @@ def _mixed_sequence_result(
     try:
         with dry() as mode, psycopg.connect(dsn, connect_timeout=3) as market:
             mode.execute("SET LOCAL transaction_timeout='15s'")
-            return mixed_sequence.replay(
+            result = mixed_sequence.replay(
                 mode,
                 market,
                 grant.subject_ref,
@@ -958,6 +958,8 @@ def _mixed_sequence_result(
                 request_id,
                 body=body,
             )
+            assert result is not None
+            return result
     except PermissionDenied as exc:
         raise HTTPException(403, "mixed source authority denied") from exc
 

@@ -190,3 +190,8 @@ apps/backend/.venv/Scripts/python.exe -m pytest apps/backend/tests/test_workflow
 
 - 0050 이후 혼합 원장 최대 65536 frames, 매 32 frames 자동 immutable anchor 저장. 기존 0049 frame/hash 유지. 최대 128 distinct evidence frames/900 value links. 스칼라·그룹·종목별·상대 비교 numeric state는 원본 참조만으로 복원한다.
 - 동일 GET API는 target 직전 anchor 및 suffix를 재생하며 anchor 순번의 request_id GET은 완료 구간 전체 원본 재생 및 anchor 비교를 수행한다. 최신 상태 복원이 모든 과거 원본 감사를 대체하지 않는다. current source permission 및 original retention 필요. 독립 Clock/Worker/UI는 아직 후속.
+
+## 혼합 독립 Clock (Session 31)
+
+- 0050 이후 기존 mixed-sequence seed가 있는 run에 `python -m autoaxe.entrypoints.workflow_mixed_clock_cli <run_id> --once` 또는 `--interval 5` 명시 실행. 기존 APP_RUNTIME/DRY_RUN_RUNTIME/MARKET_READ DSN 및 configured owner 환경변수 사용. clocked/idle/stopped 결과.
+- 마지막 정책을 사용해 원본 identity/품질/TTL/정규장 경계 확인. 새 가격을 평가하지 않고 이전 입력을 무효화할 수 있다. latch expiry, wait continuity 및 wait/timeout/cooldown deadline, epoch reset 처리. clock frame은 zero refs/실행 불허이며 기존 GET으로 재생 가능. 기준가 자동 변경/공급원 호출/주문 없음. 자동 event worker/readiness/UI는 후속.

@@ -485,9 +485,64 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
                     (old_ref["payload_hash"], old_ref["observation_id"]),
                 )
             assert owner.get(sequence_path + "r32").status_code == 200
+            # Clock reads the live snapshot but writes only a reference-free
+            # time transition, preserving the existing checkpoint and frames.
+            from autoaxe.entrypoints.workflow_mixed_clock_cli import run_once as mixed_clock_once
+
+            args = (app, dry, reader, OWNER, "mixed-run")
+            saved_time = simulated
+            simulated += timedelta(milliseconds=10)
+            assert mixed_clock_once(*args) == "idle"
+            simulated += timedelta(seconds=11)
+            with psycopg.connect(dry) as c, psycopg.connect(reader) as market:
+                tick = mixed_sequence.replay(
+                    c,
+                    market,
+                    OWNER,
+                    "mixed-run",
+                    mixed_digest,
+                    mixed_auth,
+                    "rollback-mixed-clock",
+                    clock_only=True,
+                )
+                assert tick is not None and tick.reason == "clock" and tick.ordinal == 35
+                assert not tick.source_quality_ok
+                assert all(
+                    n.effective == "UNKNOWN" and not n.input_refs for n in tick.nodes.values()
+                )
+                c.rollback()
+            assert owner.get(sequence_path + "rollback-mixed-clock").status_code == 404
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                outcomes = list(pool.map(lambda _: mixed_clock_once(*args), range(2)))
+            assert sorted(outcomes) == ["clocked", "idle"]
+            with psycopg.connect(dry) as c:
+                clock_id, raw = c.execute(
+                    "SELECT request_id,frame FROM workflow.committed_mixed_history "
+                    "WHERE run_id='mixed-run' AND ordinal=35"
+                ).fetchone()
+                assert raw["reason"] == "clock" and raw["invalidate"] is True
+                assert raw["scalars"] == {} and raw["groups"] == []
+            assert (
+                owner.get(sequence_path + clock_id).json()["nodes"]
+                == tick.model_dump(mode="json")["nodes"]
+            )
+            simulated = datetime(2026, 11, 25, 21, tzinfo=UTC)
+            assert mixed_clock_once(*args) == "clocked"
+            simulated += timedelta(seconds=1)
+            assert mixed_clock_once(*args) == "idle"
+            with psycopg.connect(dry) as c:
+                reset_id = c.execute(
+                    "SELECT request_id FROM workflow.committed_mixed_history "
+                    "WHERE run_id='mixed-run' AND ordinal=36"
+                ).fetchone()[0]
+            reset = owner.get(sequence_path + reset_id).json()
+            assert all(n["reason"] == "clock_reset" for n in reset["nodes"].values())
+            assert owner.get(sequence_path + "r34").json() == latest_mixed.model_dump(mode="json")
             assert owner.post(ROOT + "/dry-runs/mixed-run/stop").status_code == 200
-            assert owner.post(sequence_path + "r35", json=mixed_body).status_code == 409
+            assert mixed_clock_once(*args) == "stopped"
+            assert owner.post(sequence_path + "r37", json=mixed_body).status_code == 409
             assert owner.get(sequence_path + "r1").json() == first
+            simulated = saved_time
         with psycopg.connect(dry) as c:
             assert c.execute(
                 "SELECT evaluation_seq FROM workflow.runs WHERE run_id='mixed-run'"

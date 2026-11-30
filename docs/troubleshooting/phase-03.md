@@ -1,5 +1,10 @@
 # Phase 3 트러블슈팅
 
+## TS-03-27 — 혼합 독립 Clock
+
+- mixed clock-only frame은 scalars={} 및 groups=[], reason=clock, optional invalidate. 새 관측 평가 없이 이전 original identities/현재 품질 및 reviewed session/timer/latch를 확인한다. 새 미평가 입력 및 품질 손실은 전체 memory 보수적 무효화, latch/timeout expiry는 wait continuity 초기화. due timer는 다음 시장 평가가 필요하며 Clock 자체는 TRUE/Intent/refresh를 만들지 않는다.
+- source/authority 원본 검증 실패 시 fail-closed. 기존 frame hash 및 anchor 호환, explicit CLI only, mixed automatic evaluation/enrollment/readiness/monitor와 실제 운영은 후속. [Session 31](../../.ai-context/phases/phase-03/2026-11-30-31.md).
+
 ## TS-03-26 — 혼합 조건 reference-only checkpoint
 
 - 0050 이후 32-frame 전체 상한을 65536 ledger 및 32-frame 단위 anchor로 확장. numeric state 직접 저장 없이 scalar/group/member/relative 값의 original frame link/전체 state hash 복원. 동일 run lock/transaction에서 frame+anchor 저장. 기존 0049 full 32-frame history는 다음 append에서 검증 후 seal.

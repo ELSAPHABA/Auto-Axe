@@ -1,6 +1,6 @@
 """Bounded mixed history: immutable original references, no persisted numeric state."""
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Annotated, Any, Literal
 
 from psycopg import Connection
@@ -8,9 +8,11 @@ from psycopg.types.json import Jsonb
 from pydantic import Field
 
 from autoaxe.domain import workflow_mixed_checkpoint as checkpoint
+from autoaxe.domain import workflow_mixed_clock as clock
 from autoaxe.domain.canonical import canonical_sha256
 from autoaxe.domain.stock_groups import Id, Model, Time
 from autoaxe.domain.types import decimal_string, utc_string
+from autoaxe.domain.workflow_committed_clock import boundary
 from autoaxe.domain.workflow_core import (
     CommittedGroupSnapshot,
     CommittedMixedEvaluation,
@@ -58,8 +60,9 @@ class Frame(Model):
     authority_hash: Hash
     scalars: dict[Id, ScalarRef]
     groups: tuple[groups.Frame, ...]
-    reason: Literal["ready", "unknown"]
+    reason: Literal["ready", "unknown", "clock"]
     discontinuity: bool = False
+    invalidate: Literal[True] | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 class MixedSequenceResult(Model):
@@ -166,11 +169,20 @@ def resolve(
         or frame.authority_hash != authority(market, payload, frame.policies)
     ):
         raise PermissionDenied("mixed frame authority or binding changed")
-    if frame.reason == "unknown":
-        if frame.scalars or frame.groups or frame.discontinuity:
-            raise store.Conflict("unknown mixed frame contains references")
+    if frame.reason in {"unknown", "clock"}:
+        if (
+            frame.scalars
+            or frame.groups
+            or frame.discontinuity
+            or (frame.reason == "unknown" and frame.invalidate is not None)
+        ):
+            raise store.Conflict("non-market mixed frame contains invalid evidence")
         return (), ()
-    if frame.scalars.keys() != deps.keys() or len(frame.groups) != len(definitions):
+    if (
+        frame.invalidate is not None
+        or frame.scalars.keys() != deps.keys()
+        or len(frame.groups) != len(definitions)
+    ):
         raise store.Conflict("mixed frame dependency mismatch")
     observations = []
     for sid, (unit, ttl) in sorted(deps.items()):
@@ -231,17 +243,24 @@ def step(
     if frame.discontinuity:
         state = state.model_copy(update={"memory": {}})
     digest = canonical_sha256(frame.model_dump(mode="json"))
-    result = evaluate(
-        payload.graph,
-        state,
-        CommittedMixedEvaluation(
-            event_id=digest,
-            evaluation_at=frame.as_of,
-            observations=observations,
-            snapshots=snapshots,
-        ),
-        groups={(g.group_id, g.version): g for g in payload.groups},
-    )
+    if frame.reason == "clock":
+        if observations or snapshots:
+            raise store.Conflict("mixed clock cannot contain observations")
+        result = clock.transition(
+            payload.graph, state, frame.as_of, invalidate=frame.invalidate is True
+        )
+    else:
+        result = evaluate(
+            payload.graph,
+            state,
+            CommittedMixedEvaluation(
+                event_id=digest,
+                evaluation_at=frame.as_of,
+                observations=observations,
+                snapshots=snapshots,
+            ),
+            groups={(g.group_id, g.version): g for g in payload.groups},
+        )
     if (
         result.new_intents
         or result.refresh_requests
@@ -443,9 +462,12 @@ def replay(
     request_id: str,
     *,
     body: mixed.MixedPreviewInput | None = None,
-) -> MixedSequenceResult:
+    clock_only: bool = False,
+) -> MixedSequenceResult | None:
+    if clock_only and body is not None:
+        raise ValueError("mixed clock derives policies from committed history")
     payload, fixture = store._run(mode, owner, run_id, digest)
-    if body is not None and (fixture.stopped or fixture.evaluation_seq):
+    if (body is not None or clock_only) and (fixture.stopped or fixture.evaluation_seq):
         raise store.Conflict("mixed sequence requires fresh active run")
     if mode.execute(
         "SELECT 1 FROM workflow.market_ingress_runs WHERE run_id=%s "
@@ -474,7 +496,7 @@ def replay(
     ).fetchone()
     if body is not None:
         mixed.contracts(payload, body)
-    if target is None and body is None:
+    if target is None and body is None and not clock_only:
         raise KeyError("mixed request not found")
     end = target[0] if target else maximum
     base = read_anchor(mode, run_id, end - 1 if target else end)
@@ -533,17 +555,30 @@ def replay(
             pool = {i: pool[i] for i in {link.ordinal for link in anchor.state.links}}
         if frame.request_id == request_id:
             return result
+    if clock_only:
+        if previous is None or now <= previous.as_of:
+            return None
+        body = previous.policies
     assert body is not None
-    if maximum >= MAX_FRAMES or (previous and now <= previous.as_of):
-        raise store.Conflict("mixed capacity or non-increasing time")
+    if previous and now <= previous.as_of:
+        raise store.Conflict("mixed non-increasing time")
     body = normalized(body, now)
     pin = authority(market, payload, body)
-    captured = mixed.capture(market, payload, run_id, body, now)
     _, definitions, deps = mixed.contracts(payload, body)
-    ready = len(captured.observations) == len(deps) and len(captured.snapshots) == len(definitions)
+    can_capture = not clock_only or (
+        boundary(payload.graph, state, now)[1]
+        and all(now - timedelta(days=1) <= p.policy.reference_at < now for p in body.policies)
+    )
+    captured = mixed.capture(market, payload, run_id, body, now) if can_capture else None
+    ready = (
+        captured is not None
+        and len(captured.observations) == len(deps)
+        and len(captured.snapshots) == len(definitions)
+    )
     refs = {}
     group_frames = []
     if ready:
+        assert captured is not None
         for ref in captured.evidence:
             if "pairs" in ref:
                 group_frames.append(groups.Frame.model_validate(ref))
@@ -563,7 +598,26 @@ def replay(
         groups=tuple(group_frames),
         reason="ready" if ready else "unknown",
     )
-    if last_ready and ready:
+    if clock_only:
+        # Revalidate current quality and the entire original pair identity.
+        # Never adopt new data or promote a previous condition on a clock.
+        invalidate = (
+            not ready
+            or last_ready is None
+            or frame.scalars != last_ready.scalars
+            or tuple(g.pairs for g in frame.groups) != tuple(g.pairs for g in last_ready.groups)
+        )
+        if not clock.needed(payload.graph, state, now, invalidate=invalidate):
+            return None
+        frame = frame.model_copy(
+            update={
+                "reason": "clock",
+                "scalars": {},
+                "groups": (),
+                "invalidate": True if invalidate else None,
+            }
+        )
+    elif last_ready and ready:
         old, new = versions(last_ready), versions(frame)
         if old.keys() != new.keys():
             raise store.Conflict("mixed source set changed")
@@ -579,6 +633,8 @@ def replay(
                 )
             }
         )
+    if maximum >= MAX_FRAMES:
+        raise store.Conflict("mixed sequence capacity")
     evidence = resolve(market, payload, frame, now)
     state, result = step(market, payload, state, frame, now, evidence=evidence)
     mode.execute(
