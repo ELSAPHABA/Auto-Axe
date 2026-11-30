@@ -44,6 +44,7 @@ import {
   IntradayGroupMarketPreview,
 } from "./strategy-group-market";
 import { ServerDrafts } from "./strategy-drafts";
+import { edgeStatus, sameDefinition } from "./strategy-paths";
 
 function message(error: unknown): string {
   return error instanceof Error ? error.message : "요청 실패";
@@ -661,7 +662,11 @@ function WorkflowBlock({ data }: NodeProps<CanvasNode>) {
           ? "workflow-true"
           : data.result === "UNKNOWN"
             ? "workflow-unknown"
-            : "")
+            : data.result === "SKIPPED"
+              ? "workflow-skipped"
+              : data.result === "UNEVALUATED" || !data.result
+                ? "workflow-unevaluated"
+                : "")
       }
     >
       {!sourceKinds.includes(data.kind) && data.kind !== "switch" && (
@@ -1189,6 +1194,15 @@ export function WorkflowsPage() {
       );
     }
   }
+  const canvasResult =
+    saved &&
+    run &&
+    result &&
+    run.run_id === result.state.run_id &&
+    !run.stopped &&
+    sameDefinition(draft, saved.data)
+      ? result.nodes
+      : undefined;
   const flowNodes: CanvasNode[] = draft.nodes.map((n, i) => ({
     id: n.node_id,
     type: "workflow",
@@ -1196,9 +1210,9 @@ export function WorkflowsPage() {
     data: {
       title: n.node_id.slice(0, 12),
       kind: n.node_type,
-      result: result?.nodes?.[n.node_id]?.effective,
+      result: canvasResult?.[n.node_id]?.effective,
       caseCount: n.node_type === "switch" ? n.config.case_count : undefined,
-      selectedPort: result?.nodes?.[n.node_id]?.selected_port,
+      selectedPort: canvasResult?.[n.node_id]?.selected_port,
     },
   }));
   return (
@@ -1476,6 +1490,11 @@ export function WorkflowsPage() {
         />
         <div className="workflow-editor">
           <div className="workflow-canvas">
+            <small className="workflow-path-legend">
+              {canvasResult
+                ? "마지막 합성 평가 · 녹색: 평가 경로 · 점선: 미선택 · 회색: 미평가"
+                : "미평가 · 고정 정의와 일치하는 평가만 표시"}
+            </small>
             <ReactFlow<CanvasNode>
               nodes={flowNodes}
               edges={draft.edges.map((e) => ({
@@ -1491,9 +1510,11 @@ export function WorkflowsPage() {
                   ]
                     .filter(Boolean)
                     .join(" → ") || undefined,
+                className:
+                  "workflow-path-" + edgeStatus(draft, e, canvasResult),
                 animated:
-                  result?.nodes?.[e.source_node_id]?.selected_port ===
-                  e.source_port,
+                  edgeStatus(draft, e, canvasResult) === "evaluated" &&
+                  e.source_port !== "result",
               }))}
               nodeTypes={nodeTypes}
               onNodesChange={onNodesChange}

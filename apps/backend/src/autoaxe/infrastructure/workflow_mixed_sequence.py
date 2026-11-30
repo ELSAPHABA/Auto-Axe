@@ -9,6 +9,7 @@ from pydantic import Field
 
 from autoaxe.domain import workflow_mixed_checkpoint as checkpoint
 from autoaxe.domain import workflow_mixed_clock as clock
+from autoaxe.domain import workflow_path_audit as path_audit
 from autoaxe.domain.canonical import canonical_sha256
 from autoaxe.domain.stock_groups import Id, Model, Time
 from autoaxe.domain.types import decimal_string, utc_string
@@ -87,6 +88,7 @@ class MixedSequenceResult(Model):
         default=(),
         exclude_if=lambda v: not v,
     )
+    paths: tuple[path_audit.InvocationAudit, ...] = Field(default=(), exclude_if=lambda v: not v)
 
 
 class Anchor(Model):
@@ -596,12 +598,16 @@ def replay(
     if target is None and not append:
         raise KeyError("mixed request not found")
     end = target[0] if target else maximum
-    base = read_anchor(mode, run_id, end - 1 if target else end)
+    # Refresh selection needs the actual previous evaluation, including child
+    # invocation results. Replay the last bounded segment at a boundary.
+    base = read_anchor(mode, run_id, end - 1 if target or (automatic and poll_scope) else end)
     previous_ordinal = base[0].ordinal if base else 0
     previous_hash = base[1] if base else None
     chain = chain_start(previous_hash)
     state = RunState(run_id=run_id)
     previous = None
+    previous_nodes: dict[str, NodeResult] = {}
+    previous_trace: Trace = {}
     last_ready = None
     pool: checkpoint.Pool = {}
     if base:
@@ -619,7 +625,11 @@ def replay(
         if previous and frame.as_of <= previous.as_of:
             raise store.Conflict("mixed frame time regression")
         evidence = resolve(market, payload, frame, now)
-        state, result = step(market, payload, state, frame, now, evidence=evidence)
+        previous_trace = {}
+        state, result = step(
+            market, payload, state, frame, now, evidence=evidence, trace=previous_trace
+        )
+        previous_nodes = result.nodes
         if result.result_hash != row[6]:
             raise store.Conflict("mixed result replay mismatch")
         chain = groups.chain_next(chain, frame.ordinal, result.frame_hash, result.result_hash)
@@ -651,6 +661,17 @@ def replay(
             chain = chain_start(previous_hash)
             pool = {i: pool[i] for i in {link.ordinal for link in anchor.state.links}}
         if frame.request_id == request_id:
+            result = result.model_copy(
+                update={
+                    "paths": path_audit.build(
+                        payload.graph,
+                        mixed.workflows(payload),
+                        result.nodes,
+                        previous_trace,
+                        state.reset_epoch,
+                    ),
+                }
+            )
             return (
                 result.model_copy(
                     update={
@@ -874,7 +895,10 @@ def replay(
             }
         )
         evidence = resolve(market, payload, frame, now)
-        state, result = step(market, payload, prior_state, frame, now, evidence=evidence)
+        trace = {}
+        state, result = step(
+            market, payload, prior_state, frame, now, evidence=evidence, trace=trace
+        )
     mode.execute(
         """INSERT INTO workflow.committed_mixed_history
            (run_id,ordinal,request_id,auth_version,as_of,frame,frame_hash,result_hash)
@@ -935,6 +959,34 @@ def replay(
                 stop_clear=stop_clear,
                 now=store.db_now(mode),
             )
+        if applied and poll_scope is not None and previous is not None and stop_clear:
+            queued = refresh.queue(
+                mode,
+                payload,
+                prior_state,
+                state,
+                previous,
+                frame,
+                result.nodes,
+                trace,
+                result.frame_hash,
+                store.db_now(mode),
+                previous_nodes=previous_nodes,
+                previous_trace=previous_trace,
+                excluded=frozenset(generation.targets),
+                action_mode=action_mode,
+            )
+            if action_mode:
+                actions.observe(
+                    mode,
+                    payload,
+                    state,
+                    previous,
+                    frame,
+                    result,
+                    queued,
+                    excluded=frozenset(generation.targets),
+                )
     elif clock_only and state.reset_epoch != prior_state.reset_epoch:
         canceled = refresh.pending(mode, run_id)
         if canceled is not None:
@@ -954,12 +1006,22 @@ def replay(
                 trace,
                 result.frame_hash,
                 store.db_now(mode),
+                previous_nodes=previous_nodes,
+                previous_trace=previous_trace,
+                action_mode=action_mode,
             )
             if stop_clear
             else None
         )
         if action_mode and stop_clear:
             actions.observe(mode, payload, state, previous, frame, result, queued)
+    result = result.model_copy(
+        update={
+            "paths": path_audit.build(
+                payload.graph, workflows, result.nodes, trace, state.reset_epoch
+            ),
+        }
+    )
     return (
         result.model_copy(
             update={

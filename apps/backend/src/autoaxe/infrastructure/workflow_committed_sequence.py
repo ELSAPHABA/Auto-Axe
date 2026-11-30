@@ -4,7 +4,9 @@ from datetime import datetime
 from typing import Any, Literal
 
 from psycopg import Connection
+from pydantic import Field
 
+from autoaxe.domain import workflow_path_audit as path_audit
 from autoaxe.domain.canonical import canonical_sha256
 from autoaxe.domain.catalog import catalog
 from autoaxe.domain.stock_groups import Id, Model, Time
@@ -18,7 +20,7 @@ from autoaxe.domain.workflow_core import (
     evaluate,
     supports_committed_sequence,
 )
-from autoaxe.domain.workflow_refresh_scope import Trace, active_scope, related
+from autoaxe.domain.workflow_refresh_scope import Trace, active_scope, composite_hits, related
 from autoaxe.infrastructure import workflow_store as store
 from autoaxe.infrastructure.market_store import PermissionDenied, verify_connection
 from autoaxe.infrastructure.workflow_capture import (
@@ -59,6 +61,7 @@ class SequenceResult(Model):
     result_hash: Hash
     auto_refresh_requested: bool = False
     generation: Generation | None = None
+    paths: tuple[path_audit.InvocationAudit, ...] = Field(default=(), exclude_if=lambda v: not v)
 
 
 def generation_status(mode: Connection[Any], run_id: str, request_id: str) -> Generation | None:
@@ -103,6 +106,7 @@ def trigger(
     points = {p.series_id: p for p in manifest.points}
     hits = []
     paths = set()
+    advanced: dict[str, str] = {}
     current = trace or {}
     prior = previous_trace or {}
     sources, links = active_scope(
@@ -135,11 +139,7 @@ def trigger(
         p = points.get(n.config.series_id)
         series = catalog().get(n.config.series_id)
         if (
-            node.raw != Truth.TRUE
-            or node.effective != Truth.TRUE
-            or not node.input_refs
-            or (old and (old.raw == Truth.TRUE or old.input_refs == node.input_refs))
-            or p is None
+            p is None
             or p.status != "ready"
             or p.observation_id is None
             or p.observation_id not in node.input_refs
@@ -151,13 +151,42 @@ def trigger(
             <= min(series.ttl, n.config.freshness_seconds)
         ):
             continue
+        if old is not None and p.observation_id not in old.input_refs:
+            advanced[p.observation_id] = p.series_id
+        if (
+            node.raw != Truth.TRUE
+            or node.effective != Truth.TRUE
+            or (old and (old.raw == Truth.TRUE or old.input_refs == node.input_refs))
+        ):
+            continue
         ident = n.node_id if len(path) == 1 else "child:" + canonical_sha256(path)
         hits.append((ident, n.config.series_id, p.observation_id))
         paths.add(path)
+    composite_series: set[str] = set()
+    if (
+        previous
+        and previous.reset_epoch == result.reset_epoch
+        and (previous.source_quality_ok and result.source_quality_ok)
+    ):
+        for path, value in composite_hits(
+            payload.graph,
+            {(g.workflow_id, g.workflow_version): g for g in payload.children},
+            result.nodes,
+            current,
+            previous.nodes,
+            prior,
+            links,
+            paths,
+            set(advanced),
+        ).items():
+            ident = path[0] if len(path) == 1 else "child:" + canonical_sha256(path)
+            hits.append((ident, "composite", canonical_sha256(value.input_refs)))
+            paths.add(path)
+            composite_series.update(advanced[r] for r in value.input_refs if r in advanced)
     if not hits:
         return None
     hits.sort()
-    targets = tuple(sorted(related(sources, links, paths) & set(points)))
+    targets = tuple(sorted((related(sources, links, paths) & set(points)) - composite_series))
     if not targets:
         return None
     return tuple(h[0] for h in hits), targets, canonical_sha256([result.reset_epoch, hits])
@@ -393,6 +422,13 @@ def replay(
         update={
             "auto_refresh_requested": rows[-1][5],
             "generation": generation_status(mode, run_id, request_id),
+            "paths": path_audit.build(
+                payload.graph,
+                {(g.workflow_id, g.workflow_version): g for g in payload.children},
+                result.nodes,
+                trace,
+                result.reset_epoch,
+            ),
         }
     )
 

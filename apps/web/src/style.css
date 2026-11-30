@@ -790,6 +790,36 @@ a {
 .workflow-unknown {
   border-color: #d1a453;
 }
+.workflow-skipped {
+  border-style: dashed;
+  opacity: 0.65;
+}
+.workflow-unevaluated {
+  border-color: #64748b;
+}
+.workflow-path-legend {
+  display: block;
+  padding: 8px 12px;
+  color: #8da4bf;
+}
+.workflow-path-evaluated {
+  color: #47ad8e;
+}
+.workflow-path-skipped,
+.workflow-path-unevaluated {
+  color: #8da4bf;
+}
+.react-flow__edge.workflow-path-evaluated .react-flow__edge-path {
+  stroke: #47ad8e;
+  stroke-width: 2;
+}
+.react-flow__edge.workflow-path-skipped .react-flow__edge-path {
+  stroke: #64748b;
+  stroke-dasharray: 5 4;
+}
+.react-flow__edge.workflow-path-unevaluated .react-flow__edge-path {
+  stroke: #64748b;
+}
 .group-breadth {
   display: flex;
   height: 12px;

@@ -6,6 +6,7 @@ import {
   type CommittedCheck,
   type CommittedSequence,
 } from "./strategy-api";
+import { PathAudit, validPaths } from "./strategy-paths";
 
 export function MarketCapture({
   runId,
@@ -115,6 +116,8 @@ export function MarketCapture({
       result.execution_allowed !== false ||
       result.snapshot_hash !== r.manifest.snapshot_hash ||
       result.approval_hash !== r.manifest.approval_hash ||
+      Object.values(result.nodes).some((n) => n.value != null) ||
+      !validPaths(result.paths, result.nodes, result.approval_hash) ||
       (method === "POST" && result.auto_refresh_requested !== autoRefresh)
     )
       throw Error("상태형 평가 응답 불일치");
@@ -290,8 +293,10 @@ export function MarketCapture({
             <p key={node}>
               {node}: {result.raw} / {result.effective} · hit {result.hits} ·{" "}
               {result.reason}
+              {result.selected_port ? " · 선택 " + result.selected_port : ""}
             </p>
           ))}
+          <PathAudit paths={sequence.paths} />
           {sequence.generation ? (
             <>
               <p>

@@ -33,10 +33,18 @@ def refresh_graph():
             node("c", "indicator", series_id="UST_10Y", unit="percent", threshold="4"),
             node("target", "indicator", series_id="UST_5Y", unit="percent", threshold="3"),
             node("other", "indicator", series_id="UST_3M", unit="percent", threshold="3"),
+            node("other-target", "indicator", series_id="UST_5Y", unit="percent", threshold="3"),
+            node("other-and", "logic", operator="AND"),
             node("and", "logic", operator="AND"),
             node("out", "condition_result"),
         ],
-        edges=[edge("c", "and"), edge("target", "and"), edge("and", "out")],
+        edges=[
+            edge("c", "and"),
+            edge("target", "and"),
+            edge("and", "out"),
+            edge("other", "other-and"),
+            edge("other-target", "other-and"),
+        ],
     )
     return Graph.model_validate(raw)
 
@@ -158,7 +166,7 @@ def test_ingress_refresh_journal_and_barrier(monkeypatch):
 
         write("UST_10Y", "low", "3.9")
         write("UST_5Y", "target", "3.1")
-        write("UST_3M", "other", "3.1")
+        write("UST_3M", "other", "2.9")
         assert run_once(*args) == "received"
         assert run_once(*args, clock=True) == "idle"
         assert tick() == "evaluated"
@@ -179,6 +187,7 @@ def test_ingress_refresh_journal_and_barrier(monkeypatch):
             )
         # Receive a newer target while evaluation remains fenced. No transport.
         write("UST_5Y", "new-target", "3.2")
+        write("UST_3M", "independent-hit", "3.1")
         assert tick() == "waiting_ingress"
         assert run_once(*args) == "received"
         assert tick() == "waiting_refresh"
@@ -188,12 +197,17 @@ def test_ingress_refresh_journal_and_barrier(monkeypatch):
                 (simulated, jobs[0][0]),
             )
         assert tick() == "evaluated"
-        assert pending() is None
+        next_gen = pending()
+        assert next_gen and next_gen.generation != gen.generation
+        assert next_gen.parent_ordinal == 3 and next_gen.targets == ("UST_5Y",)
         follow = history()[-1]
         assert follow[1]["refresh_generation"] == gen.generation
         assert follow[1]["points"]["UST_5Y"]["version"] == 2
         assert len(follow[1]["points"]["UST_5Y"]["advanced_hashes"]) == 1
         assert follow[2]["source_quality_ok"] and follow[2]["nodes"]["out"]["effective"] == "TRUE"
+        assert tick() == "evaluated"
+        assert history()[-1][1]["refresh_generation"] == next_gen.generation
+        assert pending() is None
         assert tick() == "idle"
         # Re-arm, then cadence reuse is one successful no-advance followup.
         write("UST_10Y", "low2", "3.9")
@@ -216,7 +230,7 @@ def test_ingress_refresh_journal_and_barrier(monkeypatch):
                 "UPDATE workflow.market_ingress_refresh SET "
                 "created_at=clock_timestamp()-interval '2 seconds',"
                 "deadline_at=clock_timestamp()-interval '1 second' "
-                "WHERE run_id=%s AND parent_ordinal=8",
+                "WHERE run_id=%s AND parent_ordinal=9",
                 (run,),
             )
         assert tick() == "evaluated"
@@ -240,6 +254,7 @@ def test_ingress_refresh_journal_and_barrier(monkeypatch):
                 "WHERE run_id=%s ORDER BY ordinal NULLS LAST",
                 (run,),
             ).fetchall() == [
+                ("applied", "one_followup_evaluation"),
                 ("applied", "one_followup_evaluation"),
                 ("applied", "one_followup_evaluation"),
                 ("rejected", "deadline"),

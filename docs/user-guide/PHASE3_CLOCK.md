@@ -245,3 +245,9 @@ apps/backend/.venv/Scripts/python.exe -m pytest apps/backend/tests/test_workflow
 - 0055 이후 새 group sequence seed run에 `python -m autoaxe.entrypoints.workflow_group_clock_cli <run_id> --enroll --refresh-audit`로 명시 등록. Event worker에 같은 `--evaluate --refresh-audit`, 독립 Clock 명령은 기존대로. 기존 등록은 변경 불가.
 - 신규 유효 그룹 조건 달성에서 고정 그룹 전체 가격 참조를 대상으로 generation을 기록한다. 현재 승인된 regular-price transport가 없으므로 수집 Job 생성 없이 unsupported_group_transport로 단일 UNKNOWN 후속 기록. Stop/reset은 pending 취소. 실제 갱신 성공이나 거래 허가가 아니다.
 - Ingress/Group/Mixed 확정 조건 모니터의 갱신 세대 감사에 pending/applied/rejected/canceled, 시작/후속 평가 순번, 대상 개수, 기한, 차단 사유 표시. 기한 경과는 최종 결과가 커밋되기 전까지 pending 상태로 표시. 원본 상세 조회에서 그룹 거절 확인 가능. 현재 권한/시장 신호 및 실행 허가를 뜻하지 않는다.
+
+## 복합 조건·독립 다음 세대 및 경로 감사 (Session 41)
+
+- 기존 명시 opt-in scope는 유지한다. 동일 epoch의 활성 경로에서 새 원본 advance로 복합 조건이 TRUE로 바뀌면 관련 dependency를 갱신한다. Mixed/Ingress 성공 후속 평가에서 이전 요청 대상의 응답은 제외하고 독립 신규 원본 달성만 다음 세대를 생성한다. 실패·만료·gap은 보수적 UNKNOWN/차단을 유지하며 모든 중간 관측의 lossless 병합은 아니다.
+- 0056 이후 mixed action 명시 등록의 관련 TRUE root Intent에 갱신 대상이 없더라도 empty-target generation을 기록할 수 있다. 수집 Job은 생성하지 않으며 별도 후속 확정 snapshot 및 독립 risk/permission/Stop gate를 유지한다.
+- Scalar capture/group/mixed 상세 원본 재생은 root 및 실제 평가된 하위 호출별 고정 Workflow 버전·epoch·조건 결과·선택/미선택/미평가 경로를 표시한다. 가격·지표 원본 값은 노출하지 않는다. 합성 편집 캔버스는 저장된 정의와 일치하는 마지막 합성 평가만 강조한다. 감사 UI는 실시간 시세나 거래 허가가 아니다.

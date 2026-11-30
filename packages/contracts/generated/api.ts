@@ -1498,6 +1498,24 @@ export interface components {
              */
             target_port: ("condition" | "activation") | ("case_1" | "case_2" | "case_3" | "case_4" | "case_5" | "case_6" | "case_7" | "case_8");
         };
+        /** EdgeAudit */
+        EdgeAudit: {
+            /** Edge Id */
+            edge_id: string;
+            /** Source Node Id */
+            source_node_id: string;
+            /** Source Port */
+            source_port: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "evaluated" | "skipped" | "unevaluated";
+            /** Target Node Id */
+            target_node_id: string;
+            /** Target Port */
+            target_port: string;
+        };
         /** Empty */
         Empty: Record<string, never>;
         /** ErrorDetail */
@@ -2316,6 +2334,11 @@ export interface components {
             };
             /** Ordinal */
             ordinal: number;
+            /**
+             * Paths
+             * @default []
+             */
+            paths: components["schemas"]["InvocationAudit"][];
             /** Reason */
             reason: string;
             /** Refresh Generation */
@@ -2739,6 +2762,25 @@ export interface components {
             /** Weight Coverage */
             weight_coverage: string;
         };
+        /** InvocationAudit */
+        InvocationAudit: {
+            /** Approval Hash */
+            approval_hash: string;
+            /** Edges */
+            edges: components["schemas"]["EdgeAudit"][];
+            /** Nodes */
+            nodes: {
+                [key: string]: components["schemas"]["NodeResult"];
+            };
+            /** Path */
+            path: string[];
+            /** Reset Epoch */
+            reset_epoch: number;
+            /** Workflow Id */
+            workflow_id: string;
+            /** Workflow Version */
+            workflow_version: number;
+        };
         /** JoinConfig */
         JoinConfig: {
             /**
@@ -3159,6 +3201,11 @@ export interface components {
             };
             /** Ordinal */
             ordinal: number;
+            /**
+             * Paths
+             * @default []
+             */
+            paths: components["schemas"]["InvocationAudit"][];
             /** Reason */
             reason: string;
             /** Request Id */
@@ -4139,6 +4186,11 @@ export interface components {
             };
             /** Ordinal */
             ordinal: number;
+            /**
+             * Paths
+             * @default []
+             */
+            paths: components["schemas"]["InvocationAudit"][];
             /** Request Id */
             request_id: string;
             /** Reset Epoch */

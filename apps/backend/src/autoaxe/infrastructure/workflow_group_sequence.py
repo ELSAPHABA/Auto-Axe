@@ -10,6 +10,7 @@ from pydantic import Field
 
 from autoaxe.domain import workflow_group_checkpoint as checkpoint
 from autoaxe.domain import workflow_group_clock as clock
+from autoaxe.domain import workflow_path_audit as path_audit
 from autoaxe.domain.canonical import canonical_sha256
 from autoaxe.domain.catalog import catalog
 from autoaxe.domain.equity_calendar import load_calendar
@@ -101,6 +102,7 @@ class GroupSequenceResult(Model):
     nodes: dict[Id, NodeResult]
     refresh_generation: Hash | None = Field(default=None, exclude_if=lambda v: v is None)
     refresh_reason: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    paths: tuple[path_audit.InvocationAudit, ...] = Field(default=(), exclude_if=lambda v: not v)
 
 
 def definition(payload: store.Imported) -> StockGroup:
@@ -662,12 +664,13 @@ def replay(
     if target is None and not append:
         raise KeyError("group sequence request not found")
     end = target[0] if target else maximum
-    base = read_anchor(mode, run_id, end - 1 if target else end)
+    base = read_anchor(mode, run_id, end - 1 if target or (automatic and refresh_audit) else end)
     previous_ordinal = base[0].ordinal if base else 0
     previous_hash = base[1] if base else None
     chain = chain_start(previous_hash)
     state = RunState(run_id=run_id)
     previous = None
+    previous_result: GroupSequenceResult | None = None
     last_ready = None
     pool: checkpoint.Pool = {}
     if base:
@@ -679,6 +682,7 @@ def replay(
         frame = checked_frame(row, run_id, auth_version)
         snapshot = resolve(market, group, frame, info, now)
         state, result = step(payload, group, state, frame, snapshot)
+        previous_result = result
         if (result.frame_hash, result.result_hash) != (row[5], row[6]):
             raise store.Conflict("group sequence replay mismatch")
         chain = chain_next(chain, frame.ordinal, result.frame_hash, result.result_hash)
@@ -712,7 +716,13 @@ def replay(
             chain = chain_start(previous_hash)
             pool = {i: pool[i] for i in {link.ordinal for link in anchor.state.links}}
         if frame.request_id == request_id:
-            return result
+            return result.model_copy(
+                update={
+                    "paths": path_audit.build(
+                        payload.graph, {}, result.nodes, {}, state.reset_epoch
+                    ),
+                }
+            )
     if clock_only or automatic:
         if previous is None:
             return None
@@ -868,5 +878,19 @@ def replay(
     elif clock_only and state.reset_epoch != before.reset_epoch:
         refresh.cancel(mode, run_id, "reset_epoch_changed")
     elif automatic and refresh_audit and previous is not None:
-        refresh.queue(mode, payload, before, state, previous, frame, result, store.db_now(mode))
-    return result
+        refresh.queue(
+            mode,
+            payload,
+            before,
+            state,
+            previous,
+            frame,
+            result,
+            store.db_now(mode),
+            previous_result,
+        )
+    return result.model_copy(
+        update={
+            "paths": path_audit.build(payload.graph, {}, result.nodes, {}, state.reset_epoch),
+        }
+    )

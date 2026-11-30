@@ -717,8 +717,29 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
                         ),
                         node("and", "logic", operator="AND"),
                         node("out", "condition_result"),
+                        node(
+                            "independent",
+                            "indicator",
+                            series_id="UST_3M",
+                            unit="percent",
+                            threshold="3",
+                        ),
+                        node(
+                            "independent-target",
+                            "indicator",
+                            series_id="UST_5Y",
+                            unit="percent",
+                            threshold="4",
+                        ),
+                        node("independent-and", "logic", operator="AND"),
                     ],
-                    "edges": [edge("c", "and"), edge("target", "and"), edge("and", "out")],
+                    "edges": [
+                        edge("c", "and"),
+                        edge("target", "and"),
+                        edge("and", "out"),
+                        edge("independent", "independent-and"),
+                        edge("independent-target", "independent-and"),
+                    ],
                 }
             )
             with psycopg.connect(app) as c:
@@ -735,6 +756,21 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
                     "to_jsonb(%s::text)) WHERE aggregate_id='UST_5Y'",
                     (simulated.isoformat(),),
                 )
+
+            def independent(value, key):
+                nonlocal simulated
+                simulated += timedelta(milliseconds=10)
+                stamp = simulated - timedelta(milliseconds=5)
+                write(Candidate("UST_3M", key, value, stamp, stamp, stamp))
+                with psycopg.connect(admin, dbname="autoaxe_market") as c:
+                    c.execute(
+                        "UPDATE ops.outbox SET envelope=jsonb_set(envelope,'{committed_at}',"
+                        "to_jsonb(%s::text)) WHERE aggregate_id='UST_3M' AND aggregate_version=("
+                        "SELECT version FROM market.series_versions WHERE series_id='UST_3M')",
+                        (simulated.isoformat(),),
+                    )
+
+            independent("2.9", "independent-seed")
             refresh_body = {
                 "policies": [
                     {"group_id": definition.group_id, "version": definition.version, "policy": body}
@@ -791,6 +827,8 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
                 ).fetchone() == (1,)
             # No transport: complete the disposable job using test-owned SQL
             # and retain the same original observation and source timestamp.
+            independent("3.1", "independent-hit")
+            assert mixed_clock_once(*refresh_args, **opts) == "waiting_refresh"
             with psycopg.connect(admin, dbname="autoaxe_market") as c:
                 c.execute(
                     "UPDATE ops.jobs SET status='succeeded',finished_at=%s WHERE id=%s",
@@ -799,11 +837,19 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
             simulated += timedelta(milliseconds=10)
             assert mixed_clock_once(*refresh_args, **opts) == "evaluated"
             with psycopg.connect(dry) as c:
-                assert mixed_refresh.pending(c, "mixed-refresh-run") is None
+                next_generation = mixed_refresh.pending(c, "mixed-refresh-run")
+                assert next_generation and next_generation.generation != generation.generation
+                assert next_generation.parent_ordinal == 5 and next_generation.targets == (
+                    "UST_5Y",
+                )
                 assert c.execute(
                     "SELECT status,reason,ordinal FROM workflow.committed_mixed_refresh_outcomes "
                     "WHERE run_id='mixed-refresh-run'"
                 ).fetchone() == ("applied", "one_followup_evaluation", 5)
+            simulated += timedelta(milliseconds=10)
+            assert mixed_clock_once(*refresh_args, **opts) == "evaluated"
+            with psycopg.connect(dry) as c:
+                assert mixed_refresh.pending(c, "mixed-refresh-run") is None
             simulated += timedelta(milliseconds=10)
             assert mixed_clock_once(*refresh_args, **opts) == "idle"
             next_scalar("refresh-low2", "4.4")
@@ -818,13 +864,19 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
                 assert c.execute(
                     "SELECT status FROM workflow.committed_mixed_refresh_outcomes "
                     "WHERE run_id='mixed-refresh-run' ORDER BY ordinal NULLS LAST"
-                ).fetchall() == [("applied",), ("canceled",)]
+                ).fetchall() == [("applied",), ("applied",), ("canceled",)]
                 with pytest.raises(InsufficientPrivilege), c.transaction():
                     c.execute("UPDATE workflow.committed_mixed_refresh SET epoch=epoch WHERE false")
             assert mixed_clock_once(*refresh_args, **opts) == "stopped"
             # Explicit action-bearing run. A fresh committed price is still
             # preview-only under the real source policy; admission must deny.
             raw_graph = refresh_graph.model_dump(mode="json")
+            raw_graph["nodes"] = [
+                n for n in raw_graph["nodes"] if not n["node_id"].startswith("independent")
+            ]
+            raw_graph["edges"] = [
+                e for e in raw_graph["edges"] if not e["source_node_id"].startswith("independent")
+            ]
             raw_graph.update(
                 workflow_id="mixed-action",
                 execution_policy="repeat_per_activation",
@@ -867,7 +919,8 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
             with psycopg.connect(admin, dbname="autoaxe_market") as c:
                 c.execute(
                     "UPDATE ops.outbox SET envelope=jsonb_set(envelope,'{committed_at}',"
-                    "to_jsonb(%s::text)) WHERE aggregate_id='UST_3M'",
+                    "to_jsonb(%s::text)) WHERE aggregate_id='UST_3M' AND aggregate_version=("
+                    "SELECT version FROM market.series_versions WHERE series_id='UST_3M')",
                     (simulated.isoformat(),),
                 )
             response = owner.post(
@@ -1052,6 +1105,72 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
                         "SET epoch=epoch WHERE false"
                     )
             assert mixed_clock_once(*action_args, **action_opts) == "stopped"
+            # A single related source requires no collection target, but
+            # still must pass a separate fresh snapshot and independent risk.
+            single_raw = action_graph.model_dump(mode="json")
+            single_raw["workflow_id"] = "mixed-single-action"
+            single_raw["nodes"] = [
+                n for n in single_raw["nodes"] if n["node_id"] not in {"and", "target", "out"}
+            ]
+            single_raw["edges"] = [edge("c", "order"), edge("halt", "interrupt")]
+            single_graph = Graph.model_validate(single_raw)
+            with psycopg.connect(app) as c:
+                store.save_definition(c, OWNER, single_graph, 0)
+            next_scalar("single-seed-low", "4.4")
+            single_run = "mixed-single-action-run"
+            assert (
+                owner.post(
+                    ROOT + "/dry-runs",
+                    json={
+                        "run_id": single_run,
+                        "workflow_id": single_graph.workflow_id,
+                        "workflow_version": 1,
+                        "approval_hash": single_graph.approval_hash(),
+                    },
+                ).status_code
+                == 200
+            )
+            single_path = ROOT + f"/dry-runs/{single_run}/mixed-sequence/"
+            seed = owner.post(single_path + "seed", json=refresh_body)
+            assert seed.status_code == 200, seed.text
+            assert seed.json()["source_quality_ok"]
+            single_args = (app, dry, reader, OWNER, single_run)
+            assert (
+                mixed_clock_once(
+                    *single_args, enroll=True, poll_scope="yahoo-treasury", intent_enabled=True
+                )
+                == "active"
+            )
+            simulated += timedelta(milliseconds=10)
+            assert mixed_clock_once(*single_args) == "clocked"
+            next_scalar("single-low", "4.41")
+            assert mixed_clock_once(*single_args, **action_opts) == "evaluated"
+            next_scalar("single-high", "4.6")
+            assert mixed_clock_once(*single_args, **action_opts) == "evaluated"
+            with psycopg.connect(dry) as c:
+                single_generation = mixed_refresh.pending(c, single_run)
+                assert single_generation and single_generation.targets == ()
+            with psycopg.connect(writer) as c:
+                jobs_before = c.execute(
+                    "SELECT count(*) FROM ops.workflow_refresh_admissions"
+                ).fetchone()
+            simulated += timedelta(milliseconds=10)
+            assert mixed_clock_once(*single_args, **action_opts) == "evaluated"
+            with psycopg.connect(dry) as c:
+                assert mixed_refresh.pending(c, single_run) is None
+                assert c.execute(
+                    "SELECT status,reason FROM workflow.committed_mixed_action_outcomes "
+                    "WHERE run_id=%s",
+                    (single_run,),
+                ).fetchall() == [("rejected", "source_trading_denied")]
+            with psycopg.connect(writer) as c:
+                assert (
+                    c.execute("SELECT count(*) FROM ops.workflow_refresh_admissions").fetchone()
+                    == jobs_before
+                )
+            simulated += timedelta(milliseconds=10)
+            assert mixed_clock_once(*single_args, **action_opts) == "idle"
+            assert owner.post(ROOT + f"/dry-runs/{single_run}/stop").status_code == 200
             # A distinct parent imports one pinned group-only child twice.
             # Use a short checkpoint interval in this isolated test run only;
             # the 32-frame production interval is exercised above.
@@ -1079,6 +1198,11 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
                 assert child_seed.status_code == 200, child_seed.text
                 assert child_seed.json()["source_quality_ok"]
                 assert child_seed.json()["nodes"]["left"]["reason"].startswith("child:")
+                paths = child_seed.json()["paths"]
+                assert {tuple(p["path"]) for p in paths} == {(), ("left",), ("right",)}
+                assert all(p["approval_hash"] == child.approval_hash() for p in paths if p["path"])
+                assert all(n["value"] is None for p in paths for n in p["nodes"].values())
+                assert all(e["status"] == "evaluated" for p in paths for e in p["edges"])
                 next_scalar("child-2", "4.41")
                 child_second = owner.post(child_path + "r2", json=mixed_body)
                 assert child_second.status_code == 200, child_second.text

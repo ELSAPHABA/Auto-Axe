@@ -104,14 +104,18 @@ def observe(
     frame: "Frame",
     result: "MixedSequenceResult",
     queued: tuple[str, set[Path]] | None,
+    *,
+    excluded: frozenset[str] = frozenset(),
 ) -> None:
-    """Normal ready events only. Verified FALSE rearms; refresh responses never do."""
+    """Only independent original advances can arm or rearm an action."""
     if frame.reason != "ready" or frame.discontinuity or not result.source_quality_ok:
         return
     from autoaxe.infrastructure.workflow_mixed_refresh import current_ids
 
     old_ids, new_ids = current_ids(previous), current_ids(frame)
-    advanced = {ref for sid, ref in new_ids.items() if ref != old_ids.get(sid)}
+    advanced = {
+        ref for sid, ref in new_ids.items() if ref != old_ids.get(sid) and sid not in excluded
+    }
     for key, node in nodes(payload).items():
         condition = result.nodes[key]
         if not advanced.intersection(condition.input_refs):

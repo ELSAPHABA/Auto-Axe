@@ -1,5 +1,11 @@
 # Phase 3 트러블슈팅
 
+## TS-03-37 — 복합 달성·다음 세대·호출별 경로
+
+- 합성 복합 TRUE만으로는 refresh하지 않는다. 동일 epoch의 이전 결과와 활성 upstream 원본 advance가 필요하다. Mixed/ingress 성공 후속 평가에서 요청 대상 응답은 독립 신규 근거에서 제외하며 다른 새 원본 달성만 다음 generation에 반영한다. 모든 중간 관측의 무손실 재생은 보장하지 않는다.
+- 최초 mixed PG 시험에서 fixture helper가 UST3M의 과거 outbox timestamp까지 수정해 원본 참조 무결성 검사 실패. UPDATE를 현재 series_version으로 제한해 원본 보존, 재검증 성공. 0056 empty target은 명시 action enrollment의 관련 TRUE action만 허용하고 수집 Job 없이 후속 snapshot과 Risk Gate를 통과한다. 실제 equity 거래 권한은 그대로 차단.
+- 경로 감사 추가 중 Ruff E501, mypy 변수명 충돌/누락 Field, TS strict index/port union 오류 수정. 원본 replay 결과를 호출별 분리하고 value 제거; 프런트엔드 검증과 고정 정의 비교 후 표시. [Session 41](../../.ai-context/phases/phase-03/2026-11-30-41.md).
+
 ## TS-03-36 — Group refresh 감사 및 공통 모니터
 
 - 0055 명시 refresh_audit 등록에만 group generation/hit/outcome을 저장. 단일 고정 그룹의 전체 가격 참조를 고정하고 미승인 transport는 성공 처리 없이 UNKNOWN 후속 Frame. Clock/Stop/reset/권한 차단 및 replay 검증. Market 수집 요청 0개. Ingress/group/mixed 공통 latest generation metadata는 과거 원장 표시이며 현재 공급원 권한·실행 허가 아님.

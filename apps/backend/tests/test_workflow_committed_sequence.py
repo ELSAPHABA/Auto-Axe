@@ -226,6 +226,39 @@ def test_child_achievement_refreshes_related_parent_not_disconnected_series():
     assert trigger(payload, second, third, m, m.as_of, trace=c, previous_trace=b) is None
 
 
+def test_composite_not_achievement_requires_advanced_original_reference():
+    graph = Graph.model_validate(
+        {
+            **child_graph().model_dump(mode="json"),
+            "nodes": [
+                node("c", "indicator", series_id="UST_10Y", unit="percent", threshold="4"),
+                node("not", "logic", operator="NOT"),
+                node("target", "indicator", series_id="UST_5Y", unit="percent", threshold="4"),
+                node("and", "logic", operator="AND"),
+                node("out", "condition_result"),
+            ],
+            "edges": [
+                edge("c", "not"),
+                edge("not", "and"),
+                edge("target", "and"),
+                edge("and", "out"),
+            ],
+        }
+    )
+    payload = Imported(graph=graph, groups=())
+    m, points = evidence(payload, 0, "4.2", second=True)
+    state, first = step(payload, RunState(run_id="run"), m, points, "first")
+    m, points = evidence(payload, 1, "3.9", second=True)
+    state, second = step(payload, state, m, points, "second")
+    assert second.nodes["c"].effective == Truth.FALSE
+    assert second.nodes["not"].effective == Truth.TRUE
+    hit = trigger(payload, first, second, m, m.as_of)
+    assert hit and hit[:2] == (("not",), ("UST_5Y",))
+    m, points = evidence(payload, 2, "3.9", ref=1, second=True)
+    _, third = step(payload, state, m, points, "third")
+    assert trigger(payload, second, third, m, m.as_of) is None
+
+
 def test_scope_ignores_unselected_branch_and_later_switch_cases():
     from autoaxe.domain.workflow_core import NodeResult
     from autoaxe.domain.workflow_refresh_scope import active_scope, related
@@ -271,3 +304,56 @@ def test_scope_ignores_unselected_branch_and_later_switch_cases():
     nodes["out"] = result(Truth.SKIPPED)
     sources, links = active_scope(graph, {}, nodes, {})
     assert related(sources, links, {("b",)}) == set()
+
+
+def test_composite_evidence_must_be_on_an_admitted_path():
+    from autoaxe.domain.workflow_core import NodeResult
+    from autoaxe.domain.workflow_refresh_scope import active_scope, composite_hits
+
+    graph = Graph.model_validate(
+        {
+            **graph_data(),
+            "nodes": [
+                node("a", "indicator", series_id="UST_10Y", unit="percent", threshold="4"),
+                node("b", "indicator", series_id="UST_5Y", unit="percent", threshold="4"),
+                node("switch", "switch", case_count=2),
+                node("latch", "latch", hits=1),
+                node("out", "condition_result"),
+            ],
+            "edges": [
+                edge("a", "switch", target_port="case_1"),
+                edge("b", "switch", target_port="case_2"),
+                edge("switch", "latch", "case_1"),
+                edge("latch", "out"),
+            ],
+        }
+    )
+
+    def value(t, refs=(), **kw):
+        return NodeResult(raw=t, effective=t, reason="test", input_refs=refs, **kw)
+
+    current = {
+        "a": value(Truth.TRUE, ("a",)),
+        "b": value(Truth.FALSE, ("b-new",)),
+        "switch": value(Truth.TRUE, ("a", "b-new"), selected_port="case_1"),
+        "latch": value(Truth.TRUE, ("a", "b-new")),
+        "out": value(Truth.TRUE, ("a", "b-new")),
+    }
+    prior = {**current, "latch": value(Truth.FALSE, ("a-old", "b-old"))}
+    _, links = active_scope(graph, {}, current, {})
+    assert not composite_hits(graph, {}, current, {}, prior, {}, links, set(), {"b-new"})
+    assert set(composite_hits(graph, {}, current, {}, prior, {}, links, set(), {"a"})) == {
+        ("latch",)
+    }
+    assert not composite_hits(
+        graph,
+        {},
+        current,
+        {},
+        prior,
+        {},
+        links,
+        set(),
+        {"a"},
+        excluded_refs=frozenset({"a"}),
+    )

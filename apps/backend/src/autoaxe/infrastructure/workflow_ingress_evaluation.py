@@ -640,6 +640,8 @@ def consume(
     state = RunState(run_id=run_id)
     cursor = dict(baseline)
     prior_points: dict[str, FramePoint] = {}
+    previous_nodes: dict[str, NodeResult] = {}
+    previous_trace: Trace = {}
     heads: dict[str, int] = {}
     workflows = {(g.workflow_id, g.workflow_version): g for g in payload.children}
     market_frames = clock_frames = 0
@@ -696,6 +698,20 @@ def consume(
             now,
             through=audit_through - 1 if audit_through is not None else MAX_LEDGER_FRAMES,
         )
+        # Replay the preceding bounded segment when a ready tail is exactly
+        # a state checkpoint, so composite/child transitions have a prior view.
+        tail_anchor = None
+        if (
+            refresh_scope
+            and audit_through is None
+            and not clock_only
+            and base
+            and isinstance(base[0], StateAnchor)
+            and base[0].ordinal == totals[1]
+            and base[2].kind is None
+        ):
+            tail_anchor = base
+            base = load_anchor(mode, payload, run_id, now, through=totals[1] - 1)
         if base:
             anchor, previous_hash, frame = base
             previous_ordinal = anchor.ordinal
@@ -815,7 +831,11 @@ def consume(
                 if market_frames > MAX_FRAMES:
                     raise store.Conflict("consumer event frame capacity")
             before = state
-            state, computed, view = step(payload, state, frame, tuple(observations))
+            previous_trace = {}
+            state, computed, view = step(
+                payload, state, frame, tuple(observations), trace=previous_trace
+            )
+            previous_nodes = {k: NodeResult.model_validate(v) for k, v in view["nodes"].items()}
             if (
                 frame.refresh_generation
                 and not frame.refresh_rejected
@@ -852,6 +872,32 @@ def consume(
                         chain,
                     )
             prior_points = frame.points
+        if tail_anchor:
+            saved_tail, digest_at_tail, tail_frame = tail_anchor
+            if not isinstance(saved_tail, StateAnchor):
+                raise store.Conflict("ingress refresh prior anchor type")
+            _, _, _, _, tail_result, tail_projection = history[-1]
+            rebuilt = make_state_anchor(
+                payload,
+                state,
+                tail_frame,
+                tail_result,
+                tail_projection,
+                previous_ordinal,
+                previous_hash,
+                chain,
+                pool,
+            )
+            if rebuilt != saved_tail:
+                raise store.Conflict("ingress refresh prior checkpoint mismatch")
+            previous_ordinal = saved_tail.ordinal
+            previous_hash = digest_at_tail
+            chain = seed(previous_hash)
+            pool = {
+                e: pool[e] for e in {link.evidence for link in saved_tail.reference_state.values}
+            }
+            market_frames = clock_frames = 0
+            history = []
         if audit_target is not None:
             if last_anchor != audit_target:
                 raise store.Conflict("reset segment audit mismatch")
@@ -1118,6 +1164,21 @@ def consume(
             str(refresh_status) if frame.refresh_rejected else "one_followup_evaluation",
             frame.ordinal,
         )
+        if not frame.refresh_rejected and refresh_scope is not None:
+            refresh.queue(
+                mode,
+                payload,
+                state,
+                after,
+                prior_points,
+                frame,
+                {k: NodeResult.model_validate(v) for k, v in projection["nodes"].items()},
+                trace,
+                store.db_now(mode),
+                previous_nodes=previous_nodes,
+                previous_trace=previous_trace,
+                excluded=frozenset(generation.targets),
+            )
     elif clock_only and after.reset_epoch != state.reset_epoch:
         refresh.cancel(mode, run_id, "reset_epoch_changed")
     elif not clock_only and refresh_scope is not None and projection["source_quality_ok"]:
@@ -1131,5 +1192,7 @@ def consume(
             {k: NodeResult.model_validate(v) for k, v in projection["nodes"].items()},
             trace,
             store.db_now(mode),
+            previous_nodes=previous_nodes,
+            previous_trace=previous_trace,
         )
     return "clocked" if clock_only else "evaluated"

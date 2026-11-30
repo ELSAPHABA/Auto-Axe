@@ -7,7 +7,7 @@ from psycopg import Connection
 
 from autoaxe.domain.canonical import canonical_sha256
 from autoaxe.domain.workflow_core import GroupMemberNode, GroupNode, RunState, Truth
-from autoaxe.domain.workflow_refresh_scope import active_scope, related_paths
+from autoaxe.domain.workflow_refresh_scope import active_scope, composite_hits, related_paths
 from autoaxe.infrastructure.workflow_mixed_refresh import Generation, was_true
 
 if TYPE_CHECKING:
@@ -22,6 +22,7 @@ def select(
     previous: "Frame",
     frame: "Frame",
     result: "GroupSequenceResult",
+    previous_result: "GroupSequenceResult | None" = None,
 ) -> tuple[tuple[str, ...], tuple[str, ...]]:
     if (
         previous.reason != "ready"
@@ -64,6 +65,21 @@ def select(
                 value.input_refs,
             ]
         )
+    if previous_result is not None and previous_result.source_quality_ok:
+        for path, value in composite_hits(
+            payload.graph,
+            {},
+            result.nodes,
+            {},
+            previous_result.nodes,
+            {},
+            links,
+            set(hits),
+            advanced,
+        ).items():
+            hits[path] = canonical_sha256(
+                ["group-composite-hit-v1", frame.run_id, after.reset_epoch, path, value.input_refs]
+            )
     if not hits:
         return (), ()
     # All conditions share one pinned group's atomic price vector. Never
@@ -85,16 +101,19 @@ def queue(
     frame: "Frame",
     result: "GroupSequenceResult",
     now: datetime,
+    previous_result: "GroupSequenceResult | None" = None,
 ) -> None:
-    keys, targets = select(payload, before, after, previous, frame, result)
+    keys, targets = select(payload, before, after, previous, frame, result, previous_result)
     if not keys or not targets:
         return
     seen = mode.execute(
-        "SELECT 1 FROM workflow.committed_group_refresh_hits "
-        "WHERE run_id=%s AND trigger_key=ANY(%s) LIMIT 1",
+        "SELECT trigger_key FROM workflow.committed_group_refresh_hits "
+        "WHERE run_id=%s AND trigger_key=ANY(%s)",
         (frame.run_id, list(keys)),
-    ).fetchone()
-    if seen:
+    ).fetchall()
+    existing = {r[0] for r in seen}
+    keys = tuple(k for k in keys if k not in existing)
+    if not keys:
         return
     generation = canonical_sha256(
         [

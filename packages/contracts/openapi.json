@@ -1680,6 +1680,59 @@
         "title": "Edge",
         "type": "object"
       },
+      "EdgeAudit": {
+        "additionalProperties": false,
+        "properties": {
+          "edge_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_.:-]+$",
+            "title": "Edge Id",
+            "type": "string"
+          },
+          "source_node_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_.:-]+$",
+            "title": "Source Node Id",
+            "type": "string"
+          },
+          "source_port": {
+            "title": "Source Port",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "evaluated",
+              "skipped",
+              "unevaluated"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "target_node_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_.:-]+$",
+            "title": "Target Node Id",
+            "type": "string"
+          },
+          "target_port": {
+            "title": "Target Port",
+            "type": "string"
+          }
+        },
+        "required": [
+          "edge_id",
+          "source_node_id",
+          "source_port",
+          "target_node_id",
+          "target_port",
+          "status"
+        ],
+        "title": "EdgeAudit",
+        "type": "object"
+      },
       "Empty": {
         "additionalProperties": false,
         "properties": {},
@@ -3894,6 +3947,14 @@
             "title": "Ordinal",
             "type": "integer"
           },
+          "paths": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/InvocationAudit"
+            },
+            "title": "Paths",
+            "type": "array"
+          },
           "reason": {
             "title": "Reason",
             "type": "string"
@@ -5005,6 +5066,72 @@
         "title": "IntradayPreview",
         "type": "object"
       },
+      "InvocationAudit": {
+        "additionalProperties": false,
+        "properties": {
+          "approval_hash": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Approval Hash",
+            "type": "string"
+          },
+          "edges": {
+            "items": {
+              "$ref": "#/components/schemas/EdgeAudit"
+            },
+            "title": "Edges",
+            "type": "array"
+          },
+          "nodes": {
+            "patternProperties": {
+              "^[A-Za-z0-9_.:-]+$": {
+                "$ref": "#/components/schemas/NodeResult"
+              }
+            },
+            "propertyNames": {
+              "maxLength": 128,
+              "minLength": 1
+            },
+            "title": "Nodes",
+            "type": "object"
+          },
+          "path": {
+            "items": {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9_.:-]+$",
+              "type": "string"
+            },
+            "title": "Path",
+            "type": "array"
+          },
+          "reset_epoch": {
+            "title": "Reset Epoch",
+            "type": "integer"
+          },
+          "workflow_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_.:-]+$",
+            "title": "Workflow Id",
+            "type": "string"
+          },
+          "workflow_version": {
+            "title": "Workflow Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "path",
+          "workflow_id",
+          "workflow_version",
+          "approval_hash",
+          "reset_epoch",
+          "nodes",
+          "edges"
+        ],
+        "title": "InvocationAudit",
+        "type": "object"
+      },
       "JoinConfig": {
         "additionalProperties": false,
         "properties": {
@@ -6059,6 +6186,14 @@
           "ordinal": {
             "title": "Ordinal",
             "type": "integer"
+          },
+          "paths": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/InvocationAudit"
+            },
+            "title": "Paths",
+            "type": "array"
           },
           "reason": {
             "title": "Reason",
@@ -8959,6 +9094,14 @@
           "ordinal": {
             "title": "Ordinal",
             "type": "integer"
+          },
+          "paths": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/InvocationAudit"
+            },
+            "title": "Paths",
+            "type": "array"
           },
           "request_id": {
             "maxLength": 128,

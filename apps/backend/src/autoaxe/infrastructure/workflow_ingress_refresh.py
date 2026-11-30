@@ -7,7 +7,13 @@ from psycopg import Connection
 
 from autoaxe.domain.canonical import canonical_sha256
 from autoaxe.domain.workflow_core import IndicatorNode, NodeResult, RunState, Truth
-from autoaxe.domain.workflow_refresh_scope import Path, Trace, active_scope, related
+from autoaxe.domain.workflow_refresh_scope import (
+    Path,
+    Trace,
+    active_scope,
+    composite_hits,
+    refresh_targets,
+)
 from autoaxe.infrastructure.workflow_mixed_refresh import Generation, prior_memory
 
 if TYPE_CHECKING:
@@ -23,10 +29,15 @@ def select(
     frame: "Frame",
     nodes: dict[str, NodeResult],
     trace: Trace,
+    *,
+    previous_nodes: dict[str, NodeResult] | None = None,
+    previous_trace: Trace | None = None,
+    excluded: frozenset[str] = frozenset(),
+    seen_keys: frozenset[str] = frozenset(),
 ) -> tuple[dict[Path, str], set[str]]:
     if (
         frame.kind
-        or frame.refresh_generation
+        or frame.refresh_rejected
         or before.reset_epoch != after.reset_epoch
         or not previous
         or any(p.reason != "ready" for p in previous.values())
@@ -39,6 +50,11 @@ def select(
         nodes,
         trace,
     )
+    advanced = {
+        sid
+        for sid, p in frame.points.items()
+        if sid not in excluded and p.version == previous[sid].version + 1
+    }
     hits = {}
     for path, node in sources.items():
         if not isinstance(node, IndicatorNode):
@@ -48,7 +64,7 @@ def select(
         result = trace[path[:-1]].nodes[path[-1]] if len(path) > 1 else nodes[path[-1]]
         memory = prior_memory(before, path)
         if (
-            point.version != previous[sid].version + 1
+            sid not in advanced
             or point.observation_id not in result.input_refs
             or result.raw != Truth.TRUE
             or result.effective != Truth.TRUE
@@ -58,7 +74,32 @@ def select(
         hits[path] = canonical_sha256(
             ["ingress-refresh-hit-v1", frame.run_id, after.reset_epoch, path, result.input_refs]
         )
-    return hits, related(sources, links, set(hits)) if hits else set()
+    for path, value in composite_hits(
+        payload.graph,
+        {(g.workflow_id, g.workflow_version): g for g in payload.children},
+        nodes,
+        trace,
+        previous_nodes or {},
+        previous_trace or {},
+        links,
+        set(hits),
+        {
+            p.observation_id
+            for sid, p in frame.points.items()
+            if sid in advanced and p.observation_id
+        },
+        excluded_refs=frozenset(
+            p.observation_id
+            for sid, p in frame.points.items()
+            if sid in excluded and p.observation_id and p.version != previous[sid].version
+        ),
+    ).items():
+        hits[path] = canonical_sha256(
+            ["ingress-composite-hit-v1", frame.run_id, after.reset_epoch, path, value.input_refs]
+        )
+    series = {p: {n.config.series_id} for p, n in sources.items() if isinstance(n, IndicatorNode)}
+    hits = {p: k for p, k in hits.items() if k not in seen_keys}
+    return hits, refresh_targets(series, links, set(hits), advanced) if hits else set()
 
 
 def queue(
@@ -71,17 +112,46 @@ def queue(
     nodes: dict[str, NodeResult],
     trace: Trace,
     now: datetime,
+    *,
+    previous_nodes: dict[str, NodeResult] | None = None,
+    previous_trace: Trace | None = None,
+    excluded: frozenset[str] = frozenset(),
 ) -> None:
-    hits, targets = select(payload, before, after, previous, frame, nodes, trace)
+    hits, targets = select(
+        payload,
+        before,
+        after,
+        previous,
+        frame,
+        nodes,
+        trace,
+        previous_nodes=previous_nodes,
+        previous_trace=previous_trace,
+        excluded=excluded,
+    )
     if not hits or not targets:
         return
     seen = mode.execute(
-        "SELECT 1 FROM workflow.market_ingress_refresh_hits "
-        "WHERE run_id=%s AND trigger_key=ANY(%s) LIMIT 1",
+        "SELECT trigger_key FROM workflow.market_ingress_refresh_hits "
+        "WHERE run_id=%s AND trigger_key=ANY(%s)",
         (frame.run_id, list(hits.values())),
-    ).fetchone()
+    ).fetchall()
     if seen:
-        return
+        hits, targets = select(
+            payload,
+            before,
+            after,
+            previous,
+            frame,
+            nodes,
+            trace,
+            previous_nodes=previous_nodes,
+            previous_trace=previous_trace,
+            excluded=excluded,
+            seen_keys=frozenset(r[0] for r in seen),
+        )
+        if not hits or not targets:
+            return
     keys = sorted(hits.values())
     targets_ordered = sorted(targets)
     digest = canonical_sha256(frame.model_dump(mode="json"))

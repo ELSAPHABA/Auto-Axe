@@ -8,6 +8,7 @@ import {
 } from "./strategy-api";
 import type { components } from "../../../packages/contracts/generated/api";
 import { useWorkflowStream } from "./strategy-stream";
+import { PathAudit, validPaths } from "./strategy-paths";
 
 function overview(raw: unknown): RunOverview {
   const v = raw as RunOverview;
@@ -337,6 +338,7 @@ function GroupHistory({
         data.frame_hash !== view.frame_hash ||
         data.execution_allowed !== false ||
         Object.values(data.nodes).some((n) => n.value != null) ||
+        !validPaths(data.paths, data.nodes) ||
         ("refresh_generation" in data &&
           data.refresh_generation != null &&
           (lane !== "group" ||
@@ -406,10 +408,12 @@ function GroupHistory({
                 </strong>
                 <span>
                   {n.reason} · hit {n.hits}
+                  {n.selected_port ? " · 선택 " + n.selected_port : ""}
                 </span>
               </div>
             ))}
           </div>
+          <PathAudit paths={result.paths} />
           {"action_decisions" in result &&
             result.action_decisions &&
             result.action_decisions.length > 0 && (
