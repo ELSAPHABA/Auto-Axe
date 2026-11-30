@@ -9,10 +9,12 @@ import psycopg
 import pytest
 from fastapi.testclient import TestClient
 from psycopg.errors import InsufficientPrivilege
+from psycopg.types.json import Jsonb
 from testcontainers.postgres import PostgresContainer
 
 from autoaxe.adapters.providers import binance_rest_trade
 from autoaxe.adapters.vix_ws import normalize_quote
+from autoaxe.application import workflow_refresh as refresh_dispatch
 from autoaxe.application.collection import FetchError
 from autoaxe.application.market_worker import (
     relay_batch,
@@ -23,8 +25,10 @@ from autoaxe.application.market_worker import (
 from autoaxe.application.polling import CADENCE, schedule_due, tick
 from autoaxe.application.stream_worker import run_stream
 from autoaxe.application.vix_refresh import refresh_vix
+from autoaxe.domain.canonical import canonical_sha256
 from autoaxe.domain.market import Candidate, Quality
 from autoaxe.entrypoints.api import create_app
+from autoaxe.infrastructure import collection_provenance as provenance
 from autoaxe.infrastructure.db_bootstrap import provision
 from autoaxe.infrastructure.jobs import (
     accept,
@@ -46,6 +50,7 @@ from autoaxe.infrastructure.market_store import (
     select_two_year,
     set_permission,
 )
+from autoaxe.infrastructure.workflow_market import read_point
 
 IMAGE = "postgres:17@sha256:87c8b42f423b45d5247e6aa8fdb2e7762fec164c68a50fe3eb07e7bfcaf4dbcf"
 
@@ -554,3 +559,161 @@ def test_ledger_jobs_and_mode_ingress(monkeypatch):
                 ).fetchone()[0]
                 == before
             )
+
+        # Real collection provenance: same lease-fenced transaction, including
+        # duplicates, unrelated originals and visibility in an older snapshot.
+        with psycopg.connect(admin, dbname="autoaxe_market") as conn:
+            set_permission(
+                conn,
+                "yfinance",
+                approved=True,
+                evidence="disposable provenance test",
+                fetch=True,
+                storage=True,
+                trading=True,
+            )
+        sid = "UST_5Y"
+        stamp = datetime.now(UTC) - timedelta(seconds=1)
+        independent = Candidate(sid, "independent-before", "3.1", stamp, stamp, stamp)
+        with psycopg.connect(market) as conn:
+            ingest(conn, independent)
+            point = read_point(conn, sid, {"percent"}, 900, datetime.now(UTC))
+            admission = refresh_dispatch.admit(
+                conn,
+                point,
+                frozenset({sid}),
+                "1" * 64,
+                refresh_ready=True,
+            )
+            assert admission.decision == "coalesced" and admission.job_id
+            job_id = admission.job_id
+            start = provenance.series_head(conn, sid)
+        with psycopg.connect(reader) as old_snapshot:
+            old_snapshot.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            assert provenance.job_row(old_snapshot, job_id)[4] == "queued"
+            first_time = datetime.now(UTC) - timedelta(milliseconds=10)
+            first = Candidate(sid, "job-first", "3.2", first_time, first_time, first_time)
+            last_time = datetime.now(UTC)
+            last = Candidate(sid, "job-last", "3.3", last_time, last_time, last_time)
+            assert (
+                run_one(
+                    market,
+                    lambda _: [independent, first, last, last],
+                    owner="poll:yfinance",
+                    series=[sid],
+                )
+                == "succeeded"
+            )
+            with psycopg.connect(market) as conn:
+                as_of = conn.execute("SELECT clock_timestamp()").fetchone()[0]
+                assert refresh_dispatch.waiting(conn, admission, as_of, snapshot=old_snapshot)
+                assert not refresh_dispatch.completed(conn, admission, as_of, snapshot=old_snapshot)
+        with psycopg.connect(reader) as snapshot:
+            snapshot.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            proof = provenance.read(snapshot, job_id)
+            assert proof is not None
+            assert proof.candidate_count == 4
+            assert (proof.before_version, proof.after_version) == (start, start + 2)
+            assert [r.series_version for r in proof.originals] == [start + 1, start + 2]
+            assert all(
+                provenance.classify(snapshot, proof, original) == "response"
+                for original in proof.originals
+            )
+            before_original = provenance.originals(
+                snapshot,
+                sid,
+                proof.source_id,
+                start - 1,
+                start,
+                permission=proof.permission_version,
+                mapping=proof.mapping_version,
+            )[0]
+            assert provenance.classify(snapshot, proof, before_original) == "independent"
+            with psycopg.connect(market) as conn:
+                assert not refresh_dispatch.waiting(conn, admission, as_of, snapshot=snapshot)
+                assert refresh_dispatch.completed(conn, admission, as_of, snapshot=snapshot)
+        with psycopg.connect(market) as conn:
+            stamp = datetime.now(UTC)
+            ingest(conn, Candidate(sid, "independent-after", "3.4", stamp, stamp, stamp))
+            duplicate_job = submit_collection(conn, sid, "poll:yfinance", "provenance-duplicate")
+            with pytest.raises(InsufficientPrivilege), conn.transaction():
+                conn.execute(
+                    "UPDATE market.workflow_collection_results SET proof=proof WHERE false"
+                )
+        with psycopg.connect(reader) as conn:
+            after_original = provenance.originals(
+                conn,
+                sid,
+                proof.source_id,
+                start + 2,
+                start + 3,
+                permission=proof.permission_version,
+                mapping=proof.mapping_version,
+            )[0]
+            assert provenance.classify(conn, proof, after_original) == "independent"
+            with pytest.raises(ValueError, match="attribution original mismatch"):
+                provenance.classify(
+                    conn, proof, after_original.model_copy(update={"envelope_hash": "0" * 64})
+                )
+        assert (
+            run_one(
+                market,
+                lambda _: [last],
+                owner="poll:yfinance",
+                series=[sid],
+            )
+            == "succeeded"
+        )
+        with psycopg.connect(reader) as conn:
+            empty = provenance.read(conn, duplicate_job)
+            assert empty is not None and empty.candidate_count == 1 and not empty.originals
+            assert empty.before_version == empty.after_version == start + 3
+        # Rehashing an altered proof cannot match the job's original digest.
+        raw_proof = proof.model_dump(mode="json")
+        altered = {**raw_proof, "originals": [], "after_version": start}
+        with psycopg.connect(admin, dbname="autoaxe_market") as conn:
+            conn.execute(
+                "UPDATE market.workflow_collection_results SET proof=%s,proof_hash=%s "
+                "WHERE job_id=%s",
+                (Jsonb(altered), canonical_sha256(altered), job_id),
+            )
+        try:
+            with psycopg.connect(market) as conn:
+                with pytest.raises(ValueError, match="collection provenance proof binding"):
+                    refresh_dispatch.completed(conn, admission, as_of)
+        finally:
+            with psycopg.connect(admin, dbname="autoaxe_market") as conn:
+                conn.execute(
+                    "UPDATE market.workflow_collection_results SET proof=%s,proof_hash=%s "
+                    "WHERE job_id=%s",
+                    (Jsonb(raw_proof), canonical_sha256(raw_proof), job_id),
+                )
+        with psycopg.connect(market) as conn:
+            failure_job = submit_collection(conn, sid, "poll:yfinance", "provenance-rollback")
+        real_record = provenance.record
+
+        def fail_after_record(*args, **kwargs):
+            real_record(*args, **kwargs)
+            raise ValueError("injected failure after provenance write")
+
+        with monkeypatch.context() as failure:
+            failure.setattr(provenance, "record", fail_after_record)
+
+            def collect_failed(_):
+                stamp = datetime.now(UTC)
+                return [Candidate(sid, "rolled-back", "3.5", stamp, stamp, stamp)]
+
+            assert (
+                run_one(
+                    market,
+                    collect_failed,
+                    owner="poll:yfinance",
+                    series=[sid],
+                )
+                == "failed"
+            )
+        with psycopg.connect(reader) as conn:
+            assert provenance.read(conn, failure_job) is None
+            assert provenance.series_head(conn, sid) == start + 3
+            assert provenance.job_row(conn, failure_job)[4] == "failed"
+            assert provenance.read(conn, job_id) == proof

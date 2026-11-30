@@ -378,11 +378,11 @@ def progress(
     ]
     if any(r.decision == "blocked" for r in receipts):
         return "dispatch_blocked"
-    if any(dispatch.waiting(writer, r, as_of) for r in receipts):
+    if any(dispatch.waiting(writer, r, as_of, snapshot=market) for r in receipts):
         return "waiting"
     return (
         "ready"
-        if all(dispatch.completed(writer, r, as_of) for r in receipts)
+        if all(dispatch.completed(writer, r, as_of, snapshot=market) for r in receipts)
         else "dispatch_failed"
     )
 

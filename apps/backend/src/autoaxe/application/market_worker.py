@@ -10,6 +10,7 @@ from psycopg import Connection
 from autoaxe.application.collection import FetchError
 from autoaxe.domain.catalog import catalog
 from autoaxe.domain.market import Candidate, Quality, quality_at
+from autoaxe.infrastructure import collection_provenance as provenance
 from autoaxe.infrastructure.jobs import (
     StaleLease,
     accept,
@@ -19,7 +20,12 @@ from autoaxe.infrastructure.jobs import (
     finish,
     pending,
 )
-from autoaxe.infrastructure.market_store import PermissionDenied, gate, ingest, verify_connection
+from autoaxe.infrastructure.market_store import (
+    PermissionDenied,
+    gate,
+    ingest,
+    verify_connection,
+)
 
 
 def record_health(conn: Connection[Any], sid: str, status: str, reason: str) -> None:
@@ -91,11 +97,20 @@ def run_one(
             current = gate(conn, sid, "storage")
             if current["permission_version"] != permission["permission_version"]:
                 raise PermissionDenied("permission changed during collection")
+            witnessed = conn.execute("SELECT current_database()").fetchone() == ("autoaxe_market",)
+            result: dict[str, Any] = {"candidate_count": len(candidates)}
+            if witnessed:
+                result["collection_evidence"] = provenance.PROTOCOL
             status = finish(
-                conn, jid, token, success=True, result={"candidate_count": len(candidates)}
+                conn,
+                jid,
+                token,
+                success=True,
+                result=result,
             )
             if status != "succeeded":
                 return status
+            before = provenance.series_head(conn, sid) if witnessed else 0
             inserted = sum(ingest(conn, row)[2] for row in candidates)
             if not candidates:
                 health = "no_data"
@@ -113,6 +128,18 @@ def run_one(
                 else:
                     health = "healthy" if inserted else "no_update"
             record_health(conn, sid, health, "collection_finished")
+            if witnessed:
+                provenance.record(
+                    conn,
+                    jid,
+                    sid,
+                    current["source_id"],
+                    current["permission_version"],
+                    current["mapping_version"],
+                    before,
+                    inserted,
+                    len(candidates),
+                )
             return status
     except StaleLease:
         return "lease_lost"

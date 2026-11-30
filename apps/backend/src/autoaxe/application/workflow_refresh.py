@@ -9,6 +9,7 @@ from psycopg.types.json import Jsonb
 from autoaxe.application.polling import CADENCE, _open, schedule_due
 from autoaxe.domain.catalog import catalog
 from autoaxe.domain.stock_groups import Id, Model
+from autoaxe.infrastructure import collection_provenance as provenance
 from autoaxe.infrastructure.market_store import PermissionDenied, gate, verify_connection
 from autoaxe.infrastructure.workflow_market import MarketPoint
 
@@ -137,7 +138,13 @@ def _admit_locked(conn: Connection[Any], blocked: Dispatch) -> Dispatch:
     return blocked.model_copy(update={"decision": "scheduled", "job_id": jobs[0]})
 
 
-def waiting(conn: Connection[Any], ref: Dispatch, as_of: datetime) -> bool:
+def waiting(
+    conn: Connection[Any],
+    ref: Dispatch,
+    as_of: datetime,
+    *,
+    snapshot: Connection[Any] | None = None,
+) -> bool:
     _principal(conn)
     if ref.job_id is None or not _permitted(conn, ref):
         return False
@@ -146,14 +153,33 @@ def waiting(conn: Connection[Any], ref: Dispatch, as_of: datetime) -> bool:
     if not _open(conn, ref.series_id, stamp[0]):
         return False
     row = conn.execute(
-        "SELECT status,finished_at FROM ops.jobs WHERE id=%s AND kind='collect' AND owner_ref=%s "
+        "SELECT status,finished_at,result_ref FROM ops.jobs "
+        "WHERE id=%s AND kind='collect' AND owner_ref=%s "
         "AND input_ref->>'series_id'=%s",
         (ref.job_id, "poll:" + ref.source_id, ref.series_id),
     ).fetchone()
+    if (
+        snapshot is not None
+        and row
+        and row[0] == "succeeded"
+        and isinstance(row[2], dict)
+        and row[2].get("collection_evidence") == provenance.PROTOCOL
+    ):
+        visible = provenance.job_row(snapshot, ref.job_id)
+        if visible is None or visible[4] in {"queued", "running"}:
+            # Writer may observe a commit after the evaluation snapshot was
+            # acquired, even when its precommit finished_at precedes as_of.
+            return True
     return bool(row and (row[0] in {"queued", "running"} or (row[1] and row[1] > as_of)))
 
 
-def completed(conn: Connection[Any], ref: Dispatch, as_of: datetime) -> bool:
+def completed(
+    conn: Connection[Any],
+    ref: Dispatch,
+    as_of: datetime,
+    *,
+    snapshot: Connection[Any] | None = None,
+) -> bool:
     """Cadence reuse or a successfully finished job, never an unsuccessful fetch."""
     _principal(conn)
     now = conn.execute("SELECT clock_timestamp()").fetchone()
@@ -169,4 +195,16 @@ def completed(conn: Connection[Any], ref: Dispatch, as_of: datetime) -> bool:
         "AND input_ref->>'series_id'=%s",
         (ref.job_id, "poll:" + ref.source_id, ref.series_id),
     ).fetchone()
-    return bool(row and row[0] == "succeeded" and row[1] is not None and row[1] <= as_of)
+    if not (row and row[0] == "succeeded" and row[1] is not None and row[1] <= as_of):
+        return False
+    proof = provenance.read(conn, ref.job_id)
+    if proof is None:
+        return True  # Legacy job status proves no original-event attribution.
+    if (
+        (proof.series_id, proof.source_id, proof.permission_version, proof.mapping_version)
+        != (ref.series_id, ref.source_id, ref.permission_version, ref.mapping_version)
+        or proof.owner_ref != "poll:" + ref.source_id
+        or proof.finished_at != row[1]
+    ):
+        raise ValueError("refresh collection provenance binding")
+    return snapshot is None or provenance.read(snapshot, ref.job_id) == proof

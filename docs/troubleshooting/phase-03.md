@@ -1,5 +1,11 @@
 # Phase 3 트러블슈팅
 
+## TS-03-56 — 수집 Job 원본 출처 및 읽기 snapshot 가시성
+
+- 0061 market-only append-only original-set manifest; generic run_one source lock, successful lease fence, version interval and exact outbox/observation pins, job result digest. Duplicate/empty output 구분 및 failure atomic rollback. Refresh writer가 성공을 보더라도 evaluation read snapshot에 신규 proof 미가시이면 대기. 과거 health/commit order 추정 금지, selector 재생 연결은 미완료.
+- 초기 Ruff import 및 Jsonb 수정, reader-only current_series_version 대신 기존 source lock 아래 내부 head read. 최초 PG17 runtime observation-view SELECT 부족으로 실패(14.60s); 기존 원본 조회 권한과 동등한 제한 view SELECT만 부여. Phase1 PG17 재시험 1 passed (27.84s), static pass. [Session61](../../.ai-context/phases/phase-03/2026-11-30-61.md).
+- Phase3 대상 회귀는 두 pass marker 뒤 연결 단절로 최종 상태 회수 불가; 재연결 후 Docker Linux engine pipe 미존재 및 pytest process 없음 확인. 전체 통과로 간주하지 않음. 비통합 회귀 524 passed, 21 deselected, 2 warnings (65.11s), exit 0.
+
 ## TS-03-55 — 최초 Interrupt 등록 증거의 체크포인트 외부 검증
 
 - 0060 append-only enrollment proof 및 신규 worker required flag. Seed/policy/authority/최초 path frame+result hash를 동일 enrollment transaction으로 결합; 최초 terminal audit도 연결. 이후 bounded restore에서도 최초 원본 검증, 누락/변조 차단, legacy 등록 소급 복원 없음.
