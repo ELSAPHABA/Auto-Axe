@@ -3739,6 +3739,7 @@ export interface components {
              */
             committed_enrolled: boolean;
             committed_group?: components["schemas"]["GroupMonitor"] | null;
+            committed_mixed?: components["schemas"]["GroupMonitor"] | null;
             /** Condition Summary */
             condition_summary: components["schemas"]["ConditionSummary"][];
             /** Evaluation At */

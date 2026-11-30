@@ -1,5 +1,10 @@
 # Phase 3 트러블슈팅
 
+## TS-03-29 — 혼합 실행 모니터
+
+- REST/SSE는 mixed frame/anchor/poll metadata만 전달. 상세 버튼은 mixed-sequence GET 원본 replay 및 현재 source permission 검증. UI는 run/request/ordinal/hash/실행 불허/value-null을 대조, 실패 또는 frame 변경 시 상세 제거. auth version 변경 시 redacted, scope 부족 시 null, 기존 lane flag 유지.
+- 현재 source permission만 변경된 경우 기존 표시를 즉시 삭제한다는 보장 없음; 명시 재조회 필요. mixed child는 evaluator/contracts/checkpoint/clock의 동시 재귀 확장이 필요해 아직 미지원. [Session 33](../../.ai-context/phases/phase-03/2026-11-30-33.md).
+
 ## TS-03-28 — 혼합 자동 Worker readiness
 
 - 0051 이후 seed mixed sequence를 --enroll로 명시 등록. 관리형 run의 manual append 금지. --evaluate는 정상 clock poll 120초 이내 및 due clock transition 처리 후 실행. stale/missing poll 또는 time transition 미처리 시 waiting_clock_poll. 시각 증가 전 clock 복구는 waiting_clock_recovery. 동일 transaction에 frame 및 poll 기록, rollback 시 정상 복구 불인정.

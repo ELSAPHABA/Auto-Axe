@@ -342,6 +342,23 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
             assert owner.post(sequence_path + "r1", json=reversed_body).json() == first
             assert owner.get(ROOT + "/dry-runs/mixed-run/detail").json()["committed_enrolled"]
             assert owner.get(ROOT + "/dry-runs/mixed-run/live-view").json()["committed_enrolled"]
+            mixed_live = ROOT + "/dry-runs/mixed-run/live-view"
+
+            def mixed_monitor():
+                response = owner.get(mixed_live)
+                assert response.status_code == 200, response.text
+                v = response.json()
+                assert v["committed_enrolled"] and v["committed_group"] is None
+                assert v["committed"] is None and v["evaluation_seq"] == 0
+                return v["committed_mixed"]
+
+            metadata = mixed_monitor()
+            assert metadata["status"] == "manual" and metadata["ordinal"] == 1
+            assert metadata["frame_hash"] == first["frame_hash"]
+            assert (
+                "nodes" not in metadata and "scalars" not in metadata and "groups" not in metadata
+            )
+            assert other.get(mixed_live).status_code in (401, 403, 404)
             assert other.get(sequence_path + "r1").status_code in (401, 403, 404)
             simulated += timedelta(milliseconds=10)
             assert owner.post(sequence_path + "duplicate", json=mixed_body).status_code == 409
@@ -498,11 +515,16 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
             assert mixed_clock_once(*args, enroll=True) == "active"
             assert mixed_clock_once(*args, enroll=True) == "active"
             assert mixed_clock_once(*args, evaluate=True) == "waiting_clock_poll"
+            assert mixed_monitor()["status"] == "waiting_clock_poll"
+            assert mixed_monitor()["checkpoint_ordinal"] == 32
             assert mixed_clock_once(*args) == "waiting_clock_recovery"
             assert owner.post(sequence_path + "manual-managed", json=mixed_body).status_code == 409
             simulated += timedelta(milliseconds=10)
             assert mixed_clock_once(*args) == "clocked"
             assert mixed_clock_once(*args, evaluate=True) == "idle"
+            managed_view = mixed_monitor()
+            assert managed_view["status"] == "managed" and managed_view["frame_kind"] == "clock"
+            assert all(p["recent"] for p in managed_view["polls"])
 
             def mixed_latest():
                 with psycopg.connect(dry) as c:
@@ -553,6 +575,7 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
             next_scalar("managed-40", "4.40")
             assert mixed_clock_once(*args, evaluate=True) == "waiting_clock_poll"
             assert mixed_latest()[1]["ordinal"] == 38
+            assert mixed_monitor()["status"] == "waiting_clock_poll"
             with psycopg.connect(dry) as c, psycopg.connect(reader) as market:
                 recovered = mixed_sequence.replay(
                     c,
@@ -623,6 +646,9 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
             assert all(n["reason"] == "clock_reset" for n in reset["nodes"].values())
             assert owner.get(sequence_path + "r34").json() == latest_mixed.model_dump(mode="json")
             assert owner.post(ROOT + "/dry-runs/mixed-run/stop").status_code == 200
+            stopped_view = mixed_monitor()
+            assert stopped_view["status"] == "stopped" and stopped_view["ordinal"] == 42
+            assert not any(p["recent"] for p in stopped_view["polls"])
             assert mixed_clock_once(*args) == "stopped"
             assert owner.post(sequence_path + "r43", json=mixed_body).status_code == 409
             assert mixed_clock_once(*args, evaluate=True) == "stopped"
@@ -928,6 +954,8 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
                 c, SOURCE, approved=False, evidence="revoked", fetch=False, storage=False
             )
         assert owner.get(path + "r2").status_code == 403
+        assert owner.get(sequence_path + "r1").status_code == 403
+        assert "nodes" not in mixed_monitor()
         # The metadata-only view cannot bypass current source permission checks.
         assert "nodes" not in monitor()
         with psycopg.connect(admin, dbname="autoaxe_app") as c:
@@ -936,6 +964,7 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
                 (OWNER,),
             )
         assert owner.get(live_path).status_code == 401
+        assert owner.get(mixed_live).status_code == 401
         with psycopg.connect(app) as c:
             new_sid, _ = create_session(c, OWNER, ISSUER, datetime.now(UTC) + timedelta(hours=1))
         owner.cookies.set("__Host-autoaxe-sid", new_sid)
@@ -943,6 +972,10 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
         assert redacted["status"] == "authority_changed" and redacted["ordinal"] == 0
         assert redacted["request_id"] is None and redacted["frame_hash"] is None
         assert redacted["polls"] == []
+        mixed_redacted = mixed_monitor()
+        assert mixed_redacted["status"] == "authority_changed" and mixed_redacted["ordinal"] == 0
+        assert mixed_redacted["request_id"] is None and mixed_redacted["frame_hash"] is None
+        assert mixed_redacted["polls"] == []
         with psycopg.connect(admin, dbname="autoaxe_app") as c:
             c.execute(
                 "UPDATE identity.user_grants SET scopes=%s::jsonb,auth_version=auth_version+1 "
@@ -953,3 +986,4 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
             new_sid, _ = create_session(c, OWNER, ISSUER, datetime.now(UTC) + timedelta(hours=1))
         owner.cookies.set("__Host-autoaxe-sid", new_sid)
         assert monitor() is None
+        assert mixed_monitor() is None

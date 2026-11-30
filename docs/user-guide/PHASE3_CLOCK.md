@@ -201,3 +201,8 @@ apps/backend/.venv/Scripts/python.exe -m pytest apps/backend/tests/test_workflow
 - 0051 이후 기존 mixed-sequence seed를 생성한 뒤 `python -m autoaxe.entrypoints.workflow_mixed_clock_cli <run_id> --enroll` 명시 등록. 정책 checksum 및 auth_version 고정, 신규 manual append 차단.
 - 별도 process에서 동일 CLI `--interval 5` (clock) 및 `--evaluate --interval 5` (event) 실행. --once 지원. 최근 120초 내 정상 clock poll 및 due time transition 처리 필요. waiting_clock_poll/waiting_clock_recovery는 평가 보류. DB poll 및 frame 같은 transaction; clock은 새로운 시장 조건을 달성시키지 않는다.
 - 기존 source refs 및 current permission/head/TTL/skew/coverage 검증, version gap/이전 TTL 만료/baseline 변경 시 상태 초기화. 누락된 중간 조건 달성을 추정하지 않는다. 자동 실행 등록은 실제 provider 수집/주문/운영 배포가 아니며 다음 거래일 기준가 자동 변경 없음. mixed monitor UI는 후속.
+
+## 혼합 실행 모니터링 (Session 33)
+
+- Workflow 실행 목록에서 혼합 COMMITTED 실행 선택. REST/SSE의 확정 혼합 조건 모니터링에서 평가 순번, Checkpoint, 등록 상태 및 최근 clock/event poll을 확인한다. 합성 입력은 숨기고 Stop은 유지.
+- 원본 검증 및 상세 조건 조회 버튼은 mixed-sequence GET으로 원본 참조/해시와 현재 권한을 확인한다. 과거 판정만 표시, 현재 가격/실행 신호 아님. 새 frame/권한 버전/연결 변경 또는 조회 실패 시 상세 제거. 같은 frame의 source permission 변경은 재조회 필요. 120초 poll은 프로세스 가동 보장 아님.

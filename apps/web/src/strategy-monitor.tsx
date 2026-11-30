@@ -266,14 +266,18 @@ export function CommittedMonitor({
   );
 }
 
-type GroupResult = components["schemas"]["GroupSequenceResult"];
+type GroupResult =
+  | components["schemas"]["GroupSequenceResult"]
+  | components["schemas"]["MixedSequenceResult"];
 
 function GroupHistory({
   runId,
   view,
+  lane,
 }: {
   runId: string;
   view: NonNullable<RunLiveView["committed_group"]>;
+  lane: "group" | "mixed";
 }) {
   const [result, setResult] = useState<GroupResult | null>(null);
   const [status, setStatus] = useState<"idle" | "loading" | "error">("idle");
@@ -285,7 +289,9 @@ function GroupHistory({
       const data = await strategyRequest<GroupResult>(
         "/dry-runs/" +
           encodeURIComponent(runId) +
-          "/group-sequence/" +
+          "/" +
+          lane +
+          "-sequence/" +
           encodeURIComponent(view.request_id),
       );
       if (
@@ -342,15 +348,21 @@ function GroupHistory({
 export function GroupMonitor({
   runId,
   view,
+  lane = "group",
 }: {
   runId: string;
   view: NonNullable<RunLiveView["committed_group"]>;
+  lane?: "group" | "mixed";
 }) {
+  const label = lane === "mixed" ? "혼합" : "그룹";
   return (
-    <section aria-label="확정 그룹 조건 모니터링" className="strategy-stack">
-      <h4>확정 그룹 조건 모니터링</h4>
+    <section
+      aria-label={"확정 " + label + " 조건 모니터링"}
+      className="strategy-stack"
+    >
+      <h4>확정 {label} 조건 모니터링</h4>
       <p>
-        등록 상태 {view.status} · 그룹 평가 #{view.ordinal} ·{" "}
+        등록 상태 {view.status} · {label} 평가 #{view.ordinal} ·{" "}
         {view.frame_kind ?? "—"} · Checkpoint #{view.checkpoint_ordinal}
       </p>
       <small>
@@ -370,9 +382,12 @@ export function GroupMonitor({
       </small>
       {view.request_id && view.status !== "authority_changed" && (
         <GroupHistory
-          key={runId + ":" + view.request_id + ":" + view.frame_hash}
+          key={
+            lane + ":" + runId + ":" + view.request_id + ":" + view.frame_hash
+          }
           runId={runId}
           view={view}
+          lane={lane}
         />
       )}
     </section>
@@ -421,7 +436,9 @@ export function RunLiveMonitor({
             평가 시각 {v.evaluation_at ?? "—"} · 다음 리셋{" "}
             {v.next_reset_at ?? "—"} · {v.approval_hash}
           </small>
-          {v.committed_group ? (
+          {v.committed_mixed ? (
+            <GroupMonitor runId={runId} view={v.committed_mixed} lane="mixed" />
+          ) : v.committed_group ? (
             <GroupMonitor runId={runId} view={v.committed_group} />
           ) : v.committed ? (
             <CommittedMonitor view={v.committed} />

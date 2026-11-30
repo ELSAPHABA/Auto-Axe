@@ -27,6 +27,8 @@ from test_workflow_db import IMAGE, ISSUER, OWNER, SCOPES
 from test_workflow_group_sequence import pinned_graph
 from test_workflow_intraday_market import NOW, REFERENCE, group
 from test_workflow_market_ingress import market_graph
+from test_workflow_mixed_preview import definitions as mixed_definitions
+from test_workflow_mixed_preview import mixed_graph
 from testcontainers.postgres import PostgresContainer
 
 from autoaxe.domain.equity_price import SOURCE
@@ -34,11 +36,15 @@ from autoaxe.domain.market import Candidate
 from autoaxe.domain.stock_groups import GroupPolicy
 from autoaxe.entrypoints.api import create_app
 from autoaxe.entrypoints.workflow_market_ingress_cli import run_once
+from autoaxe.entrypoints.workflow_mixed_clock_cli import run_once as mixed_once
 from autoaxe.infrastructure import workflow_group_sequence as group_sequence
+from autoaxe.infrastructure import workflow_market_ingress as ingress
+from autoaxe.infrastructure import workflow_mixed_sequence as mixed_sequence
 from autoaxe.infrastructure import workflow_store as store
 from autoaxe.infrastructure.db_bootstrap import provision
 from autoaxe.infrastructure.market_store import ingest, set_permission
 from autoaxe.infrastructure.sessions import create_session
+from autoaxe.infrastructure.workflow_mixed_preview import MixedPreviewInput, PinnedPolicy
 
 
 @pytest.mark.integration
@@ -364,6 +370,83 @@ def test_real_browser_https_roundtrip(monkeypatch, tmp_path):
                 )
                 assert result.returncode == 0, (result.stderr or "")[:3000]
                 assert "group monitor passed" in result.stdout
+                # Real mixed history with two pinned groups, absent price
+                # evidence, and explicit worker enrollment. No mock BFF data.
+                definitions = mixed_definitions()
+                graph = mixed_graph(definitions, policy)
+                mixed_run = "browser-mixed-committed"
+                with psycopg.connect(app_dsn) as c:
+                    for definition in definitions:
+                        store.save_definition(c, OWNER, definition, 0)
+                    store.save_definition(c, OWNER, graph, 0)
+                    payload = store.reserve_run(
+                        c, OWNER, mixed_run, graph.workflow_id, 1, graph.approval_hash()
+                    )
+                with psycopg.connect(dry_dsn) as c:
+                    store.import_run(c, OWNER, mixed_run, payload)
+                with psycopg.connect(app_dsn) as c:
+                    store.acknowledge_run(c, OWNER, mixed_run, payload)
+                    digest = store.check_import(c, OWNER, mixed_run)
+                original_mixed_snapshot = ingress.market_snapshot
+
+                def controlled_mixed_snapshot(c):
+                    original_mixed_snapshot(c)
+                    return NOW
+
+                mixed_body = MixedPreviewInput(
+                    policies=tuple(
+                        PinnedPolicy(group_id=g.group_id, version=g.version, policy=policy)
+                        for g in definitions
+                    )
+                )
+                with monkeypatch.context() as patch:
+                    patch.setattr(ingress, "market_snapshot", controlled_mixed_snapshot)
+                    with (
+                        psycopg.connect(dry_dsn) as mode,
+                        psycopg.connect(dsn("autoaxe_market", "read")) as market,
+                    ):
+                        seeded = mixed_sequence.replay(
+                            mode,
+                            market,
+                            OWNER,
+                            mixed_run,
+                            digest,
+                            auth_version,
+                            "browser-mixed-seed",
+                            body=mixed_body,
+                        )
+                        assert seeded is not None and seeded.reason == "unknown"
+                    assert (
+                        mixed_once(
+                            app_dsn,
+                            dry_dsn,
+                            dsn("autoaxe_market", "read"),
+                            OWNER,
+                            mixed_run,
+                            enroll=True,
+                        )
+                        == "active"
+                    )
+                result = subprocess.run(
+                    ["node", "tests/strategy-real.mjs"],
+                    cwd=web,
+                    input=json.dumps(
+                        {
+                            "origin": origin,
+                            "sid": sid,
+                            "csrf": csrf,
+                            "spki": spki,
+                            "mixedRun": mixed_run,
+                        }
+                    ),
+                    capture_output=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=45,
+                    check=False,
+                )
+                assert result.returncode == 0, (result.stderr or "")[:3000]
+                assert "mixed monitor passed" in result.stdout
             finally:
                 if capture_worker is not None:
                     capture_worker.terminate()

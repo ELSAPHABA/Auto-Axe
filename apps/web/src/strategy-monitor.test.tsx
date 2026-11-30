@@ -211,3 +211,62 @@ test("group metadata is separate from permission-checked historical replay", asy
   );
   expect(screen.queryByRole("button")).not.toBeInTheDocument();
 });
+
+test("mixed monitor uses the mixed history endpoint and discards an unbound response", async () => {
+  const view: NonNullable<RunLiveView["committed_mixed"]> = {
+    status: "managed",
+    ordinal: 42,
+    request_id: "mixed-r42",
+    frame_hash: "a".repeat(64),
+    frame_kind: "clock",
+    checkpoint_ordinal: 32,
+    execution_allowed: false,
+    poll_recent_seconds: 120,
+    polls: [],
+  };
+  const response = {
+    run_id: "mixed-run",
+    request_id: "mixed-r42",
+    ordinal: 42,
+    frame_hash: view.frame_hash,
+    execution_allowed: false,
+    source_quality_ok: false,
+    nodes: {
+      scalar: {
+        raw: "UNKNOWN",
+        effective: "UNKNOWN",
+        reason: "clock_reset",
+        hits: 0,
+        value: null,
+      },
+    },
+  };
+  const fetcher = vi
+    .fn()
+    .mockResolvedValueOnce({
+      ok: true,
+      json: async () => response,
+    })
+    .mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ ...response, frame_hash: "b".repeat(64) }),
+    });
+  vi.stubGlobal("fetch", fetcher);
+  render(<GroupMonitor runId="mixed-run" view={view} lane="mixed" />);
+  expect(
+    screen.getByRole("region", { name: "확정 혼합 조건 모니터링" }),
+  ).toBeInTheDocument();
+  expect(screen.getByText(/혼합 평가 #42/)).toHaveTextContent("Checkpoint #32");
+  expect(fetcher).not.toHaveBeenCalled();
+  const button = screen.getByRole("button", {
+    name: "원본 검증 및 상세 조건 조회",
+  });
+  fireEvent.click(button);
+  expect(await screen.findByText("UNKNOWN / UNKNOWN")).toBeInTheDocument();
+  expect(fetcher.mock.calls[0]?.[0]).toBe(
+    "/api/v1/strategy/dry-runs/mixed-run/mixed-sequence/mixed-r42",
+  );
+  fireEvent.click(button);
+  expect(await screen.findByText(/상세 조회 불가/)).toBeInTheDocument();
+  expect(screen.queryByText("UNKNOWN / UNKNOWN")).not.toBeInTheDocument();
+});

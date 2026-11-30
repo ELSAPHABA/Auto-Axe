@@ -63,6 +63,7 @@ from autoaxe.infrastructure import workflow_ingress_monitor as ingress_monitor
 from autoaxe.infrastructure import workflow_intraday_market as intraday_market
 from autoaxe.infrastructure import workflow_lifecycle as lifecycle
 from autoaxe.infrastructure import workflow_market as workflow_market
+from autoaxe.infrastructure import workflow_mixed_monitor as mixed_monitor
 from autoaxe.infrastructure import workflow_mixed_preview as mixed_preview
 from autoaxe.infrastructure import workflow_mixed_sequence as mixed_sequence
 from autoaxe.infrastructure import workflow_monitor as monitor
@@ -173,6 +174,7 @@ class RunLiveView(Model):
     condition_summary: tuple[ConditionSummary, ...]
     committed: ingress_monitor.CommittedMonitor | None = None
     committed_group: group_monitor.GroupMonitor | None = None
+    committed_mixed: group_monitor.GroupMonitor | None = None
     committed_enrolled: bool = False
 
 
@@ -820,6 +822,12 @@ def read_run_view(sid: str | None, run_id: str) -> stream.View:
                 and is_configured_owner(grant.subject_ref)
                 else None
             )
+            mixed_view = (
+                mixed_monitor.read(mode, payload, state, grant.auth_version, now)
+                if {"groups:read", "indicators:read"} <= set(grant.scopes)
+                and is_configured_owner(grant.subject_ref)
+                else None
+            )
             committed_enrolled = (
                 group_monitor.exists(mode, run_id)
                 or mode.execute(
@@ -849,6 +857,7 @@ def read_run_view(sid: str | None, run_id: str) -> stream.View:
                 condition_summary=condition_summary(payload.graph),
                 committed=committed_view,
                 committed_group=group_view,
+                committed_mixed=mixed_view,
                 committed_enrolled=committed_enrolled,
             )
         data = view.model_dump(mode="json")
