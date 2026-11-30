@@ -10,7 +10,6 @@ from psycopg.pq import TransactionStatus
 from psycopg.types.json import Jsonb
 from pydantic import Field, ValidationError
 
-from autoaxe.domain import workflow_calendar
 from autoaxe.domain import workflow_mixed_checkpoint as checkpoint
 from autoaxe.domain import workflow_mixed_clock as clock
 from autoaxe.domain import workflow_path_audit as path_audit
@@ -1344,6 +1343,7 @@ def check_interrupts(
     now: datetime,
     *,
     initial_enrollment: bool = False,
+    receipt_hash: str | None = None,
 ) -> tuple[bool, bool]:
     """Independent Stop evaluation, under the caller's mode run lock."""
     stops = actions.stop_results(payload, captured, now, defer_scalar_stateful=True)
@@ -1369,6 +1369,7 @@ def check_interrupts(
             policies=policies,
             include_stateless=True,
             initial_enrollment=initial_enrollment,
+            receipt_hash=receipt_hash,
         )
         stops.update(journal_stops)
     if any(v.effective == Truth.TRUE for v in stops.values()):
@@ -1384,6 +1385,7 @@ def check_interrupts(
             scalar_history=workflow_scalar_interrupt.terminal_links(
                 mode, run_id, journal_stops, now
             ),
+            receipt_hash=receipt_hash,
         )
         store.stop_run(mode, owner, run_id, digest, reason="interrupt")
         return False, True
@@ -1399,8 +1401,11 @@ def enrolled_interrupt_snapshot(
     digest: str,
     auth_version: int,
     now: datetime,
+    *,
+    capture_only: bool = False,
 ) -> tuple[bool, bool, mixed.Capture | None, str] | None:
     """Evaluate Stop using its immutable enrollment, not ordinary replay state."""
+    from autoaxe.infrastructure import workflow_interrupt_receipts as receipts
     from autoaxe.infrastructure import workflow_scalar_interrupt
 
     saved = workflow_scalar_interrupt.read_enrollment_seed(mode, payload, run_id, auth_version, now)
@@ -1412,13 +1417,41 @@ def enrolled_interrupt_snapshot(
     if pin != proof.authority_hash:
         raise PermissionDenied("interrupt enrollment authority changed")
     policies, _, deps = mixed.contracts(payload, body)
-    session = workflow_calendar.bounds(
-        now.astimezone(workflow_calendar.NY).date(), payload.graph.reset_policy.calendar_version
-    )
-    active = bool(session and session[0] <= now < session[1]) and all(
-        now - timedelta(days=1) <= p.policy.reference_at < now for p in body.policies
-    )
+    latest_receipt = None
+    latest_clear = False
+    if not capture_only:
+        # Replay only actually captured earlier vectors, in receipt order.
+        # Never evaluate the current snapshot after a terminal prefix.
+        for receipt in receipts.pending(mode, proof, now):
+            earlier = receipts.resolve(market, payload, seed, receipt, now)
+            clear, stopped = check_interrupts(
+                mode,
+                market,
+                payload,
+                owner,
+                run_id,
+                digest,
+                auth_version,
+                pin,
+                earlier,
+                deps,
+                policies,
+                receipt.as_of,
+                receipt_hash=receipts.digest(receipt),
+            )
+            receipts.acknowledge(mode, receipt, clear, stopped)
+            if stopped:
+                return False, True, earlier, pin
+            latest_receipt, latest_clear = receipt, clear
+    active = receipts.active_at(payload, body, now)
     captured = mixed.capture(market, payload, run_id, body, now) if active else None
+    if capture_only:
+        receipts.append(mode, proof, captured, now)
+        return False, False, captured, pin
+    if latest_receipt is not None and latest_receipt.as_of == now:
+        receipts.verify_same_time(latest_receipt, captured)
+        return latest_clear, False, captured, pin
+    receipts.verify_current_time(mode, proof, now, captured)
     clear, stopped = check_interrupts(
         mode,
         market,
@@ -1464,16 +1497,20 @@ def replay(
     retain_interrupt_observation: bool = False,
     dispatch_context: Callable[[], AbstractContextManager[Connection[Any] | None]] | None = None,
     interrupt_only: bool = False,
+    capture_interrupt: bool = False,
 ) -> MixedSequenceResult | None:
     if (
-        sum((clock_only, automatic, interrupt_only)) > 1
-        or ((clock_only or automatic or interrupt_only) and body is not None)
+        sum((clock_only, automatic, interrupt_only, capture_interrupt)) > 1
+        or ((clock_only or automatic or interrupt_only or capture_interrupt) and body is not None)
         or (dispatch_writer is not None and dispatch_context is not None)
-        or (interrupt_only and (dispatch_writer is not None or dispatch_context is not None))
+        or (
+            (interrupt_only or capture_interrupt)
+            and (dispatch_writer is not None or dispatch_context is not None)
+        )
     ):
         raise ValueError("mixed worker derives policies from committed history")
     payload, fixture = store._run(mode, owner, run_id, digest)
-    append = body is not None or clock_only or automatic or interrupt_only
+    append = body is not None or clock_only or automatic or interrupt_only or capture_interrupt
     if append and (fixture.stopped or fixture.evaluation_seq):
         raise store.Conflict("mixed sequence requires fresh active run")
     if mode.execute(
@@ -1513,17 +1550,29 @@ def replay(
         (run_id, request_id),
     ).fetchone()
     independent = None
-    if interrupt_only and (not action_mode or target is not None):
+    if (interrupt_only or capture_interrupt) and (not action_mode or target is not None):
         raise store.Conflict("independent interrupt requires enrolled action run")
-    if action_mode and (automatic or clock_only or interrupt_only) and target is None:
+    if (
+        action_mode
+        and (automatic or clock_only or interrupt_only or capture_interrupt)
+        and target is None
+    ):
         # Terminal safety precedes even ordinary history integrity and clock
         # admission. A nonterminal observation does not bypass either gate.
         independent = enrolled_interrupt_snapshot(
-            mode, market, payload, owner, run_id, digest, auth_version, now
+            mode,
+            market,
+            payload,
+            owner,
+            run_id,
+            digest,
+            auth_version,
+            now,
+            capture_only=capture_interrupt,
         )
         if independent is not None and independent[1]:
             return None
-    if interrupt_only:
+    if interrupt_only or capture_interrupt:
         if independent is None:
             raise store.Conflict("independent interrupt requires enrollment proof")
         return None

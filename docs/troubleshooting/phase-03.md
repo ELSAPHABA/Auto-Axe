@@ -1,5 +1,10 @@
 # Phase 3 트러블슈팅
 
+## TS-03-62 — 독립 Interrupt 영속 수신 FIFO 및 최초 Stop 경계
+
+- 0063 append-only receipt/outcome, --capture-interrupt captures verified original references without evaluation/dispatch; all enrolled evaluation lanes drain pending receipts in observed order before current capture. First proven TRUE terminates and leaves suffix unconsumed. Receipt and terminal hashes, path origin binding, same-time conflicts, gap/capacity guards; no historical health inference for unseen events.
+- Initial Ruff E501/import order corrected. Initial PG17 2 passed (223.91s), final expanded PG17 2 passed (196.59s), nonintegration 527 passed (18.15s), static pass. Actual transient stateless/stateful Stop, corrupted earlier receipt rollback, consumed older origin tamper, later suffix unconsumed, retry/capacity and runtime UPDATE denial. [Session67](../../.ai-context/phases/phase-03/2026-11-30-67.md).
+
 ## TS-03-61 — 별도 Interrupt 관측과 수집 DB 연결 장애 격리
 
 - 명시적인 enrolled observer --interrupt-only는 동일 run lock 및 immutable enrollment proof, 독립 원장/Stop audit 사용. 일반 Clock readiness 및 평가/새 Refresh/Action 생성 없음. 실제 Stop은 기존 pending 작업 취소. observed는 poll 완료이며 경로 전체 ready를 의미하지 않음.

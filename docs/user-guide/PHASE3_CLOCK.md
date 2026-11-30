@@ -240,6 +240,12 @@ apps/backend/.venv/Scripts/python.exe -m pytest apps/backend/tests/test_workflow
 - observed는 관측 poll 완료이며 모든 경로가 ready/FALSE라는 뜻이 아니다. 현재 검증된 TRUE는 stopped 및 기존 pending 작업 취소; 이미 stopped run은 재개되지 않는다. 일반 Clock readiness, 정상 평가 프레임, 신규 Refresh/Action 생성 없이 독립 원장만 진행한다.
 - 실제 관측되지 않은 중간 원본을 복원하지 않고 기존 gap/unknown 차단을 유지한다. 별도 observer는 일반 Clock/Event worker를 대체하지 않으며 실제 공급원 호출/거래 허가/자동 서비스 설치를 의미하지 않는다.
 
+## 독립 Interrupt 원본 수신 대기열 (Session 67)
+
+- 0063 이후 immutable enrollment proof가 있는 action-enabled mixed run에 `python -m autoaxe.entrypoints.workflow_mixed_clock_cli <run_id> --capture-interrupt --once` 명시 실행. received_interrupt는 현재 검증된 참조 스냅샷의 수신만 뜻하며 Stop 평가 결과가 아니다. 별도 dispatch DSN 불필요.
+- `--interrupt-only --once` 또는 기존 Clock/Event worker가 대기열을 먼저 소비한다. 첫 검증된 TRUE에서 즉시 종료하고 이후 수신 원본은 미처리로 보존한다. 수신 전용 명령은 반드시 평가 소비 Worker와 함께 사용해야 하며 소비를 대체하지 않는다.
+- 최대 미처리 32개/실행별 누적 65536개; 용량 초과/시각 충돌/원본 검증 실패는 차단한다. 동일 시각의 동일 원본 재시도는 중복 수신하지 않는다. 실제 관측하지 않은 중간 원본 및 모든 시장 이벤트의 전역 순서를 보장하지 않는다. 자동 배포 또는 실거래 권한 변경 없음.
+
 ## 독립 Market Ingress 즉시 갱신 (Session 39)
 
 - 0054 이후 신규 run에 `python -m autoaxe.entrypoints.workflow_market_ingress_cli <run_id> --enroll --refresh-scope yahoo-treasury`로 명시 등록. Ingress와 Clock 명령은 기존대로; event worker에 `--evaluate --refresh-scope yahoo-treasury` 및 AUTOAXE_MARKET_RUNTIME_DSN 설정. 기존 scope 없는 등록은 변경할 수 없고 새 run이 필요하다.

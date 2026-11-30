@@ -65,6 +65,7 @@ class Frame(Model):
     coverage: Literal["observed", "uncertain"] | None = Field(
         default=None, exclude_if=lambda v: v is None
     )
+    receipt_hash: Hash | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 GroupDefinitions = dict[tuple[str, int], StockGroup]
@@ -729,6 +730,10 @@ class Ledger:
             raise store.Conflict("scalar interrupt ledger integrity")
         if (frame.approval_hash, frame.authority_hash, frame.auth_version) != self.pin:
             raise PermissionDenied("scalar interrupt authority changed")
+        if frame.receipt_hash is not None:
+            from autoaxe.infrastructure import workflow_interrupt_receipts
+
+            workflow_interrupt_receipts.verify_link(self.mode, frame)
         return frame
 
     def read_anchor(self, through: int) -> tuple[Anchor, str] | None:
@@ -990,6 +995,7 @@ def poll(
     policies: GroupPolicies | None = None,
     include_stateless: bool = False,
     initial_enrollment: bool = False,
+    receipt_hash: str | None = None,
 ) -> dict[str, NodeResult]:
     children = {(g.workflow_id, g.workflow_version): g for g in payload.children}
     with mode.transaction():
@@ -1023,6 +1029,7 @@ def poll(
                         children,
                         policies,
                         initial_enrollment=initial_enrollment,
+                        **({"receipt_hash": receipt_hash} if receipt_hash is not None else {}),
                     )
             except (store.Conflict, PermissionDenied, ValidationError) as exc:
                 if failure is None:
@@ -1061,6 +1068,7 @@ def poll_path(
     policies: GroupPolicies | None,
     *,
     initial_enrollment: bool = False,
+    receipt_hash: str | None = None,
 ) -> NodeResult:
     if not initial_enrollment:
         proof = read_enrollment(mode, payload, run_id, auth_version, authority, now)
@@ -1176,6 +1184,7 @@ def poll_path(
         reason=reason,
         previous_hash=last_hash,
         groups=group_frames,
+        receipt_hash=receipt_hash,
     )
     current = attach_speed(
         graph,

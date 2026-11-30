@@ -32,8 +32,9 @@ def run_once(
     dispatch_dsn: str | None = None,
     intent_enabled: bool = False,
     interrupt_only: bool = False,
+    capture_interrupt: bool = False,
 ) -> str:
-    if sum((enroll, evaluate, interrupt_only)) > 1:
+    if sum((enroll, evaluate, interrupt_only, capture_interrupt)) > 1:
         raise ValueError("enrollment, evaluation and interrupt observation are separate operations")
     if (
         (poll_scope is not None and poll_scope not in SCOPES)
@@ -113,7 +114,7 @@ def run_once(
                     raise store.Conflict("mixed worker not enrolled")
                 if managed and managed[0] != row[0]:
                     raise PermissionDenied("mixed worker authority changed")
-                if interrupt_only:
+                if interrupt_only or capture_interrupt:
                     sequence.replay(
                         mode,
                         market,
@@ -122,11 +123,14 @@ def run_once(
                         digest,
                         row[0],
                         "mixed-interrupt-" + str(uuid4()),
-                        interrupt_only=True,
+                        interrupt_only=interrupt_only,
+                        capture_interrupt=capture_interrupt,
                     )
                     return (
                         "stopped"
                         if store._run(mode, owner, run_id, digest)[1].stopped
+                        else "received_interrupt"
+                        if capture_interrupt
                         else "observed"
                     )
                 admitted_at = store.db_now(mode)
@@ -213,6 +217,7 @@ def main() -> None:
     lane.add_argument("--enroll", action="store_true")
     lane.add_argument("--evaluate", action="store_true")
     lane.add_argument("--interrupt-only", action="store_true")
+    lane.add_argument("--capture-interrupt", action="store_true")
     parser.add_argument("--once", action="store_true")
     parser.add_argument("--interval", type=int, default=5, choices=range(1, 61))
     parser.add_argument("--refresh-scope", choices=sorted(SCOPES))
@@ -235,6 +240,7 @@ def main() -> None:
                 enroll=args.enroll,
                 evaluate=args.evaluate,
                 interrupt_only=args.interrupt_only,
+                capture_interrupt=args.capture_interrupt,
                 poll_scope=args.refresh_scope,
                 intent_enabled=args.dry_run_intents,
                 dispatch_dsn=os.getenv("AUTOAXE_MARKET_RUNTIME_DSN")
@@ -249,7 +255,7 @@ def main() -> None:
             if args.once or args.enroll:
                 raise SystemExit(1) from None
         else:
-            if args.once or args.enroll or result not in {"idle", "observed"}:
+            if args.once or args.enroll or result not in {"idle", "observed", "received_interrupt"}:
                 print("mixed clock: " + result, flush=True)
             if args.once or args.enroll or result == "stopped":
                 return

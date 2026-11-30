@@ -2247,16 +2247,53 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
                     (stale_run,),
                 ).fetchall() == [(1, "observed"), (2, "observed")]
             next_scalar("stale-clock-stop", "5.1")
-            assert mixed_clock_once(*stale_args, interrupt_only=True) == "stopped"
+            first_stop_at = simulated
+            assert mixed_clock_once(*stale_args, capture_interrupt=True) == "received_interrupt"
+            assert mixed_clock_once(*stale_args, capture_interrupt=True) == "received_interrupt"
+            next_scalar("stale-clock-transient-low", "4.4")
+            assert mixed_clock_once(*stale_args, capture_interrupt=True) == "received_interrupt"
+            with psycopg.connect(dry) as c:
+                queued = c.execute(
+                    "SELECT ordinal,as_of,receipt,receipt_hash "
+                    "FROM workflow.committed_interrupt_receipts WHERE run_id=%s ORDER BY ordinal",
+                    (stale_run,),
+                ).fetchall()
+                assert len(queued) == 2
+                assert queued[0][1] == first_stop_at
+                assert queued[1][2]["previous_hash"] == queued[0][3]
+                assert all(canonical_sha256(r[2]) == r[3] for r in queued)
+                assert c.execute(
+                    "SELECT count(*) FROM workflow.committed_interrupt_receipt_outcomes "
+                    "WHERE run_id=%s",
+                    (stale_run,),
+                ).fetchone() == (0,)
+                with pytest.raises(InsufficientPrivilege), c.transaction():
+                    c.execute(
+                        "UPDATE workflow.committed_interrupt_receipts "
+                        "SET receipt=receipt WHERE false"
+                    )
+            # The current market is FALSE. The queued first TRUE must win
+            # even before a normal clock or dispatch writer is available.
+            assert mixed_clock_once(*stale_args, **action_opts) == "stopped"
             with psycopg.connect(dry) as c:
                 terminal = c.execute(
                     "SELECT as_of,evidence,evidence_hash FROM workflow.committed_mixed_interrupts "
                     "WHERE run_id=%s",
                     (stale_run,),
                 ).fetchone()
-                assert terminal[0] == simulated
+                assert terminal[0] == first_stop_at
                 assert terminal[1]["stops"]["interrupt"]["effective"] == "TRUE"
                 assert canonical_sha256(terminal[1]) == terminal[2]
+                assert terminal[1]["interrupt_receipt_hash"] == queued[0][3]
+                outcomes = c.execute(
+                    "SELECT ordinal,outcome,outcome_hash "
+                    "FROM workflow.committed_interrupt_receipt_outcomes WHERE run_id=%s",
+                    (stale_run,),
+                ).fetchall()
+                assert len(outcomes) == 1 and outcomes[0][0] == 1
+                assert outcomes[0][1]["result"] == "stopped"
+                assert outcomes[0][1]["terminal_hash"] == terminal[2]
+                assert canonical_sha256(outcomes[0][1]) == outcomes[0][2]
                 assert c.execute(
                     "SELECT count(*) FROM workflow.committed_mixed_history WHERE run_id=%s",
                     (stale_run,),
@@ -2278,6 +2315,162 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
                     ).fetchone()
                     == terminal
                 )
+                assert c.execute(
+                    "SELECT count(*) FROM workflow.committed_interrupt_receipt_outcomes "
+                    "WHERE run_id=%s",
+                    (stale_run,),
+                ).fetchone() == (1,)
+            # Stateful crossing: capture consecutive originals without
+            # evaluating, then consume the first terminal prefix. A bad
+            # earlier hash must roll back, while a later unconsumed suffix
+            # must not delay the already proven terminal.
+            queued_run = "mixed-queued-stateful-interrupt"
+            next_scalar("queued-stateful-seed", "4.4")
+            assert (
+                owner.post(
+                    ROOT + "/dry-runs",
+                    json={
+                        "run_id": queued_run,
+                        "workflow_id": single_graph.workflow_id,
+                        "workflow_version": 1,
+                        "approval_hash": single_graph.approval_hash(),
+                    },
+                ).status_code
+                == 200
+            )
+            response = owner.post(
+                ROOT + f"/dry-runs/{queued_run}/mixed-sequence/seed", json=refresh_body
+            )
+            assert response.status_code == 200, response.text
+            queued_args = (app, dry, reader, OWNER, queued_run)
+            with pytest.raises(store.Conflict, match="enrolled action run"):
+                mixed_clock_once(*queued_args, capture_interrupt=True)
+            assert (
+                mixed_clock_once(
+                    *queued_args,
+                    enroll=True,
+                    poll_scope="yahoo-treasury",
+                    intent_enabled=True,
+                )
+                == "active"
+            )
+            next_scalar("queued-stateful-low", "4.41")
+            assert mixed_clock_once(*queued_args, capture_interrupt=True) == "received_interrupt"
+            next_scalar("queued-stateful-low2", "4.42")
+            assert mixed_clock_once(*queued_args, capture_interrupt=True) == "received_interrupt"
+            # Drain a nonterminal prefix, including a capture at the exact
+            # current timestamp. A later worker must restore both origins.
+            assert mixed_clock_once(*queued_args, interrupt_only=True) == "observed"
+            assert mixed_clock_once(*queued_args, interrupt_only=True) == "observed"
+            with psycopg.connect(dry) as c:
+                applied = c.execute(
+                    "SELECT ordinal,receipt_hash FROM workflow.committed_interrupt_receipts "
+                    "WHERE run_id=%s ORDER BY ordinal",
+                    (queued_run,),
+                ).fetchall()
+                frames = c.execute(
+                    "SELECT ordinal,frame->>'receipt_hash' "
+                    "FROM workflow.committed_scalar_interrupt_history WHERE run_id=%s "
+                    "ORDER BY ordinal",
+                    (queued_run,),
+                ).fetchall()
+                assert frames == [(1, None), (2, applied[0][1]), (3, applied[1][1])]
+            # Older consumed origin is not the current cursor. The path
+            # ledger still verifies it on bounded restore.
+            with psycopg.connect(admin, dbname="autoaxe_dry_run") as c:
+                c.execute(
+                    "UPDATE workflow.committed_interrupt_receipts SET receipt_hash=%s "
+                    "WHERE run_id=%s AND ordinal=1",
+                    ("0" * 64, queued_run),
+                )
+            try:
+                with pytest.raises(store.Conflict, match="interrupt receipt integrity"):
+                    mixed_clock_once(*queued_args, interrupt_only=True)
+            finally:
+                with psycopg.connect(admin, dbname="autoaxe_dry_run") as c:
+                    c.execute(
+                        "UPDATE workflow.committed_interrupt_receipts SET receipt_hash=%s "
+                        "WHERE run_id=%s AND ordinal=1",
+                        (applied[0][1], queued_run),
+                    )
+            next_scalar("queued-stateful-low3", "4.43")
+            assert mixed_clock_once(*queued_args, capture_interrupt=True) == "received_interrupt"
+            next_scalar("queued-stateful-high", "5.1")
+            cross_at = simulated
+            assert mixed_clock_once(*queued_args, capture_interrupt=True) == "received_interrupt"
+            next_scalar("queued-stateful-after", "4.4")
+            assert mixed_clock_once(*queued_args, capture_interrupt=True) == "received_interrupt"
+            from autoaxe.infrastructure import workflow_interrupt_receipts
+
+            with monkeypatch.context() as capacity:
+                capacity.setattr(workflow_interrupt_receipts, "MAX_PENDING", 3)
+                simulated += timedelta(milliseconds=10)
+                with pytest.raises(store.Conflict, match="time or capacity"):
+                    mixed_clock_once(*queued_args, capture_interrupt=True)
+            with psycopg.connect(admin, dbname="autoaxe_dry_run") as c:
+                original_hashes = c.execute(
+                    "SELECT receipt_hash FROM workflow.committed_interrupt_receipts "
+                    "WHERE run_id=%s ORDER BY ordinal",
+                    (queued_run,),
+                ).fetchall()
+                c.execute(
+                    "UPDATE workflow.committed_interrupt_receipts SET receipt_hash=%s "
+                    "WHERE run_id=%s AND ordinal IN (3,5)",
+                    ("0" * 64, queued_run),
+                )
+            with pytest.raises(store.Conflict, match="receipt integrity"):
+                mixed_clock_once(*queued_args, interrupt_only=True)
+            with psycopg.connect(dry) as c:
+                assert c.execute(
+                    "SELECT count(*) FROM workflow.committed_interrupt_receipt_outcomes "
+                    "WHERE run_id=%s",
+                    (queued_run,),
+                ).fetchone() == (2,)
+                assert c.execute(
+                    "SELECT count(*) FROM workflow.committed_scalar_interrupt_history "
+                    "WHERE run_id=%s",
+                    (queued_run,),
+                ).fetchone() == (3,)
+            with psycopg.connect(admin, dbname="autoaxe_dry_run") as c:
+                c.execute(
+                    "UPDATE workflow.committed_interrupt_receipts SET receipt_hash=%s "
+                    "WHERE run_id=%s AND ordinal=3",
+                    (original_hashes[2][0], queued_run),
+                )
+            try:
+                assert mixed_clock_once(*queued_args, interrupt_only=True) == "stopped"
+            finally:
+                with psycopg.connect(admin, dbname="autoaxe_dry_run") as c:
+                    c.execute(
+                        "UPDATE workflow.committed_interrupt_receipts SET receipt_hash=%s "
+                        "WHERE run_id=%s AND ordinal=5",
+                        (original_hashes[4][0], queued_run),
+                    )
+            with psycopg.connect(dry) as c:
+                assert c.execute(
+                    "SELECT ordinal,outcome->>'result' "
+                    "FROM workflow.committed_interrupt_receipt_outcomes "
+                    "WHERE run_id=%s ORDER BY ordinal",
+                    (queued_run,),
+                ).fetchall() == [(1, "clear"), (2, "clear"), (3, "clear"), (4, "stopped")]
+                terminal_at, evidence = c.execute(
+                    "SELECT as_of,evidence FROM workflow.committed_mixed_interrupts "
+                    "WHERE run_id=%s",
+                    (queued_run,),
+                ).fetchone()
+                assert terminal_at == cross_at
+                assert evidence["interrupt_receipt_hash"] == original_hashes[3][0]
+                assert evidence["scalar_history"]["interrupt"]["ordinal"] == 5
+                assert c.execute(
+                    "SELECT count(*) FROM workflow.committed_scalar_interrupt_history "
+                    "WHERE run_id=%s",
+                    (queued_run,),
+                ).fetchone() == (5,)
+                assert c.execute(
+                    "SELECT count(*) FROM workflow.committed_mixed_history WHERE run_id=%s",
+                    (queued_run,),
+                ).fetchone() == (1,)
+            assert mixed_clock_once(*queued_args, capture_interrupt=True) == "stopped"
             # Distinct originals missed after enrollment, before the first
             # Clock poll, must be fenced from the enrolled starting vector.
             first_gap_run = "mixed-first-poll-gap"

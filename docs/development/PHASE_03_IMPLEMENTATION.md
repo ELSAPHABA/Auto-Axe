@@ -17,6 +17,8 @@
 
 ## 현재 구조
 
+Session 67: 0063 dry-run append-only independently witnessed Interrupt receipt/outcome FIFO, explicit --capture-interrupt, ordered drain before current/ordinary evaluation under the same run lock; first proven Stop commits at original observed time and leaves later suffix unconsumed. Receipt-bound path frame and terminal/outcome audit, exact same-time retry/conflict guards, max32 pending/65536 total. No unobserved original reconstruction or provider event-order guarantee. [Session67](../../.ai-context/phases/phase-03/2026-11-30-67.md). Phase3 IN_PROGRESS.
+
 Session 66: explicit enrolled independent Interrupt observer (--interrupt-only) uses same run lock/current authority/verified reference journal, no normal evaluation/readiness/dispatch/action creation. Ordinary event worker opens its market writer only after independent observation, within ordinary savepoint; failed connection retains verified observation, proven terminal bypasses writer entirely. Existing direct replay/legacy contract and schema/API unchanged. No arbitrary between-poll original reconstruction. [Session66](../../.ai-context/phases/phase-03/2026-11-30-66.md). Phase3 IN_PROGRESS.
 
 Session 65: managed enrolled independent Stop observation survives expected ordinary integrity/SQL failure via separate mode savepoint, dispatch writer rollback, commit of verified independent journal and original error propagation; no success poll record. Direct replay and independent path failure retain prior atomicity. No schema/API change; unseen between-poll events and chronological terminal queue remain open. [Session65](../../.ai-context/phases/phase-03/2026-11-30-65.md). Phase3 IN_PROGRESS.

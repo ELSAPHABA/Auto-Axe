@@ -1,0 +1,376 @@
+"""Run-locked FIFO of explicitly witnessed, reference-only market snapshots."""
+
+from collections.abc import Iterator
+from datetime import datetime, timedelta
+from typing import Annotated, Any, Literal
+
+from psycopg import Connection
+from psycopg.types.json import Jsonb
+from pydantic import Field
+
+from autoaxe.domain import workflow_calendar
+from autoaxe.domain.canonical import canonical_sha256
+from autoaxe.domain.stock_groups import Id, Model, Time
+from autoaxe.domain.workflow_core import Hash
+from autoaxe.infrastructure import workflow_group_sequence as groups
+from autoaxe.infrastructure import workflow_mixed_preview as mixed
+from autoaxe.infrastructure import workflow_mixed_sequence as sequence
+from autoaxe.infrastructure import workflow_scalar_interrupt as interrupt
+from autoaxe.infrastructure import workflow_store as store
+
+MAX_PENDING = 32
+MAX_RECEIPTS = 65536
+
+
+class Receipt(Model):
+    run_id: Id
+    ordinal: Annotated[int, Field(ge=1, le=MAX_RECEIPTS)]
+    as_of: Time
+    enrollment_hash: Hash
+    previous_hash: Hash | None
+    active: bool
+    scalars: dict[Id, sequence.ScalarRef]
+    groups: Annotated[tuple[groups.Frame, ...], Field(max_length=8)]
+
+
+class Outcome(Model):
+    run_id: Id
+    ordinal: Annotated[int, Field(ge=1, le=MAX_RECEIPTS)]
+    receipt_hash: Hash
+    result: Literal["clear", "uncertain", "stopped"]
+    terminal_hash: Hash | None = None
+
+
+def digest(value: Model) -> str:
+    return canonical_sha256(value.model_dump(mode="json"))
+
+
+def active_at(payload: store.Imported, body: mixed.MixedPreviewInput, now: datetime) -> bool:
+    session = workflow_calendar.bounds(
+        now.astimezone(workflow_calendar.NY).date(), payload.graph.reset_policy.calendar_version
+    )
+    return bool(session and session[0] <= now < session[1]) and all(
+        now - timedelta(days=1) <= p.policy.reference_at < now for p in body.policies
+    )
+
+
+def checked(row: tuple[Any, ...], proof: interrupt.Enrollment) -> Receipt:
+    item = Receipt.model_validate(row[2])
+    if (
+        (item.run_id, item.ordinal, item.as_of) != (proof.run_id, row[0], row[1])
+        or item.enrollment_hash != digest(proof)
+        or item.as_of <= proof.as_of
+        or item.model_dump(mode="json") != row[2]
+        or digest(item) != row[3]
+        or (not item.active and (item.scalars or item.groups))
+    ):
+        raise store.Conflict("interrupt receipt integrity")
+    return item
+
+
+def bounds(
+    mode: Connection[Any],
+    proof: interrupt.Enrollment,
+    *,
+    read_last: bool = True,
+) -> tuple[int, int, Receipt | None, Receipt | None]:
+    run = proof.run_id
+    received = mode.execute(
+        "SELECT count(*),coalesce(max(ordinal),0) "
+        "FROM workflow.committed_interrupt_receipts WHERE run_id=%s",
+        (run,),
+    ).fetchone()
+    applied = mode.execute(
+        "SELECT count(*),coalesce(max(ordinal),0) "
+        "FROM workflow.committed_interrupt_receipt_outcomes WHERE run_id=%s",
+        (run,),
+    ).fetchone()
+    assert received is not None and applied is not None
+    end, cursor = received[1], applied[1]
+    if received[0] != end or applied[0] != cursor or not 0 <= end - cursor <= MAX_PENDING:
+        raise store.Conflict("interrupt receipt queue gap or capacity")
+
+    def read(ordinal: int) -> Receipt | None:
+        if not ordinal:
+            return None
+        row = mode.execute(
+            "SELECT ordinal,as_of,receipt,receipt_hash "
+            "FROM workflow.committed_interrupt_receipts WHERE run_id=%s AND ordinal=%s",
+            (run, ordinal),
+        ).fetchone()
+        if row is None:
+            raise store.Conflict("interrupt receipt missing")
+        return checked(row, proof)
+
+    last = read(end) if read_last else None
+    prior = last if last is not None and cursor == end else read(cursor)
+    if prior is not None:
+        saved = mode.execute(
+            "SELECT outcome,outcome_hash FROM workflow.committed_interrupt_receipt_outcomes "
+            "WHERE run_id=%s AND ordinal=%s",
+            (run, cursor),
+        ).fetchone()
+        assert saved is not None
+        outcome = Outcome.model_validate(saved[0])
+        if (
+            outcome.model_dump(mode="json") != saved[0]
+            or digest(outcome) != saved[1]
+            or (outcome.run_id, outcome.ordinal, outcome.receipt_hash)
+            != (run, cursor, digest(prior))
+            or outcome.result == "stopped"
+            or outcome.terminal_hash is not None
+        ):
+            raise store.Conflict("interrupt receipt outcome binding")
+    return end, cursor, last, prior
+
+
+def vector(
+    captured: mixed.Capture | None,
+) -> tuple[dict[str, sequence.ScalarRef], tuple[groups.Frame, ...]]:
+    refs = {}
+    pairs = []
+    if captured is not None:
+        ready = {o.series_id for o in captured.observations}
+        for ref in captured.evidence:
+            if ref.get("series_id") in ready:
+                scalar = sequence.ScalarRef.model_validate(
+                    {k: ref[k] for k in sequence.ScalarRef.model_fields}
+                )
+                if scalar.series_id in refs:
+                    raise store.Conflict("duplicate interrupt receipt scalar")
+                refs[scalar.series_id] = scalar
+            elif "group_checksum" in ref:
+                pairs.append(groups.Frame.model_validate(ref))
+        if refs.keys() != ready or len(pairs) != len(captured.snapshots):
+            raise store.Conflict("interrupt receipt capture binding")
+    return refs, tuple(pairs)
+
+
+def verify_same_time(item: Receipt, captured: mixed.Capture | None) -> None:
+    refs, pairs = vector(captured)
+    if (item.active, item.scalars, item.groups) != (captured is not None, refs, pairs):
+        raise store.Conflict("interrupt receipt conflicting same-time snapshot")
+
+
+def verify_current_time(
+    mode: Connection[Any],
+    proof: interrupt.Enrollment,
+    now: datetime,
+    captured: mixed.Capture | None,
+) -> None:
+    row = mode.execute(
+        "SELECT ordinal,as_of,receipt,receipt_hash "
+        "FROM workflow.committed_interrupt_receipts WHERE run_id=%s AND as_of=%s",
+        (proof.run_id, now),
+    ).fetchone()
+    if row is not None:
+        verify_same_time(checked(row, proof), captured)
+
+
+def append(
+    mode: Connection[Any],
+    proof: interrupt.Enrollment,
+    captured: mixed.Capture | None,
+    now: datetime,
+) -> None:
+    end, cursor, last, _ = bounds(mode, proof)
+    refs, pairs = vector(captured)
+    latest = mode.execute(
+        "SELECT max(as_of) FROM workflow.committed_scalar_interrupt_history WHERE run_id=%s",
+        (proof.run_id,),
+    ).fetchone()
+    assert latest is not None
+    if last is not None and now == last.as_of and (latest[0] is None or latest[0] <= now):
+        verify_same_time(last, captured)
+        return
+    if (
+        now <= proof.as_of
+        or (last is not None and now <= last.as_of)
+        or (latest[0] is not None and now <= latest[0])
+        or end >= MAX_RECEIPTS
+        or end - cursor >= MAX_PENDING
+    ):
+        raise store.Conflict("interrupt receipt time or capacity")
+    item = Receipt(
+        run_id=proof.run_id,
+        ordinal=end + 1,
+        as_of=now,
+        enrollment_hash=digest(proof),
+        previous_hash=digest(last) if last else None,
+        active=captured is not None,
+        scalars=refs,
+        groups=pairs,
+    )
+    mode.execute(
+        "INSERT INTO workflow.committed_interrupt_receipts "
+        "(run_id,ordinal,as_of,receipt,receipt_hash) VALUES (%s,%s,%s,%s,%s)",
+        (item.run_id, item.ordinal, item.as_of, Jsonb(item.model_dump(mode="json")), digest(item)),
+    )
+
+
+def pending(
+    mode: Connection[Any],
+    proof: interrupt.Enrollment,
+    now: datetime,
+) -> Iterator[Receipt]:
+    end, cursor, _, prior = bounds(mode, proof, read_last=False)
+    if prior is not None and prior.as_of > now:
+        raise store.Conflict("interrupt receipt clock regression")
+    rows = mode.execute(
+        "SELECT ordinal,as_of,receipt,receipt_hash FROM workflow.committed_interrupt_receipts "
+        "WHERE run_id=%s AND ordinal>%s ORDER BY ordinal LIMIT %s",
+        (proof.run_id, cursor, MAX_PENDING + 1),
+    ).fetchall()
+    if len(rows) != end - cursor:
+        raise store.Conflict("interrupt receipt queue range")
+    for ordinal, row in enumerate(rows, cursor + 1):
+        item = checked(row, proof)
+        if (
+            item.ordinal != ordinal
+            or item.as_of > now
+            or item.previous_hash != (digest(prior) if prior else None)
+            or (prior is not None and item.as_of <= prior.as_of)
+        ):
+            raise store.Conflict("interrupt receipt order binding")
+        yield item
+        prior = item
+
+
+def verify_link(mode: Connection[Any], frame: interrupt.Frame) -> None:
+    """An evaluated queued frame remains bound to its witnessed origin."""
+    row = mode.execute(
+        """SELECT r.ordinal,r.as_of,r.receipt,r.receipt_hash,
+                  e.proof,e.proof_hash,o.outcome,o.outcome_hash
+           FROM workflow.committed_interrupt_receipts r
+           JOIN workflow.committed_interrupt_enrollments e ON e.run_id=r.run_id
+           JOIN workflow.committed_interrupt_receipt_outcomes o
+             ON (o.run_id,o.ordinal)=(r.run_id,r.ordinal)
+           WHERE r.run_id=%s AND r.as_of=%s""",
+        (frame.run_id, frame.as_of),
+    ).fetchone()
+    if row is None:
+        raise store.Conflict("interrupt receipt frame origin missing")
+    proof = interrupt.Enrollment.model_validate(row[4])
+    item = checked(row[:4], proof)
+    outcome = Outcome.model_validate(row[6])
+    if (
+        proof.model_dump(mode="json") != row[4]
+        or digest(proof) != row[5]
+        or (proof.approval_hash, proof.authority_hash, proof.auth_version)
+        != (frame.approval_hash, frame.authority_hash, frame.auth_version)
+        or digest(item) != frame.receipt_hash
+        or outcome.model_dump(mode="json") != row[6]
+        or digest(outcome) != row[7]
+        or (outcome.run_id, outcome.ordinal, outcome.receipt_hash)
+        != (item.run_id, item.ordinal, digest(item))
+        or outcome.result == "stopped"
+        or outcome.terminal_hash is not None
+        or (not item.active and frame.reason != "unknown")
+        or any(item.scalars.get(sid) != ref for sid, ref in frame.refs.items())
+        or any(
+            saved.model_copy(update={"speed_prior": None}) not in item.groups
+            for saved in frame.groups
+        )
+    ):
+        raise store.Conflict("interrupt receipt frame origin binding")
+
+
+def resolve(
+    market: Connection[Any],
+    payload: store.Imported,
+    seed: sequence.Frame,
+    receipt: Receipt,
+    now: datetime,
+) -> mixed.Capture | None:
+    body = sequence.normalized(seed.policies, receipt.as_of)
+    policies, definitions, deps = mixed.contracts(payload, body)
+    if (
+        receipt.as_of > now
+        or receipt.active != active_at(payload, body, receipt.as_of)
+        or not receipt.scalars.keys() <= deps.keys()
+    ):
+        raise store.Conflict("interrupt receipt snapshot binding")
+    if not receipt.active:
+        return None
+    observations = []
+    evidence: list[dict[str, Any]] = []
+    for sid, ref in sorted(receipt.scalars.items()):
+        if sid != ref.series_id:
+            raise store.Conflict("interrupt receipt scalar binding")
+        observations.append(sequence.scalar_value(market, ref, *deps[sid], receipt.as_of, now))
+        evidence.append({**ref.model_dump(mode="json"), "reason": "ready"})
+    snapshots = []
+    group_status = []
+    by_checksum = {g.checksum(): key for key, g in definitions.items()}
+    seen = set()
+    for frame in receipt.groups:
+        key = by_checksum.get(frame.group_checksum)
+        if (
+            key is None
+            or key in seen
+            or frame.run_id != receipt.run_id
+            or frame.approval_hash != seed.approval_hash
+            or frame.policy != policies[key]
+            or frame.request_id != "mixed-preview"
+            or frame.ordinal != 1
+            or frame.reason != "ready"
+            or frame.discontinuity is not None
+            or frame.refresh_generation is not None
+            or frame.refresh_reason is not None
+            or frame.speed_prior is not None
+        ):
+            raise store.Conflict("interrupt receipt group binding")
+        seen.add(key)
+        definition = definitions[key]
+        snapshot = groups.resolve(
+            market, definition, frame, groups.bindings(market, definition), now
+        )
+        assert snapshot is not None
+        snapshots.append(
+            snapshot.model_copy(
+                update={
+                    "baseline_times": {
+                        i: p.baseline.source_event_at for i, p in frame.pairs.items()
+                    },
+                }
+            )
+        )
+        evidence.append(frame.model_dump(mode="json"))
+        group_status.append({"group_id": key[0], "version": str(key[1]), "status": "ready"})
+    return mixed.Capture(
+        evidence,
+        observations,
+        snapshots,
+        {sid: "ready" if sid in receipt.scalars else "unknown" for sid in deps},
+        group_status,
+    )
+
+
+def acknowledge(mode: Connection[Any], receipt: Receipt, clear: bool, stopped: bool) -> None:
+    terminal_hash = None
+    if stopped:
+        row = mode.execute(
+            "SELECT as_of,evidence,evidence_hash FROM workflow.committed_mixed_interrupts "
+            "WHERE run_id=%s",
+            (receipt.run_id,),
+        ).fetchone()
+        if (
+            row is None
+            or row[0] != receipt.as_of
+            or canonical_sha256(row[1]) != row[2]
+            or row[1].get("interrupt_receipt_hash") != digest(receipt)
+        ):
+            raise store.Conflict("interrupt receipt terminal binding")
+        terminal_hash = row[2]
+    outcome = Outcome(
+        run_id=receipt.run_id,
+        ordinal=receipt.ordinal,
+        receipt_hash=digest(receipt),
+        result="stopped" if stopped else "clear" if clear else "uncertain",
+        terminal_hash=terminal_hash,
+    )
+    mode.execute(
+        "INSERT INTO workflow.committed_interrupt_receipt_outcomes "
+        "(run_id,ordinal,outcome,outcome_hash) VALUES (%s,%s,%s,%s)",
+        (receipt.run_id, receipt.ordinal, Jsonb(outcome.model_dump(mode="json")), digest(outcome)),
+    )

@@ -97,6 +97,7 @@ def record_interrupt(
     results: dict[str, NodeResult],
     *,
     scalar_history: dict[str, dict[str, Any]] | None = None,
+    receipt_hash: str | None = None,
 ) -> None:
     evidence = {
         "refs": capture.evidence,
@@ -104,6 +105,8 @@ def record_interrupt(
     }
     if scalar_history:
         evidence["scalar_history"] = scalar_history
+    if receipt_hash is not None:
+        evidence["interrupt_receipt_hash"] = receipt_hash
     mode.execute(
         """INSERT INTO workflow.committed_mixed_interrupts
            (run_id,as_of,approval_hash,authority_hash,evidence,evidence_hash)
