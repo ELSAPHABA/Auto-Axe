@@ -1,5 +1,11 @@
 # Phase 3 트러블슈팅
 
+## TS-03-59 — 일반 Mixed 원장/Clock 장애보다 독립 Stop 우선
+
+- New enrolled action worker derives current independent Stop capture from exact enrollment seed/authority/calendar before normal ledger replay and Clock freshness; terminal cancels pending work under run lock without ordinary evaluation. Nonterminal still subject to normal gates; ClockPollPending retains independent observation. No arbitrary historical readiness or global event order inference.
+- PG17 regression 2 passed (237.21s), 2 dependency warnings. Actual corrupt ordinary suffix + corrupt sibling Stop history + stale clock, healthy terminal path wins; no first normal clock scenario records low then terminates on next observed TRUE. Initial patch context mismatch, Ruff import order/SQL length fixed. [Session64](../../.ai-context/phases/phase-03/2026-11-30-64.md).
+- Final nonintegration 527 passed, 21 deselected, 2 warnings (22.90s), exit0. Ruff check/format, mypy, contract schema and git diff check passed.
+
 ## TS-03-58 — Mixed 관측 스냅샷의 admitted Job 출처 분류
 
 - Condition-only Mixed witness replay and fresh tail: exact contiguous scalar target reference, admitted collection proof, complete optional origin tuple. Independent target advances included in selector, responses/legacy/cadence excluded; full tuple recomputed on historical/anchor audit, partial marker/selection missing rejected. Existing group pair/TTL/continuity gates unchanged.

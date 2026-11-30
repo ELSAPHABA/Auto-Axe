@@ -1765,6 +1765,25 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
                         ("0" * 64, isolated_run),
                     )
                 corrupted = isolated_history()
+                # The independent enrolled lane must not depend on the
+                # ordinary condition ledger or a fresh normal clock poll.
+                # Keep the original enrollment seed intact.
+                with psycopg.connect(admin, dbname="autoaxe_dry_run") as c:
+                    changed = c.execute(
+                        "UPDATE workflow.committed_mixed_history SET frame_hash=%s "
+                        "WHERE run_id=%s AND ordinal=(SELECT max(ordinal) "
+                        "FROM workflow.committed_mixed_history WHERE run_id=%s) "
+                        "AND ordinal>1",
+                        ("0" * 64, isolated_run, isolated_run),
+                    )
+                    assert changed.rowcount == 1
+                    c.execute(
+                        "UPDATE workflow.committed_mixed_polls SET "
+                        "checked_at=clock_timestamp()-interval '121 seconds', "
+                        "continuity_since=clock_timestamp()-interval '122 seconds' "
+                        "WHERE run_id=%s AND kind='clock'",
+                        (isolated_run,),
+                    )
                 next_scalar("isolated-terminal", "5.1")
                 assert mixed_clock_once(*isolated_args, **action_opts) == "stopped"
                 history = isolated_history()
@@ -2036,6 +2055,81 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
                 assert enrollment["terminal_hash"] == canonical_sha256(proof)
                 assert enrollment["paths"] == {}
             assert mixed_clock_once(*initial_stop_args) == "stopped"
+            # A first nonterminal independent observation is retained even
+            # when the ordinary clock gate prevents evaluation. The next
+            # observed TRUE stops immediately, before any normal frame.
+            stale_run = "mixed-stop-before-first-clock"
+            next_scalar("stale-clock-seed", "4.4")
+            assert (
+                owner.post(
+                    ROOT + "/dry-runs",
+                    json={
+                        "run_id": stale_run,
+                        "workflow_id": level_graph.workflow_id,
+                        "workflow_version": 1,
+                        "approval_hash": level_graph.approval_hash(),
+                    },
+                ).status_code
+                == 200
+            )
+            response = owner.post(
+                ROOT + f"/dry-runs/{stale_run}/mixed-sequence/seed", json=refresh_body
+            )
+            assert response.status_code == 200, response.text
+            stale_args = (app, dry, reader, OWNER, stale_run)
+            assert (
+                mixed_clock_once(
+                    *stale_args,
+                    enroll=True,
+                    poll_scope="yahoo-treasury",
+                    intent_enabled=True,
+                )
+                == "active"
+            )
+            next_scalar("stale-clock-low", "4.41")
+            assert mixed_clock_once(*stale_args, **action_opts) == "waiting_clock_poll"
+            with psycopg.connect(dry) as c:
+                assert c.execute(
+                    "SELECT count(*) FROM workflow.committed_mixed_history WHERE run_id=%s",
+                    (stale_run,),
+                ).fetchone() == (1,)
+                assert c.execute(
+                    "SELECT ordinal,frame->>'coverage' "
+                    "FROM workflow.committed_scalar_interrupt_history "
+                    "WHERE run_id=%s ORDER BY ordinal",
+                    (stale_run,),
+                ).fetchall() == [(1, "observed"), (2, "observed")]
+            next_scalar("stale-clock-stop", "5.1")
+            assert mixed_clock_once(*stale_args, **action_opts) == "stopped"
+            with psycopg.connect(dry) as c:
+                terminal = c.execute(
+                    "SELECT as_of,evidence,evidence_hash FROM workflow.committed_mixed_interrupts "
+                    "WHERE run_id=%s",
+                    (stale_run,),
+                ).fetchone()
+                assert terminal[0] == simulated
+                assert terminal[1]["stops"]["interrupt"]["effective"] == "TRUE"
+                assert canonical_sha256(terminal[1]) == terminal[2]
+                assert c.execute(
+                    "SELECT count(*) FROM workflow.committed_mixed_history WHERE run_id=%s",
+                    (stale_run,),
+                ).fetchone() == (1,)
+                assert c.execute(
+                    "SELECT count(*) FROM workflow.committed_mixed_action_attempts WHERE run_id=%s",
+                    (stale_run,),
+                ).fetchone() == (0,)
+            next_scalar("stale-clock-after-stop", "4.4")
+            assert mixed_clock_once(*stale_args, **action_opts) == "stopped"
+            with psycopg.connect(dry) as c:
+                assert (
+                    c.execute(
+                        "SELECT as_of,evidence,evidence_hash "
+                        "FROM workflow.committed_mixed_interrupts "
+                        "WHERE run_id=%s",
+                        (stale_run,),
+                    ).fetchone()
+                    == terminal
+                )
             # Distinct originals missed after enrollment, before the first
             # Clock poll, must be fenced from the enrolled starting vector.
             first_gap_run = "mixed-first-poll-gap"

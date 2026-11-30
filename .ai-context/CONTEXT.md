@@ -4,6 +4,8 @@
 
 ## METADATA (메타데이터)
 
+- **최신 Phase 3 Session 64 (2026-11-30):** [enrolled independent Stop before ordinary replay gates](phases/phase-03/2026-11-30-64.md). Base 8f2e445 local, origin a9221dd; prior push retry authentication blocked. New enrolled action worker evaluates independent Stop from verified immutable enrollment seed and current source snapshot before ordinary replay/clock gate, terminal wins even with corrupt unrelated history, nonterminal observation retained through ClockPollPending. Existing legacy/authority/coverage gates unchanged. PG17 2 passed (237.21s), nonintegration 527 passed (22.90s), static pass. Phase3 IN_PROGRESS. **Session64 NEXT 우선**.
+
 - **최신 Phase 3 Session 63 (2026-11-30):** [admitted collection attribution in Mixed witness replay](phases/phase-03/2026-11-30-63.md). Base a9221dd local/remote matched; [Session62 Actions 46433792878](https://github.com/ELSAPHABA/Auto-Axe/actions/runs/46433792878) success. Mixed witnessed pending replay and fresh tail classify contiguous scalar target advances by exact admitted job proof, independent target hits selectable, response/legacy/cadence excluded; complete optional origin tuple verified in history/anchor restore. Final PG17 3 passed (309.73s), nonintegration 526 passed (22.46s), static pass. No new schema/API change. Phase3 IN_PROGRESS. **Session63 NEXT 우선**.
 
 - **최신 Phase 3 Session 62 (2026-11-30):** [admitted collection attribution in scalar receipt replay](phases/phase-03/2026-11-30-62.md). Base b291ed6 local/remote matched; [Session61 Actions 46429875921](https://github.com/ELSAPHABA/Auto-Axe/actions/runs/46429875921) success, Docker recovered. Migration 0062 market read-only admission query, exact generation/admission/job/original proof in pending scalar receipt frame; postcreation target independent hits eligible, response excluded, bounded replay and audit/checkpoint validation. Final PG17 8 passed (608.01s), nonintegration 525 passed (32.93s), static pass. Phase3 IN_PROGRESS. **Session62 NEXT 우선**.
@@ -250,6 +252,8 @@
 
 ## CURRENT STATE (현재 상태)
 
+**Session64 최신 보강:** verified enrolled independent Stop runs ahead of ordinary mixed ledger restoration and Clock freshness, terminal cancellation under the same run lock; a nonterminal observation cannot bypass normal admission. No schema/API changes. General durable between-poll receipt replay and earliest unseen terminal prefix remain open.
+
 **Session63 최신 보강:** condition-only Mixed witness merge now uses complete admitted-job original attribution for changed scalar target references, including final fresh followup. Same exclusion during planning and replay; complete classification tuple audited for all new frames. Action-bearing/non-witness path and arbitrary unobserved/group chronological ordering remain conservative.
 
 **Session62 최신 보강:** Scalar Ingress pending merge uses exact admitted job producer proof and per-origin frame marker to distinguish independently witnessed target receipts after generation creation from the actual collection response. Deferred independent hits carry forward, one fresh followup, admission/job/original audit including checkpoint restore. Legacy/cadence/unwitnessed paths remain conservative. Mixed/Group/Interrupt chronological replay remains open.
@@ -383,6 +387,8 @@ Local workspace /elsaphaba/Auto-Axe; main at Phase 0 entry clean 577b6533d5a0938
 Planning performed by one assistant through GitHub connector; Phase 0 by one assistant through local coding tools. No delegated coding agents. Local process/cleanup evidence in phase log.
 
 ## NEXT (후속 작업)
+
+**Session64 최신 재개 순서:** [Session64 NEXT](phases/phase-03/2026-11-30-64.md#next) 우선. Remote authentication/CI; independent durable witnessed receipt queue and chronological terminal prefix, group/mixed event order, action/activation/ordinals/editor/full acceptance.
 
 **Session63 최신 재개 순서:** [Session63 NEXT](phases/phase-03/2026-11-30-63.md#next) 우선. Verify exact CI; independently witnessed chronological Group/Mixed/Interrupt replay and earliest terminal prefix, action/activation/ordinals/editor/full acceptance.
 

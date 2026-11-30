@@ -209,14 +209,15 @@ def record_enrollment(
     )
 
 
-def read_enrollment(
+def read_enrollment_seed(
     mode: Connection[Any],
     payload: store.Imported,
     run_id: str,
     auth_version: int,
-    authority: str,
     now: datetime,
-) -> Enrollment | None:
+    *,
+    authority: str | None = None,
+) -> tuple[Enrollment, sequence.Frame] | None:
     row = mode.execute(
         """SELECT w.interrupt_baseline_required,w.auth_version,w.policy_hash,w.refresh_scope,
                   w.intent_enabled,e.proof,e.proof_hash
@@ -238,7 +239,7 @@ def read_enrollment(
         or proof.run_id != run_id
         or proof.as_of > now
         or proof.approval_hash != payload.graph.approval_hash()
-        or proof.authority_hash != authority
+        or (authority is not None and proof.authority_hash != authority)
         or (proof.auth_version, proof.policy_hash, proof.scope) != (row[1], row[2], row[3])
         or proof.auth_version != auth_version
         or proof.terminal_hash is not None
@@ -258,11 +259,23 @@ def read_enrollment(
         seed[5] != proof.seed_hash
         or frame.as_of > proof.as_of
         or frame.approval_hash != proof.approval_hash
-        or frame.authority_hash != authority
+        or frame.authority_hash != proof.authority_hash
         or readiness.policy_hash(frame.policies) != proof.policy_hash
     ):
         raise store.Conflict("interrupt enrollment seed binding")
-    return proof
+    return proof, frame
+
+
+def read_enrollment(
+    mode: Connection[Any],
+    payload: store.Imported,
+    run_id: str,
+    auth_version: int,
+    authority: str,
+    now: datetime,
+) -> Enrollment | None:
+    saved = read_enrollment_seed(mode, payload, run_id, auth_version, now, authority=authority)
+    return saved[0] if saved else None
 
 
 def resolve(

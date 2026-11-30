@@ -23,12 +23,13 @@ from autoaxe.domain.workflow_core import (
 )
 from autoaxe.infrastructure import workflow_group_sequence as group_sequence
 from autoaxe.infrastructure import workflow_mixed_actions as journal
+from autoaxe.infrastructure import workflow_mixed_readiness as readiness
 from autoaxe.infrastructure import workflow_mixed_sequence as sequence
 from autoaxe.infrastructure import workflow_scalar_interrupt as scalar_interrupt
 from autoaxe.infrastructure import workflow_store as store
 from autoaxe.infrastructure.market_store import PermissionDenied
 from autoaxe.infrastructure.workflow_intraday_market import PriceRef
-from autoaxe.infrastructure.workflow_mixed_preview import Capture
+from autoaxe.infrastructure.workflow_mixed_preview import Capture, MixedPreviewInput, PinnedPolicy
 from autoaxe.infrastructure.workflow_store import Imported
 
 
@@ -216,6 +217,93 @@ def test_interrupt_enrollment_origin_and_legacy_marker():
     assert scalar_interrupt.read_enrollment(Mode(False), *args) is None
     with pytest.raises(store.Conflict, match="proof missing"):
         scalar_interrupt.read_enrollment(Mode(True), *args)
+
+
+def test_interrupt_enrollment_seed_is_independent_of_normal_history_suffix():
+    payload = Imported(graph=graph(), groups=())
+    body = MixedPreviewInput(
+        policies=tuple(
+            PinnedPolicy(group_id=g.group_id, version=g.version, policy=policy())
+            for g in definitions()
+        )
+    )
+    seed = sequence.Frame(
+        run_id="independent-seed",
+        request_id="seed",
+        ordinal=1,
+        approval_hash=payload.graph.approval_hash(),
+        as_of=NOW,
+        policies=sequence.normalized(body, NOW),
+        authority_hash="a" * 64,
+        scalars={},
+        groups=(),
+        reason="unknown",
+    )
+    raw = seed.model_dump(mode="json")
+    proof = scalar_interrupt.Enrollment(
+        run_id=seed.run_id,
+        as_of=NOW,
+        approval_hash=seed.approval_hash,
+        authority_hash=seed.authority_hash,
+        auth_version=1,
+        policy_hash=readiness.policy_hash(seed.policies),
+        scope="yahoo-treasury",
+        seed_ordinal=1,
+        seed_hash=canonical_sha256(raw),
+        paths={"stop": scalar_interrupt.EnrollmentLink(frame_hash="b" * 64, result_hash="c" * 64)},
+    )
+
+    class Mode:
+        def __init__(self):
+            self.proof = proof.model_dump(mode="json")
+            self.seed = (1, "seed", 1, NOW, raw, proof.seed_hash, "d" * 64)
+            self.calls = []
+
+        def execute(self, query, params):
+            self.calls.append(params)
+            if "committed_interrupt_enrollments" in query:
+                assert params == (seed.run_id,)
+                self.result = (
+                    True,
+                    1,
+                    proof.policy_hash,
+                    proof.scope,
+                    True,
+                    self.proof,
+                    canonical_sha256(self.proof),
+                )
+            else:
+                assert params[0] == seed.run_id
+                self.result = self.seed if params[1] == 1 else None
+            return self
+
+        def fetchone(self):
+            return self.result
+
+    mode = Mode()
+    assert scalar_interrupt.read_enrollment_seed(mode, payload, seed.run_id, 1, NOW) == (
+        proof,
+        seed,
+    )
+    assert mode.calls == [(seed.run_id,), (seed.run_id, 1)]
+    with pytest.raises(store.Conflict, match="proof binding"):
+        scalar_interrupt.read_enrollment_seed(
+            mode,
+            payload,
+            seed.run_id,
+            1,
+            NOW,
+            authority="e" * 64,
+        )
+    changed = seed.model_copy(update={"authority_hash": "e" * 64}).model_dump(mode="json")
+    mode.seed = (*mode.seed[:4], changed, canonical_sha256(changed), mode.seed[6])
+    with pytest.raises(store.Conflict, match="seed binding"):
+        scalar_interrupt.read_enrollment_seed(mode, payload, seed.run_id, 1, NOW)
+    mode.seed = (1, "seed", 1, NOW, raw, proof.seed_hash, "d" * 64)
+    mode.proof = proof.model_copy(update={"seed_ordinal": 2}).model_dump(mode="json")
+    # Rehashed proof is still bound to the exact enrolled seed row.
+    with pytest.raises(store.Conflict, match="seed missing"):
+        scalar_interrupt.read_enrollment_seed(mode, payload, seed.run_id, 1, NOW)
 
 
 def test_independent_intent_risk_and_deterministic_identity():

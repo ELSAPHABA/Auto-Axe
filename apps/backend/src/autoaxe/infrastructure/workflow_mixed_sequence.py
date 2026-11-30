@@ -7,6 +7,7 @@ from psycopg import Connection
 from psycopg.types.json import Jsonb
 from pydantic import Field
 
+from autoaxe.domain import workflow_calendar
 from autoaxe.domain import workflow_mixed_checkpoint as checkpoint
 from autoaxe.domain import workflow_mixed_clock as clock
 from autoaxe.domain import workflow_path_audit as path_audit
@@ -1386,6 +1387,52 @@ def check_interrupts(
     return all(v.effective == Truth.FALSE for v in stops.values()), False
 
 
+def enrolled_interrupt_snapshot(
+    mode: Connection[Any],
+    market: Connection[Any],
+    payload: store.Imported,
+    owner: str,
+    run_id: str,
+    digest: str,
+    auth_version: int,
+    now: datetime,
+) -> tuple[bool, bool, mixed.Capture | None, str] | None:
+    """Evaluate Stop using its immutable enrollment, not ordinary replay state."""
+    from autoaxe.infrastructure import workflow_scalar_interrupt
+
+    saved = workflow_scalar_interrupt.read_enrollment_seed(mode, payload, run_id, auth_version, now)
+    if saved is None:
+        return None  # Existing legacy lane retains its original contract.
+    proof, seed = saved
+    body = normalized(seed.policies, now)
+    pin = authority(market, payload, body)
+    if pin != proof.authority_hash:
+        raise PermissionDenied("interrupt enrollment authority changed")
+    policies, _, deps = mixed.contracts(payload, body)
+    session = workflow_calendar.bounds(
+        now.astimezone(workflow_calendar.NY).date(), payload.graph.reset_policy.calendar_version
+    )
+    active = bool(session and session[0] <= now < session[1]) and all(
+        now - timedelta(days=1) <= p.policy.reference_at < now for p in body.policies
+    )
+    captured = mixed.capture(market, payload, run_id, body, now) if active else None
+    clear, stopped = check_interrupts(
+        mode,
+        market,
+        payload,
+        owner,
+        run_id,
+        digest,
+        auth_version,
+        pin,
+        captured,
+        deps,
+        policies,
+        now,
+    )
+    return clear, stopped, captured, pin
+
+
 def replay(
     mode: Connection[Any],
     market: Connection[Any],
@@ -1442,6 +1489,19 @@ def replay(
         if body is not None:
             raise store.Conflict("managed mixed run requires worker evaluation")
     now = ingress.market_snapshot(market)
+    target = mode.execute(
+        "SELECT ordinal FROM workflow.committed_mixed_history WHERE run_id=%s AND request_id=%s",
+        (run_id, request_id),
+    ).fetchone()
+    independent = None
+    if action_mode and (automatic or clock_only) and target is None:
+        # Terminal safety precedes even ordinary history integrity and clock
+        # admission. A nonterminal observation does not bypass either gate.
+        independent = enrolled_interrupt_snapshot(
+            mode, market, payload, owner, run_id, digest, auth_version, now
+        )
+        if independent is not None and independent[1]:
+            return None
     totals = mode.execute(
         "SELECT count(*),COALESCE(max(ordinal),0),min(auth_version),max(auth_version) "
         "FROM workflow.committed_mixed_history WHERE run_id=%s",
@@ -1453,10 +1513,6 @@ def replay(
         raise store.Conflict("mixed ledger ordinal gap")
     if count and (first_auth, last_auth) != (auth_version, auth_version):
         raise PermissionDenied("mixed sequence authority changed")
-    target = mode.execute(
-        "SELECT ordinal FROM workflow.committed_mixed_history WHERE run_id=%s AND request_id=%s",
-        (run_id, request_id),
-    ).fetchone()
     if body is not None:
         mixed.contracts(payload, body)
     if target is None and not append:
@@ -1691,9 +1747,16 @@ def replay(
         boundary(graph, state, now)[1]
         and all(now - timedelta(days=1) <= p.policy.reference_at < now for p in body.policies)
     )
-    captured = mixed.capture(market, payload, run_id, body, now) if can_capture else None
+    if independent is not None:
+        if independent[3] != pin:
+            raise PermissionDenied("interrupt and mixed authority mismatch")
+        captured = independent[2] if can_capture else None
+    else:
+        captured = mixed.capture(market, payload, run_id, body, now) if can_capture else None
     stop_clear = True
-    if action_mode and (automatic or clock_only):
+    if independent is not None:
+        stop_clear = independent[0]
+    elif action_mode and (automatic or clock_only):
         stop_clear, stopped = check_interrupts(
             mode,
             market,
