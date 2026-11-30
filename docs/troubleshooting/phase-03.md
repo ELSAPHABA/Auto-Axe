@@ -1,5 +1,11 @@
 # Phase 3 트러블슈팅
 
+## TS-03-54 — Worker 등록부터 최초 독립 Interrupt 감시
+
+- 신규 managed action enrollment에서 검증된 seed/동일 market snapshot으로 independent Stop 최초 평가. Worker 등록 FK를 먼저 저장하되 동일 transaction 내에서 journal/terminal audit/stop 처리. 실패하면 등록과 원장 함께 rollback, 최초 TRUE는 active return 없이 stopped, 반복 등록은 기준점을 갱신하지 않음.
+- 초기 mypy GroupPolicy 타입 경로 수정, 최초 PG17 FK 위반을 transaction 내 등록 순서 수정으로 해결. 최종 PG17 2 passed (187.39s), static pass. [Session59](../../.ai-context/phases/phase-03/2026-11-30-59.md) 상세 시험 및 한계.
+- 비통합 523 passed (18.38s). HTTPS push 인증 재실패(exit128), Session58/59 로컬 커밋 보존. 인증 복구 필요.
+
 ## TS-03-53 — Stateless Level Interrupt 감시 공백
 
 - Level/복합 Stop도 중간 TRUE를 놓치고 최신 FALSE가 될 수 있어 managed mixed action worker의 nonterminal stateless path를 기존 독립 참조 원장에 포함. Missing version/continuity gap 이후 sticky UNKNOWN 및 pending/new action 차단, 현재 직접 검증된 stateless TRUE의 terminal fast path 우선 유지. 초기 관측 이전 원본을 소급 복원하지 않음.

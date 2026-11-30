@@ -11,7 +11,7 @@ from autoaxe.domain import workflow_mixed_checkpoint as checkpoint
 from autoaxe.domain import workflow_mixed_clock as clock
 from autoaxe.domain import workflow_path_audit as path_audit
 from autoaxe.domain.canonical import canonical_sha256
-from autoaxe.domain.stock_groups import Id, Model, Time
+from autoaxe.domain.stock_groups import GroupPolicy, Id, Model, Time
 from autoaxe.domain.types import decimal_string, utc_string
 from autoaxe.domain.workflow_committed_actions import condition_graph, has_actions
 from autoaxe.domain.workflow_committed_clock import boundary
@@ -1249,6 +1249,64 @@ class WitnessDeadline(ValueError):
     """Rollback the batch if its generation expires during persistence."""
 
 
+def check_interrupts(
+    mode: Connection[Any],
+    market: Connection[Any],
+    payload: store.Imported,
+    owner: str,
+    run_id: str,
+    digest: str,
+    auth_version: int,
+    pin: str,
+    captured: mixed.Capture | None,
+    deps: dict[str, tuple[str, int]],
+    policies: dict[tuple[str, int], GroupPolicy],
+    now: datetime,
+) -> tuple[bool, bool]:
+    """Independent Stop evaluation, under the caller's mode run lock."""
+    stops = actions.stop_results(payload, captured, now, defer_scalar_stateful=True)
+    from autoaxe.infrastructure import workflow_scalar_interrupt
+
+    journal_stops: dict[str, NodeResult] = {}
+    # A proven stateless Stop wins even if a separate stateful lane has
+    # unavailable or corrupt history. Never delay an already proven Stop.
+    if not any(v.effective == Truth.TRUE for v in stops.values()):
+        # Even a stateless level may have transiently achieved Stop
+        # between two polls. Journal its nonterminal observations and
+        # never let a detected coverage gap authorize a new action.
+        journal_stops = workflow_scalar_interrupt.poll(
+            mode,
+            market,
+            payload,
+            run_id,
+            auth_version,
+            pin,
+            captured,
+            deps,
+            now,
+            policies=policies,
+            include_stateless=True,
+        )
+        stops.update(journal_stops)
+    if any(v.effective == Truth.TRUE for v in stops.values()):
+        assert captured is not None
+        actions.record_interrupt(
+            mode,
+            payload,
+            run_id,
+            now,
+            pin,
+            captured,
+            stops,
+            scalar_history=workflow_scalar_interrupt.terminal_links(
+                mode, run_id, journal_stops, now
+            ),
+        )
+        store.stop_run(mode, owner, run_id, digest, reason="interrupt")
+        return False, True
+    return all(v.effective == Truth.FALSE for v in stops.values()), False
+
+
 def replay(
     mode: Connection[Any],
     market: Connection[Any],
@@ -1265,6 +1323,7 @@ def replay(
     poll_scope: str | None = None,
     refresh_series: frozenset[str] = frozenset(),
     intent_enabled: bool = False,
+    initial_enrollment_scope: str | None = None,
 ) -> MixedSequenceResult | None:
     if (clock_only and automatic) or ((clock_only or automatic) and body is not None):
         raise ValueError("mixed worker derives policies from committed history")
@@ -1324,6 +1383,16 @@ def replay(
     if target is None and not append:
         raise KeyError("mixed request not found")
     end = target[0] if target else maximum
+    if initial_enrollment_scope is not None and (
+        append
+        or managed is not None
+        or fixture.stopped
+        or fixture.evaluation_seq
+        or target is None
+        or end != maximum
+        or not has_actions(payload.graph)
+    ):
+        raise store.Conflict("invalid initial interrupt enrollment")
     # Refresh selection needs the actual previous evaluation, including child
     # invocation results. Replay the last bounded segment at a boundary.
     base = read_anchor(mode, run_id, end - 1 if target or (automatic and poll_scope) else end)
@@ -1429,6 +1498,47 @@ def replay(
             chain = chain_start(previous_hash)
             pool = {i: pool[i] for i in {link.ordinal for link in anchor.state.links}}
         if frame.request_id == request_id:
+            if initial_enrollment_scope is not None:
+                current_body = normalized(frame.policies, now)
+                pin = authority(market, payload, current_body)
+                if pin != frame.authority_hash:
+                    raise PermissionDenied("initial interrupt authority changed")
+                policies, _, deps = mixed.contracts(payload, current_body)
+                active = boundary(condition_graph(payload.graph), state, now)[1] and all(
+                    now - timedelta(days=1) <= p.policy.reference_at < now
+                    for p in current_body.policies
+                )
+                captured = (
+                    mixed.capture(market, payload, run_id, current_body, now) if active else None
+                )
+                # The independent journal and terminal audit refer to the
+                # worker row. Neither becomes visible before this transaction
+                # commits; a failed initial proof rolls registration back too.
+                mode.execute(
+                    "INSERT INTO workflow.committed_mixed_workers "
+                    "(run_id,auth_version,policy_hash,refresh_scope,intent_enabled) "
+                    "VALUES (%s,%s,%s,%s,true)",
+                    (
+                        run_id,
+                        auth_version,
+                        readiness.policy_hash(frame.policies),
+                        initial_enrollment_scope,
+                    ),
+                )
+                check_interrupts(
+                    mode,
+                    market,
+                    payload,
+                    owner,
+                    run_id,
+                    digest,
+                    auth_version,
+                    pin,
+                    captured,
+                    deps,
+                    policies,
+                    now,
+                )
             result = result.model_copy(
                 update={
                     "paths": path_audit.build(
@@ -1492,47 +1602,22 @@ def replay(
     captured = mixed.capture(market, payload, run_id, body, now) if can_capture else None
     stop_clear = True
     if action_mode and (automatic or clock_only):
-        stops = actions.stop_results(payload, captured, now, defer_scalar_stateful=True)
-        from autoaxe.infrastructure import workflow_scalar_interrupt
-
-        journal_stops: dict[str, NodeResult] = {}
-        # A proven stateless Stop wins even if a separate stateful lane has
-        # unavailable or corrupt history. Never delay an already proven Stop.
-        if not any(v.effective == Truth.TRUE for v in stops.values()):
-            # Even a stateless level may have transiently achieved Stop
-            # between two polls. Journal its nonterminal observations and
-            # never let a detected coverage gap authorize a new action.
-            journal_stops = workflow_scalar_interrupt.poll(
-                mode,
-                market,
-                payload,
-                run_id,
-                auth_version,
-                pin,
-                captured,
-                deps,
-                now,
-                policies=policies,
-                include_stateless=True,
-            )
-            stops.update(journal_stops)
-        if any(v.effective == Truth.TRUE for v in stops.values()):
-            assert captured is not None
-            actions.record_interrupt(
-                mode,
-                payload,
-                run_id,
-                now,
-                pin,
-                captured,
-                stops,
-                scalar_history=workflow_scalar_interrupt.terminal_links(
-                    mode, run_id, journal_stops, now
-                ),
-            )
-            store.stop_run(mode, owner, run_id, digest, reason="interrupt")
+        stop_clear, stopped = check_interrupts(
+            mode,
+            market,
+            payload,
+            owner,
+            run_id,
+            digest,
+            auth_version,
+            pin,
+            captured,
+            deps,
+            policies,
+            now,
+        )
+        if stopped:
             return None
-        stop_clear = all(v.effective == Truth.FALSE for v in stops.values())
     if automatic and clock.needed(graph, state, now, invalidate=False, workflows=workflows):
         raise readiness.ClockPollPending("mixed clock transition due")
     generation = refresh.pending(mode, run_id) if automatic else None

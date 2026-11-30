@@ -79,18 +79,33 @@ def run_once(
                     if last is None:
                         raise store.Conflict("seed mixed sequence before enrollment")
                     frame = sequence.Frame.model_validate(last[1])
-                    verified = sequence.replay(mode, market, owner, run_id, digest, row[0], last[0])
+                    verified = sequence.replay(
+                        mode,
+                        market,
+                        owner,
+                        run_id,
+                        digest,
+                        row[0],
+                        last[0],
+                        initial_enrollment_scope=poll_scope
+                        if managed is None and intent_enabled
+                        else None,
+                    )
                     assert verified is not None
                     pin = row[0], readiness.policy_hash(frame.policies), poll_scope, intent_enabled
                     if managed is not None and managed != pin:
                         raise store.Conflict("mixed worker enrollment changed")
                     if managed is None:
-                        mode.execute(
-                            "INSERT INTO workflow.committed_mixed_workers "
-                            "(run_id,auth_version,policy_hash,refresh_scope,intent_enabled) "
-                            "VALUES (%s,%s,%s,%s,%s)",
-                            (run_id, *pin),
-                        )
+                        if intent_enabled:
+                            if store._run(mode, owner, run_id, digest)[1].stopped:
+                                return "stopped"
+                        else:
+                            mode.execute(
+                                "INSERT INTO workflow.committed_mixed_workers "
+                                "(run_id,auth_version,policy_hash,refresh_scope,intent_enabled) "
+                                "VALUES (%s,%s,%s,%s,%s)",
+                                (run_id, *pin),
+                            )
                     return "active"
                 if evaluate and managed is None:
                     raise store.Conflict("mixed worker not enrolled")

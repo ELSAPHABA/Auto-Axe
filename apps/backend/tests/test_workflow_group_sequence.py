@@ -1862,6 +1862,21 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
                         (level_run,),
                     ).fetchall()
 
+            initial_history = level_history()
+            assert len(initial_history) == 1
+            assert initial_history[0][1]["as_of"] == simulated.isoformat().replace("+00:00", "Z")
+            assert initial_history[0][1]["coverage"] == "observed"
+            assert (
+                mixed_clock_once(
+                    *level_args,
+                    enroll=True,
+                    poll_scope="yahoo-treasury",
+                    intent_enabled=True,
+                )
+                == "active"
+            )
+            assert level_history() == initial_history
+
             with monkeypatch.context() as interval:
                 interval.setattr(workflow_scalar_interrupt, "CHECKPOINT_INTERVAL", 2)
                 simulated += timedelta(milliseconds=10)
@@ -1924,6 +1939,131 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
                     ).fetchone() == (1,)
                 assert level_history() == history
                 assert mixed_clock_once(*level_args, **action_opts) == "stopped"
+            # First current TRUE is evaluated before enrollment becomes active.
+            # The registration FK remains as audit evidence, but the run
+            # commits stopped, never as an active worker.
+            initial_stop_run = "mixed-initial-level-stop"
+            assert (
+                owner.post(
+                    ROOT + "/dry-runs",
+                    json={
+                        "run_id": initial_stop_run,
+                        "workflow_id": level_graph.workflow_id,
+                        "workflow_version": 1,
+                        "approval_hash": level_graph.approval_hash(),
+                    },
+                ).status_code
+                == 200
+            )
+            response = owner.post(
+                ROOT + f"/dry-runs/{initial_stop_run}/mixed-sequence/seed",
+                json=refresh_body,
+            )
+            assert response.status_code == 200, response.text
+            initial_stop_args = (app, dry, reader, OWNER, initial_stop_run)
+            assert (
+                mixed_clock_once(
+                    *initial_stop_args,
+                    enroll=True,
+                    poll_scope="yahoo-treasury",
+                    intent_enabled=True,
+                )
+                == "stopped"
+            )
+            with psycopg.connect(dry) as c:
+                assert c.execute(
+                    "SELECT count(*) FROM workflow.committed_mixed_workers WHERE run_id=%s",
+                    (initial_stop_run,),
+                ).fetchone() == (1,)
+                assert c.execute(
+                    "SELECT count(*) FROM workflow.committed_mixed_history WHERE run_id=%s",
+                    (initial_stop_run,),
+                ).fetchone() == (1,)
+                proof = c.execute(
+                    "SELECT evidence FROM workflow.committed_mixed_interrupts WHERE run_id=%s",
+                    (initial_stop_run,),
+                ).fetchone()[0]
+                assert proof["stops"]["interrupt"]["effective"] == "TRUE"
+                assert "scalar_history" not in proof
+            assert mixed_clock_once(*initial_stop_args) == "stopped"
+            # Distinct originals missed after enrollment, before the first
+            # Clock poll, must be fenced from the enrolled starting vector.
+            first_gap_run = "mixed-first-poll-gap"
+            next_scalar("first-gap-seed", "4.4")
+            assert (
+                owner.post(
+                    ROOT + "/dry-runs",
+                    json={
+                        "run_id": first_gap_run,
+                        "workflow_id": level_graph.workflow_id,
+                        "workflow_version": 1,
+                        "approval_hash": level_graph.approval_hash(),
+                    },
+                ).status_code
+                == 200
+            )
+            response = owner.post(
+                ROOT + f"/dry-runs/{first_gap_run}/mixed-sequence/seed",
+                json=refresh_body,
+            )
+            assert response.status_code == 200, response.text
+            first_gap_args = (app, dry, reader, OWNER, first_gap_run)
+            # Failed first capture is not allowed to register a worker or
+            # leave a partial initial journal, even after a frame INSERT.
+            real_initial_seal = workflow_scalar_interrupt.Ledger.seal
+
+            def failed_initial_seal(ledger, digest):
+                real_initial_seal(ledger, digest)
+                raise store.Conflict("initial interrupt write failure")
+
+            with monkeypatch.context() as failure:
+                failure.setattr(workflow_scalar_interrupt.Ledger, "seal", failed_initial_seal)
+                with pytest.raises(store.Conflict, match="initial interrupt write failure"):
+                    mixed_clock_once(
+                        *first_gap_args,
+                        enroll=True,
+                        poll_scope="yahoo-treasury",
+                        intent_enabled=True,
+                    )
+            with psycopg.connect(dry) as c:
+                assert c.execute(
+                    "SELECT count(*) FROM workflow.committed_mixed_workers WHERE run_id=%s",
+                    (first_gap_run,),
+                ).fetchone() == (0,)
+                assert c.execute(
+                    "SELECT count(*) FROM workflow.committed_scalar_interrupt_history "
+                    "WHERE run_id=%s",
+                    (first_gap_run,),
+                ).fetchone() == (0,)
+            assert (
+                mixed_clock_once(
+                    *first_gap_args,
+                    enroll=True,
+                    poll_scope="yahoo-treasury",
+                    intent_enabled=True,
+                )
+                == "active"
+            )
+            next_scalar("first-gap-missed", "5.1")
+            next_scalar("first-gap-latest", "4.4")
+            assert mixed_clock_once(*first_gap_args) in {"clocked", "idle"}
+            with psycopg.connect(dry) as c:
+                frames = c.execute(
+                    "SELECT frame FROM workflow.committed_scalar_interrupt_history "
+                    "WHERE run_id=%s ORDER BY ordinal",
+                    (first_gap_run,),
+                ).fetchall()
+                assert [f["coverage"] for (f,) in frames] == ["observed", "uncertain"]
+            next_scalar("first-gap-action-hit", "4.6")
+            assert mixed_clock_once(*first_gap_args, **action_opts) == "evaluated"
+            with psycopg.connect(dry) as c:
+                assert c.execute(
+                    "SELECT count(*) FROM workflow.committed_mixed_action_attempts WHERE run_id=%s",
+                    (first_gap_run,),
+                ).fetchone() == (0,)
+                assert mixed_refresh.pending(c, first_gap_run) is None
+            next_scalar("first-gap-actual-stop", "5.2")
+            assert mixed_clock_once(*first_gap_args) == "stopped"
             # Independent temporal child: clock due does not promote the
             # same market observation to a completed wait or a new hit.
             temporal_raw = scalar_child.model_dump(mode="json")
