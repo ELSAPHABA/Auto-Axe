@@ -214,7 +214,7 @@ def contracts(
                     raise store.Conflict("unsupported or unpinned mixed group policy")
     if len(deps) > 32:
         raise store.Conflict("mixed scalar capacity")
-    stop_graphs(graph, children)
+    stop_graphs(graph, children, allow_scalar_stateful=True)
     for node in graph.nodes:
         if isinstance(node, IntentNode):
             mapped_symbol(node)

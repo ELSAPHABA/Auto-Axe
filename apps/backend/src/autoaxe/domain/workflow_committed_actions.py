@@ -23,6 +23,7 @@ from autoaxe.domain.workflow_core import (
     NodeResult,
     Truth,
     WorkflowConditionNode,
+    group_pins,
     validate_dependencies,
 )
 
@@ -48,12 +49,16 @@ def condition_graph(graph: Graph) -> Graph:
 
 
 def stop_graphs(
-    graph: Graph, workflows: dict[tuple[str, int], Graph] | None = None
+    graph: Graph,
+    workflows: dict[tuple[str, int], Graph] | None = None,
+    *,
+    allow_scalar_stateful: bool = False,
 ) -> dict[str, Graph]:
-    """Independent stateless paths, including pinned condition-only invocations.
+    """Independent paths, including pinned condition-only invocations.
 
     Check the complete child graph, not just its output ancestors: evaluation
     visits the full pinned definition and requires its complete source set.
+    Stateful scalar comparisons require the explicitly opted-in replay lane.
     """
     definitions = workflows or {}
     nodes = {n.node_id: n for n in graph.nodes}
@@ -62,9 +67,10 @@ def stop_graphs(
 
     def check_node(n: Node) -> None:
         if isinstance(n, (IndicatorNode, GroupNode, GroupMemberNode, GroupCompareNode)):
-            if n.config.trigger != "level" or (
-                isinstance(n, GroupNode) and n.config.metric == "GROUP_RETURN_SPEED"
-            ):
+            if (
+                n.config.trigger != "level"
+                and not (allow_scalar_stateful and isinstance(n, IndicatorNode))
+            ) or (isinstance(n, GroupNode) and n.config.metric == "GROUP_RETURN_SPEED"):
                 raise ValueError("committed interrupt requires stateless level sources")
         elif isinstance(n, WorkflowConditionNode):
             key = n.config.workflow_id, n.config.workflow_version
@@ -102,11 +108,25 @@ def stop_graphs(
         )
         # The original dependency validator enforces pin identity, expanded
         # size/depth/cycle limits and the child condition-only contract.
-        validate_dependencies(independent, definitions)
+        referenced = validate_dependencies(independent, definitions)
         for key in seen:
             check_node(nodes[key])
         result[stop.node_id] = independent
+        subtree = tuple(n for g in (independent, *referenced) for n in g.nodes)
+        if any(isinstance(n, IndicatorNode) and n.config.trigger != "level" for n in subtree):
+            if any(group_pins(n) for n in subtree):
+                raise ValueError("stateful committed interrupt requires scalar-only subtree")
     return result
+
+
+def stateful_stop(graph: Graph, workflows: dict[tuple[str, int], Graph]) -> bool:
+    """Classify an already validated projected Stop path."""
+    referenced = validate_dependencies(graph, workflows)
+    return any(
+        isinstance(n, IndicatorNode) and n.config.trigger != "level"
+        for g in (graph, *referenced)
+        for n in g.nodes
+    )
 
 
 def mapped_symbol(node: IntentNode) -> str:

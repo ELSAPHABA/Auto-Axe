@@ -36,11 +36,24 @@ if TYPE_CHECKING:
 
 
 def stop_results(
-    payload: "Imported", capture: "Capture | None", at: datetime
+    payload: "Imported",
+    capture: "Capture | None",
+    at: datetime,
+    *,
+    defer_scalar_stateful: bool = False,
 ) -> dict[str, NodeResult]:
     results = {}
     children = {(g.workflow_id, g.workflow_version): g for g in payload.children}
-    for key, graph in action.stop_graphs(payload.graph, children).items():
+    for key, graph in action.stop_graphs(
+        payload.graph, children, allow_scalar_stateful=defer_scalar_stateful
+    ).items():
+        if action.stateful_stop(graph, children):
+            results[key] = NodeResult(
+                raw=Truth.UNKNOWN,
+                effective=Truth.UNKNOWN,
+                reason="stateful_interrupt_replay_required",
+            )
+            continue
         referenced = validate_dependencies(graph, children)
         workflows = {(g.workflow_id, g.workflow_version): g for g in referenced}
         nodes = tuple(n for g in (graph, *referenced) for n in g.nodes)
@@ -78,11 +91,15 @@ def record_interrupt(
     authority: str,
     capture: "Capture",
     results: dict[str, NodeResult],
+    *,
+    scalar_history: dict[str, dict[str, Any]] | None = None,
 ) -> None:
     evidence = {
         "refs": capture.evidence,
         "stops": {k: v.model_dump(mode="json", exclude={"value"}) for k, v in results.items()},
     }
+    if scalar_history:
+        evidence["scalar_history"] = scalar_history
     mode.execute(
         """INSERT INTO workflow.committed_mixed_interrupts
            (run_id,as_of,approval_hash,authority_hash,evidence,evidence_hash)

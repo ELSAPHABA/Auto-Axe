@@ -10,8 +10,18 @@ from test_workflow_mixed_preview import definitions, event, policy
 
 from autoaxe.domain import workflow_committed_actions as action
 from autoaxe.domain.workflow_calendar import XNYS_VERSION
-from autoaxe.domain.workflow_core import Graph, IntentNode, NodeResult, Truth
+from autoaxe.domain.workflow_core import (
+    CommittedObservation,
+    Graph,
+    IntentNode,
+    NodeResult,
+    RunState,
+    Truth,
+)
 from autoaxe.infrastructure import workflow_mixed_actions as journal
+from autoaxe.infrastructure import workflow_mixed_sequence as sequence
+from autoaxe.infrastructure import workflow_scalar_interrupt as scalar_interrupt
+from autoaxe.infrastructure import workflow_store as store
 from autoaxe.infrastructure.workflow_mixed_preview import Capture
 from autoaxe.infrastructure.workflow_store import Imported
 
@@ -224,4 +234,115 @@ def test_independent_nested_group_interrupt_and_missing_input():
     with pytest.raises(ValueError, match="stateless"):
         action.stop_graphs(
             changed, {(g.workflow_id, g.workflow_version): g for g in (stateful_child, stateful)}
+        )
+
+
+@pytest.mark.parametrize(
+    ("trigger", "values", "expected"),
+    [
+        ("cross_up", ("4", "6"), (Truth.UNKNOWN, Truth.TRUE)),
+        ("cross_down", ("6", "4"), (Truth.UNKNOWN, Truth.TRUE)),
+        ("reverse_down", ("5", "7", "6"), (Truth.FALSE, Truth.FALSE, Truth.TRUE)),
+        ("reverse_up", ("5", "3", "4"), (Truth.FALSE, Truth.FALSE, Truth.TRUE)),
+    ],
+)
+def test_scalar_interrupt_replay_and_gap(monkeypatch, trigger, values, expected):
+    raw = graph().model_dump(mode="json")
+    halt = next(n for n in raw["nodes"] if n["node_id"] == "halt")
+    halt["config"].update(trigger=trigger, freshness_seconds=10)
+    if trigger.startswith("reverse"):
+        halt["config"]["reversal"] = "1"
+    g = Graph.model_validate(raw)
+    with pytest.raises(ValueError, match="stateless"):
+        action.stop_graphs(g)
+    projected = action.stop_graphs(g, allow_scalar_stateful=True)["stop"]
+    assert action.stateful_stop(projected, {})
+    values_by_ref = {}
+
+    def original(_market, ref, unit, ttl, at, now):
+        assert unit == "percent" and ttl == 10
+        assert ref.source_event_at <= at <= now
+        return CommittedObservation(
+            series_id=ref.series_id,
+            observation_id=ref.observation_id,
+            unit=unit,
+            value=values_by_ref[ref.observation_id],
+            source_event_at=ref.source_event_at,
+            available_at=ref.available_at,
+        )
+
+    monkeypatch.setattr(sequence, "scalar_value", original)
+    deps = {"UST_5Y": ("percent", 10)}
+
+    def frame(ordinal, version, value, at, previous=None):
+        ref = sequence.ScalarRef(
+            series_id="UST_5Y",
+            series_version=version,
+            observation_id=f"obs-{version}",
+            event_id=f"event-{version}",
+            revision=1,
+            permission_version=1,
+            mapping_version=1,
+            source_event_at=at,
+            available_at=at,
+            ingested_at=at,
+            envelope_hash="a" * 64,
+            payload_hash="b" * 64,
+        )
+        values_by_ref[ref.observation_id] = value
+        return scalar_interrupt.Frame(
+            run_id="run",
+            stop_id="stop",
+            ordinal=ordinal,
+            as_of=at,
+            approval_hash=g.approval_hash(),
+            authority_hash="c" * 64,
+            auth_version=1,
+            refs={"UST_5Y": ref},
+            reason="ready",
+            previous_hash=previous,
+        )
+
+    state, last = RunState(run_id="independent"), None
+    frames = []
+    for ordinal, (value, truth) in enumerate(zip(values, expected, strict=True), 1):
+        f = frame(ordinal, ordinal, value, NOW + timedelta(seconds=ordinal))
+        state, result, digest = scalar_interrupt.advance(
+            None, projected, {}, deps, state, last, f, f.as_of
+        )
+        assert result.effective == truth
+        frames.append((f, digest))
+        last = f
+    replay = RunState(run_id="independent")
+    last = None
+    for f, digest in frames:
+        replay, _, actual = scalar_interrupt.advance(
+            None, projected, {}, deps, replay, last, f, frames[-1][0].as_of
+        )
+        assert actual == digest
+        last = f
+    assert replay == state
+
+    # A skipped source version or an expired prior observation cannot prove
+    # a crossing/reversal. Verify the transition is reconstructed from scratch.
+    first = frames[0][0]
+    initial, _, _ = scalar_interrupt.advance(
+        None, projected, {}, deps, RunState(run_id="independent"), None, first, first.as_of
+    )
+    for version, seconds in ((3, 2), (2, 12)):
+        # Use fresh ids for this independent scenario.
+        f = frame(2, version + 10, values[-1], NOW + timedelta(seconds=seconds))
+        f = f.model_copy(
+            update={
+                "refs": {"UST_5Y": f.refs["UST_5Y"].model_copy(update={"series_version": version})}
+            }
+        )
+        _, result, _ = scalar_interrupt.advance(
+            None, projected, {}, deps, initial, first, f, f.as_of
+        )
+        assert result.effective != Truth.TRUE
+    regressed = frame(2, 1, values[0], NOW + timedelta(seconds=2))
+    with pytest.raises(store.Conflict, match="source regression"):
+        scalar_interrupt.advance(
+            None, projected, {}, deps, initial, first, regressed, regressed.as_of
         )

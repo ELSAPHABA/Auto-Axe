@@ -1,5 +1,11 @@
 # Phase 3 트러블슈팅
 
+## TS-03-40 — 상태형 스칼라 Interrupt 독립 원장
+
+- 기존 mixed history는 refresh 대기 중 진행이 멈출 수 있으므로 상태형 Stop의 previous value/extreme을 단순 fresh RunState 또는 일반 history로 대체하지 않는다. 0057 DRY_RUN 전용 append-only per-stop reference journal; 독립 subtree original refs/hash 및 현재 authority 검증, 동일 vector dedupe, gap/TTL/session reset, numeric memory는 RAM replay에만 존재. TRUE terminal frame/result hash를 Stop evidence에 연결하고 기존 run lock/atomic cancel 유지. 64 frame 상한 이후 새 frame Conflict (checkpoint 필요), stateful group/latch/timer 미지원.
+- 첫 통합 실행 1 passed / 1 failed (122.35s): 신규 Interrupt history 테스트의 지역 변수 `recorded`가 기존 group history list를 덮어써 후속 `recorded[4]`에서 IndexError. `interrupt_recorded`로 분리, 제품 안전 계약 완화 없음. 추가 Ruff I001 import 순서 오류는 ruff check --fix로 수정. Pure 7 passed, nonintegration 504 passed/21 deselected, mypy 164 files, Ruff 295 files 및 schema check pass. Populated legacy upgrade 1 passed (20.32s). 최종 group/mixed PG17 2 passed (162.27s), exit0.
+- 전체 운영 완료가 아닌 bounded 구현 단면. 체크포인트·장기 replay 및 stateful group/timer/activation 등 후속 작업 필요. 실제 provider/실거래/운영 배포 없음. [Session 45](../../.ai-context/phases/phase-03/2026-11-30-45.md).
+
 ## TS-03-39 — 독립 Interrupt의 pinned child/group 확장
 
 - 기존에는 committed Stop의 root ancestor만 허용하고 child 호출 자체를 거부했다. 단순히 child 노드 타입만 허용하면 하위 원본 series/group 누락 또는 branch/stateful 조건의 임시 재평가가 발생할 수 있다. 기존 dependency validator로 hash/identity/cycle/size/depth/no-side-effect 검증 후 실제 참조된 모든 child definition에 stateless level/logic/fork/result/call 및 independent edge 제한을 적용. 실제 subtree 입력 및 definition만 evaluator에 전달. 누락은 UNKNOWN, TRUE는 기존 원자적 Stop/cancel 경로. 기존 권한/스냅샷/정규장/위험/실거래 차단 유지.

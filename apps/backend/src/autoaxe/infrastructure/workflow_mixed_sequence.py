@@ -724,10 +724,31 @@ def replay(
     captured = mixed.capture(market, payload, run_id, body, now) if can_capture else None
     stop_clear = True
     if action_mode and (automatic or clock_only):
-        stops = actions.stop_results(payload, captured, now)
+        stops = actions.stop_results(payload, captured, now, defer_scalar_stateful=True)
+        from autoaxe.infrastructure import workflow_scalar_interrupt
+
+        stateful_stops: dict[str, NodeResult] = {}
+        # A proven stateless Stop wins even if a separate stateful lane has
+        # unavailable or corrupt history. Never delay an already proven Stop.
+        if not any(v.effective == Truth.TRUE for v in stops.values()):
+            stateful_stops = workflow_scalar_interrupt.poll(
+                mode, market, payload, run_id, auth_version, pin, captured, deps, now
+            )
+            stops.update(stateful_stops)
         if any(v.effective == Truth.TRUE for v in stops.values()):
             assert captured is not None
-            actions.record_interrupt(mode, payload, run_id, now, pin, captured, stops)
+            actions.record_interrupt(
+                mode,
+                payload,
+                run_id,
+                now,
+                pin,
+                captured,
+                stops,
+                scalar_history=workflow_scalar_interrupt.terminal_links(
+                    mode, run_id, stateful_stops, now
+                ),
+            )
             store.stop_run(mode, owner, run_id, digest, reason="interrupt")
             return None
         stop_clear = all(v.effective == Truth.FALSE for v in stops.values())

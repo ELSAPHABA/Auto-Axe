@@ -1159,8 +1159,40 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
                 n for n in single_raw["nodes"] if n["node_id"] not in {"and", "target", "out"}
             ]
             single_raw["edges"] = [edge("c", "order"), edge("halt", "interrupt")]
+            scalar_child = Graph.model_validate(
+                {
+                    **graph_data(),
+                    "workflow_id": "mixed-scalar-stateful-stop",
+                    "reset_policy": {"calendar_version": XNYS_VERSION},
+                    "nodes": [
+                        node(
+                            "cross",
+                            "indicator",
+                            series_id="UST_10Y",
+                            unit="percent",
+                            threshold="5",
+                            trigger="cross_up",
+                        ),
+                        node("out", "condition_result"),
+                    ],
+                    "edges": [edge("cross", "out")],
+                }
+            )
+            single_raw["nodes"] = [
+                node(
+                    "halt",
+                    "workflow_condition",
+                    workflow_id=scalar_child.workflow_id,
+                    workflow_version=1,
+                    approval_hash=scalar_child.approval_hash(),
+                )
+                if n["node_id"] == "halt"
+                else n
+                for n in single_raw["nodes"]
+            ]
             single_graph = Graph.model_validate(single_raw)
             with psycopg.connect(app) as c:
+                store.save_definition(c, OWNER, scalar_child, 0)
                 store.save_definition(c, OWNER, single_graph, 0)
             next_scalar("single-seed-low", "4.4")
             single_run = "mixed-single-action-run"
@@ -1216,7 +1248,73 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
                 )
             simulated += timedelta(milliseconds=10)
             assert mixed_clock_once(*single_args, **action_opts) == "idle"
-            assert owner.post(ROOT + f"/dry-runs/{single_run}/stop").status_code == 200
+
+            def stop_history():
+                with psycopg.connect(dry) as c:
+                    return c.execute(
+                        "SELECT ordinal,frame,frame_hash,result_hash "
+                        "FROM workflow.committed_scalar_interrupt_history "
+                        "WHERE run_id=%s ORDER BY ordinal",
+                        (single_run,),
+                    ).fetchall()
+
+            interrupt_recorded = stop_history()
+            assert len(interrupt_recorded) == 3  # seed / distinct low / distinct high
+            assert all(
+                "value" not in ref
+                for _, frame, _, _ in interrupt_recorded
+                for ref in frame["refs"].values()
+            )
+            simulated += timedelta(milliseconds=10)
+            assert mixed_clock_once(*single_args) == "idle"
+            assert stop_history() == interrupt_recorded
+            next_scalar("single-low2", "4.4")
+            assert mixed_clock_once(*single_args, **action_opts) == "evaluated"
+            next_scalar("single-high2", "4.6")
+            assert mixed_clock_once(*single_args, **action_opts) == "evaluated"
+            with psycopg.connect(dry) as c:
+                assert mixed_refresh.pending(c, single_run) is not None
+            next_scalar("single-cross-stop", "5.1")
+            from autoaxe.infrastructure import workflow_scalar_interrupt
+
+            # Capacity must fail closed without changing the pending action.
+            prefix = stop_history()
+            with monkeypatch.context() as limited:
+                limited.setattr(workflow_scalar_interrupt, "MAX_FRAMES", len(prefix))
+                with pytest.raises(store.Conflict, match="history capacity"):
+                    mixed_clock_once(*single_args)
+            assert stop_history() == prefix
+            assert mixed_clock_once(*single_args) == "stopped"
+            history = stop_history()
+            assert history[:-1] == prefix
+            assert history[-1][1]["previous_hash"] == prefix[-1][2]
+            assert history[-1][2] == canonical_sha256(history[-1][1])
+            with psycopg.connect(dry) as c:
+                assert c.execute(
+                    "SELECT reason FROM workflow.stop_audit WHERE run_id=%s", (single_run,)
+                ).fetchone() == ("interrupt",)
+                assert c.execute(
+                    "SELECT status FROM workflow.committed_mixed_action_outcomes "
+                    "WHERE run_id=%s ORDER BY ordinal NULLS LAST",
+                    (single_run,),
+                ).fetchall() == [("rejected",), ("canceled",)]
+                assert mixed_refresh.pending(c, single_run) is None
+                proof = c.execute(
+                    "SELECT evidence FROM workflow.committed_mixed_interrupts WHERE run_id=%s",
+                    (single_run,),
+                ).fetchone()[0]
+                assert proof["stops"]["interrupt"]["effective"] == "TRUE"
+                assert proof["scalar_history"]["interrupt"] == {
+                    "ordinal": history[-1][0],
+                    "frame_hash": history[-1][2],
+                    "result_hash": history[-1][3],
+                }
+                with pytest.raises(InsufficientPrivilege), c.transaction():
+                    c.execute(
+                        "UPDATE workflow.committed_scalar_interrupt_history "
+                        "SET ordinal=ordinal WHERE false"
+                    )
+            assert mixed_clock_once(*single_args, **action_opts) == "stopped"
             # A distinct parent imports one pinned group-only child twice.
             # Use a short checkpoint interval in this isolated test run only;
             # the 32-frame production interval is exercised above.
