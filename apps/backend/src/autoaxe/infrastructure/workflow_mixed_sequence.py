@@ -28,6 +28,7 @@ from autoaxe.domain.workflow_core import (
 from autoaxe.domain.workflow_refresh_scope import Trace, refresh_targets
 from autoaxe.infrastructure import workflow_group_sequence as groups
 from autoaxe.infrastructure import workflow_ingress_evaluation as scalar
+from autoaxe.infrastructure import workflow_ingress_refresh as attribution
 from autoaxe.infrastructure import workflow_market_ingress as ingress
 from autoaxe.infrastructure import workflow_mixed_actions as actions
 from autoaxe.infrastructure import workflow_mixed_preview as mixed
@@ -95,6 +96,9 @@ class Frame(Model):
         default=(), exclude_if=lambda v: not v
     )
     witness_selection: WitnessSelection | None = Field(default=None, exclude_if=lambda v: v is None)
+    collection_origins: (
+        Annotated[tuple[attribution.CollectionOrigin, ...], Field(max_length=96)] | None
+    ) = Field(default=None, exclude_if=lambda v: v is None)
 
 
 class MixedSequenceResult(Model):
@@ -365,6 +369,7 @@ def witness_shape(frame: Frame, ordinal: int) -> Frame:
             "deferred_hits": (),
             "deferred_targets": (),
             "witness_selection": None,
+            "collection_origins": None,
         }
     )
 
@@ -499,6 +504,10 @@ def step(
             frame.witness_selection is not None
             and not (frame.pending_refresh or frame.witness_count)
         )
+        or (
+            frame.collection_origins is not None
+            and not (frame.pending_refresh or frame.witness_count)
+        )
     ):
         raise store.Conflict("invalid mixed witness replay frame")
     observations, snapshots = resolve(market, payload, frame, now) if evidence is None else evidence
@@ -585,6 +594,44 @@ def origin_selection(
     return WitnessSelection(hits=tuple(hits), targets=tuple(sorted(targets)))
 
 
+def collection_origins(
+    market: Connection[Any],
+    generation: refresh.Generation,
+    previous: Frame,
+    frame: Frame,
+    followup_at: datetime,
+) -> tuple[attribution.CollectionOrigin, ...]:
+    """Only classify original scalar advances from a complete witnessed vector."""
+    result = []
+    for sid in sorted(set(generation.targets) & frame.scalars.keys()):
+        ref = frame.scalars[sid]
+        prior = previous.scalars.get(sid)
+        if prior is None:
+            raise store.Conflict("mixed collection origin prior missing")
+        if ref == prior:
+            continue
+        if (
+            ref.series_id != sid
+            or ref.series_version != prior.series_version + 1
+            or ref.observation_id == prior.observation_id
+            or ref.source_event_at <= prior.source_event_at
+        ):
+            raise store.Conflict("mixed collection origin advance binding")
+        origin = attribution.collection_origin(market, generation, ref.model_dump(), followup_at)
+        if origin is not None:
+            result.append(origin)
+    return tuple(result)
+
+
+def origin_excluded(frame: Frame, targets: frozenset[str]) -> frozenset[str]:
+    origins = frame.collection_origins or ()
+    if [o.series_id for o in origins] != sorted({o.series_id for o in origins}) or not {
+        o.series_id for o in origins
+    } <= targets & frame.scalars.keys():
+        raise store.Conflict("mixed collection origin target binding")
+    return targets - {o.series_id for o in origins if o.classification == "independent"}
+
+
 def verify_origin(
     frame: Frame,
     previous: Frame,
@@ -642,7 +689,7 @@ def verify_replayed_selection(
     ).fetchone()
     if row is None or row[1] != state.reset_epoch:
         raise store.Conflict("mixed witness origin generation binding")
-    excluded = frozenset(row[2])
+    excluded = origin_excluded(frame, frozenset(row[2]))
     verify_origin(frame, previous, row[1], excluded, nodes=nodes, trace=trace)
     proof = frame.witness_selection
     assert proof is not None
@@ -717,7 +764,9 @@ def checked_frame(row: tuple[Any, ...], run_id: str, auth_version: int) -> Frame
     return frame
 
 
-def verify_witness_merge(mode: Connection[Any], frame: Frame) -> None:
+def verify_witness_merge(
+    mode: Connection[Any], frame: Frame, *, market: Connection[Any] | None = None
+) -> None:
     if not (frame.pending_refresh or frame.witness_count):
         return
     generation_id = frame.pending_refresh or frame.refresh_generation
@@ -777,6 +826,8 @@ def verify_witness_merge(mode: Connection[Any], frame: Frame) -> None:
     origin_keys: set[str] = set()
     origin_targets: set[str] = set()
     proven: bool | None = None
+    attributed: bool | None = None
+    followup_at = Frame.model_validate(span[-1][1]).as_of
     for index, (ordinal, raw, digest) in enumerate(span, 1):
         part = Frame.model_validate(raw)
         if (
@@ -817,8 +868,19 @@ def verify_witness_merge(mode: Connection[Any], frame: Frame) -> None:
         if proven is not None and marked != proven:
             raise store.Conflict("mixed witness partial origin evidence")
         proven = marked
+        has_attribution = part.collection_origins is not None
+        if attributed is not None and attributed != has_attribution:
+            raise store.Conflict("mixed collection origin partial evidence")
+        attributed = has_attribution
+        if has_attribution and (
+            not marked
+            or market is None
+            or collection_origins(market, gen, previous, part, followup_at)
+            != part.collection_origins
+        ):
+            raise store.Conflict("mixed collection origin proof binding")
         if part.witness_selection is not None:
-            verify_origin(part, previous, gen.epoch, frozenset(gen.targets))
+            verify_origin(part, previous, gen.epoch, origin_excluded(part, frozenset(gen.targets)))
             part_keys = {h.key for h in part.witness_selection.hits}
             if origin_keys.intersection(part_keys):
                 raise store.Conflict("mixed witness duplicate origin hit")
@@ -859,6 +921,8 @@ def history_rows(
     run_id: str,
     start: int,
     end: int,
+    *,
+    market: Connection[Any] | None = None,
 ) -> list[tuple[Any, ...]]:
     if not 0 <= end - start <= CHECKPOINT_INTERVAL:
         raise store.Conflict("mixed replay segment capacity")
@@ -877,6 +941,10 @@ def history_rows(
         raise store.Conflict("mixed history gap")
     verified: set[str] = set()
     for row in rows:
+        if row[4].get("collection_origins") is not None and not (
+            row[4].get("pending_refresh") or row[4].get("witness_count")
+        ):
+            raise store.Conflict("mixed collection origin outside witness replay")
         if row[4].get("refresh_generation") != row[7] or (
             row[7] is not None
             and (
@@ -889,7 +957,7 @@ def history_rows(
         if row[4].get("pending_refresh") or row[4].get("witness_count"):
             generation = row[4].get("pending_refresh") or row[4].get("refresh_generation")
             if generation not in verified:
-                verify_witness_merge(mode, Frame.model_validate(row[4]))
+                verify_witness_merge(mode, Frame.model_validate(row[4]), market=market)
                 verified.add(generation)
     return rows
 
@@ -936,7 +1004,7 @@ def restore_anchor(
     chain = chain_start(anchor.previous_hash)
     last_ready = previous[0].last_ready_ordinal if previous else None
     last_hash = previous[0].last_ready_hash if previous else None
-    rows = history_rows(mode, anchor.run_id, anchor.previous_ordinal, anchor.ordinal)
+    rows = history_rows(mode, anchor.run_id, anchor.previous_ordinal, anchor.ordinal, market=market)
     prior_time = None
     for row in rows:
         frame = checked_frame(row, anchor.run_id, auth_version)
@@ -959,7 +1027,7 @@ def restore_anchor(
     pool: checkpoint.Pool = {}
     ready_frame = None
     for ordinal in sorted(ordinals | {anchor.ordinal} | ({last_ready} if last_ready else set())):
-        row = history_rows(mode, anchor.run_id, ordinal - 1, ordinal)[0]
+        row = history_rows(mode, anchor.run_id, ordinal - 1, ordinal, market=market)[0]
         origin = checked_frame(row, anchor.run_id, auth_version)
         if origin.as_of > frame.as_of or origin.authority_hash != frame.authority_hash:
             raise store.Conflict("mixed checkpoint evidence binding")
@@ -1010,7 +1078,9 @@ def recover_anchor_projection(
         state, _, _, _ = restore_anchor(mode, market, payload, previous[0], auth_version, now)
     nodes: dict[str, NodeResult] = {}
     trace: Trace = {}
-    for row in history_rows(mode, anchor.run_id, anchor.previous_ordinal, anchor.ordinal):
+    for row in history_rows(
+        mode, anchor.run_id, anchor.previous_ordinal, anchor.ordinal, market=market
+    ):
         frame = checked_frame(row, anchor.run_id, auth_version)
         trace = {}
         state, result = step(market, payload, state, frame, now, trace=trace)
@@ -1123,6 +1193,14 @@ def plan_witness_merge(
             }
         )
         frame = with_speed(payload, frame, previous)
+        frame = frame.model_copy(
+            update={
+                "collection_origins": collection_origins(
+                    market, generation, previous, frame, current.as_of
+                ),
+            }
+        )
+        excluded = origin_excluded(frame, frozenset(generation.targets))
         evidence = resolve(market, payload, frame, current.as_of)
         trace = {}
         next_state, result = step(
@@ -1140,7 +1218,7 @@ def plan_witness_merge(
             trace,
             previous_nodes=previous_nodes,
             previous_trace=previous_trace,
-            excluded=frozenset(generation.targets),
+            excluded=excluded,
         )
         chosen: set[str] = set()
         if selected:
@@ -1154,9 +1232,7 @@ def plan_witness_merge(
             }
             selected = {p: k for p, k in selected.items() if k not in hits | seen}
             old, new = refresh.current_ids(previous), refresh.current_ids(frame)
-            advanced = {
-                sid for sid in new if new[sid] != old.get(sid) and sid not in generation.targets
-            }
+            advanced = {sid for sid in new if new[sid] != old.get(sid) and sid not in excluded}
             chosen = refresh_targets(series, links, set(selected), advanced) if selected else set()
             if chosen:
                 hits.update(selected.values())
@@ -1181,7 +1257,7 @@ def plan_witness_merge(
             frame,
             previous,
             generation.epoch,
-            frozenset(generation.targets),
+            excluded,
             nodes=marked.nodes,
             trace=trace,
         )
@@ -1417,7 +1493,7 @@ def replay(
             auth_version,
             now,
         )
-    rows = history_rows(mode, run_id, previous_ordinal, end)
+    rows = history_rows(mode, run_id, previous_ordinal, end, market=market)
     if base and rows and rows[0][4].get("witness_selection") is not None:
         previous_nodes, previous_trace = recover_anchor_projection(
             mode,

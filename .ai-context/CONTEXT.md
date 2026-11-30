@@ -4,6 +4,8 @@
 
 ## METADATA (메타데이터)
 
+- **최신 Phase 3 Session 63 (2026-11-30):** [admitted collection attribution in Mixed witness replay](phases/phase-03/2026-11-30-63.md). Base a9221dd local/remote matched; [Session62 Actions 46433792878](https://github.com/ELSAPHABA/Auto-Axe/actions/runs/46433792878) success. Mixed witnessed pending replay and fresh tail classify contiguous scalar target advances by exact admitted job proof, independent target hits selectable, response/legacy/cadence excluded; complete optional origin tuple verified in history/anchor restore. Final PG17 3 passed (309.73s), nonintegration 526 passed (22.46s), static pass. No new schema/API change. Phase3 IN_PROGRESS. **Session63 NEXT 우선**.
+
 - **최신 Phase 3 Session 62 (2026-11-30):** [admitted collection attribution in scalar receipt replay](phases/phase-03/2026-11-30-62.md). Base b291ed6 local/remote matched; [Session61 Actions 46429875921](https://github.com/ELSAPHABA/Auto-Axe/actions/runs/46429875921) success, Docker recovered. Migration 0062 market read-only admission query, exact generation/admission/job/original proof in pending scalar receipt frame; postcreation target independent hits eligible, response excluded, bounded replay and audit/checkpoint validation. Final PG17 8 passed (608.01s), nonintegration 525 passed (32.93s), static pass. Phase3 IN_PROGRESS. **Session62 NEXT 우선**.
 
 - **최신 Phase 3 Session 61 (2026-11-30):** [lease-fenced collection original provenance](phases/phase-03/2026-11-30-61.md). Base adcf341 local/remote matched; Session58–60 push recovered, [Session60 Actions 46424860766](https://github.com/ELSAPHABA/Auto-Axe/actions/runs/46424860766) success. Migration 0061 market-only append-only complete job original manifest, exact source/permission/mapping and original envelope binding, job result digest, duplicate/empty/failure semantics, shared refresh requires successful proof visible in evaluation snapshot. Phase1 PG17 1 passed (27.84s), nonintegration 524 passed/21 deselected/2 warnings (65.11s), static pass. Target Phase3 regression interrupted after two pass markers; final status unavailable, Docker engine unavailable. No deferred selector integration yet. Phase3 IN_PROGRESS. **Session61 NEXT 우선**.
@@ -248,6 +250,8 @@
 
 ## CURRENT STATE (현재 상태)
 
+**Session63 최신 보강:** condition-only Mixed witness merge now uses complete admitted-job original attribution for changed scalar target references, including final fresh followup. Same exclusion during planning and replay; complete classification tuple audited for all new frames. Action-bearing/non-witness path and arbitrary unobserved/group chronological ordering remain conservative.
+
 **Session62 최신 보강:** Scalar Ingress pending merge uses exact admitted job producer proof and per-origin frame marker to distinguish independently witnessed target receipts after generation creation from the actual collection response. Deferred independent hits carry forward, one fresh followup, admission/job/original audit including checkpoint restore. Legacy/cadence/unwitnessed paths remain conservative. Mixed/Group/Interrupt chronological replay remains open.
 
 **Session61 최신 보강:** generic market collection producer records complete lease-fenced new-original sets and binds job result hash, refresh completion checks same evidence in evaluation snapshot. Exact job-relative response/independent classification available; deferred merge selector binding and chronological Group/Mixed/Interrupt replay remain open. Prior push authentication recovered at entry.
@@ -379,6 +383,8 @@ Local workspace /elsaphaba/Auto-Axe; main at Phase 0 entry clean 577b6533d5a0938
 Planning performed by one assistant through GitHub connector; Phase 0 by one assistant through local coding tools. No delegated coding agents. Local process/cleanup evidence in phase log.
 
 ## NEXT (후속 작업)
+
+**Session63 최신 재개 순서:** [Session63 NEXT](phases/phase-03/2026-11-30-63.md#next) 우선. Verify exact CI; independently witnessed chronological Group/Mixed/Interrupt replay and earliest terminal prefix, action/activation/ordinals/editor/full acceptance.
 
 **Session62 최신 재개 순서:** [Session62 NEXT](phases/phase-03/2026-11-30-62.md#next) 우선. Verify exact CI, reuse admitted-job attribution in Mixed witness replay, then chronological independently witnessed Group/Mixed/Interrupt earliest terminal prefix, activation/ordinals/editor/full acceptance.
 

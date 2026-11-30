@@ -1,5 +1,11 @@
 # Phase 3 트러블슈팅
 
+## TS-03-58 — Mixed 관측 스냅샷의 admitted Job 출처 분류
+
+- Condition-only Mixed witness replay and fresh tail: exact contiguous scalar target reference, admitted collection proof, complete optional origin tuple. Independent target advances included in selector, responses/legacy/cadence excluded; full tuple recomputed on historical/anchor audit, partial marker/selection missing rejected. Existing group pair/TTL/continuity gates unchanged.
+- 초기 patch path 및 Ruff E501 수정. 최초 expanded PG17 (68.86s) 최초 관리형 Clock 이후 ready low frame 미확보로 generation 미생성; 실제 low frame 추가 후 1 passed (82.98s). Nonintegration 526 passed (22.46s), static pass. Actual group and scalar originals/job/DB clocks; synthetic session bounds only in fixture. [Session63](../../.ai-context/phases/phase-03/2026-11-30-63.md).
+- 최종 Group/Mixed + Ingress PG17 회귀 3 passed (309.73s), 2 dependency warnings, exit0.
+
 ## TS-03-57 — Refresh 대상 시리즈의 실제 Job 응답과 독립 원본 구분
 
 - 0062 market read-only admission 권한 및 immutable pending scalar receipt origin marker. Exact generation/admission/job/proof/original pins; actual response excluded, independent postcreation ready receipt selectable for next generation, fresh followup once. Historical/anchor audit verifies exact admission timestamp and evidence. Legacy/cadence/unwitnessed fallback unchanged.

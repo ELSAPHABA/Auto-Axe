@@ -8,6 +8,7 @@ from test_workflow_mixed_preview import definitions, mixed_graph, policy
 
 from autoaxe.domain.canonical import canonical_sha256
 from autoaxe.domain.workflow_core import EvaluationResult, NodeResult, RunState, Truth
+from autoaxe.infrastructure import workflow_ingress_refresh as attribution
 from autoaxe.infrastructure import workflow_mixed_sequence as sequence
 from autoaxe.infrastructure.workflow_mixed_preview import MixedPreviewInput, PinnedPolicy
 from autoaxe.infrastructure.workflow_mixed_refresh import Generation
@@ -106,6 +107,7 @@ def test_mixed_witness_planner_rejects_gaps_unknown_and_overflow():
             "deferred_hits",
             "deferred_targets",
             "witness_selection",
+            "collection_origins",
         }
         & raw.keys()
     )
@@ -228,3 +230,116 @@ def test_mixed_witness_origin_binds_nested_paths_and_exact_advanced_references()
             0,
             frozenset(),
         )
+
+
+def test_mixed_collection_origins_only_classify_contiguous_changed_targets(monkeypatch):
+    definitions_, p = definitions(), policy()
+    graph = mixed_graph(definitions_, p)
+    body = MixedPreviewInput(
+        policies=tuple(
+            PinnedPolicy(group_id=g.group_id, version=g.version, policy=p) for g in definitions_
+        )
+    )
+    source = sequence.ScalarRef(
+        series_id="UST_10Y",
+        series_version=1,
+        observation_id="old",
+        event_id="old-event",
+        revision=1,
+        permission_version=1,
+        mapping_version=1,
+        source_event_at=NOW,
+        available_at=NOW,
+        ingested_at=NOW,
+        envelope_hash="1" * 64,
+        payload_hash="2" * 64,
+    )
+    parent = sequence.Frame(
+        run_id="attribution-test",
+        request_id="parent",
+        ordinal=1,
+        approval_hash=graph.approval_hash(),
+        as_of=NOW,
+        policies=sequence.normalized(body, NOW),
+        authority_hash="3" * 64,
+        scalars={"UST_10Y": source},
+        groups=(),
+        reason="ready",
+    )
+    generation = Generation(
+        generation="4" * 64,
+        parent_ordinal=1,
+        frame_hash=canonical_sha256(parent.model_dump(mode="json")),
+        epoch=0,
+        targets=("UST_10Y",),
+        created_at=NOW,
+        deadline_at=NOW + timedelta(seconds=60),
+    )
+    at = NOW + timedelta(seconds=1)
+    advanced = source.model_copy(
+        update={
+            "series_version": 2,
+            "observation_id": "new",
+            "event_id": "new-event",
+            "source_event_at": at,
+            "available_at": at,
+            "ingested_at": at,
+        }
+    )
+    frame = parent.model_copy(
+        update={
+            "ordinal": 2,
+            "as_of": at,
+            "scalars": {"UST_10Y": advanced},
+            "pending_refresh": generation.generation,
+            "witness_hash": "5" * 64,
+        }
+    )
+    witness = attribution.CollectionOrigin(
+        series_id="UST_10Y",
+        job_id="job",
+        admission_hash="6" * 64,
+        admission_at=at,
+        result_hash="7" * 64,
+        classification="independent",
+    )
+    calls = []
+
+    def classify(market, gen, saved, followup):
+        calls.append((gen, saved, followup))
+        return witness
+
+    monkeypatch.setattr(attribution, "collection_origin", classify)
+    assert sequence.collection_origins(None, generation, parent, parent, at) == ()
+    assert calls == []
+    assert sequence.collection_origins(None, generation, parent, frame, at) == (witness,)
+    assert calls == [(generation, advanced.model_dump(), at)]
+    marked = frame.model_copy(update={"collection_origins": (witness,)})
+    assert sequence.origin_excluded(marked, frozenset(generation.targets)) == frozenset()
+    assert sequence.witness_shape(marked, 1).collection_origins is None
+    assert sequence.origin_excluded(
+        frame.model_copy(
+            update={
+                "collection_origins": (witness.model_copy(update={"classification": "response"}),)
+            }
+        ),
+        frozenset(generation.targets),
+    ) == frozenset(generation.targets)
+    assert sequence.origin_excluded(frame, frozenset(generation.targets)) == frozenset(
+        generation.targets
+    )
+    for forged in ((witness, witness), (witness.model_copy(update={"series_id": "UST_5Y"}),)):
+        with pytest.raises(Conflict, match="collection origin target binding"):
+            sequence.origin_excluded(
+                frame.model_copy(update={"collection_origins": forged}),
+                frozenset(generation.targets),
+            )
+    skipped = frame.model_copy(
+        update={
+            "scalars": {"UST_10Y": advanced.model_copy(update={"series_version": 3})},
+        }
+    )
+    with pytest.raises(Conflict, match="collection origin advance binding"):
+        sequence.collection_origins(None, generation, parent, skipped, at)
+    monkeypatch.setattr(attribution, "collection_origin", lambda *_: None)
+    assert sequence.collection_origins(None, generation, parent, frame, at) == ()

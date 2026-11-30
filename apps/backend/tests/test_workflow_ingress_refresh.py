@@ -1,6 +1,7 @@
 """Committed ingress refresh: real queue/ledger, no external transport."""
 
 import secrets
+from dataclasses import replace
 from datetime import UTC, datetime, time, timedelta
 from pathlib import Path
 
@@ -9,23 +10,30 @@ import pytest
 from psycopg.errors import InsufficientPrivilege
 from test_workflow_core import edge, node
 from test_workflow_db import IMAGE, OWNER, SCOPES
-from test_workflow_intraday_market import NOW
+from test_workflow_intraday_market import NOW, group, price
 from test_workflow_market_ingress import market_graph
 from testcontainers.postgres import PostgresContainer
 
 from autoaxe.application.market_worker import record_health, run_one, submit_collection
-from autoaxe.domain import workflow_calendar, workflow_committed_clock
+from autoaxe.domain import equity_price, workflow_calendar, workflow_committed_clock
 from autoaxe.domain.canonical import canonical_sha256
 from autoaxe.domain.market import Candidate
+from autoaxe.domain.stock_groups import GroupPolicy
 from autoaxe.domain.workflow_core import Graph
 from autoaxe.entrypoints.market_poll_cli import SCOPES as POLL_SCOPES
 from autoaxe.entrypoints.workflow_market_ingress_cli import run_once
+from autoaxe.entrypoints.workflow_mixed_clock_cli import run_once as mixed_once
+from autoaxe.infrastructure import workflow_group_sequence as group_sequence
 from autoaxe.infrastructure import workflow_ingress_evaluation as evaluation
 from autoaxe.infrastructure import workflow_ingress_refresh as refresh
+from autoaxe.infrastructure import workflow_intraday_market as intraday
 from autoaxe.infrastructure import workflow_market_ingress as ingress
+from autoaxe.infrastructure import workflow_mixed_refresh as mixed_refresh
+from autoaxe.infrastructure import workflow_mixed_sequence as mixed_sequence
 from autoaxe.infrastructure import workflow_store as store
 from autoaxe.infrastructure.db_bootstrap import provision
 from autoaxe.infrastructure.market_store import ingest, set_permission
+from autoaxe.infrastructure.workflow_mixed_preview import MixedPreviewInput, PinnedPolicy
 
 
 def refresh_graph():
@@ -942,3 +950,191 @@ def test_ingress_refresh_journal_and_barrier(monkeypatch):
                         (old_stamp, request_hash),
                     )
             assert audit(parent + 4, prefix_run, prefix_digest).ordinal == parent + 4
+
+            # Mixed replay uses the same admitted job proof for contiguous
+            # scalar advances, while real group pairs remain fully resolved.
+            def price_session(_symbol, at, _calendar):
+                return session(at.astimezone(workflow_calendar.NY).date(), None)
+
+            live_clock.setattr(equity_price, "session", price_session)
+            live_clock.setattr(intraday, "session", price_session)
+            live_clock.setattr(group_sequence, "session", price_session)
+            live_clock.setattr(mixed_sequence, "CHECKPOINT_INTERVAL", 2)
+            with psycopg.connect(admin, dbname="autoaxe_market") as c:
+                set_permission(
+                    c,
+                    equity_price.SOURCE,
+                    approved=True,
+                    evidence="disposable-mixed-attribution",
+                    fetch=True,
+                    storage=True,
+                )
+
+            def quotes():
+                with psycopg.connect(writer) as c:
+                    at = datetime.now(UTC)
+                    for symbol, value in (("NVDA", "100"), ("QLD", "50")):
+                        item = price(symbol, value, at)
+                        ingest(
+                            c,
+                            replace(
+                                item,
+                                metadata={
+                                    **item.metadata,
+                                    "session_date": at.astimezone(workflow_calendar.NY)
+                                    .date()
+                                    .isoformat(),
+                                },
+                            ),
+                        )
+                        record_health(c, item.series_id, "healthy", "disposable-mixed")
+
+            quotes()
+            with psycopg.connect(reader) as c:
+                reference = ingress.market_snapshot(c)
+            definition = group()
+            policy = GroupPolicy(
+                as_of=reference + timedelta(milliseconds=1),
+                reference_at=reference,
+                session_id=reference.astimezone(workflow_calendar.NY).date().isoformat(),
+                max_age_seconds=10,
+                max_skew_seconds=5,
+            )
+            raw = graph.model_dump(mode="json")
+            raw.update(
+                workflow_id="mixed-attribution",
+                reset_policy={"calendar_version": workflow_calendar.XNYS_VERSION},
+            )
+            raw["nodes"].append(
+                node(
+                    "group",
+                    "group_condition",
+                    group_id=definition.group_id,
+                    group_version=definition.version,
+                    group_checksum=definition.checksum(),
+                    policy_checksum=policy.checksum(),
+                    metric="GROUP_AVG_RETURN",
+                    threshold="99",
+                )
+            )
+            mixed_graph = Graph.model_validate(raw)
+            mixed_run = "mixed-admitted-job-originals"
+            with psycopg.connect(app) as c:
+                store.save_definition(c, OWNER, definition, 0)
+                store.save_definition(c, OWNER, mixed_graph, 0)
+                imported = store.reserve_run(
+                    c, OWNER, mixed_run, mixed_graph.workflow_id, 1, mixed_graph.approval_hash()
+                )
+            with psycopg.connect(dry) as c:
+                store.import_run(c, OWNER, mixed_run, imported)
+            with psycopg.connect(app) as c:
+                store.acknowledge_run(c, OWNER, mixed_run, imported)
+                mixed_digest = store.check_import(c, OWNER, mixed_run)
+            for sid, value in (("UST_10Y", "3.8"), ("UST_5Y", "2.8"), ("UST_3M", "2.8")):
+                write_real(sid, "mixed-base-" + sid, value)
+            quotes()
+            with psycopg.connect(dry) as c, psycopg.connect(reader) as m:
+                seed = mixed_sequence.replay(
+                    c,
+                    m,
+                    OWNER,
+                    mixed_run,
+                    mixed_digest,
+                    auth,
+                    "seed",
+                    body=MixedPreviewInput(
+                        policies=(
+                            PinnedPolicy(
+                                group_id=definition.group_id,
+                                version=definition.version,
+                                policy=policy,
+                            ),
+                        )
+                    ),
+                )
+                assert seed and seed.source_quality_ok
+            mixed_args = (app, dry, reader, OWNER, mixed_run)
+            mixed_opts = dict(evaluate=True, poll_scope=scope, dispatch_dsn=writer)
+            assert mixed_once(*mixed_args, enroll=True, poll_scope=scope) == "active"
+            assert mixed_once(*mixed_args) in {"clocked", "idle"}
+            # The first managed clock may invalidate the preparatory seed.
+            # Establish a real ready low frame before crossing the threshold.
+            write_real("UST_10Y", "mixed-managed-low", "3.85")
+            quotes()
+            assert mixed_once(*mixed_args, **mixed_opts) == "evaluated"
+            write_real("UST_10Y", "mixed-trigger", "4.2")
+            quotes()
+            assert mixed_once(*mixed_args, **mixed_opts) == "evaluated"
+            with psycopg.connect(dry) as c:
+                gen = mixed_refresh.pending(c, mixed_run)
+                assert gen and gen.targets == ("UST_5Y",)
+                parent = gen.parent_ordinal
+            with psycopg.connect(writer) as c:
+                job = submit_collection(c, "UST_5Y", "poll:yfinance", "mixed-real-attribution")
+            assert mixed_once(*mixed_args, **mixed_opts) == "waiting_refresh"
+            write_real("UST_5Y", "mixed-independent-high", "3.2")
+            quotes()
+            assert mixed_once(*mixed_args, **mixed_opts) == "waiting_refresh"
+            write_real("UST_5Y", "mixed-independent-low", "2.8")
+            quotes()
+            assert mixed_once(*mixed_args, **mixed_opts) == "waiting_refresh"
+            assert (
+                run_one(
+                    writer,
+                    lambda sid: [candidate(sid, "mixed-response-high", "3.3")],
+                    owner="poll:yfinance",
+                    series=["UST_5Y"],
+                )
+                == "succeeded"
+            )
+            quotes()
+            assert mixed_once(*mixed_args, **mixed_opts) == "evaluated"
+            with psycopg.connect(dry) as c:
+                merged = c.execute(
+                    "SELECT request_id,frame FROM workflow.committed_mixed_history "
+                    "WHERE run_id=%s AND ordinal>%s ORDER BY ordinal",
+                    (mixed_run, parent),
+                ).fetchall()
+                assert len(merged) == 3
+                assert [
+                    [o["classification"] for o in f["collection_origins"]] for _, f in merged
+                ] == [["independent"], ["independent"], ["response"]]
+                assert all(o["job_id"] == job for _, f in merged for o in f["collection_origins"])
+                assert [len(f["witness_selection"]["hits"]) for _, f in merged] == [2, 0, 0]
+                next_gen = mixed_refresh.pending(c, mixed_run)
+                assert next_gen and next_gen.parent_ordinal == parent + 3
+                assert set(next_gen.targets) == {"UST_10Y", "UST_3M"}
+
+            def mixed_audit(request):
+                with psycopg.connect(dry) as c, psycopg.connect(reader) as m:
+                    return mixed_sequence.replay(
+                        c, m, OWNER, mixed_run, mixed_digest, auth, request
+                    )
+
+            for (request, _), expected in zip(merged, ["TRUE", "FALSE", "TRUE"], strict=True):
+                audited = mixed_audit(request)
+                assert audited and audited.nodes["target"].raw == expected
+            request_hash = canonical_sha256(
+                ["mixed-refresh-admission-v1", gen.generation, "UST_5Y"]
+            )
+            with psycopg.connect(admin, dbname="autoaxe_market") as c:
+                old_stamp = c.execute(
+                    "SELECT created_at FROM ops.workflow_refresh_admissions WHERE request_hash=%s",
+                    (request_hash,),
+                ).fetchone()[0]
+                c.execute(
+                    "UPDATE ops.workflow_refresh_admissions SET created_at=created_at+"
+                    "interval '1 microsecond' WHERE request_hash=%s",
+                    (request_hash,),
+                )
+            try:
+                with pytest.raises(store.Conflict, match="mixed collection origin proof binding"):
+                    mixed_audit(merged[-1][0])
+            finally:
+                with psycopg.connect(admin, dbname="autoaxe_market") as c:
+                    c.execute(
+                        "UPDATE ops.workflow_refresh_admissions SET created_at=%s "
+                        "WHERE request_hash=%s",
+                        (old_stamp, request_hash),
+                    )
+            assert mixed_audit(merged[-1][0]).ordinal == parent + 3
