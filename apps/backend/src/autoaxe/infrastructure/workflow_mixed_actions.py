@@ -49,6 +49,7 @@ def stop_results(
         children,
         allow_scalar_stateful=defer_scalar_stateful,
         allow_group_stateful=defer_scalar_stateful,
+        allow_temporal=defer_scalar_stateful,
     ).items():
         if action.stateful_stop(graph, children):
             results[key] = NodeResult(

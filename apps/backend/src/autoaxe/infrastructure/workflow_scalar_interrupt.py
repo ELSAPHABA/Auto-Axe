@@ -12,10 +12,11 @@ from psycopg.types.json import Jsonb
 from pydantic import Field
 
 from autoaxe.domain import workflow_mixed_checkpoint as checkpoint
+from autoaxe.domain import workflow_mixed_clock as clock
 from autoaxe.domain.canonical import canonical_sha256
 from autoaxe.domain.stock_groups import GroupPolicy, Id, Model, StockGroup, Time
 from autoaxe.domain.workflow_committed_actions import stateful_stop, stop_graphs
-from autoaxe.domain.workflow_committed_clock import boundary
+from autoaxe.domain.workflow_committed_clock import boundary, breaks_continuity
 from autoaxe.domain.workflow_core import (
     CommittedMixedEvaluation,
     Graph,
@@ -23,7 +24,9 @@ from autoaxe.domain.workflow_core import (
     IndicatorNode,
     NodeResult,
     RunState,
+    TimerNode,
     Truth,
+    WorkflowConditionNode,
     evaluate,
     group_pins,
     validate_dependencies,
@@ -50,7 +53,7 @@ class Frame(Model):
     authority_hash: Hash
     auth_version: int
     refs: dict[Id, sequence.ScalarRef]
-    reason: Literal["ready", "unknown"]
+    reason: Literal["ready", "unknown", "clock"]
     previous_hash: Hash | None
     # Empty for historical scalar-only frames: preserve their canonical hashes.
     groups: tuple[GroupFrame, ...] = Field(default=(), exclude_if=lambda v: not v)
@@ -86,15 +89,15 @@ def resolve(
     definitions, policies = definitions or {}, policies or {}
     if (
         frame.as_of > now
-        or (frame.reason == "ready" and frame.refs.keys() != deps.keys())
+        or (frame.reason != "unknown" and frame.refs.keys() != deps.keys())
         or (frame.reason == "unknown" and (frame.refs or frame.groups))
-        or (frame.reason == "ready" and len(frame.groups) != len(definitions))
+        or (frame.reason != "unknown" and len(frame.groups) != len(definitions))
         or definitions.keys() != policies.keys()
         or any(ref.series_id != sid for sid, ref in frame.refs.items())
     ):
         raise store.Conflict("scalar interrupt source binding")
     snapshots = []
-    if frame.reason == "ready":
+    if frame.reason != "unknown":
         for (key, definition), saved in zip(sorted(definitions.items()), frame.groups, strict=True):
             if (
                 saved.run_id != frame.run_id
@@ -196,6 +199,46 @@ def group_gap(old: Frame, new: Frame) -> bool:
     return gap
 
 
+def temporal_graph(graph: Graph, workflows: dict[tuple[str, int], Graph]) -> bool:
+    return any(
+        n.node_type in {"latch", "wait", "timeout", "cooldown"}
+        for g in (graph, *validate_dependencies(graph, workflows))
+        for n in g.nodes
+    )
+
+
+def invalidate_due_waits(
+    graph: Graph,
+    state: RunState,
+    at: datetime,
+    workflows: dict[tuple[str, int], Graph],
+    *,
+    inherited: bool = False,
+) -> RunState:
+    """A fresh event arriving after expiry cannot bridge a broken continuous wait."""
+    if state.evaluation_at is None:
+        return state
+    broken = inherited or breaks_continuity(graph, state, at, workflows)
+    memory, children = dict(state.memory), dict(state.children)
+    for n in graph.nodes:
+        if broken and isinstance(n, TimerNode) and n.node_type == "wait":
+            old = memory.get(n.node_id)
+            if old is not None:
+                memory[n.node_id] = old.model_copy(
+                    update={"since": None, "last_raw": Truth.UNKNOWN}
+                )
+        if isinstance(n, WorkflowConditionNode) and n.node_id in children:
+            child = workflows[(n.config.workflow_id, n.config.workflow_version)]
+            children[n.node_id] = invalidate_due_waits(
+                child,
+                children[n.node_id],
+                at,
+                workflows,
+                inherited=broken,
+            )
+    return state.model_copy(update={"memory": memory, "children": children})
+
+
 def advance(
     market: Connection[Any],
     graph: Graph,
@@ -212,7 +255,7 @@ def advance(
 ) -> tuple[RunState, NodeResult, str]:
     if (
         frame.as_of > now
-        or (frame.reason == "ready" and frame.refs.keys() != deps.keys())
+        or (frame.reason != "unknown" and frame.refs.keys() != deps.keys())
         or (frame.reason == "unknown" and (frame.refs or frame.groups))
         or (previous is not None and frame.as_of <= previous.as_of)
     ):
@@ -224,8 +267,19 @@ def advance(
     )
     if len(snapshots) != len(frame.groups) or len(observations) != len(frame.refs):
         raise store.Conflict("scalar interrupt source binding")
+    temporal = temporal_graph(graph, workflows)
+    gap = False
     if previous is not None:
-        gap = previous.reason != "ready" or frame.reason != "ready"
+        if (
+            temporal
+            and frame.reason == "ready"
+            and previous.reason != "unknown"
+            and frame.refs == previous.refs
+            and group_identity(frame.groups) == group_identity(previous.groups)
+            and not boundary(graph, state, frame.as_of)[2]
+        ):
+            raise store.Conflict("duplicate temporal interrupt observation")
+        gap = previous.reason == "unknown" or frame.reason == "unknown"
         if not gap:
             if previous.groups or frame.groups:
                 gap |= group_gap(previous, frame)
@@ -243,21 +297,38 @@ def advance(
                     or (frame.as_of - old.source_event_at).total_seconds() > deps[sid][1]
                 )
         gap |= boundary(graph, state, frame.as_of)[2]
-        if gap:
+        if gap and frame.reason != "clock":
             state = state.model_copy(update={"memory": {}, "children": {}})
     digest = canonical_sha256(frame.model_dump(mode="json"))
-    result = evaluate(
-        graph,
-        state,
-        CommittedMixedEvaluation(
-            event_id=digest,
-            evaluation_at=frame.as_of,
-            observations=observations,
-            snapshots=snapshots,
-        ),
-        groups=definitions or {},
-        workflows=workflows,
-    )
+    if frame.reason == "clock":
+        # The original vector is only a freshness/continuity proof, not
+        # another market event. The shared clock contract never promotes TRUE.
+        if (
+            not temporal
+            or previous is None
+            or previous.reason == "unknown"
+            or gap
+            or frame.refs != previous.refs
+            or group_identity(frame.groups) != group_identity(previous.groups)
+            or not clock.needed(graph, state, frame.as_of, invalidate=False, workflows=workflows)
+        ):
+            raise store.Conflict("invalid interrupt clock frame")
+        result = clock.transition(graph, state, frame.as_of, invalidate=False, workflows=workflows)
+    else:
+        if temporal and previous is not None and not gap:
+            state = invalidate_due_waits(graph, state, frame.as_of, workflows)
+        result = evaluate(
+            graph,
+            state,
+            CommittedMixedEvaluation(
+                event_id=digest,
+                evaluation_at=frame.as_of,
+                observations=observations,
+                snapshots=snapshots,
+            ),
+            groups=definitions or {},
+            workflows=workflows,
+        )
     if (
         result.new_intents
         or result.refresh_requests
@@ -584,7 +655,11 @@ def poll(
     children = {(g.workflow_id, g.workflow_version): g for g in payload.children}
     results = {}
     for stop_id, graph in stop_graphs(
-        payload.graph, children, allow_scalar_stateful=True, allow_group_stateful=True
+        payload.graph,
+        children,
+        allow_scalar_stateful=True,
+        allow_group_stateful=True,
+        allow_temporal=True,
     ).items():
         if not stateful_stop(graph, children):
             continue
@@ -647,7 +722,7 @@ def poll(
                     raise store.Conflict("duplicate interrupt group evidence")
                 if candidates and ready:
                     group_refs[key] = groups.Frame.model_validate(candidates[0])
-        reason: Literal["ready", "unknown"] = (
+        reason: Literal["ready", "unknown", "clock"] = (
             "ready" if refs.keys() == series and group_refs.keys() == keys else "unknown"
         )
         if reason == "unknown":
@@ -659,15 +734,27 @@ def poll(
                 raise store.Conflict("scalar interrupt time regression")
             same = (
                 previous.refs == refs
-                and previous.reason == reason
+                and (
+                    previous.reason == reason or (previous.reason == "clock" and reason == "ready")
+                )
                 and group_identity(previous.groups) == group_identity(group_frames)
             )
-            if now == previous.as_of or (same and not boundary(graph, ledger.state, now)[2]):
+            crossed = boundary(graph, ledger.state, now)[2]
+            due = (
+                same
+                and reason == "ready"
+                and not crossed
+                and temporal_graph(graph, workflows)
+                and clock.needed(graph, ledger.state, now, invalidate=False, workflows=workflows)
+            )
+            if now == previous.as_of or (same and not crossed and not due):
                 assert last_node is not None
                 if now == previous.as_of and not same:
                     raise store.Conflict("scalar interrupt conflicting same-time snapshot")
                 results[stop_id] = last_node
                 continue
+            if due:
+                reason = "clock"
         if end >= MAX_FRAMES:
             raise store.Conflict("scalar interrupt history capacity")
         current = Frame(

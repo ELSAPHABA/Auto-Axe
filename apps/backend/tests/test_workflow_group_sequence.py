@@ -1431,6 +1431,105 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
                         "SET ordinal=ordinal WHERE false"
                     )
             assert mixed_clock_once(*single_args, **action_opts) == "stopped"
+            # Independent temporal child: clock due does not promote the
+            # same market observation to a completed wait or a new hit.
+            temporal_raw = scalar_child.model_dump(mode="json")
+            temporal_raw["workflow_id"] = "mixed-temporal-stop-child"
+            temporal_raw["nodes"][0]["config"]["trigger"] = "level"
+            temporal_raw["nodes"].append(node("hold", "wait", seconds=1))
+            temporal_raw["edges"] = [edge("cross", "hold"), edge("hold", "out")]
+            temporal_child = Graph.model_validate(temporal_raw)
+            temporal_root = single_graph.model_dump(mode="json")
+            temporal_root["workflow_id"] = "mixed-temporal-stop"
+            temporal_root["nodes"] = [
+                node(
+                    "halt",
+                    "workflow_condition",
+                    workflow_id=temporal_child.workflow_id,
+                    workflow_version=1,
+                    approval_hash=temporal_child.approval_hash(),
+                )
+                if n["node_id"] == "halt"
+                else n
+                for n in temporal_root["nodes"]
+            ]
+            temporal_graph = Graph.model_validate(temporal_root)
+            with psycopg.connect(app) as c:
+                store.save_definition(c, OWNER, temporal_child, 0)
+                store.save_definition(c, OWNER, temporal_graph, 0)
+            temporal_run = "mixed-temporal-stop-run"
+            assert (
+                owner.post(
+                    ROOT + "/dry-runs",
+                    json={
+                        "run_id": temporal_run,
+                        "workflow_id": temporal_graph.workflow_id,
+                        "workflow_version": 1,
+                        "approval_hash": temporal_graph.approval_hash(),
+                    },
+                ).status_code
+                == 200
+            )
+            response = owner.post(
+                ROOT + f"/dry-runs/{temporal_run}/mixed-sequence/seed", json=refresh_body
+            )
+            assert response.status_code == 200, response.text
+            temporal_args = (app, dry, reader, OWNER, temporal_run)
+            assert (
+                mixed_clock_once(
+                    *temporal_args, enroll=True, poll_scope="yahoo-treasury", intent_enabled=True
+                )
+                == "active"
+            )
+            with monkeypatch.context() as interval:
+                interval.setattr(workflow_scalar_interrupt, "CHECKPOINT_INTERVAL", 2)
+                simulated += timedelta(milliseconds=10)
+                assert mixed_clock_once(*temporal_args) == "clocked"
+                simulated += timedelta(seconds=1, milliseconds=10)
+                assert mixed_clock_once(*temporal_args) in {"clocked", "idle"}
+                with psycopg.connect(dry) as c:
+                    temporal_history = c.execute(
+                        "SELECT frame,frame_hash FROM workflow.committed_scalar_interrupt_history "
+                        "WHERE run_id=%s ORDER BY ordinal",
+                        (temporal_run,),
+                    ).fetchall()
+                    assert [f["reason"] for f, _ in temporal_history] == ["ready", "clock"]
+                    assert temporal_history[0][0]["refs"] == temporal_history[1][0]["refs"]
+                    assert c.execute(
+                        "SELECT count(*) FROM workflow.stop_audit WHERE run_id=%s", (temporal_run,)
+                    ).fetchone() == (0,)
+                    anchor = c.execute(
+                        "SELECT anchor FROM workflow.committed_scalar_interrupt_anchors "
+                        "WHERE run_id=%s AND ordinal=2",
+                        (temporal_run,),
+                    ).fetchone()[0]
+                    assert anchor["node"]["effective"] != "TRUE"
+                    assert anchor["state"]["links"]
+                simulated += timedelta(milliseconds=10)
+                assert mixed_clock_once(*temporal_args) == "idle"
+                with psycopg.connect(dry) as c:
+                    assert c.execute(
+                        "SELECT count(*) FROM workflow.committed_scalar_interrupt_history "
+                        "WHERE run_id=%s",
+                        (temporal_run,),
+                    ).fetchone() == (2,)
+                next_scalar("temporal-fresh-stop", "5.2")
+                assert mixed_clock_once(*temporal_args) == "stopped"
+                with psycopg.connect(dry) as c:
+                    terminal = c.execute(
+                        "SELECT frame,frame_hash,result_hash "
+                        "FROM workflow.committed_scalar_interrupt_history "
+                        "WHERE run_id=%s AND ordinal=3",
+                        (temporal_run,),
+                    ).fetchone()
+                    assert terminal[0]["reason"] == "ready"
+                    assert terminal[0]["previous_hash"] == temporal_history[-1][1]
+                    proof = c.execute(
+                        "SELECT evidence FROM workflow.committed_mixed_interrupts WHERE run_id=%s",
+                        (temporal_run,),
+                    ).fetchone()[0]
+                    assert proof["scalar_history"]["interrupt"]["frame_hash"] == terminal[1]
+                    assert proof["stops"]["interrupt"]["effective"] == "TRUE"
             # A distinct parent imports one pinned group-only child twice.
             # Use a short checkpoint interval in this isolated test run only;
             # the 32-frame production interval is exercised above.

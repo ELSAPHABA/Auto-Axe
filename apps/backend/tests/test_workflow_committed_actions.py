@@ -640,3 +640,143 @@ def test_stateful_group_interrupt_reference_replay(monkeypatch, kind):
     assert scalar_interrupt.checkpoint.unpack(projected, mapping, packed, pool) == state
     # Legacy scalar frame serialization remains byte-for-byte compatible.
     assert "groups" not in first.model_copy(update={"groups": ()}).model_dump(mode="json")
+
+
+@pytest.mark.parametrize("kind", ["wait", "timeout", "cooldown", "latch"])
+def test_independent_temporal_interrupt_clock(monkeypatch, kind):
+    raw = graph().model_dump(mode="json")
+    raw["nodes"].extend(
+        [
+            node(
+                "temporal",
+                kind,
+                **({"hits": 1, "expires_seconds": 2} if kind == "latch" else {"seconds": 2}),
+            ),
+            node("block", "indicator", series_id="UST_5Y", unit="percent", threshold="100"),
+            node("both", "logic", operator="AND"),
+        ]
+    )
+    raw["edges"] = [
+        edge("c", "order"),
+        edge("halt", "temporal"),
+        edge("temporal", "both"),
+        edge("block", "both"),
+        edge("both", "stop"),
+    ]
+    g = Graph.model_validate(raw)
+    with pytest.raises(ValueError, match="unsupported committed interrupt dependency"):
+        action.stop_graphs(g)
+    projected = action.stop_graphs(g, allow_temporal=True)["stop"]
+    assert action.stateful_stop(projected, {})
+    deps = {"UST_5Y": ("percent", 10)}
+
+    def original(_market, ref, unit, ttl, at, now):
+        assert 0 <= (at - ref.source_event_at).total_seconds() <= ttl
+        return CommittedObservation(
+            series_id=ref.series_id,
+            observation_id=ref.observation_id,
+            unit=unit,
+            value="6",
+            source_event_at=ref.source_event_at,
+            available_at=ref.available_at,
+        )
+
+    monkeypatch.setattr(sequence, "scalar_value", original)
+    ref = sequence.ScalarRef(
+        series_id="UST_5Y",
+        series_version=1,
+        observation_id="original",
+        event_id="event",
+        revision=1,
+        permission_version=1,
+        mapping_version=1,
+        source_event_at=NOW,
+        available_at=NOW,
+        ingested_at=NOW,
+        envelope_hash="a" * 64,
+        payload_hash="b" * 64,
+    )
+    first = scalar_interrupt.Frame(
+        run_id="temporal",
+        stop_id="stop",
+        ordinal=1,
+        as_of=NOW,
+        approval_hash=g.approval_hash(),
+        authority_hash="c" * 64,
+        auth_version=1,
+        refs={"UST_5Y": ref},
+        reason="ready",
+        previous_hash=None,
+    )
+
+    def step(state, previous, frame):
+        return scalar_interrupt.advance(
+            None, projected, {}, deps, state, previous, frame, frame.as_of
+        )
+
+    state, result, _ = step(RunState(run_id="temporal"), None, first)
+    assert result.effective == Truth.FALSE
+    before = state.memory["temporal"]
+    due = first.model_copy(
+        update={
+            "ordinal": 2,
+            "as_of": NOW + timedelta(seconds=2),
+            "reason": "clock",
+        }
+    )
+    premature = due.model_copy(update={"as_of": NOW + timedelta(seconds=1)})
+    with pytest.raises(store.Conflict, match="invalid interrupt clock frame"):
+        step(state, first, premature)
+    clocked, result, digest = step(state, first, due)
+    assert result.effective != Truth.TRUE
+    assert clocked.evaluation_seq == 2
+    assert step(state, first, due)[2] == digest
+    with pytest.raises(store.Conflict, match="duplicate temporal interrupt observation"):
+        step(state, first, due.model_copy(update={"reason": "ready"}))
+    with pytest.raises(store.Conflict, match="duplicate temporal interrupt observation"):
+        step(
+            clocked,
+            due,
+            due.model_copy(
+                update={
+                    "ordinal": 3,
+                    "as_of": NOW + timedelta(seconds=3),
+                    "reason": "ready",
+                }
+            ),
+        )
+    after = clocked.memory["temporal"]
+    if kind == "latch":
+        assert before.hits == 1 and after.hits == 0 and after.expires is None
+    else:
+        assert before.since == after.since == NOW
+    assert not scalar_interrupt.clock.needed(
+        projected, clocked, NOW + timedelta(seconds=3), invalidate=False
+    )
+    pool = {1: scalar_interrupt.resolve(None, deps, first, first.as_of)}
+    packed = scalar_interrupt.checkpoint.pack(projected, {}, clocked, pool)
+    assert scalar_interrupt.checkpoint.unpack(projected, {}, packed, pool) == clocked
+    # Clock cannot introduce a changed observation vector.
+    changed_ref = ref.model_copy(
+        update={
+            "series_version": 2,
+            "observation_id": "new",
+            "source_event_at": due.as_of,
+            "available_at": due.as_of,
+            "ingested_at": due.as_of,
+        }
+    )
+    with pytest.raises(store.Conflict, match="invalid interrupt clock frame"):
+        step(state, first, due.model_copy(update={"refs": {"UST_5Y": changed_ref}}))
+    fresh = due.model_copy(
+        update={
+            "ordinal": 3,
+            "as_of": NOW + timedelta(seconds=3),
+            "reason": "ready",
+            "refs": {"UST_5Y": changed_ref},
+        }
+    )
+    refreshed, result, _ = step(clocked, due, fresh)
+    assert result.effective == Truth.FALSE
+    if kind == "latch":
+        assert refreshed.memory["temporal"].hits == 0  # no false -> true rearm

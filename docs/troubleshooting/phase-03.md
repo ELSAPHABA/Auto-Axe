@@ -1,5 +1,9 @@
 # Phase 3 트러블슈팅
 
+## TS-03-43 — 독립 temporal Interrupt의 Clock/원본 동일성
+
+- 동일 관측 반복으로 latch hit/Wait TRUE를 만들지 않는다. 0057/0058 clock reason에 동일한 original refs를 freshness/continuity proof로 기록하고 기존 mixed Clock으로 기한/만료만 전이. Premature/changed vector/duplicate temporal ready replay 거부. Fresh event가 latch expiry/timeout 이후 도착하면 continuous wait memory를 선행 무효화. Clock non-FALSE는 normal action gate 차단, 실제 새 원본으로 Stop 평가. Legacy ready/unknown hash/schema/authority unchanged. Pure 15 passed, nonintegration 512 passed, 최종 PG17 2 passed (183.96s), static pass. [Session 48](../../.ai-context/phases/phase-03/2026-11-30-48.md). Group speed 및 full acceptance 미완료.
+
 ## TS-03-42 — stateful Group/Mixed Interrupt의 original pair/checkpoint 확장
 
 - 기존 0057/0058에 optional group refs만 추가하고 empty key 생략, scalar hash/DB schema 보존. Pinned group/member/relative 원본 resolution 및 source version/baseline/TTL gap, group-aware reference checkpoint. 기존 Stop lock/cancel/authority 및 speed/latch/timer 제한 유지.

@@ -19,8 +19,10 @@ from autoaxe.domain.workflow_core import (
     IndicatorNode,
     Intent,
     IntentNode,
+    LatchNode,
     Node,
     NodeResult,
+    TimerNode,
     Truth,
     WorkflowConditionNode,
     group_pins,
@@ -54,12 +56,13 @@ def stop_graphs(
     *,
     allow_scalar_stateful: bool = False,
     allow_group_stateful: bool = False,
+    allow_temporal: bool = False,
 ) -> dict[str, Graph]:
     """Independent paths, including pinned condition-only invocations.
 
     Check the complete child graph, not just its output ancestors: evaluation
     visits the full pinned definition and requires its complete source set.
-    Stateful scalar comparisons require the explicitly opted-in replay lane.
+    Stateful comparisons and temporal nodes require the opted-in replay lane.
     """
     definitions = workflows or {}
     nodes = {n.node_id: n for n in graph.nodes}
@@ -88,6 +91,8 @@ def stop_graphs(
                 raise ValueError("committed interrupt child path must be independent")
             for child_node in child.nodes:
                 check_node(child_node)
+        elif isinstance(n, (LatchNode, TimerNode)) and allow_temporal:
+            return
         elif n.node_type not in {"stop", "logic", "fork", "condition_result"}:
             raise ValueError("unsupported committed interrupt dependency")
 
@@ -129,8 +134,11 @@ def stateful_stop(graph: Graph, workflows: dict[tuple[str, int], Graph]) -> bool
     """Classify an already validated projected Stop path."""
     referenced = validate_dependencies(graph, workflows)
     return any(
-        isinstance(n, (IndicatorNode, GroupNode, GroupMemberNode, GroupCompareNode))
-        and n.config.trigger != "level"
+        isinstance(n, (LatchNode, TimerNode))
+        or (
+            isinstance(n, (IndicatorNode, GroupNode, GroupMemberNode, GroupCompareNode))
+            and n.config.trigger != "level"
+        )
         for g in (graph, *referenced)
         for n in g.nodes
     )
