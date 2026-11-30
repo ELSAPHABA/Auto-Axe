@@ -206,6 +206,10 @@ def test_committed_reset_anchor_rotation_and_original_audit(monkeypatch):
                 return simulated.astimezone(tz)
 
         monkeypatch.setattr(market_store, "datetime", FixtureTime)
+        real_event_clock = market_store.event_clock
+        monkeypatch.setattr(
+            market_store, "event_clock", lambda conn: (real_event_clock(conn)[0], simulated)
+        )
         with psycopg.connect(app) as c:
             payload = store.reserve_run(
                 c, OWNER, state_run, graph.workflow_id, 1, graph.approval_hash()

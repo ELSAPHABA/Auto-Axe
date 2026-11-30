@@ -17,7 +17,7 @@ from autoaxe.domain.market import Candidate
 from autoaxe.domain.workflow_core import Graph
 from autoaxe.entrypoints.api import create_app
 from autoaxe.entrypoints.workflow_market_ingress_cli import run_once
-from autoaxe.infrastructure import workflow_capture, workflow_inbox
+from autoaxe.infrastructure import market_store, workflow_capture, workflow_inbox
 from autoaxe.infrastructure import workflow_ingress_evaluation as evaluation
 from autoaxe.infrastructure import workflow_market_ingress as ingress
 from autoaxe.infrastructure import workflow_store as store
@@ -135,7 +135,16 @@ def test_worker_readiness_gap_requires_clock_recovery(monkeypatch):
                     (run_id,),
                 ).fetchall()
 
-        write("first")
+        # A producer host clock ahead of PostgreSQL must not create a future
+        # outbox commit timestamp that the database-clock consumer rejects.
+        class AheadClock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return datetime.now(tz) + timedelta(seconds=5)
+
+        with monkeypatch.context() as host_clock:
+            host_clock.setattr(market_store, "datetime", AheadClock)
+            write("first")
         assert run_once(*args, evaluate=True) == "waiting_ingress"
         assert run_once(*args) == "received"
         assert run_once(*args, evaluate=True) == "waiting_clock_poll"
@@ -192,6 +201,108 @@ def test_worker_readiness_gap_requires_clock_recovery(monkeypatch):
         assert run_once(*args) == "idle"
         assert run_once(*args, evaluate=True) == "evaluated"
         assert history()[-1][1]["points"]["UST_10Y"]["version"] == 2
+        # Each quote is accepted while it is the actual latest observation,
+        # but the evaluator is deliberately delayed until three receipts exist.
+        # This differs from the superseded-at-drain case tested below.
+        with monkeypatch.context() as short:
+            short.setattr(evaluation, "CHECKPOINT_INTERVAL", 4)
+            for key in ("merge-1", "merge-2", "merge-3"):
+                write(key)
+                assert run_once(*args) == "received"
+            with (
+                psycopg.connect(app) as a,
+                psycopg.connect(dry) as m,
+                psycopg.connect(reader) as r,
+            ):
+                digest = store.check_import(a, OWNER, run_id)
+                assert evaluation.consume(a, m, r, OWNER, run_id, digest) == "evaluated"
+                trial = m.execute(
+                    "SELECT frame,result_hash FROM workflow.market_ingress_evaluations "
+                    "WHERE run_id=%s AND ordinal>3 ORDER BY ordinal",
+                    (run_id,),
+                ).fetchall()
+                assert len(trial) == 3
+                assert m.execute(
+                    "SELECT ordinal FROM workflow.market_ingress_anchors WHERE run_id=%s",
+                    (run_id,),
+                ).fetchall() == [(4,)]
+                m.rollback()
+            assert len(history()) == 3
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                replies = list(pool.map(lambda _: run_once(*args, evaluate=True), range(2)))
+            assert sorted(replies) == ["evaluated", "idle"]
+            with psycopg.connect(dry) as c:
+                committed = c.execute(
+                    "SELECT frame,result_hash FROM workflow.market_ingress_evaluations "
+                    "WHERE run_id=%s AND ordinal>3 ORDER BY ordinal",
+                    (run_id,),
+                ).fetchall()
+                assert committed == trial
+                for index, (frame, _) in enumerate(committed, 3):
+                    point = frame["points"]["UST_10Y"]
+                    assert frame["receipt_merge"] is True
+                    assert point["version"] == index and point["reason"] == "ready"
+                    assert len(point["advanced_hashes"]) == 1
+                    at = c.execute(
+                        "SELECT received_at FROM workflow.market_ingress_refs "
+                        "WHERE run_id=%s AND series_id='UST_10Y' AND series_version=%s",
+                        (run_id, index),
+                    ).fetchone()[0]
+                    assert evaluation.Frame.model_validate(frame).as_of == at
+            assert run_once(*args, audit_through=4) == "audited"
+            assert run_once(*args, evaluate=True) == "idle"
+            for ordinal in range(4, 7):
+                with (
+                    psycopg.connect(app) as a,
+                    psycopg.connect(dry) as m,
+                    psycopg.connect(reader) as r,
+                ):
+                    digest = store.check_import(a, OWNER, run_id)
+                    version = a.execute(
+                        "SELECT auth_version FROM identity.user_grants WHERE subject_ref=%s",
+                        (OWNER,),
+                    ).fetchone()[0]
+                    audit = evaluation.read_history(
+                        a, m, r, OWNER, run_id, digest, version, ordinal
+                    )
+                    assert audit.ordinal == ordinal and not audit.execution_allowed
+            # A privileged corruption of the receipt's ordering witness is
+            # detectable without changing the old receipt hash algorithm.
+            with psycopg.connect(admin, dbname="autoaxe_dry_run") as c:
+                original_at = c.execute(
+                    "SELECT received_at FROM workflow.market_ingress_refs "
+                    "WHERE run_id=%s AND series_id='UST_10Y' AND series_version=4",
+                    (run_id,),
+                ).fetchone()[0]
+                c.execute(
+                    "UPDATE workflow.market_ingress_refs SET received_at="
+                    "received_at+interval '1 microsecond' "
+                    "WHERE run_id=%s AND series_id='UST_10Y' AND series_version=4",
+                    (run_id,),
+                )
+            try:
+                with (
+                    psycopg.connect(app) as a,
+                    psycopg.connect(dry) as m,
+                    psycopg.connect(reader) as r,
+                ):
+                    digest = store.check_import(a, OWNER, run_id)
+                    version = a.execute(
+                        "SELECT auth_version FROM identity.user_grants WHERE subject_ref=%s",
+                        (OWNER,),
+                    ).fetchone()[0]
+                    with pytest.raises(
+                        store.Conflict, match="merged ingress receipt time mismatch"
+                    ):
+                        evaluation.read_history(a, m, r, OWNER, run_id, digest, version, 5)
+            finally:
+                with psycopg.connect(admin, dbname="autoaxe_dry_run") as c:
+                    c.execute(
+                        "UPDATE workflow.market_ingress_refs SET received_at=%s "
+                        "WHERE run_id=%s AND series_id='UST_10Y' AND series_version=4",
+                        (original_at, run_id),
+                    )
+            assert run_once(*args, evaluate=True) == "idle"
         with psycopg.connect(dry) as c:
             assert c.execute("SELECT count(*) FROM workflow.intents").fetchone() == (0,)
             assert c.execute("SELECT evaluation_seq FROM workflow.runs").fetchone() == (0,)

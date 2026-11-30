@@ -1,5 +1,10 @@
 # Phase 3 트러블슈팅
 
+## TS-03-45 — durable ready receipt 순차 재생 및 outbox 시각
+
+- 개별 ready witness를 보존한 scalar condition-only Ingress backlog만 receipt_time 순서로 복원. 동일 시각/미확인/역행/TTL/Clock 경계는 기존 conservative gap 유지. 원본 hash·시각·순서 검증과 batch/anchor 원자성, 변경된 receipt time 감사 차단.
+- PG17 간헐 drain 차단은 진단 실행 중 재현되지 않았으나, 생산자 host clock +5s 조건에서 기존 코드의 미래 committed_at 차단 재현. emitting DB clock 사용으로 수정, 미래 시각 guard는 유지. Root cwd mypy와 backend 설정 적용 mypy 구분. 상세 초기 실패·재시험·미완료 범위는 [Session50](../../.ai-context/phases/phase-03/2026-11-30-50.md).
+
 ## TS-03-44 — 독립 group speed Interrupt 선행 원본 및 dedupe
 
 - GROUP_RETURN_SPEED는 level도 선행 원본 필요. 같은 독립 원장의 preceding group pair와 실제 source timestamp로 기존 resolver 재사용, TTL/baseline/gap/session 및 duplicate/forged prior 차단. Current vector가 동일해도 이전 pair TTL 만료 시 UNKNOWN fence, ref-only checkpoint. DB/API/hash 계약 변경 없음.

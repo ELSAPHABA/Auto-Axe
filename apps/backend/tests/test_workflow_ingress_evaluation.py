@@ -6,8 +6,9 @@ import pytest
 from test_workflow_core import child_graph, edge, graph_data, node
 
 from autoaxe.domain.workflow_core import CommittedObservation, Graph, RunState, Truth
+from autoaxe.infrastructure import workflow_ingress_evaluation as evaluation
 from autoaxe.infrastructure.workflow_ingress_evaluation import Frame, FramePoint, step
-from autoaxe.infrastructure.workflow_store import Imported
+from autoaxe.infrastructure.workflow_store import Conflict, Imported
 
 
 def test_ingress_condition_replay_crossing_gap_and_no_side_effect():
@@ -81,3 +82,143 @@ def test_ingress_condition_replay_crossing_gap_and_no_side_effect():
     )
     with pytest.raises(ValueError, match="condition-only"):
         step(unsafe, RunState(run_id="run"), frame, ())
+
+
+def test_ready_receipt_merge_preserves_cross_series_order_and_crossings(monkeypatch):
+    graph = Graph.model_validate(
+        {
+            **child_graph().model_dump(mode="json"),
+            "nodes": [
+                node(
+                    "c",
+                    "indicator",
+                    series_id="UST_10Y",
+                    unit="percent",
+                    threshold="4",
+                    trigger="cross_up",
+                ),
+                node("other", "indicator", series_id="UST_5Y", unit="percent", threshold="1"),
+                node("l", "latch", hits=2, expires_seconds=60),
+                node("both", "logic", operator="AND"),
+                node("out", "condition_result"),
+            ],
+            "edges": [
+                edge("c", "l"),
+                edge("l", "both"),
+                edge("other", "both"),
+                edge("both", "out"),
+            ],
+        }
+    )
+    payload = Imported(graph=graph, groups=())
+    base = datetime(2026, 11, 25, 16, tzinfo=UTC)
+    baseline = {"UST_5Y": 0, "UST_10Y": 0}
+    latest = {"UST_5Y": 1, "UST_10Y": 4}
+    deps = {sid: ("percent", 10) for sid in baseline}
+    bindings = {sid: ("fixture", 1, 1) for sid in baseline}
+    receipts, stamps, values = {}, {}, {}
+    for second, (sid, version, value) in enumerate(
+        [
+            ("UST_5Y", 1, "2"),
+            ("UST_10Y", 1, "3.8"),
+            ("UST_10Y", 2, "4.2"),
+            ("UST_10Y", 3, "3.8"),
+            ("UST_10Y", 4, "4.3"),
+        ],
+        1,
+    ):
+        key = sid, version
+        at = base + timedelta(seconds=second)
+        stamps[key] = at
+        values[key] = value
+        receipts[key] = {
+            "series_id": sid,
+            "series_version": version,
+            "event_id": f"event-{second}",
+            "observation_id": f"obs-{second}",
+            "status": "ready",
+            "reason": "ready_reference",
+            "source_event_at": at - timedelta(milliseconds=100),
+            "available_at": at - timedelta(milliseconds=50),
+            "ingested_at": at - timedelta(milliseconds=10),
+        }
+    monkeypatch.setattr(evaluation, "receipt", lambda _, run, sid, v: receipts[(sid, v)])
+    monkeypatch.setattr(evaluation, "receipt_time", lambda _, run, sid, v: stamps[(sid, v)])
+    monkeypatch.setattr(evaluation, "CHECKPOINT_INTERVAL", 2)
+
+    def original(_market, saved, binding, unit, ttl, at, now, *, current, receipt_merge=False):
+        key = saved["series_id"], saved["series_version"]
+        if current:
+            assert latest[key[0]] == key[1]
+        else:
+            assert receipt_merge and stamps[key] <= at
+        if not 0 <= (at - saved["source_event_at"]).total_seconds() <= ttl:
+            return None
+        return CommittedObservation(
+            series_id=key[0],
+            observation_id=saved["observation_id"],
+            unit=unit,
+            value=values[key],
+            source_event_at=saved["source_event_at"],
+            available_at=saved["available_at"],
+        )
+
+    monkeypatch.setattr(evaluation, "resolve", original)
+    now = base + timedelta(seconds=6)
+
+    def build():
+        return evaluation.build_merged_batch(
+            None,
+            None,
+            payload,
+            RunState(run_id="run"),
+            {},
+            baseline,
+            latest,
+            baseline,
+            bindings,
+            deps,
+            now,
+            0,
+            None,
+            evaluation.seed(None),
+            {},
+        )
+
+    entries = build()
+    assert entries is not None and len(entries) == 5
+    assert entries == build()
+    assert [f.as_of for f, *_ in entries] == sorted(stamps.values())
+    assert [f.points["UST_10Y"].version for f, *_ in entries] == [0, 1, 2, 3, 4]
+    assert [p["nodes"]["l"]["hits"] for _, _, p, _ in entries] == [0, 0, 1, 1, 2]
+    assert entries[-1][2]["nodes"]["out"]["effective"] == Truth.TRUE
+    assert [f.ordinal for f, _, _, a in entries if a] == [2, 4]
+    assert all(not p["execution_allowed"] for _, _, p, _ in entries)
+    assert all(n["value"] is None for _, _, p, _ in entries for n in p["nodes"].values())
+    assert all(f.receipt_merge is True for f, *_ in entries)
+    assert "receipt_merge" not in entries[0][0].model_copy(
+        update={"receipt_merge": None}
+    ).model_dump(mode="json")
+    with pytest.raises(Conflict, match="range or capacity"):
+        evaluation.ordered_receipts(None, "run", baseline, {"UST_5Y": 1, "UST_10Y": 32}, None, now)
+    # An altered timestamp or cross-series order cannot be made valid by
+    # rehashing the altered frame.
+    first = entries[0][0]
+    with pytest.raises(Conflict, match="receipt time mismatch"):
+        evaluation.verify_merge_frame(
+            None, first.model_copy(update={"as_of": first.as_of + timedelta(microseconds=1)})
+        )
+    with pytest.raises(Conflict, match="receipt order mismatch"):
+        evaluation.verify_merge_frame(None, entries[1][0], cursor=baseline, latest=latest)
+    # Superseded-at-ingress remains unknown. Equal receipt timestamps and
+    # source regressions cannot acquire a synthetic order.
+    key = "UST_10Y", 2
+    receipts[key]["status"] = "unknown"
+    assert build() is None
+    receipts[key]["status"] = "ready"
+    original_stamp = stamps[key]
+    stamps[key] = stamps[("UST_10Y", 1)]
+    assert build() is None
+    stamps[key] = original_stamp
+    receipts[key]["source_event_at"] = receipts[("UST_10Y", 1)]["source_event_at"]
+    assert build() is None

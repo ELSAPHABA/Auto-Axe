@@ -8,6 +8,7 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from pydantic import Field
 
+from autoaxe.adapters.contracts import ObservationEvent
 from autoaxe.domain import workflow_committed_clock as clock
 from autoaxe.domain import workflow_path_audit as path_audit
 from autoaxe.domain import workflow_reference_checkpoint as checkpoint
@@ -62,6 +63,8 @@ class Frame(Model):
     kind: Literal["clock"] | None = Field(default=None, exclude_if=lambda value: value is None)
     refresh_generation: Hash | None = Field(default=None, exclude_if=lambda v: v is None)
     refresh_rejected: Literal[True] | None = Field(default=None, exclude_if=lambda v: v is None)
+    # A separately accepted durable receipt, not an invented historical poll.
+    receipt_merge: Literal[True] | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 class HistoryAudit(Model):
@@ -354,6 +357,17 @@ def receipt_hash(row: dict[str, Any]) -> str:
     )
 
 
+def receipt_time(mode: Connection[Any], run_id: str, sid: str, version: int) -> datetime:
+    row = mode.execute(
+        "SELECT received_at FROM workflow.market_ingress_refs "
+        "WHERE run_id=%s AND series_id=%s AND series_version=%s",
+        (run_id, sid, version),
+    ).fetchone()
+    if row is None or not isinstance(row[0], datetime):
+        raise store.Conflict("missing durable ingress receipt time")
+    return row[0]
+
+
 def resolve(
     market: Connection[Any],
     row: dict[str, Any],
@@ -364,6 +378,7 @@ def resolve(
     now: datetime,
     *,
     current: bool,
+    receipt_merge: bool = False,
 ) -> CommittedObservation | None:
     """Validate exact original envelope/row, then optionally recheck readiness now."""
     sid, version = row["series_id"], row["series_version"]
@@ -374,6 +389,8 @@ def resolve(
     ).fetchone()
     if event is None:
         raise store.Conflict("ingress source event missing")
+    if receipt_merge and ObservationEvent.model_validate(event[1]).committed_at > as_of:
+        raise store.Conflict("merged ingress event was not committed at evaluation")
     checked = ingress.read_reference(market, event[0], sid, version, event[1], expected, ttl, now)
     keys = (
         "series_id",
@@ -440,6 +457,97 @@ def resolve(
         source_event_at=at,
         available_at=row["available_at"],
     )
+
+
+def verify_merge_frame(
+    mode: Connection[Any],
+    frame: Frame,
+    *,
+    cursor: dict[str, int] | None = None,
+    latest: dict[str, int] | None = None,
+) -> None:
+    """Bind a merged frame to exactly one durable, previously ready receipt.
+
+    Ordinary historical frame hashes and receipt_hash are deliberately unchanged.
+    The optional marker binds the new historical evaluation time to the immutable
+    receipt timestamp, rather than claiming a prior consumer poll took place.
+    """
+    advanced = [(sid, p) for sid, p in frame.points.items() if p.advanced_hashes]
+    if (
+        frame.receipt_merge is not True
+        or frame.kind
+        or frame.refresh_generation
+        or frame.refresh_rejected
+        or len(advanced) != 1
+        or len(advanced[0][1].advanced_hashes) != 1
+        or advanced[0][1].reason != "ready"
+    ):
+        raise store.Conflict("invalid merged ingress frame")
+    sid, point = advanced[0]
+    if receipt_time(mode, frame.run_id, sid, point.version) != frame.as_of:
+        raise store.Conflict("merged ingress receipt time mismatch")
+    for key, p in frame.points.items():
+        if p.reason == "ready":
+            saved = receipt(mode, frame.run_id, key, p.version)
+            if (
+                saved["status"] != "ready"
+                or saved["reason"] != "ready_reference"
+                or receipt_time(mode, frame.run_id, key, p.version) > frame.as_of
+            ):
+                raise store.Conflict("merged ingress future or unverified receipt")
+    if cursor is not None and latest is not None:
+        if point.version != cursor[sid] + 1:
+            raise store.Conflict("merged ingress version mismatch")
+        for key in sorted(cursor):
+            if key != sid and cursor[key] < latest[key]:
+                if receipt_time(mode, frame.run_id, key, cursor[key] + 1) <= frame.as_of:
+                    raise store.Conflict("merged ingress receipt order mismatch")
+
+
+def ordered_receipts(
+    mode: Connection[Any],
+    run_id: str,
+    cursor: dict[str, int],
+    latest: dict[str, int],
+    after: datetime | None,
+    now: datetime,
+) -> list[tuple[datetime, str, int, dict[str, Any]]] | None:
+    """Only reconstruct receipts independently witnessed as ready at ingestion."""
+    if (
+        cursor.keys() != latest.keys()
+        or any(cursor[sid] > latest[sid] for sid in cursor)
+        or sum(latest[sid] - cursor[sid] for sid in cursor) > MAX_ADVANCE
+    ):
+        raise store.Conflict("merged ingress receipt range or capacity")
+    ordered = []
+    for sid in sorted(cursor):
+        for version in range(cursor[sid] + 1, latest[sid] + 1):
+            saved = receipt(mode, run_id, sid, version)
+            at = receipt_time(mode, run_id, sid, version)
+            if (
+                saved["status"] != "ready"
+                or saved["reason"] != "ready_reference"
+                or saved["source_event_at"] is None
+                or not saved["source_event_at"]
+                <= saved["available_at"]
+                <= saved["ingested_at"]
+                <= at
+                or at > now
+                or (after is not None and at <= after)
+            ):
+                return None
+            ordered.append((at, sid, version, saved))
+    ordered.sort(key=lambda item: (item[0], item[3]["event_id"]))
+    # The current evaluator requires strictly increasing evaluation_at. Do not
+    # invent microseconds or claim a total order for coincident receipt times.
+    versions = dict(cursor)
+    stamp = after
+    for at, sid, version, _ in ordered:
+        if (stamp is not None and at <= stamp) or version != versions[sid] + 1:
+            return None
+        stamp = at
+        versions[sid] = version
+    return ordered
 
 
 def step(
@@ -525,6 +633,166 @@ def step(
     return result.state, canonical_sha256(result.model_dump(mode="json")), projection
 
 
+MergedEntry = tuple[Frame, str, dict[str, Any], StateAnchor | None]
+
+
+def build_merged_batch(
+    mode: Connection[Any],
+    market: Connection[Any],
+    payload: store.Imported,
+    state: RunState,
+    prior_points: dict[str, FramePoint],
+    cursor: dict[str, int],
+    latest: dict[str, int],
+    baseline: dict[str, int],
+    bindings: dict[str, tuple[str, int, int]],
+    deps: dict[str, tuple[str, int]],
+    now: datetime,
+    previous_ordinal: int,
+    previous_hash: str | None,
+    chain: str,
+    pool: checkpoint.EvidencePool,
+) -> list[MergedEntry] | None:
+    """Plan all frames before writing any: no partial replay on ambiguity.
+
+    This lane is condition-only and has no pending or enrolled refresh. It
+    cannot make a stale, superseded-at-receipt or unverified event ready.
+    """
+    run_id = state.run_id
+    order = ordered_receipts(mode, run_id, cursor, latest, state.evaluation_at, now)
+    if not order or len(order) < 2:
+        return None
+    workflows = {(g.workflow_id, g.workflow_version): g for g in payload.children}
+    if state.evaluation_seq + len(order) > MAX_LEDGER_FRAMES:
+        raise store.Conflict("consumer merged ledger capacity")
+    if clock.due(payload.graph, state, now, workflows):
+        return None
+    # Historical receipt acceptance is not a substitute for checking current
+    # source health/head/grant before evaluating the backlog.
+    for sid, version in sorted(latest.items()):
+        if version > baseline[sid]:
+            saved = receipt(mode, run_id, sid, version)
+            if resolve(market, saved, bindings[sid], *deps[sid], now, now, current=True) is None:
+                return None
+
+    versions, points, evidence_pool = dict(cursor), dict(prior_points), dict(pool)
+    entries: list[MergedEntry] = []
+    for at, changed, version, incoming in order:
+        if clock.due(payload.graph, state, at, workflows):
+            return None
+        old_version = versions[changed]
+        if old_version > baseline[changed]:
+            old = receipt(mode, run_id, changed, old_version)
+            if (
+                old["source_event_at"] is None
+                or incoming["source_event_at"] <= old["source_event_at"]
+                or (
+                    points[changed].reason == "ready"
+                    and (at - old["source_event_at"]).total_seconds() > deps[changed][1]
+                )
+            ):
+                return None
+        versions[changed] = version
+        next_points = {}
+        observations = []
+        for sid, current_version in sorted(versions.items()):
+            if current_version == baseline[sid]:
+                next_points[sid] = FramePoint(version=current_version, reason="no_event")
+                continue
+            saved = incoming if sid == changed else receipt(mode, run_id, sid, current_version)
+            digest = receipt_hash(saved)
+            if sid != changed and points[sid].reason != "ready":
+                reason: Literal["ready", "await_new_event"] = "await_new_event"
+            else:
+                if receipt_time(mode, run_id, sid, current_version) > at:
+                    return None
+                observation = resolve(
+                    market,
+                    saved,
+                    bindings[sid],
+                    *deps[sid],
+                    at,
+                    now,
+                    current=False,
+                    receipt_merge=True,
+                )
+                if observation is None:
+                    return None
+                reason = "ready"
+                observations.append(observation)
+            next_points[sid] = FramePoint(
+                version=current_version,
+                observation_id=saved["observation_id"],
+                receipt_hash=digest,
+                advanced_hashes=(digest,) if sid == changed else (),
+                reason=reason,
+            )
+        frame = Frame(
+            run_id=run_id,
+            ordinal=state.evaluation_seq + 1,
+            as_of=at,
+            approval_hash=payload.graph.approval_hash(),
+            points=next_points,
+            receipt_merge=True,
+        )
+        verify_merge_frame(mode, frame)
+        state, result_hash, projection = step(payload, state, frame, tuple(observations))
+        raw = frame.model_dump(mode="json")
+        chain = extend(chain, frame.ordinal, canonical_sha256(raw), result_hash, projection)
+        remember(evidence_pool, frame, observations)
+        anchor = None
+        if frame.ordinal - previous_ordinal >= CHECKPOINT_INTERVAL:
+            anchor = make_state_anchor(
+                payload,
+                state,
+                frame,
+                result_hash,
+                projection,
+                previous_ordinal,
+                previous_hash,
+                chain,
+                evidence_pool,
+            )
+            previous_ordinal = anchor.ordinal
+            previous_hash = canonical_sha256(anchor.model_dump(mode="json"))
+            chain = seed(previous_hash)
+            evidence_pool = {
+                link.evidence: evidence_pool[link.evidence]
+                for link in anchor.reference_state.values
+            }
+        entries.append((frame, result_hash, projection, anchor))
+        points = next_points
+    # Do not jump an expiry/reset that would have needed a real Clock event
+    # before the current snapshot. The caller keeps the conservative gap lane.
+    if clock.due(payload.graph, state, now, workflows):
+        return None
+    return entries
+
+
+def insert_merged_batch(
+    mode: Connection[Any],
+    entries: list[MergedEntry],
+) -> None:
+    for frame, result_hash, projection, anchor in entries:
+        raw = frame.model_dump(mode="json")
+        mode.execute(
+            """INSERT INTO workflow.market_ingress_evaluations
+               (run_id,ordinal,as_of,frame,frame_hash,result_hash,projection)
+               VALUES (%s,%s,%s,%s,%s,%s,%s)""",
+            (
+                frame.run_id,
+                frame.ordinal,
+                frame.as_of,
+                Jsonb(raw),
+                canonical_sha256(raw),
+                result_hash,
+                Jsonb(projection),
+            ),
+        )
+        if anchor is not None:
+            insert_anchor(mode, anchor)
+
+
 def recover_state_anchor(
     mode: Connection[Any],
     market: Connection[Any],
@@ -579,8 +847,17 @@ def recover_state_anchor(
         saved = receipt(mode, frame.run_id, sid, evidence.version)
         if receipt_hash(saved) != evidence.receipt_hash:
             raise store.Conflict("checkpoint evidence receipt hash mismatch")
+        if origin.receipt_merge:
+            verify_merge_frame(mode, origin)
         observation = resolve(
-            market, saved, bindings[sid], *deps[sid], origin.as_of, now, current=False
+            market,
+            saved,
+            bindings[sid],
+            *deps[sid],
+            origin.as_of,
+            now,
+            current=False,
+            receipt_merge=bool(origin.receipt_merge),
         )
         if observation is None or observation.observation_id != evidence.observation_id:
             raise store.Conflict("checkpoint evidence original unavailable")
@@ -828,6 +1105,8 @@ def _consume(
             chain = seed(previous_hash)
             if frame.points.keys() != deps.keys():
                 raise store.Conflict("reset anchor dependencies mismatch")
+            if frame.receipt_merge:
+                verify_merge_frame(mode, frame)
             for sid, point in sorted(frame.points.items()):
                 if not baseline[sid] <= point.version <= latest[sid]:
                     raise store.Conflict("reset anchor cursor integrity")
@@ -842,7 +1121,14 @@ def _consume(
                     ):
                         raise store.Conflict("reset anchor receipt hash mismatch")
                     resolve(
-                        market, saved, bindings[sid], *deps[sid], frame.as_of, now, current=False
+                        market,
+                        saved,
+                        bindings[sid],
+                        *deps[sid],
+                        frame.as_of,
+                        now,
+                        current=False,
+                        receipt_merge=bool(frame.receipt_merge),
                     )
                 cursor[sid] = point.version
             prior_points = frame.points
@@ -884,6 +1170,10 @@ def _consume(
                 raise store.Conflict("consumer frame integrity")
             observations = []
             advanced = 0
+            if frame.receipt_merge:
+                if config[1] is not None or clock.due(payload.graph, state, at, workflows):
+                    raise store.Conflict("merged ingress clock or refresh boundary")
+                verify_merge_frame(mode, frame, cursor=cursor, latest=latest)
             for sid, point in sorted(frame.points.items()):
                 if not cursor[sid] <= point.version <= latest[sid]:
                     raise store.Conflict("consumer frame cursor regression")
@@ -897,7 +1187,16 @@ def _consume(
                     consumed = receipt(mode, run_id, sid, v)
                     if receipt_hash(consumed) != expected_hash:
                         raise store.Conflict("consumer consumed receipt mismatch")
-                    resolve(market, consumed, bindings[sid], *deps[sid], at, now, current=False)
+                    resolve(
+                        market,
+                        consumed,
+                        bindings[sid],
+                        *deps[sid],
+                        at,
+                        now,
+                        current=False,
+                        receipt_merge=bool(frame.receipt_merge),
+                    )
                 if point.version == baseline[sid]:
                     if point != FramePoint(version=point.version, reason="no_event"):
                         raise store.Conflict("consumer baseline used as event")
@@ -909,7 +1208,14 @@ def _consume(
                     ):
                         raise store.Conflict("consumer receipt hash mismatch")
                     resolved = resolve(
-                        market, saved, bindings[sid], *deps[sid], at, now, current=False
+                        market,
+                        saved,
+                        bindings[sid],
+                        *deps[sid],
+                        at,
+                        now,
+                        current=False,
+                        receipt_merge=bool(frame.receipt_merge),
                     )
                     if point.reason == "ready":
                         if (
@@ -918,6 +1224,18 @@ def _consume(
                             or (delta == 0 and prior_points[sid].reason != "ready")
                         ):
                             raise store.Conflict("consumer ready reference invalid")
+                        if frame.receipt_merge and delta and cursor[sid] > baseline[sid]:
+                            older = receipt(mode, run_id, sid, cursor[sid])
+                            if (
+                                older["source_event_at"] is None
+                                or saved["source_event_at"] <= older["source_event_at"]
+                                or (
+                                    prior_points[sid].reason == "ready"
+                                    and (at - older["source_event_at"]).total_seconds()
+                                    > deps[sid][1]
+                                )
+                            ):
+                                raise store.Conflict("merged ingress source time regression")
                         observations.append(resolved)
                 cursor[sid] = point.version
             if frame.kind == "clock":
@@ -940,6 +1258,8 @@ def _consume(
                     raise store.Conflict("consumer clock frame invalid")
                 if (crossed or not active) and observations:
                     raise store.Conflict("clock frame retains input across session boundary")
+            elif frame.receipt_merge and advanced != 1:
+                raise store.Conflict("merged ingress advance invalid")
             elif not (0 if frame.refresh_generation else 1) <= advanced <= MAX_ADVANCE:
                 raise store.Conflict("consumer frame advance invalid")
             else:
@@ -1108,6 +1428,36 @@ def _consume(
             return ingress.block(mode, run_id, "consumer_backlog_capacity")
         if state.evaluation_at is not None and now <= state.evaluation_at:
             raise store.Conflict("consumer clock regression")
+        if (
+            not clock_only
+            and not gap
+            and generation is None
+            and refresh_scope is None
+            and sum(latest[s] - cursor[s] for s in deps) > 1
+        ):
+            merged = build_merged_batch(
+                mode,
+                market,
+                payload,
+                state,
+                prior_points,
+                cursor,
+                latest,
+                baseline,
+                bindings,
+                deps,
+                now,
+                previous_ordinal,
+                previous_hash,
+                chain,
+                pool,
+            )
+            if merged is not None:
+                # The surrounding consumer catches integrity errors to block
+                # the run. A savepoint prevents that path committing half a batch.
+                with mode.transaction():
+                    insert_merged_batch(mode, merged)
+                return "evaluated"
         refresh_status = None
         if generation is not None and not clock_only:
             if (

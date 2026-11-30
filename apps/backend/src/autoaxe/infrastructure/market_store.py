@@ -3,7 +3,7 @@
 from dataclasses import asdict
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import Any
+from typing import Any, cast
 from uuid import uuid4
 
 from psycopg import Connection
@@ -140,6 +140,13 @@ def gate(conn: Connection[Any], series_id: str, action: str = "storage") -> dict
     return row
 
 
+def event_clock(conn: Connection[Any]) -> tuple[str, datetime]:
+    """Use the outbox database's clock, not the producer host's clock."""
+    row = conn.execute("SELECT current_database(), clock_timestamp()").fetchone()
+    assert row is not None
+    return str(row[0]), cast(datetime, row[1])
+
+
 def emit(
     conn: Connection[Any],
     event_type: str,
@@ -153,15 +160,13 @@ def emit(
     source_event_at: datetime | None = None,
     available_at: datetime | None = None,
 ) -> dict[str, Any]:
-    now = datetime.now(UTC)
+    db, now = event_clock(conn)
     event_id = str(uuid4())
-    db = conn.execute("SELECT current_database()").fetchone()
-    assert db is not None
     event = dict(
         event_id=event_id,
         event_type=event_type,
         schema_version=1,
-        origin_db=db[0],
+        origin_db=db,
         aggregate_type=aggregate_type,
         aggregate_id=aggregate_id,
         aggregate_version=version,
@@ -186,7 +191,7 @@ def emit(
         """INSERT INTO ops.outbox
         (event_id,event_type,schema_version,origin_db,aggregate_type,aggregate_id,
          aggregate_version,envelope) VALUES (%s,%s,1,%s,%s,%s,%s,%s)""",
-        (event_id, event_type, db[0], aggregate_type, aggregate_id, version, Jsonb(event)),
+        (event_id, event_type, db, aggregate_type, aggregate_id, version, Jsonb(event)),
     )
     return event
 
