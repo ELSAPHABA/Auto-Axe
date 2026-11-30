@@ -1546,6 +1546,120 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
                         "SET ordinal=ordinal WHERE false"
                     )
             assert mixed_clock_once(*single_args, **action_opts) == "stopped"
+            # A crossing may have occurred in a skipped source version and
+            # disappeared by the next poll. Do not let a rebuilt FALSE
+            # authorize a pending or subsequent action in the same run.
+            gap_run = "mixed-interrupt-coverage-gap"
+            next_scalar("coverage-seed", "4.4")
+            assert (
+                owner.post(
+                    ROOT + "/dry-runs",
+                    json={
+                        "run_id": gap_run,
+                        "workflow_id": single_graph.workflow_id,
+                        "workflow_version": 1,
+                        "approval_hash": single_graph.approval_hash(),
+                    },
+                ).status_code
+                == 200
+            )
+            response = owner.post(
+                ROOT + f"/dry-runs/{gap_run}/mixed-sequence/seed", json=refresh_body
+            )
+            assert response.status_code == 200, response.text
+            gap_args = (app, dry, reader, OWNER, gap_run)
+            assert (
+                mixed_clock_once(
+                    *gap_args,
+                    enroll=True,
+                    poll_scope="yahoo-treasury",
+                    intent_enabled=True,
+                )
+                == "active"
+            )
+            with monkeypatch.context() as interval:
+                interval.setattr(workflow_scalar_interrupt, "CHECKPOINT_INTERVAL", 2)
+                simulated += timedelta(milliseconds=10)
+                assert mixed_clock_once(*gap_args) == "clocked"
+                next_scalar("coverage-low", "4.41")
+                assert mixed_clock_once(*gap_args, **action_opts) == "evaluated"
+                next_scalar("coverage-high", "4.6")
+                assert mixed_clock_once(*gap_args, **action_opts) == "evaluated"
+                with psycopg.connect(dry) as c:
+                    assert mixed_refresh.pending(c, gap_run) is not None
+                # Two source commits, no observation of the first head.
+                next_scalar("coverage-unobserved-stop", "5.1")
+                next_scalar("coverage-latest-low", "4.7")
+                assert mixed_clock_once(*gap_args, **action_opts) == "evaluated"
+                with psycopg.connect(dry) as c:
+                    assert mixed_refresh.pending(c, gap_run) is None
+                    assert c.execute(
+                        "SELECT status,reason FROM workflow.committed_mixed_refresh_outcomes "
+                        "WHERE run_id=%s",
+                        (gap_run,),
+                    ).fetchall() == [("rejected", "stop_uncertain")]
+                    assert c.execute(
+                        "SELECT status,intent_id FROM workflow.committed_mixed_action_outcomes "
+                        "WHERE run_id=%s",
+                        (gap_run,),
+                    ).fetchall() == [("rejected", None)]
+                    last = c.execute(
+                        "SELECT frame FROM workflow.committed_scalar_interrupt_history "
+                        "WHERE run_id=%s ORDER BY ordinal DESC LIMIT 1",
+                        (gap_run,),
+                    ).fetchone()[0]
+                    assert last["coverage"] == "uncertain"
+                # More valid originals and cold anchor restoration cannot
+                # erase the unresolved historical Stop coverage gap.
+                next_scalar("coverage-rearm", "4.4")
+                assert mixed_clock_once(*gap_args, **action_opts) == "evaluated"
+                next_scalar("coverage-new-action-hit", "4.6")
+                assert mixed_clock_once(*gap_args, **action_opts) == "evaluated"
+                with psycopg.connect(dry) as c:
+                    assert mixed_refresh.pending(c, gap_run) is None
+                    assert c.execute(
+                        "SELECT count(*) FROM workflow.committed_mixed_action_attempts "
+                        "WHERE run_id=%s",
+                        (gap_run,),
+                    ).fetchone() == (1,)
+                    frames = c.execute(
+                        "SELECT frame FROM workflow.committed_scalar_interrupt_history "
+                        "WHERE run_id=%s ORDER BY ordinal",
+                        (gap_run,),
+                    ).fetchall()
+                    assert [f["coverage"] for (f,) in frames] == [
+                        "observed",
+                        "observed",
+                        "observed",
+                        "uncertain",
+                        "uncertain",
+                        "uncertain",
+                    ]
+                    anchor = c.execute(
+                        "SELECT anchor FROM workflow.committed_scalar_interrupt_anchors "
+                        "WHERE run_id=%s AND ordinal=6",
+                        (gap_run,),
+                    ).fetchone()[0]
+                    assert anchor["node"]["reason"] == "interrupt_coverage_uncertain"
+                    assert anchor["node"]["effective"] == "UNKNOWN"
+                    assert c.execute(
+                        "SELECT count(*) FROM workflow.stop_audit WHERE run_id=%s",
+                        (gap_run,),
+                    ).fetchone() == (0,)
+                simulated += timedelta(milliseconds=10)
+                assert mixed_clock_once(*gap_args) == "idle"
+                # A subsequently proven new crossing still stops the run;
+                # uncertainty is not mislabeled as a terminal achievement.
+                next_scalar("coverage-proven-stop", "5.2")
+                assert mixed_clock_once(*gap_args, **action_opts) == "stopped"
+                with psycopg.connect(dry) as c:
+                    proof = c.execute(
+                        "SELECT evidence FROM workflow.committed_mixed_interrupts WHERE run_id=%s",
+                        (gap_run,),
+                    ).fetchone()[0]
+                    assert proof["stops"]["interrupt"]["effective"] == "TRUE"
+                    assert proof["scalar_history"]["interrupt"]["ordinal"] == 7
+                assert mixed_clock_once(*gap_args, **action_opts) == "stopped"
             # Independent temporal child: clock due does not promote the
             # same market observation to a completed wait or a new hit.
             temporal_raw = scalar_child.model_dump(mode="json")

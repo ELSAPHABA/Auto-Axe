@@ -470,6 +470,97 @@ def test_scalar_interrupt_checkpoint_production_interval(monkeypatch):
         ).load()
 
 
+def test_interrupt_unobserved_coverage_cannot_be_cleared_by_fresh_false(monkeypatch):
+    raw = graph().model_dump(mode="json")
+    halt = next(n for n in raw["nodes"] if n["node_id"] == "halt")
+    halt["config"].update(trigger="cross_up", freshness_seconds=10)
+    g = Graph.model_validate(raw)
+    projected = action.stop_graphs(g, allow_scalar_stateful=True)["stop"]
+    deps = {"UST_5Y": ("percent", 10)}
+    values = {}
+
+    def original(_market, ref, unit, ttl, at, now):
+        return CommittedObservation(
+            series_id=ref.series_id,
+            observation_id=ref.observation_id,
+            unit=unit,
+            value=values[ref.observation_id],
+            source_event_at=ref.source_event_at,
+            available_at=ref.available_at,
+        )
+
+    monkeypatch.setattr(sequence, "scalar_value", original)
+    state, previous = RunState(run_id="coverage-test"), None
+    saved = []
+    for ordinal, (version, value) in enumerate(
+        ((1, "4"), (2, "4.5"), (4, "4"), (5, "4.5"), (6, "6")), 1
+    ):
+        at = NOW + timedelta(seconds=ordinal)
+        ref = sequence.ScalarRef(
+            series_id="UST_5Y",
+            series_version=version,
+            observation_id=f"obs-{version}",
+            event_id=f"event-{version}",
+            revision=1,
+            permission_version=1,
+            mapping_version=1,
+            source_event_at=at,
+            available_at=at,
+            ingested_at=at,
+            envelope_hash="a" * 64,
+            payload_hash="b" * 64,
+        )
+        values[ref.observation_id] = value
+        f = scalar_interrupt.Frame(
+            run_id="coverage-test",
+            stop_id="stop",
+            ordinal=ordinal,
+            as_of=at,
+            approval_hash=g.approval_hash(),
+            authority_hash="c" * 64,
+            auth_version=1,
+            refs={"UST_5Y": ref},
+            reason="ready",
+            previous_hash=canonical_sha256(previous.model_dump(mode="json")) if previous else None,
+        )
+        f = f.model_copy(
+            update={"coverage": scalar_interrupt.coverage_for(projected, state, previous, f, deps)}
+        )
+        assert f.coverage == ("observed" if ordinal < 3 else "uncertain")
+        if ordinal in (3, 4):
+            for forged in (None, "observed"):
+                with pytest.raises(store.Conflict, match="coverage"):
+                    scalar_interrupt.advance(
+                        None,
+                        projected,
+                        {},
+                        deps,
+                        state,
+                        previous,
+                        f.model_copy(update={"coverage": forged}),
+                        at,
+                    )
+        state, result, digest = scalar_interrupt.advance(
+            None, projected, {}, deps, state, previous, f, at
+        )
+        assert (
+            result.effective
+            == [Truth.UNKNOWN, Truth.FALSE, Truth.UNKNOWN, Truth.UNKNOWN, Truth.TRUE][ordinal - 1]
+        )
+        if ordinal in (3, 4):
+            assert result.reason == "interrupt_coverage_uncertain"
+        saved.append((f, digest))
+        previous = f
+    replay, previous = RunState(run_id="coverage-test"), None
+    for f, digest in saved:
+        replay, _, actual = scalar_interrupt.advance(
+            None, projected, {}, deps, replay, previous, f, saved[-1][0].as_of
+        )
+        assert actual == digest
+        previous = f
+    assert replay == state
+
+
 @pytest.mark.parametrize("kind", ["group_condition", "group_member_condition", "group_comparison"])
 def test_stateful_group_interrupt_reference_replay(monkeypatch, kind):
     gs, p = definitions(), policy()

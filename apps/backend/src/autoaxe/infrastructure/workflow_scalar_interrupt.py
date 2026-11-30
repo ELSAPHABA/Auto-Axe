@@ -15,6 +15,7 @@ from autoaxe.domain import workflow_mixed_checkpoint as checkpoint
 from autoaxe.domain import workflow_mixed_clock as clock
 from autoaxe.domain.canonical import canonical_sha256
 from autoaxe.domain.stock_groups import GroupPolicy, Id, Model, StockGroup, Time
+from autoaxe.domain.workflow_calendar import NY, bounds
 from autoaxe.domain.workflow_committed_actions import stateful_stop, stop_graphs
 from autoaxe.domain.workflow_committed_clock import boundary, breaks_continuity
 from autoaxe.domain.workflow_core import (
@@ -58,6 +59,11 @@ class Frame(Model):
     previous_hash: Hash | None
     # Empty for historical scalar-only frames: preserve their canonical hashes.
     groups: tuple[GroupFrame, ...] = Field(default=(), exclude_if=lambda v: not v)
+    # A missing historical Stop must not become a proof of FALSE after a
+    # subsequent snapshot rebuilds condition memory. Old frames omit this.
+    coverage: Literal["observed", "uncertain"] | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
 
 
 GroupDefinitions = dict[tuple[str, int], StockGroup]
@@ -265,6 +271,57 @@ def attach_speed(
     return frame.model_copy(update={"groups": tuple(bound)})
 
 
+def coverage_for(
+    graph: Graph,
+    state: RunState,
+    previous: Frame | None,
+    frame: Frame,
+    deps: dict[str, tuple[str, int]],
+) -> Literal["observed", "uncertain"]:
+    """An in-session gap is unresolved for the lifetime of this run.
+
+    Resetting condition memory or advancing a session does not establish
+    that a missed terminal achievement never occurred.
+    """
+    if previous is None:
+        session = bounds(frame.as_of.astimezone(NY).date(), graph.reset_policy.calendar_version)
+        if frame.reason == "unknown" and session and session[0] <= frame.as_of < session[1]:
+            return "uncertain"
+        return "observed"
+    if previous.coverage == "uncertain":
+        return "uncertain"
+    if previous.reason != "unknown" and frame.reason != "unknown":
+        old, new = source_vector(previous), source_vector(frame)
+        if old.keys() != new.keys():
+            raise store.Conflict("interrupt coverage source set changed")
+        # A session boundary cannot prove that omitted versions were all
+        # outside the preceding regular session.
+        if any(new[sid][0] - old[sid][0] > 1 for sid in old):
+            return "uncertain"
+    _, active, crossed = boundary(graph, state, frame.as_of)
+    if active and (
+        frame.reason == "unknown"
+        or (not crossed and discontinuity(graph, state, previous, frame, deps))
+    ):
+        return "uncertain"
+    return "observed"
+
+
+def verify_coverage(
+    graph: Graph,
+    state: RunState,
+    previous: Frame | None,
+    frame: Frame,
+    deps: dict[str, tuple[str, int]],
+) -> None:
+    if frame.coverage is None:
+        if previous and previous.coverage is not None:
+            raise store.Conflict("interrupt coverage evidence removed")
+        return  # Legacy frames keep their exact prior hashes.
+    if frame.coverage != coverage_for(graph, state, previous, frame, deps):
+        raise store.Conflict("interrupt coverage predecessor binding")
+
+
 def speed_expired(previous: Frame, current: tuple[GroupFrame, ...]) -> bool:
     """An unchanged current quote does not keep its older speed prior fresh."""
     return any(
@@ -337,6 +394,7 @@ def advance(
         raise store.Conflict("scalar interrupt source binding")
     temporal = temporal_graph(graph, workflows)
     gap = discontinuity(graph, state, previous, frame, deps)
+    verify_coverage(graph, state, previous, frame, deps)
     if attach_speed(graph, workflows, previous, frame, gap=gap) != frame:
         raise store.Conflict("interrupt speed predecessor binding")
     if previous is not None:
@@ -393,6 +451,14 @@ def advance(
     ):
         raise store.Conflict("scalar interrupt replay side effect")
     node = result.nodes[frame.stop_id]
+    if frame.coverage == "uncertain" and node.effective != Truth.TRUE:
+        node = NodeResult(
+            raw=Truth.UNKNOWN,
+            effective=Truth.UNKNOWN,
+            reason="interrupt_coverage_uncertain",
+            input_refs=node.input_refs,
+        )
+        result = result.model_copy(update={"nodes": {**result.nodes, frame.stop_id: node}})
     return result.state, node, canonical_sha256(result.model_dump(mode="json"))
 
 
@@ -514,6 +580,11 @@ class Ledger:
                 previous is not None and frame.as_of <= previous.as_of
             ):
                 raise store.Conflict("scalar interrupt anchor chain")
+            if previous is not None and (
+                (previous.coverage is not None and frame.coverage is None)
+                or (previous.coverage == "uncertain" and frame.coverage != "uncertain")
+            ):
+                raise store.Conflict("interrupt coverage anchor regression")
             chain = chain_next(chain, row[0], row[3], row[4])
             previous, previous_hash = frame, row[3]
         if chain != a.segment_hash or (rows[-1][3], rows[-1][4]) != (a.frame_hash, a.result_hash):
@@ -556,6 +627,10 @@ class Ledger:
             self.graph, self.definitions, a.state, self.pool, self.workflows
         )
         assert previous is not None
+        if previous.coverage == "uncertain" and (
+            a.node.effective != Truth.UNKNOWN or a.node.reason != "interrupt_coverage_uncertain"
+        ):
+            raise store.Conflict("interrupt coverage anchor result binding")
         if (self.state.run_id, self.state.evaluation_seq, self.state.evaluation_at) != (
             canonical_sha256([self.run_id, "scalar-interrupt", self.stop_id]),
             a.ordinal,
@@ -849,6 +924,11 @@ def poll(
             previous,
             current,
             gap=discontinuity(graph, ledger.state, previous, current, required),
+        )
+        current = current.model_copy(
+            update={
+                "coverage": coverage_for(graph, ledger.state, previous, current, required),
+            }
         )
         result_hash = ledger.advance_frame(current)
         node = ledger.last_node

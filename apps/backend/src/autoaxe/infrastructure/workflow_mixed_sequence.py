@@ -1660,9 +1660,15 @@ def replay(
                             )
                         }
                     )
-    if generation is not None and store.db_now(mode) >= generation.deadline_at:
+    if generation is not None and stop_clear and store.db_now(mode) >= generation.deadline_at:
         refresh_status = "deadline"
-    if generation is not None and ready and last_ready and continuity_gap(last_ready, frame, deps):
+    if (
+        generation is not None
+        and stop_clear
+        and ready
+        and last_ready
+        and continuity_gap(last_ready, frame, deps)
+    ):
         refresh_status = "input_discontinuity"
     if generation is not None and refresh_status != "ready":
         ready = False

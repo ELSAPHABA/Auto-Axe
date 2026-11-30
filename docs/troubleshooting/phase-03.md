@@ -1,5 +1,10 @@
 # Phase 3 트러블슈팅
 
+## TS-03-51 — 독립 Interrupt 감시 공백 이후 FALSE 복구 방지
+
+- 새 stateful Stop frame의 coverage는 실제 감지된 missing version/active-session unknown/continuity gap에서 uncertain으로 전환되고 이후 run 내 유지. 실제 TRUE만 terminal Stop; non-TRUE는 UNKNOWN, pending/new action 차단. Anchor predecessor/결과 검증, 기존 reference-only journal 및 legacy hash 유지. stop_uncertain reason을 일반 gap/deadline보다 우선.
+- 초기 Ruff I001 수정. 첫 PG17에서 거부는 동작했지만 input_discontinuity가 stop_uncertain reason을 덮어써 수정. 두 번째 PG17에서 기존 mixed refresh의 dispatch COMMIT Windows 10053 연결 종료 (원인 미확정, timeout/권한 변경 없음). 최종 PG17 2 passed (329.40s). [Session56](../../.ai-context/phases/phase-03/2026-11-30-56.md) 검증/한계 및 다음 단계.
+
 ## TS-03-50 — Mixed 달성 원본 증거 및 체크포인트 이전 판정
 
 - 누적 hit key만으로는 각 달성의 원본을 특정할 수 없어 origin frame에 path/domain/key/input refs/target union을 결합. Original non-target advance, 실제 replay 판정 및 selector, historical dedupe, span 합집합/index 검증. Anchor 직후에는 직전 bounded segment 재생으로 invocation trace 복원; 신규 수치 저장 없음. Legacy frame은 기존 감사 유지.
