@@ -159,10 +159,10 @@ def queue(
     trace: Trace,
     frame_hash: str,
     now: datetime,
-) -> None:
+) -> tuple[str, set[Path]] | None:
     hits, series, links = select(payload, prior, state, previous, frame, nodes, trace)
     if not hits:
-        return
+        return None
     seen = {
         r[0]
         for r in mode.execute(
@@ -173,13 +173,14 @@ def queue(
     }
     hits = {p: k for p, k in hits.items() if k not in seen}
     if not hits:
-        return
+        return None
+    relevant = related_paths(links, set(hits))
     targets = sorted(
-        set().union(*(series.get(p, set()) for p in related_paths(links, set(hits))))
+        set().union(*(series.get(p, set()) for p in relevant))
         - set().union(*(series[p] for p in hits))
     )
     if not targets:
-        return
+        return None
     keys = sorted(hits.values())
     generation = canonical_sha256(
         ["mixed-refresh-v1", frame.run_id, state.reset_epoch, frame_hash, keys, targets]
@@ -205,6 +206,7 @@ def queue(
             "INSERT INTO workflow.committed_mixed_refresh_hits VALUES (%s,%s,%s)",
             (frame.run_id, key, generation),
         )
+    return generation, relevant
 
 
 def pending(mode: Connection[Any], run_id: str) -> Generation | None:

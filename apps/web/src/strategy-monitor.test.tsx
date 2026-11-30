@@ -270,3 +270,69 @@ test("mixed monitor uses the mixed history endpoint and discards an unbound resp
   expect(await screen.findByText(/상세 조회 불가/)).toBeInTheDocument();
   expect(screen.queryByText("UNKNOWN / UNKNOWN")).not.toBeInTheDocument();
 });
+
+test("mixed action audit shows a historical rejection and rejects executable metadata", async () => {
+  const view: NonNullable<RunLiveView["committed_mixed"]> = {
+    status: "managed",
+    ordinal: 5,
+    request_id: "followup",
+    frame_hash: "a".repeat(64),
+    frame_kind: "ready",
+    execution_allowed: false,
+    checkpoint_ordinal: 0,
+    poll_recent_seconds: 120,
+    polls: [],
+  };
+  const action = {
+    node_id: "order",
+    activation_id: "b".repeat(64),
+    generation: "c".repeat(64),
+    parent_ordinal: 4,
+    action_ordinal: 0,
+    status: "rejected",
+    reason: "source_trading_denied",
+    intent_id: null,
+    external_order_allowed: false,
+  };
+  const response = {
+    run_id: "run",
+    request_id: "followup",
+    ordinal: 5,
+    frame_hash: view.frame_hash,
+    execution_allowed: false,
+    source_quality_ok: true,
+    nodes: {
+      order: {
+        raw: "TRUE",
+        effective: "TRUE",
+        reason: "condition_result",
+        hits: 0,
+        value: null,
+      },
+    },
+    action_decisions: [action],
+  };
+  vi.stubGlobal(
+    "fetch",
+    vi
+      .fn()
+      .mockResolvedValueOnce({ ok: true, json: async () => response })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          ...response,
+          action_decisions: [{ ...action, external_order_allowed: true }],
+        }),
+      }),
+  );
+  render(<GroupMonitor runId="run" view={view} lane="mixed" />);
+  const button = screen.getByRole("button", {
+    name: "원본 검증 및 상세 조건 조회",
+  });
+  fireEvent.click(button);
+  expect(await screen.findByText("source_trading_denied")).toBeInTheDocument();
+  expect(screen.getByText("order · rejected")).toBeInTheDocument();
+  fireEvent.click(button);
+  expect(await screen.findByText(/상세 조회 불가/)).toBeInTheDocument();
+  expect(screen.queryByText("source_trading_denied")).not.toBeInTheDocument();
+});

@@ -16,6 +16,7 @@ from autoaxe.domain.stock_groups import GroupPolicy, Id, Model, StockGroup, Time
 from autoaxe.domain.types import decimal_string, utc_string
 from autoaxe.domain.volume import NEW_YORK
 from autoaxe.domain.workflow_calendar import XNYS_VERSION
+from autoaxe.domain.workflow_committed_actions import condition_graph, mapped_symbol, stop_graphs
 from autoaxe.domain.workflow_core import (
     CommittedGroupSnapshot,
     CommittedMixedEvaluation,
@@ -26,6 +27,7 @@ from autoaxe.domain.workflow_core import (
     GroupNode,
     Hash,
     IndicatorNode,
+    IntentNode,
     NodeResult,
     RunState,
     evaluate,
@@ -146,7 +148,7 @@ def workflows(payload: store.Imported) -> dict[tuple[str, int], Graph]:
         or set(children) != {(g.workflow_id, g.workflow_version) for g in referenced}
         or any(
             not supports_committed_mixed(g) or g.reset_policy.calendar_version != XNYS_VERSION
-            for g in (payload.graph, *referenced)
+            for g in (condition_graph(payload.graph), *referenced)
         )
     ):
         raise store.Conflict("unsupported mixed condition dependency tree")
@@ -212,6 +214,16 @@ def contracts(
                     raise store.Conflict("unsupported or unpinned mixed group policy")
     if len(deps) > 32:
         raise store.Conflict("mixed scalar capacity")
+    stop_graphs(graph)
+    for node in graph.nodes:
+        if isinstance(node, IntentNode):
+            mapped_symbol(node)
+            if not any(
+                m.instrument_id == node.config.instrument_id
+                for g in definitions.values()
+                for m in g.members
+            ):
+                raise store.Conflict("committed action requires pinned price group member")
     return policies, definitions, deps
 
 
@@ -329,7 +341,7 @@ def preview(
         }
     )
     result = evaluate(
-        graph,
+        condition_graph(graph),
         RunState(run_id=run_id),
         CommittedMixedEvaluation(
             event_id=digest,

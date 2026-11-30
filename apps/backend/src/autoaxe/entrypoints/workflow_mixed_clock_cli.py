@@ -9,6 +9,7 @@ from uuid import uuid4
 import psycopg
 
 from autoaxe.domain.owner_access import is_configured_owner
+from autoaxe.domain.workflow_committed_actions import has_actions
 from autoaxe.entrypoints.market_poll_cli import SCOPES
 from autoaxe.infrastructure import workflow_mixed_readiness as readiness
 from autoaxe.infrastructure import workflow_mixed_refresh as refresh
@@ -28,6 +29,7 @@ def run_once(
     evaluate: bool = False,
     poll_scope: str | None = None,
     dispatch_dsn: str | None = None,
+    intent_enabled: bool = False,
 ) -> str:
     if enroll and evaluate:
         raise ValueError("enrollment and evaluation are separate operations")
@@ -36,6 +38,7 @@ def run_once(
         or (dispatch_dsn is not None and (not evaluate or poll_scope is None))
         or (evaluate and poll_scope is not None and dispatch_dsn is None)
         or (poll_scope is not None and not (enroll or evaluate))
+        or (intent_enabled and (poll_scope is None or not (enroll or evaluate)))
     ):
         raise ValueError("explicit mixed refresh scope and dispatch configuration required")
     if not is_configured_owner(owner):
@@ -55,17 +58,19 @@ def run_once(
         with psycopg.connect(dry_dsn, connect_timeout=3) as mode:
             mode.execute("SET LOCAL statement_timeout='5s'")
             mode.execute("SET LOCAL transaction_timeout='15s'")
-            _, fixture = store._run(mode, owner, run_id, digest)
+            payload, fixture = store._run(mode, owner, run_id, digest)
             if fixture.stopped:
                 return "stopped"
             with psycopg.connect(market_dsn, connect_timeout=3) as market:
                 managed = mode.execute(
-                    "SELECT auth_version,policy_hash,refresh_scope "
+                    "SELECT auth_version,policy_hash,refresh_scope,intent_enabled "
                     "FROM workflow.committed_mixed_workers "
                     "WHERE run_id=%s",
                     (run_id,),
                 ).fetchone()
                 if enroll:
+                    if has_actions(payload.graph) != intent_enabled:
+                        raise store.Conflict("explicit action enrollment required")
                     last = mode.execute(
                         "SELECT request_id,frame FROM workflow.committed_mixed_history "
                         "WHERE run_id=%s ORDER BY ordinal DESC LIMIT 1",
@@ -76,13 +81,14 @@ def run_once(
                     frame = sequence.Frame.model_validate(last[1])
                     verified = sequence.replay(mode, market, owner, run_id, digest, row[0], last[0])
                     assert verified is not None
-                    pin = row[0], readiness.policy_hash(frame.policies), poll_scope
+                    pin = row[0], readiness.policy_hash(frame.policies), poll_scope, intent_enabled
                     if managed is not None and managed != pin:
                         raise store.Conflict("mixed worker enrollment changed")
                     if managed is None:
                         mode.execute(
                             "INSERT INTO workflow.committed_mixed_workers "
-                            "(run_id,auth_version,policy_hash,refresh_scope) VALUES (%s,%s,%s,%s)",
+                            "(run_id,auth_version,policy_hash,refresh_scope,intent_enabled) "
+                            "VALUES (%s,%s,%s,%s,%s)",
                             (run_id, *pin),
                         )
                     return "active"
@@ -112,6 +118,7 @@ def run_once(
                             automatic=evaluate,
                             dispatch_writer=writer,
                             poll_scope=poll_scope,
+                            intent_enabled=intent_enabled,
                             refresh_series=frozenset(SCOPES[poll_scope])
                             if poll_scope
                             else frozenset(),
@@ -124,6 +131,8 @@ def run_once(
                         status = "waiting_refresh"
                     else:
                         status = ("evaluated" if evaluate else "clocked") if result else "idle"
+                if store._run(mode, owner, run_id, digest)[1].stopped:
+                    return "stopped"
                 if managed:
                     readiness.record(
                         mode, run_id, "event" if evaluate else "clock", status, admitted_at
@@ -140,6 +149,7 @@ def main() -> None:
     parser.add_argument("--once", action="store_true")
     parser.add_argument("--interval", type=int, default=5, choices=range(1, 61))
     parser.add_argument("--refresh-scope", choices=sorted(SCOPES))
+    parser.add_argument("--dry-run-intents", action="store_true")
     args = parser.parse_args()
     app = os.getenv("AUTOAXE_APP_RUNTIME_DSN")
     dry = os.getenv("AUTOAXE_DRY_RUN_RUNTIME_DSN")
@@ -158,6 +168,7 @@ def main() -> None:
                 enroll=args.enroll,
                 evaluate=args.evaluate,
                 poll_scope=args.refresh_scope,
+                intent_enabled=args.dry_run_intents,
                 dispatch_dsn=os.getenv("AUTOAXE_MARKET_RUNTIME_DSN")
                 if args.evaluate and args.refresh_scope
                 else None,

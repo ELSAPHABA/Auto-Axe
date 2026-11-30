@@ -1129,29 +1129,45 @@ def _persist_result(
     )
 
 
-def stop_run(conn: Connection[Any], owner: str, run_id: str, digest: str) -> RunState:
+def stop_run(
+    conn: Connection[Any],
+    owner: str,
+    run_id: str,
+    digest: str,
+    *,
+    reason: Literal["operator", "interrupt"] = "operator",
+) -> RunState:
     _, state = _run(conn, owner, run_id, digest)
     if state.stopped:
         return state
     _pending_integrity(conn, state)
     _cancel_inbox(conn, run_id)
     conn.execute(
-        "UPDATE workflow.refresh_generations SET status='canceled',reason='operator_stop' "
+        "UPDATE workflow.refresh_generations SET status='canceled',reason=%s "
         "WHERE run_id=%s AND status='pending'",
-        (run_id,),
+        (
+            reason + "_stop",
+            run_id,
+        ),
     )
     conn.execute(
         """INSERT INTO workflow.committed_mixed_refresh_outcomes
            (run_id,generation,status,reason,ordinal)
-           SELECT g.run_id,g.generation,'canceled','operator_stop',NULL
+           SELECT g.run_id,g.generation,'canceled',%s,NULL
            FROM workflow.committed_mixed_refresh g
            LEFT JOIN workflow.committed_mixed_refresh_outcomes o
              ON (o.run_id,o.generation)=(g.run_id,g.generation)
            WHERE g.run_id=%s AND o.generation IS NULL""",
-        (run_id,),
+        (
+            reason + "_stop",
+            run_id,
+        ),
     )
-    state = state.model_copy(update={"stopped": True, "stop_reason": "operator", "pending": {}})
-    conn.execute("INSERT INTO workflow.stop_audit(run_id,reason) VALUES (%s,'operator')", (run_id,))
+    from autoaxe.infrastructure.workflow_mixed_actions import cancel
+
+    cancel(conn, run_id, reason + "_stop")
+    state = state.model_copy(update={"stopped": True, "stop_reason": reason, "pending": {}})
+    conn.execute("INSERT INTO workflow.stop_audit(run_id,reason) VALUES (%s,%s)", (run_id, reason))
     conn.execute(
         "UPDATE workflow.runs SET state=%s,stopped=true WHERE run_id=%s",
         (Jsonb(state.model_dump(mode="json")), run_id),

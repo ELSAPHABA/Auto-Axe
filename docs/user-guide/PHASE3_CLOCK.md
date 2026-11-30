@@ -227,3 +227,9 @@ apps/backend/.venv/Scripts/python.exe -m pytest apps/backend/tests/test_workflow
 - 0052 이후 새 mixed seed run에 `python -m autoaxe.entrypoints.workflow_mixed_clock_cli <run_id> --enroll --refresh-scope yahoo-treasury`로 명시 등록. 별도 clock은 기존대로, event worker는 동일 scope의 `--evaluate --refresh-scope yahoo-treasury --interval 5` 및 AUTOAXE_MARKET_RUNTIME_DSN 설정. scope 없는 기존 등록은 변경되지 않는다.
 - 관련 활성 경로의 신규 source achievement를 원본 refs/호출 경로/epoch로 dedupe하고 pending 중 event worker는 waiting_refresh로 보류. 기존 권한과 cadence 및 수집 job을 재사용하며 실제 외부 호출은 이 Worker가 하지 않는다. 성공 후 단일 최신 committed snapshot 재평가, 원본 시각 유지 및 no-chain. 실패/기한 초과/연속성 손실은 UNKNOWN, Stop/reset은 취소.
 - Group price transport는 미승인으로 해당 갱신 대상이 포함되면 차단된다. Standalone group/ingress refresh, committed Intent 및 독립 activation은 미완료. 기존 source scope 승인이나 운영 배포를 의미하지 않는다.
+
+## 혼합 DRY_RUN 주문 의도 (Session 38)
+
+- 0053 이후 root Intent/Stop이 포함된 mixed graph는 조건 projection으로 seed하고, 새 run에 기존 명시 scope와 --dry-run-intents를 함께 사용해 등록한다. Event worker도 같은 scope와 --dry-run-intents를 사용한다. 독립 Clock은 기존 명령 그대로. 하위 Workflow는 condition-only, Stop ancestor는 stateless level만 지원.
+- 관련 신규 조건 달성 및 action TRUE에서 activation/ordinal0, 성공한 refresh 이후 확정 스냅샷/독립 Risk Gate. 원본 가격/수익률을 mode DB에 복제하지 않음. 명시 원본 상세 조회에서 과거 awaiting_refresh/intent/rejected와 이유를 확인한다. 현재 신호 또는 실제 주문 허가 아님.
+- 현재 NVDA/QLD regular price는 preview-only로 trading gate가 거부하므로 실제 정책에서는 Intent가 생성되지 않는다. 권한 확대나 실거래 호출을 하지 않는다. Stop은 pending action을 취소하고 별도 감사 기록으로 보존한다. 실행 scope 및 stateful Stop 등 제한은 Session 38 기록 참조.

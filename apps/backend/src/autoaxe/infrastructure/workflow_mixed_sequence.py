@@ -12,6 +12,7 @@ from autoaxe.domain import workflow_mixed_clock as clock
 from autoaxe.domain.canonical import canonical_sha256
 from autoaxe.domain.stock_groups import Id, Model, Time
 from autoaxe.domain.types import decimal_string, utc_string
+from autoaxe.domain.workflow_committed_actions import condition_graph, has_actions
 from autoaxe.domain.workflow_committed_clock import boundary
 from autoaxe.domain.workflow_core import (
     CommittedGroupSnapshot,
@@ -20,12 +21,14 @@ from autoaxe.domain.workflow_core import (
     Hash,
     NodeResult,
     RunState,
+    Truth,
     evaluate,
 )
 from autoaxe.domain.workflow_refresh_scope import Trace
 from autoaxe.infrastructure import workflow_group_sequence as groups
 from autoaxe.infrastructure import workflow_ingress_evaluation as scalar
 from autoaxe.infrastructure import workflow_market_ingress as ingress
+from autoaxe.infrastructure import workflow_mixed_actions as actions
 from autoaxe.infrastructure import workflow_mixed_preview as mixed
 from autoaxe.infrastructure import workflow_mixed_readiness as readiness
 from autoaxe.infrastructure import workflow_mixed_refresh as refresh
@@ -80,6 +83,10 @@ class MixedSequenceResult(Model):
     result_hash: Hash
     source_quality_ok: bool
     nodes: dict[Id, NodeResult]
+    action_decisions: tuple[actions.ActionDecision, ...] = Field(
+        default=(),
+        exclude_if=lambda v: not v,
+    )
 
 
 class Anchor(Model):
@@ -278,12 +285,13 @@ def step(
     if frame.discontinuity:
         state = state.model_copy(update={"memory": {}, "children": {}})
     workflows = mixed.workflows(payload)
+    graph = condition_graph(payload.graph)
     digest = canonical_sha256(frame.model_dump(mode="json"))
     if frame.reason == "clock":
         if observations or snapshots:
             raise store.Conflict("mixed clock cannot contain observations")
         result = clock.transition(
-            payload.graph,
+            graph,
             state,
             frame.as_of,
             invalidate=frame.invalidate is True,
@@ -291,7 +299,7 @@ def step(
         )
     else:
         result = evaluate(
-            payload.graph,
+            graph,
             state,
             CommittedMixedEvaluation(
                 event_id=digest,
@@ -455,7 +463,7 @@ def restore_anchor(
             ready_frame = origin
     definitions = {(g.group_id, g.version): g for g in payload.groups}
     state = checkpoint.unpack(
-        payload.graph, definitions, anchor.state, pool, mixed.workflows(payload)
+        condition_graph(payload.graph), definitions, anchor.state, pool, mixed.workflows(payload)
     )
     if (state.run_id, state.evaluation_seq, state.evaluation_at) != (
         anchor.run_id,
@@ -479,13 +487,12 @@ def build_anchor(
 ) -> Anchor:
     definitions = {(g.group_id, g.version): g for g in payload.groups}
     workflows = mixed.workflows(payload)
-    packed = checkpoint.pack(payload.graph, definitions, state, pool, workflows)
+    graph = condition_graph(payload.graph)
+    packed = checkpoint.pack(graph, definitions, state, pool, workflows)
     refs = {link.ordinal for link in packed.links}
     if (
         len(refs) > MAX_CHECKPOINT_REFS
-        or checkpoint.unpack(
-            payload.graph, definitions, packed, {i: pool[i] for i in refs}, workflows
-        )
+        or checkpoint.unpack(graph, definitions, packed, {i: pool[i] for i in refs}, workflows)
         != state
     ):
         raise store.Conflict("mixed checkpoint roundtrip")
@@ -529,6 +536,7 @@ def replay(
     dispatch_writer: Connection[Any] | None = None,
     poll_scope: str | None = None,
     refresh_series: frozenset[str] = frozenset(),
+    intent_enabled: bool = False,
 ) -> MixedSequenceResult | None:
     if (clock_only and automatic) or ((clock_only or automatic) and body is not None):
         raise ValueError("mixed worker derives policies from committed history")
@@ -546,14 +554,22 @@ def replay(
     ).fetchone():
         raise store.Conflict("mixed evaluation lane conflict")
     managed = mode.execute(
-        "SELECT auth_version,policy_hash,refresh_scope FROM workflow.committed_mixed_workers "
+        "SELECT auth_version,policy_hash,refresh_scope,intent_enabled "
+        "FROM workflow.committed_mixed_workers "
         "WHERE run_id=%s",
         (run_id,),
     ).fetchone()
     if automatic and managed is None:
         raise store.Conflict("mixed worker not enrolled")
-    if automatic and managed is not None and managed[2] != poll_scope:
+    if (
+        automatic
+        and managed is not None
+        and (managed[2], managed[3]) != (poll_scope, intent_enabled)
+    ):
         raise store.Conflict("mixed refresh scope differs from enrollment")
+    action_mode = bool(managed and managed[3])
+    if managed and action_mode != has_actions(payload.graph):
+        raise store.Conflict("mixed action enrollment mismatch")
     if managed is not None and append:
         if managed[0] != auth_version:
             raise PermissionDenied("mixed worker authority changed")
@@ -635,7 +651,17 @@ def replay(
             chain = chain_start(previous_hash)
             pool = {i: pool[i] for i in {link.ordinal for link in anchor.state.links}}
         if frame.request_id == request_id:
-            return result
+            return (
+                result.model_copy(
+                    update={
+                        "action_decisions": actions.decisions_at(
+                            mode, market, payload, frame, result
+                        ),
+                    }
+                )
+                if action_mode
+                else result
+            )
     if clock_only or automatic:
         if previous is None:
             return None
@@ -654,17 +680,48 @@ def replay(
         raise store.Conflict("mixed non-increasing time")
     # Event evaluation cannot bypass a time-only boundary or expired latch/timer.
     workflows = mixed.workflows(payload)
-    if automatic and clock.needed(payload.graph, state, now, invalidate=False, workflows=workflows):
+    graph = condition_graph(payload.graph)
+    if (
+        automatic
+        and not action_mode
+        and clock.needed(
+            graph,
+            state,
+            now,
+            invalidate=False,
+            workflows=workflows,
+        )
+    ):
         raise readiness.ClockPollPending("mixed clock transition due")
     body = normalized(body, now)
     pin = authority(market, payload, body)
     _, definitions, deps = mixed.contracts(payload, body)
+    can_capture = not (clock_only or automatic) or (
+        boundary(graph, state, now)[1]
+        and all(now - timedelta(days=1) <= p.policy.reference_at < now for p in body.policies)
+    )
+    captured = mixed.capture(market, payload, run_id, body, now) if can_capture else None
+    stop_clear = True
+    if action_mode and (automatic or clock_only):
+        stops = actions.stop_results(payload, captured, now)
+        if any(v.effective == Truth.TRUE for v in stops.values()):
+            assert captured is not None
+            actions.record_interrupt(mode, payload, run_id, now, pin, captured, stops)
+            store.stop_run(mode, owner, run_id, digest, reason="interrupt")
+            return None
+        stop_clear = all(v.effective == Truth.FALSE for v in stops.values())
+    if automatic and clock.needed(graph, state, now, invalidate=False, workflows=workflows):
+        raise readiness.ClockPollPending("mixed clock transition due")
     generation = refresh.pending(mode, run_id) if automatic else None
     refresh_status = None
     if generation is not None:
         if generation.epoch != state.reset_epoch:
             refresh.finish(mode, run_id, generation, "canceled", "reset_epoch_changed", None)
+            if action_mode:
+                actions.cancel(mode, run_id, "reset_epoch_changed")
             generation = None
+        elif not stop_clear:
+            refresh_status = "stop_uncertain"
         elif (
             previous is None
             or previous.reason != "ready"
@@ -683,11 +740,6 @@ def replay(
             )
             if refresh_status == "waiting":
                 raise refresh.Waiting("mixed refresh waiting for committed collection")
-    can_capture = not (clock_only or automatic) or (
-        boundary(payload.graph, state, now)[1]
-        and all(now - timedelta(days=1) <= p.policy.reference_at < now for p in body.policies)
-    )
-    captured = mixed.capture(market, payload, run_id, body, now) if can_capture else None
     ready = (
         captured is not None
         and len(captured.observations) == len(deps)
@@ -740,7 +792,7 @@ def replay(
             invalidate = continuity_gap(last_ready, frame, deps)
         if managed and not recent:
             invalidate = True
-        if not clock.needed(payload.graph, state, now, invalidate=invalidate, workflows=workflows):
+        if not clock.needed(graph, state, now, invalidate=invalidate, workflows=workflows):
             return None
         frame = frame.model_copy(
             update={
@@ -870,21 +922,50 @@ def replay(
             else str(refresh_status),
             frame.ordinal,
         )
+        if action_mode:
+            actions.complete(
+                mode,
+                market,
+                payload,
+                state,
+                frame,
+                result,
+                generation,
+                applied=applied,
+                stop_clear=stop_clear,
+                now=store.db_now(mode),
+            )
     elif clock_only and state.reset_epoch != prior_state.reset_epoch:
         canceled = refresh.pending(mode, run_id)
         if canceled is not None:
             refresh.finish(mode, run_id, canceled, "canceled", "reset_epoch_changed", None)
+            if action_mode:
+                actions.cancel(mode, run_id, "reset_epoch_changed")
     elif automatic and poll_scope is not None and previous is not None and result.source_quality_ok:
-        refresh.queue(
-            mode,
-            payload,
-            prior_state,
-            state,
-            previous,
-            frame,
-            result.nodes,
-            trace,
-            result.frame_hash,
-            store.db_now(mode),
+        queued = (
+            refresh.queue(
+                mode,
+                payload,
+                prior_state,
+                state,
+                previous,
+                frame,
+                result.nodes,
+                trace,
+                result.frame_hash,
+                store.db_now(mode),
+            )
+            if stop_clear
+            else None
         )
-    return result
+        if action_mode and stop_clear:
+            actions.observe(mode, payload, state, previous, frame, result, queued)
+    return (
+        result.model_copy(
+            update={
+                "action_decisions": actions.decisions_at(mode, market, payload, frame, result),
+            }
+        )
+        if action_mode
+        else result
+    )

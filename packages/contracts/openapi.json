@@ -27,6 +27,79 @@
         "title": "ActionActivation",
         "type": "object"
       },
+      "ActionDecision": {
+        "additionalProperties": false,
+        "properties": {
+          "action_ordinal": {
+            "const": 0,
+            "default": 0,
+            "title": "Action Ordinal",
+            "type": "integer"
+          },
+          "activation_id": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Activation Id",
+            "type": "string"
+          },
+          "external_order_allowed": {
+            "const": false,
+            "default": false,
+            "title": "External Order Allowed",
+            "type": "boolean"
+          },
+          "generation": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Generation",
+            "type": "string"
+          },
+          "intent_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Intent Id"
+          },
+          "node_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_.:-]+$",
+            "title": "Node Id",
+            "type": "string"
+          },
+          "parent_ordinal": {
+            "title": "Parent Ordinal",
+            "type": "integer"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "awaiting_refresh",
+              "intent",
+              "rejected"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "node_id",
+          "activation_id",
+          "generation",
+          "parent_ordinal",
+          "status",
+          "reason"
+        ],
+        "title": "ActionDecision",
+        "type": "object"
+      },
       "AuthorizedMeta": {
         "additionalProperties": false,
         "properties": {
@@ -5898,6 +5971,14 @@
       "MixedSequenceResult": {
         "additionalProperties": false,
         "properties": {
+          "action_decisions": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/ActionDecision"
+            },
+            "title": "Action Decisions",
+            "type": "array"
+          },
           "as_of": {
             "title": "As Of",
             "type": "string"

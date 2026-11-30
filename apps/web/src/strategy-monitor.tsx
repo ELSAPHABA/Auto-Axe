@@ -300,7 +300,24 @@ function GroupHistory({
         data.ordinal !== view.ordinal ||
         data.frame_hash !== view.frame_hash ||
         data.execution_allowed !== false ||
-        Object.values(data.nodes).some((n) => n.value != null)
+        Object.values(data.nodes).some((n) => n.value != null) ||
+        ("action_decisions" in data &&
+          (lane !== "mixed" ||
+            !Array.isArray(data.action_decisions) ||
+            data.action_decisions.some(
+              (a) =>
+                a.external_order_allowed !== false ||
+                a.action_ordinal !== 0 ||
+                !/^[a-f0-9]{64}$/.test(a.activation_id) ||
+                !/^[a-f0-9]{64}$/.test(a.generation) ||
+                !["awaiting_refresh", "intent", "rejected"].includes(
+                  a.status,
+                ) ||
+                !(a.node_id in data.nodes) ||
+                (a.status === "intent"
+                  ? !/^[a-f0-9]{64}$/.test(a.intent_id ?? "")
+                  : a.intent_id != null),
+            )))
       )
         throw Error("invalid group history");
       setResult(data);
@@ -339,6 +356,31 @@ function GroupHistory({
               </div>
             ))}
           </div>
+          {"action_decisions" in result &&
+            result.action_decisions &&
+            result.action_decisions.length > 0 && (
+              <section
+                aria-label="과거 DRY_RUN 주문 의도 감사"
+                className="strategy-stack"
+              >
+                <h4>과거 DRY_RUN 주문 의도 감사</h4>
+                <small>
+                  실제 주문 제출 불허 · 당시 기록이며 현재 신호가 아님
+                </small>
+                {result.action_decisions.map((a) => (
+                  <div key={a.activation_id}>
+                    <strong>
+                      {a.node_id} · {a.status}
+                    </strong>
+                    <div>{a.reason}</div>
+                    <small>
+                      Activation {a.activation_id} · Action #{a.action_ordinal}
+                    </small>
+                    {a.intent_id && <div>Intent {a.intent_id}</div>}
+                  </div>
+                ))}
+              </section>
+            )}
         </div>
       )}
     </>

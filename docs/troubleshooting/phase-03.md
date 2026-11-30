@@ -1,5 +1,10 @@
 # Phase 3 트러블슈팅
 
+## TS-03-34 — 확정 혼합 DRY_RUN Intent 및 Interrupt
+
+- 0053 mixed action enrollment은 명시적 --dry-run-intents 및 scope 필요. Root action은 조건 projection으로 평가하되 별도 activation/rearm/outcome 원장 사용. 성공한 refresh 이후 현재 권한/price mapping/TTL/수량·누적 한도/Stop gate를 모두 확인. 실제 group regular price trading 권한은 hard deny 유지: source_trading_denied 정상 차단이며 실거래 권한 변경 금지.
+- 독립 stateless Stop path는 refresh 중 Clock에서도 평가, TRUE는 원본 참조 감사와 run stop/pending 취소. State/child Stop은 미지원. Initial Ruff E501, TS2739 신규 테스트 metadata 누락 수정. Historical GET/UI는 execution_allowed=false/activation/decision만 표시. 실제 DB 거절 및 rollback-only hypothetical positive 테스트를 구분한다. [Session 38](../../.ai-context/phases/phase-03/2026-11-30-38.md).
+
 ## TS-03-33 — 혼합 Worker 즉시 갱신 장벽
 
 - 0052 이후 mixed enrollment에 명시 refresh_scope를 고정. 신규 유효 source achievement의 active paths 및 원본 refs로 per-hit key/generation을 기록. Pending 중 normal evaluation 보류, 기존 Market queue의 permission/cadence/single-flight receipt로 중복 dispatch 방지. 완료 후 one followup, failure/deadline/unsupported/clock discontinuity는 UNKNOWN, Stop/reset 취소.

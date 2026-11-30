@@ -822,6 +822,236 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
                 with pytest.raises(InsufficientPrivilege), c.transaction():
                     c.execute("UPDATE workflow.committed_mixed_refresh SET epoch=epoch WHERE false")
             assert mixed_clock_once(*refresh_args, **opts) == "stopped"
+            # Explicit action-bearing run. A fresh committed price is still
+            # preview-only under the real source policy; admission must deny.
+            raw_graph = refresh_graph.model_dump(mode="json")
+            raw_graph.update(
+                workflow_id="mixed-action",
+                execution_policy="repeat_per_activation",
+                risk={
+                    "instrument_ids": ["XNAS:NVDA:equity"],
+                    "max_quantity": "2",
+                    "max_notional_usd": "1000",
+                    "max_intents": 2,
+                    "refresh_timeout_seconds": 60,
+                },
+            )
+            for n in raw_graph["nodes"]:
+                if n["node_id"] == "target":
+                    n["config"].update(series_id="UST_3M", threshold="3")
+            raw_graph["nodes"].extend(
+                [
+                    node(
+                        "order",
+                        "intent",
+                        instrument_id="XNAS:NVDA:equity",
+                        price_series_id="NVDA_REGULAR_PRICE",
+                        side="BUY",
+                        quantity="1",
+                    ),
+                    node("halt", "indicator", series_id="UST_10Y", unit="percent", threshold="5"),
+                    node("interrupt", "stop"),
+                ]
+            )
+            raw_graph["edges"].extend([edge("and", "order"), edge("halt", "interrupt")])
+            action_graph = Graph.model_validate(raw_graph)
+            with psycopg.connect(app) as c:
+                store.save_definition(c, OWNER, action_graph, 0)
+            next_scalar("action-seed-low", "4.4")
+            target_stamp = simulated - timedelta(milliseconds=5)
+            write(
+                Candidate(
+                    "UST_3M", "action-target", "3.1", target_stamp, target_stamp, target_stamp
+                )
+            )
+            with psycopg.connect(admin, dbname="autoaxe_market") as c:
+                c.execute(
+                    "UPDATE ops.outbox SET envelope=jsonb_set(envelope,'{committed_at}',"
+                    "to_jsonb(%s::text)) WHERE aggregate_id='UST_3M'",
+                    (simulated.isoformat(),),
+                )
+            response = owner.post(
+                ROOT + "/dry-runs",
+                json={
+                    "run_id": "mixed-action-run",
+                    "workflow_id": action_graph.workflow_id,
+                    "workflow_version": 1,
+                    "approval_hash": action_graph.approval_hash(),
+                },
+            )
+            assert response.status_code == 200, response.text
+            action_path = ROOT + "/dry-runs/mixed-action-run/mixed-sequence/"
+            seed = owner.post(action_path + "seed", json=refresh_body)
+            assert seed.status_code == 200, seed.text
+            assert seed.json()["execution_allowed"] is False
+            action_args = (app, dry, reader, OWNER, "mixed-action-run")
+            with pytest.raises(store.Conflict, match="explicit action enrollment"):
+                mixed_clock_once(*action_args, enroll=True, poll_scope="yahoo-treasury")
+            assert (
+                mixed_clock_once(
+                    *action_args, enroll=True, poll_scope="yahoo-treasury", intent_enabled=True
+                )
+                == "active"
+            )
+            action_opts = {**opts, "intent_enabled": True}
+            simulated += timedelta(milliseconds=10)
+            assert mixed_clock_once(*action_args) == "clocked"
+            next_scalar("action-low", "4.41")
+            assert mixed_clock_once(*action_args, **action_opts) == "evaluated"
+            next_scalar("action-high", "4.6")
+            assert mixed_clock_once(*action_args, **action_opts) == "evaluated"
+            with psycopg.connect(dry) as c:
+                assert c.execute(
+                    "SELECT node_id,action_ordinal FROM workflow.committed_mixed_action_attempts "
+                    "WHERE run_id='mixed-action-run'"
+                ).fetchall() == [("order", 0)]
+                assert mixed_refresh.pending(c, "mixed-action-run").targets == ("UST_3M",)
+            simulated += timedelta(milliseconds=10)
+            assert mixed_clock_once(*action_args, **action_opts) == "waiting_refresh"
+            with psycopg.connect(admin, dbname="autoaxe_market") as c:
+                assert (
+                    c.execute(
+                        "UPDATE ops.jobs SET status='succeeded',finished_at=%s "
+                        "WHERE input_ref->>'series_id'='UST_3M' AND kind='collect'",
+                        (simulated,),
+                    ).rowcount
+                    == 1
+                )
+            simulated += timedelta(milliseconds=10)
+            # Exercise the hypothetical approved-price branch in a rollback-only
+            # disposable transaction. The actual provider policy remains denied.
+            from autoaxe.infrastructure import workflow_mixed_actions as mixed_actions
+            from autoaxe.infrastructure.market_store import PermissionDenied
+
+            real_gate = mixed_actions.gate
+            real_complete = mixed_actions.complete
+
+            def hypothetical_gate(conn, sid, operation="storage"):
+                if operation == "trading" and sid in {"NVDA_REGULAR_PRICE", "QLD_REGULAR_PRICE"}:
+                    with pytest.raises(PermissionDenied):
+                        real_gate(conn, sid, operation)
+                    return real_gate(conn, sid, "storage")
+                return real_gate(conn, sid, operation)
+
+            def controlled_admission(*args, **kwargs):
+                return real_complete(*args, **(kwargs | {"now": simulated}))
+
+            with psycopg.connect(app) as c:
+                action_digest = store.check_import(c, OWNER, "mixed-action-run")
+                action_auth = c.execute(
+                    "SELECT auth_version FROM identity.user_grants WHERE subject_ref=%s",
+                    (OWNER,),
+                ).fetchone()[0]
+            with monkeypatch.context() as hypothetical:
+                hypothetical.setattr(mixed_actions, "gate", hypothetical_gate)
+                hypothetical.setattr(mixed_actions, "complete", controlled_admission)
+                with (
+                    psycopg.connect(dry) as c,
+                    psycopg.connect(reader) as market,
+                    psycopg.connect(writer) as dispatch_writer,
+                ):
+                    trial = mixed_sequence.replay(
+                        c,
+                        market,
+                        OWNER,
+                        "mixed-action-run",
+                        action_digest,
+                        action_auth,
+                        "rollback-hypothetical-intent",
+                        automatic=True,
+                        dispatch_writer=dispatch_writer,
+                        poll_scope="yahoo-treasury",
+                        refresh_series=frozenset({"UST_3M"}),
+                        intent_enabled=True,
+                    )
+                    assert trial and trial.action_decisions[0].status == "intent"
+                    assert trial.action_decisions[0].external_order_allowed is False
+                    saved = c.execute(
+                        "SELECT intent_id,intent_hash,price_ref "
+                        "FROM workflow.committed_mixed_action_outcomes "
+                        "WHERE run_id='mixed-action-run'"
+                    ).fetchone()
+                    assert saved[0] == trial.action_decisions[0].intent_id
+                    assert (
+                        len(saved[1]) == 64 and "value" not in saved[2] and "price" not in saved[2]
+                    )
+                    payload, _ = store._run(c, OWNER, "mixed-action-run", action_digest)
+                    count, total = mixed_actions.exposure(c, market, payload, "mixed-action-run")
+                    assert count == 1 and total > 0
+                    with psycopg.connect(reader) as historical:
+                        replayed = mixed_sequence.replay(
+                            c,
+                            historical,
+                            OWNER,
+                            "mixed-action-run",
+                            action_digest,
+                            action_auth,
+                            "rollback-hypothetical-intent",
+                        )
+                        assert replayed == trial
+                    c.rollback()
+                    dispatch_writer.rollback()
+            with psycopg.connect(dry) as c:
+                assert c.execute(
+                    "SELECT count(*) FROM workflow.committed_mixed_action_outcomes "
+                    "WHERE run_id='mixed-action-run'"
+                ).fetchone() == (0,)
+            assert mixed_clock_once(*action_args, **action_opts) == "evaluated"
+            with psycopg.connect(dry) as c:
+                assert c.execute(
+                    "SELECT status,reason,intent_id,intent_hash,price_ref "
+                    "FROM workflow.committed_mixed_action_outcomes WHERE run_id='mixed-action-run'"
+                ).fetchall() == [("rejected", "source_trading_denied", None, None, None)]
+                request = c.execute(
+                    "SELECT request_id FROM workflow.committed_mixed_history "
+                    "WHERE run_id='mixed-action-run' ORDER BY ordinal DESC LIMIT 1"
+                ).fetchone()[0]
+            audit = owner.get(action_path + request)
+            assert audit.status_code == 200, audit.text
+            decision = audit.json()["action_decisions"][0]
+            assert decision["status"] == "rejected"
+            assert decision["reason"] == "source_trading_denied"
+            assert decision["external_order_allowed"] is False
+            assert decision["intent_id"] is None
+            next_scalar("action-low2", "4.4")
+            assert mixed_clock_once(*action_args, **action_opts) == "evaluated"
+            next_scalar("action-high2", "4.7")
+            assert mixed_clock_once(*action_args, **action_opts) == "evaluated"
+            with psycopg.connect(dry) as c:
+                assert c.execute(
+                    "SELECT count(DISTINCT activation_id) "
+                    "FROM workflow.committed_mixed_action_attempts WHERE run_id='mixed-action-run'"
+                ).fetchone() == (2,)
+                assert c.execute(
+                    "SELECT count(*) FROM workflow.committed_mixed_action_rearms "
+                    "WHERE run_id='mixed-action-run'"
+                ).fetchone() == (1,)
+            # Independent Clock checks a fresh interrupt even while refresh is pending.
+            next_scalar("action-stop", "5.1")
+            assert mixed_clock_once(*action_args) == "stopped"
+            with psycopg.connect(dry) as c:
+                assert c.execute(
+                    "SELECT reason FROM workflow.stop_audit WHERE run_id='mixed-action-run'"
+                ).fetchone() == ("interrupt",)
+                assert c.execute(
+                    "SELECT status FROM workflow.committed_mixed_action_outcomes "
+                    "WHERE run_id='mixed-action-run' ORDER BY ordinal NULLS LAST"
+                ).fetchall() == [("rejected",), ("canceled",)]
+                proof = c.execute(
+                    "SELECT evidence,evidence_hash FROM workflow.committed_mixed_interrupts "
+                    "WHERE run_id='mixed-action-run'"
+                ).fetchone()
+                from autoaxe.domain.canonical import canonical_sha256
+
+                assert proof[1] == canonical_sha256(proof[0])
+                assert proof[0]["stops"]["interrupt"]["effective"] == "TRUE"
+                assert mixed_refresh.pending(c, "mixed-action-run") is None
+                with pytest.raises(InsufficientPrivilege), c.transaction():
+                    c.execute(
+                        "UPDATE workflow.committed_mixed_action_attempts "
+                        "SET epoch=epoch WHERE false"
+                    )
+            assert mixed_clock_once(*action_args, **action_opts) == "stopped"
             # A distinct parent imports one pinned group-only child twice.
             # Use a short checkpoint interval in this isolated test run only;
             # the 32-frame production interval is exercised above.

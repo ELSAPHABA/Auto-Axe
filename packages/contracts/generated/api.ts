@@ -900,6 +900,38 @@ export interface components {
             /** Trigger Refs Hash */
             trigger_refs_hash: string;
         };
+        /** ActionDecision */
+        ActionDecision: {
+            /**
+             * Action Ordinal
+             * @default 0
+             * @constant
+             */
+            action_ordinal: 0;
+            /** Activation Id */
+            activation_id: string;
+            /**
+             * External Order Allowed
+             * @default false
+             * @constant
+             */
+            external_order_allowed: false;
+            /** Generation */
+            generation: string;
+            /** Intent Id */
+            intent_id?: string | null;
+            /** Node Id */
+            node_id: string;
+            /** Parent Ordinal */
+            parent_ordinal: number;
+            /** Reason */
+            reason: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "awaiting_refresh" | "intent" | "rejected";
+        };
         /** AuthorizedMeta */
         AuthorizedMeta: {
             /**
@@ -3094,6 +3126,11 @@ export interface components {
         };
         /** MixedSequenceResult */
         MixedSequenceResult: {
+            /**
+             * Action Decisions
+             * @default []
+             */
+            action_decisions: components["schemas"]["ActionDecision"][];
             /** As Of */
             as_of: string;
             /**
