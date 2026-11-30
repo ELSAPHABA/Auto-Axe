@@ -1258,6 +1258,15 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
                         (single_run,),
                     ).fetchall()
 
+            def stop_anchors():
+                with psycopg.connect(dry) as c:
+                    return c.execute(
+                        "SELECT ordinal,anchor,anchor_hash "
+                        "FROM workflow.committed_scalar_interrupt_anchors "
+                        "WHERE run_id=%s ORDER BY ordinal",
+                        (single_run,),
+                    ).fetchall()
+
             interrupt_recorded = stop_history()
             assert len(interrupt_recorded) == 3  # seed / distinct low / distinct high
             assert all(
@@ -1268,23 +1277,63 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
             simulated += timedelta(milliseconds=10)
             assert mixed_clock_once(*single_args) == "idle"
             assert stop_history() == interrupt_recorded
-            next_scalar("single-low2", "4.4")
-            assert mixed_clock_once(*single_args, **action_opts) == "evaluated"
-            next_scalar("single-high2", "4.6")
-            assert mixed_clock_once(*single_args, **action_opts) == "evaluated"
-            with psycopg.connect(dry) as c:
-                assert mixed_refresh.pending(c, single_run) is not None
-            next_scalar("single-cross-stop", "5.1")
             from autoaxe.infrastructure import workflow_scalar_interrupt
 
-            # Capacity must fail closed without changing the pending action.
-            prefix = stop_history()
-            with monkeypatch.context() as limited:
-                limited.setattr(workflow_scalar_interrupt, "MAX_FRAMES", len(prefix))
-                with pytest.raises(store.Conflict, match="history capacity"):
-                    mixed_clock_once(*single_args)
-            assert stop_history() == prefix
-            assert mixed_clock_once(*single_args) == "stopped"
+            # Existing short 0057 prefix remains valid; construct and verify
+            # reference-only checkpoints using a short interval in this test.
+            with monkeypatch.context() as interval:
+                interval.setattr(workflow_scalar_interrupt, "CHECKPOINT_INTERVAL", 2)
+                assert mixed_clock_once(*single_args, **action_opts) == "idle"
+                assert stop_history() == interrupt_recorded
+                assert [a[0] for a in stop_anchors()] == [2]
+                next_scalar("single-low2", "4.4")
+                assert mixed_clock_once(*single_args, **action_opts) == "evaluated"
+                next_scalar("single-high2", "4.6")
+                assert mixed_clock_once(*single_args, **action_opts) == "evaluated"
+                with psycopg.connect(dry) as c:
+                    assert mixed_refresh.pending(c, single_run) is not None
+                next_scalar("single-cross-stop", "5.1")
+                prefix = stop_history()
+                anchors_before = stop_anchors()
+                assert [a[0] for a in anchors_before] == [2, 4]
+                with monkeypatch.context() as limited:
+                    limited.setattr(workflow_scalar_interrupt, "MAX_FRAMES", len(prefix))
+                    with pytest.raises(store.Conflict, match="history capacity"):
+                        mixed_clock_once(*single_args)
+                assert stop_history() == prefix
+                assert stop_anchors() == anchors_before
+                # A self-consistently rehashed but false cached node result
+                # must still fail independent latest segment replay.
+                read_anchor = workflow_scalar_interrupt.Ledger.read_anchor
+
+                def corrupt_latest(ledger, through):
+                    found = read_anchor(ledger, through)
+                    if found and found[0].ordinal == 4:
+                        altered = found[0].model_copy(
+                            update={"node": found[0].node.model_copy(update={"reason": "tampered"})}
+                        )
+                        return altered, canonical_sha256(altered.model_dump(mode="json"))
+                    return found
+
+                with monkeypatch.context() as tamper:
+                    tamper.setattr(workflow_scalar_interrupt.Ledger, "read_anchor", corrupt_latest)
+                    with pytest.raises(store.Conflict, match="checkpoint replay mismatch"):
+                        mixed_clock_once(*single_args)
+                assert stop_history() == prefix and stop_anchors() == anchors_before
+                assert mixed_clock_once(*single_args) == "stopped"
+                anchors = stop_anchors()
+                assert [a[0] for a in anchors] == [2, 4]
+                for ordinal, anchor, digest in anchors:
+                    assert canonical_sha256(anchor) == digest
+                    assert anchor["frame_hash"] == prefix[ordinal - 1][2]
+                    assert anchor["state"]["links"]
+                    assert anchor["node"]["value"] is None
+                    for child_state in anchor["state"]["control"]["children"].values():
+                        for memory in child_state["memory"].values():
+                            assert all(
+                                memory[k] is None for k in ("last_value", "baseline", "extreme")
+                            )
+
             history = stop_history()
             assert history[:-1] == prefix
             assert history[-1][1]["previous_hash"] == prefix[-1][2]
@@ -1312,6 +1361,11 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
                 with pytest.raises(InsufficientPrivilege), c.transaction():
                     c.execute(
                         "UPDATE workflow.committed_scalar_interrupt_history "
+                        "SET ordinal=ordinal WHERE false"
+                    )
+                with pytest.raises(InsufficientPrivilege), c.transaction():
+                    c.execute(
+                        "UPDATE workflow.committed_scalar_interrupt_anchors "
                         "SET ordinal=ordinal WHERE false"
                     )
             assert mixed_clock_once(*single_args, **action_opts) == "stopped"

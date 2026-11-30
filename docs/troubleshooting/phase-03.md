@@ -1,5 +1,10 @@
 # Phase 3 트러블슈팅
 
+## TS-03-41 — independent scalar Interrupt checkpoint 및 cold replay
+
+- 0057의 64-frame bounded full replay를 0058 reference-only anchor(32 interval, 65536 cap)로 확장. 기존 row/hash 보존, old prefix atomic backfill. prior/segment/reference/hash 및 최신 구간 독립 재평가, numeric state 미저장. 상한/누락/훼손/권한 오류 fail closed. 최대 용량 실운영 부하 및 stateful group/latch/timer 미완료.
+- 초기 Ruff E501/mypy fetchone optional은 format 및 non-None assertion으로 수정. 새 production cadence test 최초 canonical_sha256 import 누락, 이후 terminal-active 검증에서 이미 사용한 Ledger 재사용으로 pool mismatch; fresh Ledger로 재현하도록 수정, 제품 검증 조건 완화 없음. 최종 backend nonintegration 505 passed, 21 deselected, PG17 group/mixed 2 passed (231.35s), populated upgrade 1 passed (26.36s), static pass. [Session 46](../../.ai-context/phases/phase-03/2026-11-30-46.md).
+
 ## TS-03-40 — 상태형 스칼라 Interrupt 독립 원장
 
 - 기존 mixed history는 refresh 대기 중 진행이 멈출 수 있으므로 상태형 Stop의 previous value/extreme을 단순 fresh RunState 또는 일반 history로 대체하지 않는다. 0057 DRY_RUN 전용 append-only per-stop reference journal; 독립 subtree original refs/hash 및 현재 authority 검증, 동일 vector dedupe, gap/TTL/session reset, numeric memory는 RAM replay에만 존재. TRUE terminal frame/result hash를 Stop evidence에 연결하고 기존 run lock/atomic cancel 유지. 64 frame 상한 이후 새 frame Conflict (checkpoint 필요), stateful group/latch/timer 미지원.

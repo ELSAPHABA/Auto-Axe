@@ -9,6 +9,7 @@ from test_workflow_intraday_market import NOW
 from test_workflow_mixed_preview import definitions, event, policy
 
 from autoaxe.domain import workflow_committed_actions as action
+from autoaxe.domain.canonical import canonical_sha256
 from autoaxe.domain.workflow_calendar import XNYS_VERSION
 from autoaxe.domain.workflow_core import (
     CommittedObservation,
@@ -346,3 +347,122 @@ def test_scalar_interrupt_replay_and_gap(monkeypatch, trigger, values, expected)
         scalar_interrupt.advance(
             None, projected, {}, deps, initial, first, regressed, regressed.as_of
         )
+
+
+def test_scalar_interrupt_checkpoint_production_interval(monkeypatch):
+    """Production cadence, >64 frames, cold restore and terminal reversal."""
+    raw = graph().model_dump(mode="json")
+    halt = next(n for n in raw["nodes"] if n["node_id"] == "halt")
+    halt["config"].update(trigger="reverse_down", reversal="1", freshness_seconds=10)
+    g = Graph.model_validate(raw)
+    projected = action.stop_graphs(g, allow_scalar_stateful=True)["stop"]
+    deps = {"UST_5Y": ("percent", 10)}
+    history, anchors, values = {}, {}, {}
+    calls = []
+
+    def original(_market, ref, unit, ttl, at, now):
+        calls.append(ref.series_version)
+        return CommittedObservation(
+            series_id=ref.series_id,
+            observation_id=ref.observation_id,
+            unit=unit,
+            value=values[ref.observation_id],
+            source_event_at=ref.source_event_at,
+            available_at=ref.available_at,
+        )
+
+    monkeypatch.setattr(sequence, "scalar_value", original)
+
+    class Query:
+        def __init__(self, rows):
+            self.rows = rows
+
+        def fetchone(self):
+            return self.rows[0] if self.rows else None
+
+        def fetchall(self):
+            return self.rows
+
+    class Mode:
+        def execute(self, sql, params):
+            if sql.startswith("SELECT count"):
+                return Query([(len(history), max(history, default=0))])
+            if sql.startswith("SELECT ordinal,anchor"):
+                through = params[2]
+                keys = [i for i in anchors if i <= through]
+                return Query([anchors[max(keys)]] if keys else [])
+            if sql.startswith("SELECT ordinal,as_of"):
+                start, end = params[2:]
+                return Query([history[i] for i in sorted(history) if start < i <= end])
+            assert sql.startswith("INSERT INTO workflow.committed_scalar_interrupt_anchors")
+            _, _, ordinal, wrapped, digest = params
+            assert ordinal not in anchors
+            anchors[ordinal] = (ordinal, wrapped.obj, digest)
+            return Query([])
+
+    mode = Mode()
+    approval, authority = g.approval_hash(), "c" * 64
+    full_state = RunState(run_id=canonical_sha256(["long-run", "scalar-interrupt", "stop"]))
+    previous = None
+    last_hash = None
+    for ordinal in range(1, 100):
+        now = NOW + timedelta(seconds=ordinal)
+        ref = sequence.ScalarRef(
+            series_id="UST_5Y",
+            series_version=ordinal,
+            observation_id=f"long-obs-{ordinal}",
+            event_id=f"long-event-{ordinal}",
+            revision=1,
+            permission_version=1,
+            mapping_version=1,
+            source_event_at=now,
+            available_at=now,
+            ingested_at=now,
+            envelope_hash="a" * 64,
+            payload_hash="b" * 64,
+        )
+        values[ref.observation_id] = (
+            str(Decimal(5) + Decimal(ordinal) / 100) if ordinal < 99 else "4"
+        )
+        f = scalar_interrupt.Frame(
+            run_id="long-run",
+            stop_id="stop",
+            ordinal=ordinal,
+            as_of=now,
+            approval_hash=approval,
+            authority_hash=authority,
+            auth_version=1,
+            refs={"UST_5Y": ref},
+            reason="ready",
+            previous_hash=last_hash,
+        )
+        ledger = scalar_interrupt.Ledger(
+            mode, None, projected, {}, deps, "long-run", "stop", approval, authority, 1, now
+        )
+        calls.clear()
+        assert ledger.load() == ordinal - 1
+        assert ledger.state == full_state
+        assert len(calls) <= 2 * scalar_interrupt.CHECKPOINT_INTERVAL + 4
+        actual = ledger.advance_frame(f)
+        full_state, node, expected = scalar_interrupt.advance(
+            None, projected, {}, deps, full_state, previous, f, now
+        )
+        assert actual == expected and ledger.state == full_state and ledger.last_node == node
+        assert node.effective == (Truth.FALSE if ordinal < 99 else Truth.TRUE)
+        raw_frame = f.model_dump(mode="json")
+        last_hash = canonical_sha256(raw_frame)
+        history[ordinal] = (ordinal, now, raw_frame, last_hash, actual)
+        ledger.seal(actual)
+        previous = f
+
+    assert list(anchors) == [32, 64, 96]
+    for _, raw_anchor, digest in anchors.values():
+        assert canonical_sha256(raw_anchor) == digest
+        memory = raw_anchor["state"]["control"]["memory"]["halt"]
+        assert all(memory[k] is None for k in ("last_value", "baseline", "extreme"))
+        assert "1" in raw_anchor["reference_hashes"]  # baseline predates the suffix
+    # The runtime refuses a TRUE terminal ledger if the run somehow remains active.
+    with pytest.raises(store.Conflict, match="unstopped run"):
+        scalar_interrupt.Ledger(
+            mode, None, projected, {}, deps, "long-run", "stop", approval, authority, 1, now
+        ).load()
