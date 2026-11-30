@@ -77,7 +77,11 @@ def stop_graphs(
                     (allow_scalar_stateful and isinstance(n, IndicatorNode))
                     or (allow_group_stateful and not isinstance(n, IndicatorNode))
                 )
-            ) or (isinstance(n, GroupNode) and n.config.metric == "GROUP_RETURN_SPEED"):
+            ) or (
+                isinstance(n, GroupNode)
+                and n.config.metric == "GROUP_RETURN_SPEED"
+                and not allow_group_stateful
+            ):
                 raise ValueError("committed interrupt requires stateless level sources")
         elif isinstance(n, WorkflowConditionNode):
             key = n.config.workflow_id, n.config.workflow_version
@@ -135,6 +139,7 @@ def stateful_stop(graph: Graph, workflows: dict[tuple[str, int], Graph]) -> bool
     referenced = validate_dependencies(graph, workflows)
     return any(
         isinstance(n, (LatchNode, TimerNode))
+        or (isinstance(n, GroupNode) and n.config.metric == "GROUP_RETURN_SPEED")
         or (
             isinstance(n, (IndicatorNode, GroupNode, GroupMemberNode, GroupCompareNode))
             and n.config.trigger != "level"

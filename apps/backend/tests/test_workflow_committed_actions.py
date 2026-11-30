@@ -780,3 +780,142 @@ def test_independent_temporal_interrupt_clock(monkeypatch, kind):
     assert result.effective == Truth.FALSE
     if kind == "latch":
         assert refreshed.memory["temporal"].hits == 0  # no false -> true rearm
+
+
+def test_independent_speed_interrupt_prior_binding_and_expiry():
+    definition = definitions()[0]
+    p = policy()
+    raw = graph().model_dump(mode="json")
+    raw["nodes"] = [
+        node(
+            "halt",
+            "group_condition",
+            group_id=definition.group_id,
+            group_version=definition.version,
+            group_checksum=definition.checksum(),
+            policy_checksum=p.checksum(),
+            metric="GROUP_RETURN_SPEED",
+            threshold="100",
+        )
+        if n["node_id"] == "halt"
+        else n
+        for n in raw["nodes"]
+    ]
+    g = Graph.model_validate(raw)
+    with pytest.raises(ValueError, match="stateless"):
+        action.stop_graphs(g)
+    projected = action.stop_graphs(g, allow_group_stateful=True)["stop"]
+    assert action.stateful_stop(projected, {})  # level speed still needs replay
+    ident = definition.members[0].instrument_id
+
+    def ref(key, version, at):
+        return PriceRef(
+            series_id="NVDA_REGULAR_PRICE",
+            observation_id=key,
+            revision=1,
+            series_version=version,
+            permission_version=1,
+            mapping_version=1,
+            source_event_at=at,
+            available_at=at,
+            ingested_at=at,
+            calendar_version=XNYS_VERSION,
+        )
+
+    baseline = ref("base", 1, p.reference_at)
+
+    def frame(ordinal, second, version, *, current=None, base=baseline):
+        at = NOW + timedelta(seconds=second)
+        gf = group_sequence.Frame(
+            run_id="speed",
+            request_id="mixed-preview",
+            ordinal=1,
+            approval_hash=g.approval_hash(),
+            group_checksum=definition.checksum(),
+            policy=p.model_copy(update={"as_of": at}),
+            permissions={ident: 1},
+            pairs={
+                ident: group_sequence.PairRef(
+                    current=current or ref(f"price-{version}", version, at),
+                    baseline=base,
+                )
+            },
+            reason="ready",
+        )
+        return scalar_interrupt.Frame(
+            run_id="speed",
+            stop_id="stop",
+            ordinal=ordinal,
+            as_of=at,
+            approval_hash=g.approval_hash(),
+            authority_hash="a" * 64,
+            auth_version=1,
+            refs={},
+            groups=(gf,),
+            reason="ready",
+            previous_hash=None,
+        )
+
+    first = frame(1, 1, 2)
+    second = frame(2, 2, 3)
+    bound = scalar_interrupt.attach_speed(projected, {}, first, second, gap=False)
+    assert bound.groups[0].speed_prior == group_sequence.SpeedPrior(
+        as_of=first.as_of,
+        pairs=first.groups[0].pairs,
+    )
+    assert scalar_interrupt.attach_speed(projected, {}, None, bound, gap=True) == second
+    current = second.groups[0].pairs[ident].current
+    repeated = frame(3, 3, 3, current=current)
+    assert (
+        scalar_interrupt.attach_speed(projected, {}, bound, repeated, gap=False)
+        .groups[0]
+        .speed_prior
+        == bound.groups[0].speed_prior
+    )
+    expired = frame(3, 12, 3, current=current)
+    assert scalar_interrupt.speed_expired(bound, expired.groups)
+    assert scalar_interrupt.attach_speed(projected, {}, bound, expired, gap=False) == expired
+    assert not scalar_interrupt.speed_expired(bound, repeated.groups)
+    skipped = frame(3, 3, 5)
+    assert scalar_interrupt.group_gap(bound, skipped)
+    assert scalar_interrupt.attach_speed(projected, {}, bound, skipped, gap=True) == skipped
+    changed_base = frame(3, 3, 4, base=ref("corrected-base", 1, p.reference_at))
+    assert scalar_interrupt.group_gap(bound, changed_base)
+    assert (
+        scalar_interrupt.attach_speed(projected, {}, bound, changed_base, gap=True) == changed_base
+    )
+    # A plausible, numerically resolvable speed prior with a different
+    # predecessor time must still be rejected by independent replay.
+    e = event(definitions(), p, 1, "0", "0").snapshots[0]
+    state, low, _ = scalar_interrupt.advance(
+        None,
+        projected,
+        {},
+        {},
+        RunState(run_id="speed"),
+        None,
+        first,
+        first.as_of,
+        evidence=((), (e,)),
+        definitions={(definition.group_id, definition.version): definition},
+    )
+    assert low.effective == Truth.UNKNOWN
+    e2 = event(definitions(), p, 2, "1", "0").snapshots[0]
+    bad_prior = bound.groups[0].speed_prior.model_copy(
+        update={"as_of": first.as_of - timedelta(milliseconds=1)}
+    )
+    forged = bound.model_copy(
+        update={"groups": (bound.groups[0].model_copy(update={"speed_prior": bad_prior}),)}
+    )
+    with pytest.raises(store.Conflict, match="speed predecessor binding"):
+        scalar_interrupt.advance(
+            None,
+            projected,
+            {},
+            {},
+            state,
+            first,
+            forged,
+            forged.as_of,
+            evidence=((), (e2,)),
+        )

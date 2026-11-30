@@ -20,6 +20,7 @@ from autoaxe.domain.workflow_committed_clock import boundary, breaks_continuity
 from autoaxe.domain.workflow_core import (
     CommittedMixedEvaluation,
     Graph,
+    GroupNode,
     Hash,
     IndicatorNode,
     NodeResult,
@@ -106,7 +107,6 @@ def resolve(
                 or saved.reason != "ready"
                 or saved.request_id != "mixed-preview"
                 or saved.ordinal != 1
-                or saved.speed_prior is not None
                 or saved.discontinuity is not None
                 or saved.refresh_generation is not None
                 or saved.refresh_reason is not None
@@ -207,6 +207,74 @@ def temporal_graph(graph: Graph, workflows: dict[tuple[str, int], Graph]) -> boo
     )
 
 
+def speed_groups(graph: Graph, workflows: dict[tuple[str, int], Graph]) -> set[str]:
+    return {
+        n.config.group_checksum
+        for g in (graph, *validate_dependencies(graph, workflows))
+        for n in g.nodes
+        if isinstance(n, GroupNode) and n.config.metric == "GROUP_RETURN_SPEED"
+    }
+
+
+def discontinuity(
+    graph: Graph,
+    state: RunState,
+    previous: Frame | None,
+    frame: Frame,
+    deps: dict[str, tuple[str, int]],
+) -> bool:
+    if previous is None:
+        return True
+    gap = previous.reason == "unknown" or frame.reason == "unknown"
+    if not gap:
+        if previous.groups or frame.groups:
+            gap |= group_gap(previous, frame)
+            gap |= speed_expired(previous, frame.groups)
+        for sid, old in previous.refs.items():
+            new = frame.refs[sid]
+            if (
+                new.series_version < old.series_version
+                or new.source_event_at < old.source_event_at
+                or (new.series_version == old.series_version and new != old)
+            ):
+                raise store.Conflict("scalar interrupt source regression")
+            gap |= (
+                new.series_version - old.series_version > 1
+                or (new != old and new.source_event_at <= old.source_event_at)
+                or (frame.as_of - old.source_event_at).total_seconds() > deps[sid][1]
+            )
+    return gap or boundary(graph, state, frame.as_of)[2]
+
+
+def attach_speed(
+    graph: Graph,
+    workflows: dict[tuple[str, int], Graph],
+    previous: Frame | None,
+    frame: Frame,
+    *,
+    gap: bool,
+) -> Frame:
+    """Canonical speed evidence is derived from the independent lane, never capture."""
+    required = speed_groups(graph, workflows)
+    prior = {g.group_checksum: g for g in previous.groups} if previous and not gap else {}
+    bound = []
+    for g in frame.groups:
+        clean = g.model_copy(update={"speed_prior": None})
+        old = prior.get(g.group_checksum)
+        bound.append(groups.attach_speed(clean, old) if g.group_checksum in required else clean)
+    return frame.model_copy(update={"groups": tuple(bound)})
+
+
+def speed_expired(previous: Frame, current: tuple[GroupFrame, ...]) -> bool:
+    """An unchanged current quote does not keep its older speed prior fresh."""
+    return any(
+        old.speed_prior is not None
+        and old.pairs == new.pairs
+        and not groups.comparable_speed(new, old.speed_prior)
+        for old, new in zip(previous.groups, current, strict=True)
+    )
+
+
 def invalidate_due_waits(
     graph: Graph,
     state: RunState,
@@ -268,35 +336,23 @@ def advance(
     if len(snapshots) != len(frame.groups) or len(observations) != len(frame.refs):
         raise store.Conflict("scalar interrupt source binding")
     temporal = temporal_graph(graph, workflows)
-    gap = False
+    gap = discontinuity(graph, state, previous, frame, deps)
+    if attach_speed(graph, workflows, previous, frame, gap=gap) != frame:
+        raise store.Conflict("interrupt speed predecessor binding")
     if previous is not None:
         if (
-            temporal
+            (temporal or speed_groups(graph, workflows))
             and frame.reason == "ready"
             and previous.reason != "unknown"
             and frame.refs == previous.refs
             and group_identity(frame.groups) == group_identity(previous.groups)
             and not boundary(graph, state, frame.as_of)[2]
         ):
-            raise store.Conflict("duplicate temporal interrupt observation")
-        gap = previous.reason == "unknown" or frame.reason == "unknown"
-        if not gap:
-            if previous.groups or frame.groups:
-                gap |= group_gap(previous, frame)
-            for sid, old in previous.refs.items():
-                new = frame.refs[sid]
-                if (
-                    new.series_version < old.series_version
-                    or new.source_event_at < old.source_event_at
-                    or (new.series_version == old.series_version and new != old)
-                ):
-                    raise store.Conflict("scalar interrupt source regression")
-                gap |= (
-                    new.series_version - old.series_version > 1
-                    or (new != old and new.source_event_at <= old.source_event_at)
-                    or (frame.as_of - old.source_event_at).total_seconds() > deps[sid][1]
-                )
-        gap |= boundary(graph, state, frame.as_of)[2]
+            raise store.Conflict(
+                "duplicate temporal interrupt observation"
+                if temporal
+                else "duplicate speed interrupt observation"
+            )
         if gap and frame.reason != "clock":
             state = state.model_copy(update={"memory": {}, "children": {}})
     digest = canonical_sha256(frame.model_dump(mode="json"))
@@ -472,6 +528,18 @@ class Ledger:
         for i in sorted(refs | {a.ordinal}):
             row = self.rows(i - 1, i)[0]
             frame = self.checked(row)
+            if any(g.speed_prior is not None for g in frame.groups):
+                if i == 1:
+                    raise store.Conflict("interrupt speed predecessor binding")
+                predecessor_row = self.rows(i - 2, i - 1)[0]
+                predecessor = self.checked(predecessor_row)
+                if (
+                    frame.previous_hash != predecessor_row[3]
+                    or predecessor.reason == "unknown"
+                    or attach_speed(self.graph, self.workflows, predecessor, frame, gap=False)
+                    != frame
+                ):
+                    raise store.Conflict("interrupt speed predecessor binding")
             evidence = resolve(
                 self.market,
                 self.deps,
@@ -739,6 +807,11 @@ def poll(
                 )
                 and group_identity(previous.groups) == group_identity(group_frames)
             )
+            if same and reason == "ready" and speed_expired(previous, group_frames):
+                # An expired speed prior is not a fresh market achievement.
+                # Persist an uncertainty fence rather than reuse cached FALSE.
+                reason, refs, group_frames = "unknown", {}, ()
+                same = False
             crossed = boundary(graph, ledger.state, now)[2]
             due = (
                 same
@@ -769,6 +842,13 @@ def poll(
             reason=reason,
             previous_hash=last_hash,
             groups=group_frames,
+        )
+        current = attach_speed(
+            graph,
+            workflows,
+            previous,
+            current,
+            gap=discontinuity(graph, ledger.state, previous, current, required),
         )
         result_hash = ledger.advance_frame(current)
         node = ledger.last_node

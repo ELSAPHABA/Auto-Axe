@@ -1909,6 +1909,132 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
         assert clock_once(*args, evaluate=True) == "evaluated"
         assert latest()[1]["ordinal"] == 42
         assert latest()[1]["nodes"]["cross"]["effective"] == "UNKNOWN"
+        # Independent speed Interrupt on the real committed price stream.
+        # Use its own journal and a pinned child; no trading permission change.
+        speed_child_raw = speed_graph.model_dump(mode="json")
+        speed_child_raw["workflow_id"] = "independent-speed-child"
+        speed_child_raw["nodes"][0]["config"]["trigger"] = "cross_up"
+        speed_child = Graph.model_validate(speed_child_raw)
+        speed_root = Graph.model_validate(
+            {
+                **graph_data(),
+                "workflow_id": "independent-speed-interrupt",
+                "reset_policy": {"calendar_version": XNYS_VERSION},
+                "nodes": [
+                    node(
+                        "child",
+                        "workflow_condition",
+                        workflow_id=speed_child.workflow_id,
+                        workflow_version=1,
+                        approval_hash=speed_child.approval_hash(),
+                    ),
+                    node("interrupt", "stop"),
+                ],
+                "edges": [edge("child", "interrupt")],
+            }
+        )
+        with psycopg.connect(app) as c:
+            store.save_definition(c, OWNER, speed_child, 0)
+            store.save_definition(c, OWNER, speed_root, 0)
+        speed_stop_run = "independent-speed-stop-run"
+        assert (
+            owner.post(
+                ROOT + "/dry-runs",
+                json={
+                    "run_id": speed_stop_run,
+                    "workflow_id": speed_root.workflow_id,
+                    "workflow_version": 1,
+                    "approval_hash": speed_root.approval_hash(),
+                },
+            ).status_code
+            == 200
+        )
+        speed_args = (app, dry, reader, OWNER, speed_stop_run)
+        from autoaxe.infrastructure import workflow_scalar_interrupt
+
+        with monkeypatch.context() as speed_patch:
+            speed_patch.setattr(ingress, "market_snapshot", snapshot)
+            speed_patch.setattr(workflow_scalar_interrupt, "CHECKPOINT_INTERVAL", 2)
+            seeded = owner.post(
+                ROOT + f"/dry-runs/{speed_stop_run}/mixed-sequence/seed", json=mixed_speed_body
+            )
+            assert seeded.status_code == 200, seeded.text
+            assert (
+                mixed_clock_once(
+                    *speed_args, enroll=True, poll_scope="yahoo-treasury", intent_enabled=True
+                )
+                == "active"
+            )
+            simulated += timedelta(milliseconds=10)
+            assert mixed_clock_once(*speed_args) in {"clocked", "idle"}
+            for _ in range(3):
+                simulated += timedelta(seconds=1)
+                quotes("104", "52")
+                assert mixed_clock_once(*speed_args) in {"clocked", "idle"}
+            with psycopg.connect(dry) as c:
+                rows = c.execute(
+                    "SELECT frame,frame_hash FROM workflow.committed_scalar_interrupt_history "
+                    "WHERE run_id=%s ORDER BY ordinal",
+                    (speed_stop_run,),
+                ).fetchall()
+                assert len(rows) == 4 and "speed_prior" not in rows[0][0]["groups"][0]
+                for (prior, _), (current, _) in zip(rows[:-1], rows[1:], strict=True):
+                    assert current["groups"][0]["speed_prior"] == {
+                        "as_of": prior["groups"][0]["policy"]["as_of"],
+                        "pairs": prior["groups"][0]["pairs"],
+                    }
+                anchors = c.execute(
+                    "SELECT ordinal,anchor FROM workflow.committed_scalar_interrupt_anchors "
+                    "WHERE run_id=%s ORDER BY ordinal",
+                    (speed_stop_run,),
+                ).fetchall()
+                assert [i for i, _ in anchors] == [2, 4]
+                assert any(
+                    link["node_id"] == "speed" and link["path"] == ["child"]
+                    for _, a in anchors
+                    for link in a["state"]["links"]
+                )
+                assert all(
+                    a["state"]["control"]["children"]["child"]["memory"]["speed"]["last_value"]
+                    is None
+                    for _, a in anchors
+                )
+            simulated += timedelta(milliseconds=10)
+            assert mixed_clock_once(*speed_args) == "idle"
+            simulated += timedelta(seconds=1)
+            quotes("108", "54")
+            assert mixed_clock_once(*speed_args) == "stopped"
+            with psycopg.connect(dry) as c:
+                frame, frame_hash, result_hash = c.execute(
+                    "SELECT frame,frame_hash,result_hash "
+                    "FROM workflow.committed_scalar_interrupt_history "
+                    "WHERE run_id=%s AND ordinal=5",
+                    (speed_stop_run,),
+                ).fetchone()
+                assert (
+                    frame["groups"][0]["speed_prior"]["pairs"] == rows[-1][0]["groups"][0]["pairs"]
+                )
+                proof = c.execute(
+                    "SELECT evidence FROM workflow.committed_mixed_interrupts WHERE run_id=%s",
+                    (speed_stop_run,),
+                ).fetchone()[0]
+                assert proof["stops"]["interrupt"]["effective"] == "TRUE"
+                expected_refs = {
+                    ref["observation_id"]
+                    for pairs in (
+                        frame["groups"][0]["pairs"],
+                        frame["groups"][0]["speed_prior"]["pairs"],
+                    )
+                    for pair in pairs.values()
+                    for ref in pair.values()
+                }
+                assert len(expected_refs) == 6  # the two baseline observations are shared
+                assert set(proof["stops"]["interrupt"]["input_refs"]) == expected_refs
+                assert proof["scalar_history"]["interrupt"] == {
+                    "ordinal": 5,
+                    "frame_hash": frame_hash,
+                    "result_hash": result_hash,
+                }
         # Session close is processed without requiring a current price pair.
         simulated = datetime(2026, 11, 25, 21, tzinfo=UTC)
         assert clock_once(app, dry, reader, OWNER, run_id) == "clocked"

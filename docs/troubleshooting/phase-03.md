@@ -1,5 +1,10 @@
 # Phase 3 트러블슈팅
 
+## TS-03-44 — 독립 group speed Interrupt 선행 원본 및 dedupe
+
+- GROUP_RETURN_SPEED는 level도 선행 원본 필요. 같은 독립 원장의 preceding group pair와 실제 source timestamp로 기존 resolver 재사용, TTL/baseline/gap/session 및 duplicate/forged prior 차단. Current vector가 동일해도 이전 pair TTL 만료 시 UNKNOWN fence, ref-only checkpoint. DB/API/hash 계약 변경 없음.
+- PG17 초기 시험 ordinary Clock status 기대 오류(독립 원장 진행 중 main idle 가능), 두 번째 terminal refs 8 기대 vs 6 unique IDs(공통 기준가 2개 dedupe). Status 허용 및 원본 ID 집합의 정확한 일치 검증으로 수정. Pure 16 passed, nonintegration 513 passed, 최종 PG17 2 passed (184.31s), static pass. [Session49](../../.ai-context/phases/phase-03/2026-11-30-49.md).
+
 ## TS-03-43 — 독립 temporal Interrupt의 Clock/원본 동일성
 
 - 동일 관측 반복으로 latch hit/Wait TRUE를 만들지 않는다. 0057/0058 clock reason에 동일한 original refs를 freshness/continuity proof로 기록하고 기존 mixed Clock으로 기한/만료만 전이. Premature/changed vector/duplicate temporal ready replay 거부. Fresh event가 latch expiry/timeout 이후 도착하면 continuous wait memory를 선행 무효화. Clock non-FALSE는 normal action gate 차단, 실제 새 원본으로 Stop 평가. Legacy ready/unknown hash/schema/authority unchanged. Pure 15 passed, nonintegration 512 passed, 최종 PG17 2 passed (183.96s), static pass. [Session 48](../../.ai-context/phases/phase-03/2026-11-30-48.md). Group speed 및 full acceptance 미완료.
