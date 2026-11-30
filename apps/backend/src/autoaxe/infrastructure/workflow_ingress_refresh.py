@@ -152,11 +152,57 @@ def queue(
         )
         if not hits or not targets:
             return
-    keys = sorted(hits.values())
+    queue_selected(
+        mode,
+        after.reset_epoch,
+        frame,
+        set(hits.values()),
+        targets,
+        now,
+        payload.graph.risk.refresh_timeout_seconds,
+    )
+
+
+def deferred_selection(frame: "Frame") -> tuple[set[str], set[str]]:
+    hits: set[str] = set()
+    targets: set[str] = set()
+    ordinal = 0
+    for group in frame.deferred_refresh or ():
+        if (
+            not ordinal < group.ordinal < frame.ordinal
+            or tuple(sorted(set(group.keys))) != group.keys
+            or tuple(sorted(set(group.targets))) != group.targets
+            or hits.intersection(group.keys)
+        ):
+            raise ValueError("deferred refresh evidence order or duplicate")
+        ordinal = group.ordinal
+        hits.update(group.keys)
+        targets.update(group.targets)
+    if len(hits) > 300 or len(targets) > 32:
+        raise ValueError("ingress refresh deferred capacity")
+    return hits, targets
+
+
+def queue_selected(
+    mode: Connection[Any],
+    epoch: int,
+    frame: "Frame",
+    hits: set[str],
+    targets: set[str],
+    now: datetime,
+    timeout: int,
+) -> None:
+    if frame.deferred_refresh and (hits, targets) != deferred_selection(frame):
+        raise ValueError("deferred refresh selection mismatch")
+    if not hits or not targets:
+        return
+    if len(hits) > 300 or len(targets) > 32:
+        raise ValueError("ingress refresh deferred capacity")
+    keys = sorted(hits)
     targets_ordered = sorted(targets)
     digest = canonical_sha256(frame.model_dump(mode="json"))
     generation = canonical_sha256(
-        ["ingress-refresh-v1", frame.run_id, after.reset_epoch, digest, keys, targets_ordered]
+        ["ingress-refresh-v1", frame.run_id, epoch, digest, keys, targets_ordered]
     )
     mode.execute(
         """INSERT INTO workflow.market_ingress_refresh
@@ -167,11 +213,11 @@ def queue(
             generation,
             frame.ordinal,
             digest,
-            after.reset_epoch,
+            epoch,
             keys,
             targets_ordered,
             now,
-            now + timedelta(seconds=payload.graph.risk.refresh_timeout_seconds),
+            now + timedelta(seconds=timeout),
         ),
     )
     for key in keys:
@@ -255,25 +301,45 @@ def cancel(mode: Connection[Any], run_id: str, reason: str) -> None:
 
 
 def verify_outcome(mode: Connection[Any], frame: "Frame") -> None:
-    row = mode.execute(
+    rows = mode.execute(
         """SELECT o.generation,o.status,g.parent_ordinal,g.epoch,g.frame_hash,
-                  g.trigger_keys,g.targets,h.frame_hash,h.frame,h.projection
+                  g.trigger_keys,g.targets,h.frame_hash,h.frame,h.projection,o.ordinal
            FROM workflow.market_ingress_refresh_outcomes o
            JOIN workflow.market_ingress_refresh g USING(run_id,generation)
            JOIN workflow.market_ingress_evaluations h
              ON (h.run_id,h.ordinal)=(g.run_id,g.parent_ordinal)
-           WHERE o.run_id=%s AND o.ordinal=%s""",
-        (frame.run_id, frame.ordinal),
-    ).fetchone()
-    if frame.refresh_generation is None:
-        if row is not None or frame.refresh_rejected:
+           WHERE o.run_id=%s AND
+             (o.ordinal=%s OR o.generation=%s)""",
+        (frame.run_id, frame.ordinal, frame.pending_refresh),
+    ).fetchall()
+    if len(rows) > 1:
+        raise ValueError("ambiguous ingress refresh outcome")
+    row = rows[0] if rows else None
+    if frame.pending_refresh:
+        if (
+            not frame.receipt_merge
+            or frame.kind
+            or frame.refresh_generation
+            or frame.refresh_rejected
+            or row is None
+            or row[0] != frame.pending_refresh
+            or row[1] != "applied"
+            or not row[2] < frame.ordinal < row[10]
+            or not 1 <= row[10] - row[2] - 1 <= 32
+        ):
+            raise ValueError("pending receipt merge outcome binding")
+        generation = frame.pending_refresh
+    elif frame.refresh_generation is None:
+        if row is not None or frame.refresh_rejected or frame.deferred_refresh:
             raise ValueError("unexpected ingress refresh outcome")
-    elif (
+        return
+    else:
+        generation = frame.refresh_generation
+    if (
         row is None
-        or row[0] != frame.refresh_generation
+        or row[0] != generation
         or row[2] >= frame.ordinal
         or row[1] != ("rejected" if frame.refresh_rejected else "applied")
-        or (row[1] == "applied" and row[2] != frame.ordinal - 1)
         or row[4] != row[7]
         or row[4] != canonical_sha256(row[8])
         or row[9].get("reset_epoch") != row[3]
@@ -292,3 +358,106 @@ def verify_outcome(mode: Connection[Any], frame: "Frame") -> None:
         or frame.kind is not None
     ):
         raise ValueError("ingress refresh outcome binding")
+    if frame.deferred_refresh and (row[1] != "applied" or row[10] == row[2] + 1):
+        raise ValueError("unexpected deferred refresh evidence")
+    if row[1] == "applied" and row[10] != row[2] + 1:
+        # An applied generation may span only its own verified receipt replay
+        # prefix and a single, fresh, zero-advance followup. No unrelated clock,
+        # generation, or normal evaluation may cross the barrier.
+        if not 1 <= row[10] - row[2] - 1 <= 32:
+            raise ValueError("ingress refresh merge span")
+        from autoaxe.infrastructure.workflow_ingress_evaluation import Frame
+
+        span = mode.execute(
+            """SELECT ordinal,frame,frame_hash,projection FROM workflow.market_ingress_evaluations
+               WHERE run_id=%s AND ordinal>%s AND ordinal<=%s ORDER BY ordinal""",
+            (frame.run_id, row[2], row[10]),
+        ).fetchall()
+        if len(span) != row[10] - row[2]:
+            raise ValueError("ingress refresh merge gap")
+        previous = Frame.model_validate(row[8])
+        if (
+            previous.run_id != frame.run_id
+            or previous.ordinal != row[2]
+            or previous.approval_hash != frame.approval_hash
+        ):
+            raise ValueError("ingress refresh merge parent binding")
+        independent: dict[int, str] = {}
+        for index, (ordinal, raw, digest, projection) in enumerate(span, row[2] + 1):
+            part = Frame.model_validate(raw)
+            if (
+                ordinal != index
+                or part.ordinal != index
+                or part.run_id != frame.run_id
+                or canonical_sha256(raw) != digest
+                or part.approval_hash != frame.approval_hash
+                or part.as_of <= previous.as_of
+                or part.points.keys() != previous.points.keys()
+                or projection.get("reset_epoch") != row[3]
+                or projection.get("source_quality_ok") is not True
+                or projection.get("execution_allowed") is not False
+                or any(p.reason != "ready" for p in part.points.values())
+                or (index == frame.ordinal and part != frame)
+            ):
+                raise ValueError("ingress refresh merge frame binding")
+            if index != row[10]:
+                if (
+                    part.pending_refresh != generation
+                    or not part.receipt_merge
+                    or part.kind
+                    or part.refresh_generation
+                    or part.refresh_rejected
+                    or part.deferred_refresh
+                    or sum(len(p.advanced_hashes) for p in part.points.values()) != 1
+                    or any(
+                        p.version != previous.points[sid].version + len(p.advanced_hashes)
+                        or (
+                            not p.advanced_hashes
+                            and p.observation_id != previous.points[sid].observation_id
+                        )
+                        for sid, p in part.points.items()
+                    )
+                ):
+                    raise ValueError("ingress refresh merge prefix binding")
+                if any(p.advanced_hashes and sid not in row[6] for sid, p in part.points.items()):
+                    independent[index] = digest
+            elif (
+                part.refresh_generation != generation
+                or part.pending_refresh
+                or part.receipt_merge
+                or part.kind
+                or part.refresh_rejected
+                or part.points
+                != {
+                    sid: p.model_copy(update={"advanced_hashes": ()})
+                    for sid, p in previous.points.items()
+                }
+            ):
+                raise ValueError("ingress refresh merged followup binding")
+            previous = part
+        final = previous
+        keys, targets = deferred_selection(final)
+        for group in final.deferred_refresh or ():
+            if independent.get(group.ordinal) != group.frame_hash:
+                raise ValueError("deferred refresh origin binding")
+        next_row = mode.execute(
+            """SELECT generation,frame_hash,epoch,trigger_keys,targets
+               FROM workflow.market_ingress_refresh WHERE run_id=%s AND parent_ordinal=%s""",
+            (frame.run_id, final.ordinal),
+        ).fetchone()
+        if keys:
+            digest = canonical_sha256(final.model_dump(mode="json"))
+            expected = canonical_sha256(
+                ["ingress-refresh-v1", frame.run_id, row[3], digest, sorted(keys), sorted(targets)]
+            )
+            if next_row != (expected, digest, row[3], sorted(keys), sorted(targets)):
+                raise ValueError("deferred refresh next generation binding")
+            indexed = mode.execute(
+                """SELECT trigger_key FROM workflow.market_ingress_refresh_hits
+                   WHERE run_id=%s AND generation=%s ORDER BY trigger_key""",
+                (frame.run_id, expected),
+            ).fetchall()
+            if [r[0] for r in indexed] != sorted(keys):
+                raise ValueError("deferred refresh hit index binding")
+        elif next_row is not None:
+            raise ValueError("unexpected deferred refresh generation")

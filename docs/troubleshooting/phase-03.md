@@ -1,5 +1,10 @@
 # Phase 3 트러블슈팅
 
+## TS-03-46 — pending Refresh 원본 재생 및 다음 세대 증거
+
+- 개별 ready 원본이 pending Refresh 중 여러 버전 쌓이면 실제 refresh ready 이후에만 원본별 조건 재생, fresh followup 1회, non-target 달성의 원본 해시/ordinal·키·대상 결합, next-generation 및 hit index 검증. 장벽/TTL/시간·권한/기한 불확실 시 기존 UNKNOWN/rejection 유지, 원자적 savepoint.
+- 첫 PG17 확장 시험에서 테스트 인증 SCOPES JSON 문자열을 poll SCOPES mapping으로 착각해 TypeError 발생; 별도 POLL_SCOPES alias로 수정. 긴 SQL literal Ruff E501 수정. 상세 회귀 결과 및 한계는 [Session51](../../.ai-context/phases/phase-03/2026-11-30-51.md).
+
 ## TS-03-45 — durable ready receipt 순차 재생 및 outbox 시각
 
 - 개별 ready witness를 보존한 scalar condition-only Ingress backlog만 receipt_time 순서로 복원. 동일 시각/미확인/역행/TTL/Clock 경계는 기존 conservative gap 유지. 원본 hash·시각·순서 검증과 batch/anchor 원자성, 변경된 receipt time 감사 차단.

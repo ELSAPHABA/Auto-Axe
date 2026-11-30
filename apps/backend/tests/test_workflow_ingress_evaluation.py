@@ -7,8 +7,40 @@ from test_workflow_core import child_graph, edge, graph_data, node
 
 from autoaxe.domain.workflow_core import CommittedObservation, Graph, RunState, Truth
 from autoaxe.infrastructure import workflow_ingress_evaluation as evaluation
+from autoaxe.infrastructure import workflow_ingress_refresh as refresh
 from autoaxe.infrastructure.workflow_ingress_evaluation import Frame, FramePoint, step
 from autoaxe.infrastructure.workflow_store import Conflict, Imported
+
+
+def test_deferred_refresh_selection_is_ordered_unique_and_bounded():
+    at = datetime(2026, 11, 25, 16, tzinfo=UTC)
+    group = evaluation.DeferredHitGroup(
+        ordinal=2, frame_hash="1" * 64, keys=("2" * 64,), targets=("UST_5Y",)
+    )
+    other = group.model_copy(update={"ordinal": 3, "keys": ("3" * 64,)})
+    frame = Frame(
+        run_id="run",
+        ordinal=4,
+        as_of=at,
+        approval_hash="4" * 64,
+        points={},
+        refresh_generation="5" * 64,
+        deferred_refresh=(group, other),
+    )
+    assert refresh.deferred_selection(frame) == ({"2" * 64, "3" * 64}, {"UST_5Y"})
+    assert "deferred_refresh" not in frame.model_copy(update={"deferred_refresh": None}).model_dump(
+        mode="json"
+    )
+    for groups in (
+        (other, group),
+        (group, group),
+        (group, other.model_copy(update={"keys": group.keys})),
+    ):
+        with pytest.raises(ValueError, match="order or duplicate"):
+            refresh.deferred_selection(frame.model_copy(update={"deferred_refresh": groups}))
+    first = group.model_copy(update={"keys": tuple(f"{i:064x}" for i in range(300))})
+    with pytest.raises(ValueError, match="capacity"):
+        refresh.deferred_selection(frame.model_copy(update={"deferred_refresh": (first, other)}))
 
 
 def test_ingress_condition_replay_crossing_gap_and_no_side_effect():

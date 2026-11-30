@@ -44,6 +44,10 @@ CHECKPOINT_INTERVAL = 32
 MAX_CHECKPOINT_REFS = 128
 
 
+class MergedDeadline(ValueError):
+    """The pending generation expired during the atomic replay write."""
+
+
 class FramePoint(Model):
     version: Annotated[int, Field(strict=True, ge=0)]
     observation_id: Id | None = None
@@ -52,6 +56,13 @@ class FramePoint(Model):
     reason: Literal[
         "ready", "no_event", "coalesced_gap", "unknown", "no_longer_ready", "await_new_event"
     ]
+
+
+class DeferredHitGroup(Model):
+    ordinal: Annotated[int, Field(strict=True, ge=1, le=MAX_LEDGER_FRAMES)]
+    frame_hash: Hash
+    keys: Annotated[tuple[Hash, ...], Field(min_length=1, max_length=300)]
+    targets: Annotated[tuple[Id, ...], Field(min_length=1, max_length=MAX_ADVANCE)]
 
 
 class Frame(Model):
@@ -65,6 +76,12 @@ class Frame(Model):
     refresh_rejected: Literal[True] | None = Field(default=None, exclude_if=lambda v: v is None)
     # A separately accepted durable receipt, not an invented historical poll.
     receipt_merge: Literal[True] | None = Field(default=None, exclude_if=lambda v: v is None)
+    # Historical receipt replay inside a completed refresh barrier. This is
+    # never the generation's single fresh followup evaluation.
+    pending_refresh: Hash | None = Field(default=None, exclude_if=lambda v: v is None)
+    deferred_refresh: (
+        Annotated[tuple[DeferredHitGroup, ...], Field(min_length=1, max_length=MAX_ADVANCE)] | None
+    ) = Field(default=None, exclude_if=lambda v: v is None)
 
 
 class HistoryAudit(Model):
@@ -560,6 +577,18 @@ def step(
 ) -> tuple[RunState, str, dict[str, Any]]:
     if frame.run_id != state.run_id or frame.approval_hash != payload.graph.approval_hash():
         raise store.Conflict("ingress frame binding mismatch")
+    if frame.pending_refresh and (
+        not frame.receipt_merge or frame.kind or frame.refresh_generation or frame.refresh_rejected
+    ):
+        raise store.Conflict("invalid pending receipt merge")
+    if frame.deferred_refresh and (
+        not frame.refresh_generation
+        or frame.pending_refresh
+        or frame.receipt_merge
+        or frame.kind
+        or frame.refresh_rejected
+    ):
+        raise store.Conflict("invalid deferred refresh evidence")
     workflows = {(g.workflow_id, g.workflow_version): g for g in payload.children}
     if frame.refresh_rejected:
         if (
@@ -652,19 +681,32 @@ def build_merged_batch(
     previous_hash: str | None,
     chain: str,
     pool: checkpoint.EvidencePool,
+    *,
+    generation: dispatch.Generation | None = None,
+    previous_nodes: dict[str, NodeResult] | None = None,
+    previous_trace: Trace | None = None,
 ) -> list[MergedEntry] | None:
     """Plan all frames before writing any: no partial replay on ambiguity.
 
-    This lane is condition-only and has no pending or enrolled refresh. It
-    cannot make a stale, superseded-at-receipt or unverified event ready.
+    The optional pending-generation lane additionally plans exactly one fresh
+    followup and collects independent achievements for the next generation.
+    No historical evaluation dispatches provider IO or emits actions.
     """
     run_id = state.run_id
     order = ordered_receipts(mode, run_id, cursor, latest, state.evaluation_at, now)
     if not order or len(order) < 2:
         return None
     workflows = {(g.workflow_id, g.workflow_version): g for g in payload.children}
-    if state.evaluation_seq + len(order) > MAX_LEDGER_FRAMES:
+    if state.evaluation_seq + len(order) + int(generation is not None) > MAX_LEDGER_FRAMES:
         raise store.Conflict("consumer merged ledger capacity")
+    if generation is not None and (
+        generation.parent_ordinal != state.evaluation_seq
+        or generation.epoch != state.reset_epoch
+        or not prior_points
+        or any(p.reason != "ready" for p in prior_points.values())
+        or order[-1][0] >= now
+    ):
+        return None
     if clock.due(payload.graph, state, now, workflows):
         return None
     # Historical receipt acceptance is not a substitute for checking current
@@ -677,6 +719,91 @@ def build_merged_batch(
 
     versions, points, evidence_pool = dict(cursor), dict(prior_points), dict(pool)
     entries: list[MergedEntry] = []
+    hits: set[str] = set()
+    targets: set[str] = set()
+    hit_groups: list[DeferredHitGroup] = []
+
+    def append(frame: Frame, observations: list[CommittedObservation]) -> dict[str, Any]:
+        nonlocal state, chain, previous_ordinal, previous_hash, evidence_pool
+        nonlocal previous_nodes, previous_trace
+        before = state
+        trace: Trace = {}
+        state, result_hash, projection = step(
+            payload, state, frame, tuple(observations), trace=trace
+        )
+        nodes = {k: NodeResult.model_validate(v) for k, v in projection["nodes"].items()}
+        if generation is not None and frame.pending_refresh and projection["source_quality_ok"]:
+            selected, selected_targets = refresh.select(
+                payload,
+                before,
+                state,
+                points,
+                frame,
+                nodes,
+                trace,
+                previous_nodes=previous_nodes,
+                previous_trace=previous_trace,
+                excluded=frozenset(generation.targets),
+                seen_keys=frozenset(hits),
+            )
+            if selected and selected_targets:
+                seen = mode.execute(
+                    "SELECT trigger_key FROM workflow.market_ingress_refresh_hits "
+                    "WHERE run_id=%s AND trigger_key=ANY(%s)",
+                    (run_id, list(selected.values())),
+                ).fetchall()
+                if seen:
+                    selected, selected_targets = refresh.select(
+                        payload,
+                        before,
+                        state,
+                        points,
+                        frame,
+                        nodes,
+                        trace,
+                        previous_nodes=previous_nodes,
+                        previous_trace=previous_trace,
+                        excluded=frozenset(generation.targets),
+                        seen_keys=frozenset(hits | {r[0] for r in seen}),
+                    )
+                if selected and selected_targets:
+                    hits.update(selected.values())
+                    targets.update(selected_targets)
+                    hit_groups.append(
+                        DeferredHitGroup(
+                            ordinal=frame.ordinal,
+                            frame_hash=canonical_sha256(frame.model_dump(mode="json")),
+                            keys=tuple(sorted(set(selected.values()))),
+                            targets=tuple(sorted(selected_targets)),
+                        )
+                    )
+        previous_nodes, previous_trace = nodes, trace
+        raw = frame.model_dump(mode="json")
+        chain = extend(chain, frame.ordinal, canonical_sha256(raw), result_hash, projection)
+        remember(evidence_pool, frame, observations)
+        anchor = None
+        if frame.ordinal - previous_ordinal >= CHECKPOINT_INTERVAL:
+            anchor = make_state_anchor(
+                payload,
+                state,
+                frame,
+                result_hash,
+                projection,
+                previous_ordinal,
+                previous_hash,
+                chain,
+                evidence_pool,
+            )
+            previous_ordinal = anchor.ordinal
+            previous_hash = canonical_sha256(anchor.model_dump(mode="json"))
+            chain = seed(previous_hash)
+            evidence_pool = {
+                link.evidence: evidence_pool[link.evidence]
+                for link in anchor.reference_state.values
+            }
+        entries.append((frame, result_hash, projection, anchor))
+        return projection
+
     for at, changed, version, incoming in order:
         if clock.due(payload.graph, state, at, workflows):
             return None
@@ -734,38 +861,43 @@ def build_merged_batch(
             approval_hash=payload.graph.approval_hash(),
             points=next_points,
             receipt_merge=True,
+            pending_refresh=generation.generation if generation else None,
         )
         verify_merge_frame(mode, frame)
-        state, result_hash, projection = step(payload, state, frame, tuple(observations))
-        raw = frame.model_dump(mode="json")
-        chain = extend(chain, frame.ordinal, canonical_sha256(raw), result_hash, projection)
-        remember(evidence_pool, frame, observations)
-        anchor = None
-        if frame.ordinal - previous_ordinal >= CHECKPOINT_INTERVAL:
-            anchor = make_state_anchor(
-                payload,
-                state,
-                frame,
-                result_hash,
-                projection,
-                previous_ordinal,
-                previous_hash,
-                chain,
-                evidence_pool,
-            )
-            previous_ordinal = anchor.ordinal
-            previous_hash = canonical_sha256(anchor.model_dump(mode="json"))
-            chain = seed(previous_hash)
-            evidence_pool = {
-                link.evidence: evidence_pool[link.evidence]
-                for link in anchor.reference_state.values
-            }
-        entries.append((frame, result_hash, projection, anchor))
+        projection = append(frame, observations)
+        if generation is not None and not projection["source_quality_ok"]:
+            return None
         points = next_points
     # Do not jump an expiry/reset that would have needed a real Clock event
     # before the current snapshot. The caller keeps the conservative gap lane.
     if clock.due(payload.graph, state, now, workflows):
         return None
+    if generation is not None:
+        if len(hits) > 300 or len(targets) > 32:
+            return None
+        fresh = []
+        for sid, point in sorted(points.items()):
+            if point.reason != "ready":
+                return None
+            saved = receipt(mode, run_id, sid, point.version)
+            observation = resolve(market, saved, bindings[sid], *deps[sid], now, now, current=True)
+            if observation is None:
+                return None
+            fresh.append(observation)
+        followup = Frame(
+            run_id=run_id,
+            ordinal=state.evaluation_seq + 1,
+            as_of=now,
+            approval_hash=payload.graph.approval_hash(),
+            points={sid: p.model_copy(update={"advanced_hashes": ()}) for sid, p in points.items()},
+            refresh_generation=generation.generation,
+            deferred_refresh=tuple(hit_groups) or None,
+        )
+        if (
+            not append(followup, fresh)["source_quality_ok"]
+            or state.reset_epoch != generation.epoch
+        ):
+            return None
     return entries
 
 
@@ -836,6 +968,8 @@ def recover_state_anchor(
             ):
                 raise store.Conflict("checkpoint evidence frame binding")
             frames[evidence.ordinal] = origin
+            if origin.pending_refresh:
+                refresh.verify_outcome(mode, origin)
         point = origin.points.get(sid)
         if point is None or (
             point.reason,
@@ -1171,7 +1305,9 @@ def _consume(
             observations = []
             advanced = 0
             if frame.receipt_merge:
-                if config[1] is not None or clock.due(payload.graph, state, at, workflows):
+                if (config[1] is None) != (frame.pending_refresh is None) or clock.due(
+                    payload.graph, state, at, workflows
+                ):
                     raise store.Conflict("merged ingress clock or refresh boundary")
                 verify_merge_frame(mode, frame, cursor=cursor, latest=latest)
             for sid, point in sorted(frame.points.items()):
@@ -1479,6 +1615,58 @@ def _consume(
                 )
                 if refresh_status == "waiting":
                     return "waiting_refresh"
+            if (
+                refresh_status == "ready"
+                and not gap
+                and any(latest[s] - cursor[s] > 1 for s in deps)
+            ):
+                merged = build_merged_batch(
+                    mode,
+                    market,
+                    payload,
+                    state,
+                    prior_points,
+                    cursor,
+                    latest,
+                    baseline,
+                    bindings,
+                    deps,
+                    now,
+                    previous_ordinal,
+                    previous_hash,
+                    chain,
+                    pool,
+                    generation=generation,
+                    previous_nodes=previous_nodes,
+                    previous_trace=previous_trace,
+                )
+                if merged is not None and store.db_now(mode) < generation.deadline_at:
+                    try:
+                        with mode.transaction():
+                            insert_merged_batch(mode, merged)
+                            tail = merged[-1][0]
+                            refresh.finish(
+                                mode,
+                                run_id,
+                                generation,
+                                "applied",
+                                "one_followup_evaluation",
+                                tail.ordinal,
+                            )
+                            refresh.queue_selected(
+                                mode,
+                                generation.epoch,
+                                tail,
+                                *refresh.deferred_selection(tail),
+                                store.db_now(mode),
+                                payload.graph.risk.refresh_timeout_seconds,
+                            )
+                            if store.db_now(mode) >= generation.deadline_at:
+                                raise MergedDeadline("refresh expired during merged replay")
+                    except MergedDeadline:
+                        refresh_status = "deadline"
+                    else:
+                        return "evaluated"
         points = {}
         current_observations = []
         crossed = False

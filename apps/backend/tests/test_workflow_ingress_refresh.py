@@ -13,8 +13,10 @@ from test_workflow_intraday_market import NOW
 from test_workflow_market_ingress import market_graph
 from testcontainers.postgres import PostgresContainer
 
+from autoaxe.domain.canonical import canonical_sha256
 from autoaxe.domain.market import Candidate
 from autoaxe.domain.workflow_core import Graph
+from autoaxe.entrypoints.market_poll_cli import SCOPES as POLL_SCOPES
 from autoaxe.entrypoints.workflow_market_ingress_cli import run_once
 from autoaxe.infrastructure import workflow_ingress_evaluation as evaluation
 from autoaxe.infrastructure import workflow_ingress_refresh as refresh
@@ -335,3 +337,208 @@ def test_ingress_refresh_journal_and_barrier(monkeypatch):
         assert all(p.approval_hash == child.approval_hash() for p in nested_audit.paths if p.path)
         assert all(n.value is None for p in nested_audit.paths for n in p.nodes.values())
         assert all(e.status == "evaluated" for p in nested_audit.paths for e in p.edges)
+
+        # An already admitted Refresh fences evaluation while independently
+        # witnessed originals accumulate. The historical prefix is not a
+        # separate refresh outcome and must not dispatch another job.
+        batch_run = "refresh-receipt-batch"
+        batch_args = (app, dry, reader, OWNER, batch_run)
+        with psycopg.connect(app) as c:
+            imported = store.reserve_run(
+                c, OWNER, batch_run, graph.workflow_id, 1, graph.approval_hash()
+            )
+        with psycopg.connect(dry) as c:
+            store.import_run(c, OWNER, batch_run, imported)
+        with psycopg.connect(app) as c:
+            store.acknowledge_run(c, OWNER, batch_run, imported)
+            batch_digest = store.check_import(c, OWNER, batch_run)
+        assert run_once(*batch_args, enroll=True, refresh_scope=scope) == "active"
+
+        def drain_batch():
+            assert run_once(*batch_args) == "received"
+            # Only this disposable test has a simulated market clock. Keep
+            # its durable receipt stamps on that same fixture timeline.
+            with psycopg.connect(admin, dbname="autoaxe_dry_run") as c:
+                c.execute(
+                    "UPDATE workflow.market_ingress_refs SET received_at=%s "
+                    "WHERE run_id=%s AND received_at>%s",
+                    (simulated, batch_run, simulated),
+                )
+
+        def batch_tick():
+            nonlocal simulated
+            simulated += timedelta(milliseconds=10)
+            return run_once(*batch_args, **evaluate)
+
+        def batch_history():
+            with psycopg.connect(dry) as c:
+                return c.execute(
+                    "SELECT ordinal,frame,projection FROM workflow.market_ingress_evaluations "
+                    "WHERE run_id=%s ORDER BY ordinal",
+                    (batch_run,),
+                ).fetchall()
+
+        write("UST_10Y", "batch-low", "3.8")
+        write("UST_5Y", "batch-target-low", "2.8")
+        write("UST_3M", "batch-other-low", "2.8")
+        drain_batch()
+        assert run_once(*batch_args, clock=True) == "idle"
+        assert batch_tick() == "evaluated"
+        write("UST_10Y", "batch-trigger", "4.2")
+        drain_batch()
+        assert batch_tick() == "evaluated"
+        with psycopg.connect(dry) as c:
+            batch_gen = refresh.pending(c, batch_run)
+            assert batch_gen and batch_gen.targets == ("UST_5Y",)
+            assert batch_gen.parent_ordinal == 2
+        # Reuse the existing disposable collection job to prove the real
+        # admission/waiting barrier, without invoking a provider.
+        with psycopg.connect(admin, dbname="autoaxe_market") as c:
+            c.execute(
+                "UPDATE ops.jobs SET status='queued',finished_at=NULL WHERE id=%s", (jobs[0][0],)
+            )
+        assert batch_tick() == "waiting_refresh"
+        write("UST_5Y", "batch-target-response", "3.2")
+        drain_batch()
+        for key, value in (
+            ("batch-independent-hit1", "3.2"),
+            ("batch-independent-low1", "2.8"),
+            ("batch-independent-hit2", "3.3"),
+            ("batch-independent-low2", "2.7"),
+        ):
+            write("UST_3M", key, value)
+            drain_batch()
+        assert batch_tick() == "waiting_refresh"
+        assert len(batch_history()) == 2
+        with psycopg.connect(admin, dbname="autoaxe_market") as c:
+            c.execute(
+                "UPDATE ops.jobs SET status='succeeded',finished_at=%s WHERE id=%s",
+                (simulated, jobs[0][0]),
+            )
+        simulated += timedelta(milliseconds=10)
+        with (
+            psycopg.connect(app) as a,
+            psycopg.connect(dry) as m,
+            psycopg.connect(reader) as r,
+            psycopg.connect(writer) as w,
+        ):
+            assert (
+                evaluation.consume(
+                    a,
+                    m,
+                    r,
+                    OWNER,
+                    batch_run,
+                    batch_digest,
+                    refresh_scope=scope,
+                    dispatch_writer=w,
+                    refresh_series=frozenset(POLL_SCOPES[scope]),
+                )
+                == "evaluated"
+            )
+            trial = m.execute(
+                "SELECT ordinal,frame,projection FROM workflow.market_ingress_evaluations "
+                "WHERE run_id=%s ORDER BY ordinal",
+                (batch_run,),
+            ).fetchall()
+            assert len(trial) == 8
+            m.rollback()
+        assert len(batch_history()) == 2
+        assert run_once(*batch_args, **evaluate) == "evaluated"
+        committed = batch_history()
+        assert committed == trial
+        prefix = committed[2:7]
+        assert all(
+            f["pending_refresh"] == batch_gen.generation and f["receipt_merge"]
+            for _, f, _ in prefix
+        )
+        assert [p["nodes"]["other"]["raw"] for _, _, p in prefix] == [
+            "FALSE",
+            "TRUE",
+            "FALSE",
+            "TRUE",
+            "FALSE",
+        ]
+        assert all(
+            sum(len(p["advanced_hashes"]) for p in f["points"].values()) == 1 for _, f, _ in prefix
+        )
+        follow = committed[-1][1]
+        assert follow["refresh_generation"] == batch_gen.generation
+        assert "pending_refresh" not in follow and "receipt_merge" not in follow
+        assert all(not p["advanced_hashes"] for p in follow["points"].values())
+        assert [g["ordinal"] for g in follow["deferred_refresh"]] == [4, 6]
+        assert all(
+            g["frame_hash"] == canonical_sha256(committed[g["ordinal"] - 1][1])
+            and g["targets"] == ["UST_5Y"]
+            for g in follow["deferred_refresh"]
+        )
+        assert committed[-1][2]["nodes"]["other"]["effective"] == "FALSE"
+        with psycopg.connect(dry) as c:
+            next_batch = refresh.pending(c, batch_run)
+            assert (
+                next_batch and next_batch.parent_ordinal == 8 and next_batch.targets == ("UST_5Y",)
+            )
+            expected = {
+                canonical_sha256(
+                    [
+                        "ingress-refresh-hit-v1",
+                        batch_run,
+                        batch_gen.epoch,
+                        ("other",),
+                        p["nodes"]["other"]["input_refs"],
+                    ]
+                )
+                for _, _, p in prefix
+                if p["nodes"]["other"]["raw"] == "TRUE"
+            }
+            assert len(expected) == 2
+            assert {key for g in follow["deferred_refresh"] for key in g["keys"]} == expected
+            assert {
+                r[0]
+                for r in c.execute(
+                    "SELECT trigger_key FROM workflow.market_ingress_refresh_hits "
+                    "WHERE run_id=%s AND generation=%s",
+                    (batch_run, next_batch.generation),
+                ).fetchall()
+            } == expected
+            assert c.execute(
+                "SELECT status,ordinal FROM workflow.market_ingress_refresh_outcomes "
+                "WHERE run_id=%s",
+                (batch_run,),
+            ).fetchall() == [("applied", 8)]
+            assert c.execute(
+                "SELECT ordinal FROM workflow.market_ingress_anchors "
+                "WHERE run_id=%s ORDER BY ordinal",
+                (batch_run,),
+            ).fetchall() == [(4,), (8,)]
+            assert c.execute("SELECT count(*) FROM workflow.intents").fetchone() == (0,)
+            frame = evaluation.Frame.model_validate(prefix[0][1])
+            with pytest.raises(ValueError, match="pending receipt merge outcome binding"):
+                refresh.verify_outcome(c, frame.model_copy(update={"pending_refresh": "0" * 64}))
+        assert run_once(*batch_args, audit_through=4) == "audited"
+        assert run_once(*batch_args, audit_through=8) == "audited"
+        for ordinal in range(3, 9):
+            assert audit(ordinal, batch_run, batch_digest).ordinal == ordinal
+        # The selected hit index must remain bound to the exact originating
+        # frame groups, not merely to an otherwise valid next generation ID.
+        corrupt = sorted(expected)[0]
+        with psycopg.connect(admin, dbname="autoaxe_dry_run") as c:
+            c.execute(
+                "UPDATE workflow.market_ingress_refresh_hits SET trigger_key=%s "
+                "WHERE run_id=%s AND trigger_key=%s",
+                ("0" * 64, batch_run, corrupt),
+            )
+        try:
+            with pytest.raises(ValueError, match="deferred refresh hit index binding"):
+                audit(4, batch_run, batch_digest)
+        finally:
+            with psycopg.connect(admin, dbname="autoaxe_dry_run") as c:
+                c.execute(
+                    "UPDATE workflow.market_ingress_refresh_hits SET trigger_key=%s "
+                    "WHERE run_id=%s AND trigger_key=%s",
+                    (corrupt, batch_run, "0" * 64),
+                )
+        assert audit(4, batch_run, batch_digest).ordinal == 4
+        assert batch_tick() == "evaluated"
+        assert batch_tick() == "idle"
+        assert len(batch_history()) == 9
