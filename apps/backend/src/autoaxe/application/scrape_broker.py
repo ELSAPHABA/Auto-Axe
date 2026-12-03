@@ -125,7 +125,7 @@ def archive_needed(conn: Connection[Any]) -> bool:
     """A separate grant permits archive polling only when primary is unavailable.
 
     A denied/failed CME request still records its own circuit and Retry-After.
-    No CME request, source approval or observation is synthesized by this test.
+    No provider request or observation is synthesized by this test.
     """
     try:
         adapter_grant(conn, "cme_fedwatch", permission(conn, "cme_fedwatch"))

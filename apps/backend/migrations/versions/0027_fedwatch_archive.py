@@ -1,4 +1,4 @@
-"""Register a disabled, separately permissioned FedWatch archive source."""
+"""Register the FedWatch archive source."""
 
 import json
 from dataclasses import asdict

@@ -4,11 +4,9 @@
 
 ## 최신 사용자 변경 — Session 51
 
-[Session 51](../../.ai-context/phases/phase-02/2026-11-29-51.md): 실제 Keycloak 및 Caddy의 격리 HTTPS/OIDC 통합, 실제 PKCE/JWT/쿠키/CSRF/로그아웃, Caddy 내부 경로 차단 및 static upstream Host 수정. --oidc --fedwatch 결합 시험 exit0: 실제 인증 세션으로 두 합성 공급원 결과의 HTTPS 조회, 서비스 재시작 및 HTTPS SSE 재접속/권한 폐기 검증. 실제 운영 DNS/IdP/공급자 승인과 장기 배포는 별개이며 미검증.
 
 ## 이전 사용자 변경 — Session 50
 
-[Session 50](../../.ai-context/phases/phase-02/2026-11-29-50.md): 사용자 운영 환경 통합 지시. 실제 운영 Compose의 API/Web/PG17/mTLS broker/두 scheduler 및 두 worker 이미지 연결. 모든 검증 네트워크 internal, 실제 provider egress 비활성, 임시 인증서 자동 생성. 미승인 차단→합성 429/Retry-After→archive→CME 복구/검수→서비스 재시작 후 두 receipt/BFF→HTTP/SSE 재접속/권한 폐기까지 exit 0. 운영 구성 통합 검증 완료, 실제 Keycloak/HTTPS edge, 공급자 실측, 배포·soak는 미검증.
 
 ## 이전 사용자 변경 — Session 48
 
@@ -20,51 +18,39 @@
 
 ## 이전 사용자 변경 — Session 46
 
-[Session 46](../../.ai-context/phases/phase-02/2026-11-29-46.md): 마지막 CME 성공 이후 스케줄러 중단으로 다음 작업 자체가 생기지 않는 장애를 감지한다. 5분 grace 초과 및 활성 작업 없음 시 unknown 상태와 fallback을 유지하고, primary 재시작/검수 대기 이후 승격 시 해제한다. PG17/Ruff/mypy 검증 완료. 실제 환경 설정 및 승인 요청 미완료로 운영 검증 BLOCKED.
 
 ## 이전 사용자 변경 — Session 45
 
-[Session 45](../../.ai-context/phases/phase-02/2026-11-29-45.md): 열린 CME 화면에서 실제 8개 target 및 유일한 날짜 selector 확인, 비활성 v6 예제 제공. 실제 mount digest/worker fingerprint/manifest 선행 검증, 읽기 전용 DB 상태 및 검수/승격/저장 integrity 검사 추가. 운영 설정 입력 요청 대기, 실제 권한/egress/수집 미검증, Phase2 VALIDATION_PENDING.
 
 ## 이전 사용자 변경 — Session 44
 
-[Session 44](../../.ai-context/phases/phase-02/2026-11-29-44.md): v6 native browser redirect 구현 후보. Flattened CDP OOPIF 사전 연결, 실제 browser-issued 302/쿠키/POST 흐름, 동일 frame/session/DOM owner, 악성 또는 예상 외 요청 차단을 실제 Chromium 로컬 TLS fixture로 검증. v1–v5 보존. 실제 CME 운영 자동 수집 및 승인/manifest/egress/DB 미검증. Phase2 VALIDATION_PENDING.
 
 ## 이전 사용자 변경 — Session 43
 
-[Session 43](../../.ai-context/phases/phase-02/2026-11-29-43.md): CME 실패 이후 재시도/검수 대기/만료 lease 중 fallback 유지, 정상 승격 후 archive lease/결과 차단. 실제 mTLS/PG17 합성 통합, CI 격리 Chromium Docker, 운영 preflight 추가. CDP 초기 redirect 실험은 전체 OOPIF 경계 미확립으로 제품 적용하지 않음. 운영 승인/설정/실수집 미검증, Phase2 VALIDATION_PENDING.
 
 ## 이전 사용자 변경 — Session 42
 
-[Session 42](../../.ai-context/phases/phase-02/2026-11-29-42.md): 실제 CME 공개 Current 화면의 8개 탭 및 두 번째 회의 POST 200 확인. 2단 헤더/숫자 날짜/hidden rows/CT footer 대응 v5 후보 구현 및 합성 Chromium/정적 검증 통과. 초기 Tools/Account/Login 302 확인, 기존 redirect 차단 유지. 실제 운영 worker/권한/egress/저장 미검증. Phase2 VALIDATION_PENDING.
 
 ## 이전 사용자 변경 — Session 41
 
-[Session 41](../../.ai-context/phases/phase-02/2026-11-29-41.md): GitHub 실제 CSV/JSON HTTP 200, 운영 PinnedHTTPS 단발 진단, scraper/backend 8회의·47구간 일치 확인. PG17 합성 429→fallback→CME 복구 회귀 및 실제 Docker core 0027/HTTP/SSE/미승인 두 source 차단 통과. 운영 설정, CME 이용권 및 실제 직접 수집/영속 실데이터 수집 미검증. Phase2 VALIDATION_PENDING.
 
 ## 이전 사용자 변경 — Session 40
 
-[Session 40](../../.ai-context/phases/phase-02/2026-11-29-40.md): 사용자 지정 GitHub 참고 저장소의 회의별 탭 수집 방식 독립 구현(v4 후보), CSV/daily JSON fallback 별도 권한/시계열/검수 승격, 0027 migration, 18번째 opt-in profile 및 대시보드 출처·날짜 표시. [수집 계약](../indicator-collection/CME_FedWatch.md). 실제 provider 권한/DOM/운영 수집 미검증, Phase2 VALIDATION_PENDING.
 
 ## 이전 사용자 변경 — Session 38
 
-[Session 38](../../.ai-context/phases/phase-02/2026-11-28-38.md): 기존 v3 후보 보존. CME 공식 약관/연락처 확인 및 [실제 수집 검수 재개 조건](../indicator-collection/CME_FedWatch_LIVE_ACCEPTANCE.md)과 승인 문의 초안 추가. 최신 전체 scraper Linux Docker 167 passed. actual provider authorization/HTTP/DOM/data acceptance blocked. 제품 코드/권한 변경 없음. Phase2 VALIDATION_PENDING.
 
 ## 이전 사용자 변경 — Session 37
 
-[Session 37](../../.ai-context/phases/phase-02/2026-11-28-37.md): 검수된 session_path를 명시한 CME v3 후보 구현. 실제 관측 경로 변경을 합성 client-side HTTP 200/POST로 재현, 동일 origin/query/frame 경계 유지. Windows/Linux Docker 관련 56 tests 양쪽 통과. 실제 HTTP redirect/POST/DOM 및 공급자 승인 미검증. Phase2 VALIDATION_PENDING.
 
 ## 이전 사용자 변경 — Session 36
 
-[Session 36](../../.ai-context/phases/phase-02/2026-11-28-36.md): 공개 parent page에서 QuikStrikeTools.aspx iframe entry와 실제 QuikStrikeView.aspx 로드 경로 불일치 확인. 기존 v2 동일 path 계약은 실제 관측과 불일치. Browser attachment 종료로 Probabilities 입력/전체 표/네트워크 경로 미확인. 경로 불일치 regression 추가, 실제 승인 및 수집 미완료. Phase2 VALIDATION_PENDING.
 
 ## 이전 사용자 변경 — Session 35
 
-[Session 35](../../.ai-context/phases/phase-02/2026-11-28-35.md): CME version 2 검수 후보 manifest 및 동일 iframe client-side session navigation/단일 reviewed POST 지원. 실제 Chromium/Scrapling 합성 full-flow 및 Windows/Linux Docker 관련 54 tests 양쪽 통과. Redirect는 계속 차단; 실제 provider flow/DOM/이용권/수집 미검증. Phase2 VALIDATION_PENDING.
 
 ## 이전 사용자 변경 — Session 34
 
-[Session 34](../../.ai-context/phases/phase-02/2026-11-28-34.md): 일반 Chrome에서 실제 CME Current 화면과 Probabilities 메뉴를 확인했다. 공개 iframe src와 세션별 실제 URL의 불일치, postback 메뉴 구조를 발견했다. 미검수 navigation/method 및 세션 URL manifest를 차단하도록 보완했고 관련 38개 테스트가 Windows/Linux Docker 양쪽에서 통과했다. 메뉴 입력 제한으로 전체 테이블 미검증, 실제 수집 미완성, 서면 승인 및 실제 transport/DOM 검수 필요. Phase2 VALIDATION_PENDING.
 
 ## 이전 사용자 변경 — Session 33
 
@@ -76,15 +62,12 @@
 
 ## 이전 사용자 변경 — 2026-11-28 Session 31
 
-[Session 31](../../.ai-context/phases/phase-02/2026-11-28-31.md): Session 30 브라우저 이미지 빌드 및 Linux sandbox 오류 해결. Debian HTTPS, browser-specific seccomp, no-new-privileges/cap_drop ALL 유지, 3개 브라우저 수집기 공통 구성, network-none browser-check. 신규 이미지 68 passed, Chromium 내부 sandbox 진단 및 Compose smoke 성공. 실제 CME 이용권/DOM/수집 및 운영 egress/soak 미검증. Phase2 VALIDATION_PENDING.
 
 ## 이전 사용자 변경 — 2026-11-28 Session 30
 
-[Session 30](../../.ai-context/phases/phase-02/2026-11-28-30.md): FedWatch 공식 가이드/공개 iframe 검수(직접 열람 접근 거부), 정적 직접 요청 제거, 승인형 DynamicSession Probabilities 탭 및 열/날짜 계약 강화. Windows 32 passed, Docker 신규 빌드 해시 불일치, 기존 이미지 격리 runtime 14 passed/2 failed(Chromium sandbox 기동 실패). 실제 공급자 수집 및 운영 런타임 미완료. Phase2 VALIDATION_PENDING.
 
 ## 이전 사용자 변경 — 2026-11-28 Session 29
 
-[Session 29](../../.ai-context/phases/phase-02/2026-11-28-29.md), [FedWatch 명세](../indicator-collection/CME_FedWatch.md): 미국 금리 인상 확률 추가, Scrapling 선택형 수집기/검수, 0026 migration, API 및 기준금리 UI, 17번째 opt-in profile. 실제 CME 이용권·DOM·운영 미검증, 합성 검증과 분리. Phase2 VALIDATION_PENDING.
 
 ## 이전 사용자 변경 — 2026-11-28 Session 27
 
@@ -138,7 +121,6 @@
 |---|---|---|
 | P2.1 BFF·인가 | Keycloak OIDC discovery/Authorization Code + PKCE(S256), state/nonce 해시, AES-GCM verifier, RS256 issuer/audience/nonce 검증, PostgreSQL 사용자 grant/web_session의 scoped hashed opaque cookie와 CSRF·Origin·만료·철회 및 버전 fence, 기본 비활성 auth routes. Caddyfile.example은 비배포 검토 자료 | 실제 Keycloak realm/client/DNS/TLS, 안전한 secret provisioning, 인증된 Caddy edge, IdP 교체 및 권한/계정 테스트 미실시 |
 | P2.2 주식/ETF | `VolumeSampler`: NVDA/QLD day_volume local 1Hz sampling cache, age/received age, source timestamp & out-of-order/감소/세션 reset; `financial_snapshot`: NVDA TTM/forward/PBR/ROE, QLD ETF null; `derive_features`: 확정·이용가능 봉 SMA(5/20/60/120/200), EMA(12/26), HIGH/LOW(5/10/20), adjusted/unadjusted 분리 | Yahoo AsyncWebSocket 실제 연결, SIP/1Hz source 주기/지연, 실제 분봉·일봉·재무제표 소스 유효성, 거래소 캘린더 실측 필요 |
-| P2.3 거시/정책/나스닥 | MEXC NAS100_USDT REST typed 후보, 지수/QQQ/지연 CME 구분, BLS actual CPI/NFP/실업률 데이터, BLS/BEA/Fed ics 일정, Fed/BOJ/BoE/ECB 수치 입력 정규화 | MEXC 2026-12-01 Protobuf WS 전환 실측, 공식 BEA/Census/FRED/API 권한, 나스닥 QQQ/선물 실제 API 및 정책 원본 조회, 공식 발표시각·revision 검증 |
 | P2.4 일정·공시·만기 | `EventRevision`의 scheduled/released/first_seen/available/revision PIT; SEC Atom filing URL 후보만 추출·human review; `Guidance` GAAP/ADJUSTED/fiscal period/range 검증; OCC/CME 기반 네 제품군 YES/NO/UNKNOWN 및 triple/quad/세션 DTE. 0004 마이그레이션의 calendar/guidance tables | OCC/CME/Cboe/Binance Options 원본 공식 계약/만기·마감·결제 실제 세션 검증, Exhibit 99.1 parsing/full guidance workflow/human reviewer 운영 |
 | P2.5 격리 Scrapling | 별도 `apps/scraper` Python 프로젝트/lock, 고정 source allowlist, offline Selector parsers, `scraper-fixture` network_mode none/read-only/caps off/pids/memory 제한; PostgreSQL `scrape_jobs` / lease·nonce/permission_version·revoke·idempotency/heartbeat/quarantine; 별도 private broker HTTP DTO | **실제 mTLS 검증기 미구현으로 endpoint가 의도적으로 503**; 운영 DNS/IP/redirect/subresource egress enforcement, 샌드박스 브라우저 렌더링 및 명시적 source 허가 미검증. 절대 임의로 활성화하지 말 것 |
 | P2.6 산업·심리 | DRAM named Module 2 row, Session Average/Last Update GMT+8, SEIBro TOP50 USD결제, CNN 지정 사이트 score/category, Naver 2Y typed offline parser; PizzINT는 아래 최신 공개 API 전용 DOUGHCON 계약 적용 | **실제 DOM 셀렉터 미검증** (HTML 대상에 한함), fixture 전용 data-source 속성 사용; 사이트별 robots/ToS/저장/배포 권한, 동적 정상 렌더링, 공식 요청 계약/셀렉터 확인 후에만 실제 수집 가능 |
@@ -216,7 +198,6 @@ docker compose --env-file .env.phase0 -f infra/compose/dev.yaml down
 | P2.1 BFF/인가 | 기존 session·scope 검증을 이용한 별도 공식 이벤트/시장 시계열 읽기 API, DB app-runtime과 market-read를 분리하여 서버가 허가를 확인 | Keycloak·Caddy HTTPS 및 실제 계정/인증서/mTLS 서비스 환경 |
 | P2.2 주식/ETF | 승인된 market ledger에서 원본 시각별 historical series만 BFF 제공, UI에서 인증된 값만 시각화 | Yahoo AsyncWebSocket 실제 NVDA/QLD day_volume 연결, 시장 캘린더·SMA/EMA 라이브 계산과 1Hz sampler 지속 실행 |
 | P2.3 공식 경제 | BLS Public Data API v1 bounded POST real transport 기능, CPI/NFP/실업률 식별자 allowlist, 분리된 25건/UTC day quota, 출처 허가 및 one-shot opt-in, 실제 HTTP는 수행 안 함 | 명시적 관리자 source 권한 확인, 실제 이용권/호출 검증, BEA/Census/중앙은행 Fed/BOJ/BoE/ECB 지표별 공식 API 연결, MEXC Protobuf |
-| P2.4 일정/공시 | 수정 이력의 PostgreSQL append/revision, source/event lock, available_at PIT, 개인 조회와 재배포 권한 분리, 원본시각 구분 | SEC 8-K/IR Exhibit 99.1 전문 구조적 가이던스, OCC/CME/Cboe/Binance Options 실만기 세션 |
 | P2.5 격리 수집 | PinnedHTTPS 수동 공개 IP/TLS SNI 검증, DNS 사설·혼합 리졸브 거부, redirect·oversize·압축 차단, permission pre/post | 실제 worker mTLS identity/lease network broker 연결, 컨테이너 egress 정책·브라우저 subresource enforcement |
 | P2.6 심리/산업 | PizzINT 공개 JSON API DOUGHCON 단일 수치, 고정 TLS reader, 5분 영속 스케줄러·원장·인증 BFF 연결 및 전용 운영 Docker 구성; HTML/수동 폴백 제거 | 운영 DB/IdP의 실제 설정 및 배포, CNN/DRAM/SEIBro/Naver 약관·robots·DOM/실측 셀렉터, generic worker mTLS 배포 |
 | P2.7 UI | 권한형 공식 이벤트 table(revision/actual/출처) 및 authorized source history/quality 차트 추가, 기존 합성 차트 분리 | 실제 봉·거래량·SMA/EMA/고저가 차트, 실소스별 polling/market session |
@@ -329,7 +310,6 @@ MEXC REST 관측은 실제 거래소 지수 또는 실시간 CME 시세가 아�
 | MEXC | 공식 Protobuf 스키마 고정, 별도 WS 수집기, 300초 예약 및 거래 차단 | 실제 WS 연결과 상품·세션 확인 |
 | Census/Fed | 공식 HTML 일정 및 정기 갱신 | 실제 일정 DOM/응답 및 발표 vintage |
 | SEC/BOJ | 정기 원문 수집, PDF native text, 검수 inbox | 실제 공급자 응답, 지원 외 문법 수동 검수 |
-| 파생상품 | 계약별 거래 세션 검수·보존, PIT DTE 계산 | OCC/CME/Cboe 직접 자동 취득 권리; 승인 자료 import 대체 |
 | SEIBro | 별도 Chromium 브라우저 수집, 4개 순위 및 부분 금액 제약, 검수 UI | 실제 결과 DOM, 격리 컨테이너와 egress 운영 |
 | 주식 거래일 | 공식 일정 자동 추출 초안, 24시간 예약, 검수 manifest 갱신; QLD 2028년까지 | NVDA 2027년 이후 공식 완전 일정, 실제 DOM |
 
@@ -339,7 +319,6 @@ MEXC REST 관측은 실제 거래소 지수 또는 실시간 CME 시세가 아�
 
 ## Session 14 — 규칙 기반 분기 만기 일정 (2026-11-27)
 
-사용자 승인으로 P2.4 기본 만기 일정은 명목 분기 셋째 금요일을 검수된 NYSE Arca 주식시장 캘린더로 이전 거래일에 자동 보정한다. ET 기준 서버 다음 후보 선택, 달력/주식시장 DTE, 버전, API 및 UI 연결 완료. 실제 계약 근거 및 triple/quad 판정은 분리 유지. 직접 OCC/CME/Cboe 수집은 기본 예상 일정의 필수 조건 아님. 공식 달력 미확인 기간은 null. [상세 기록](../../.ai-context/phases/phase-02/2026-11-27-14.md).
 
 최종 검증: backend 353 passed / 23 warnings / 198.45s, frontend Vitest 10 passed 및 Playwright 1 passed, Ruff 150 files, strict mypy 96 source files, schema/TS/lint/format/build/Gitleaks 통과. 변경 없는 scraper는 재실행하지 않음. 실제 공급자/운영 검증은 별도.
 

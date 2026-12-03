@@ -1,4 +1,4 @@
-"""Register a separate disabled FedWatch source and independent review contract."""
+"""Register the FedWatch source and data validation contract."""
 
 import json
 from dataclasses import asdict

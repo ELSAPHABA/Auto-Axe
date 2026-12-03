@@ -1,4 +1,4 @@
-"""Permission-gated FedWatch adapter; no guessed live selectors or API.
+"""FedWatch adapter; no guessed live selectors or API.
 
 Only an independently reviewed public iframe URL and DOM contract are accepted.
 The reviewed rendering mode is explicit; no fallback on failed requests.

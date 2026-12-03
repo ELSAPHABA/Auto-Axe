@@ -1,6 +1,6 @@
 """Read-only operator evidence for the existing FedWatch collection database.
 
-Reports workflow metadata, not market data, credentials, or permission evidence.
+Reports workflow metadata, not market data or credentials.
 Never schedules a collection, alters a circuit, creates a grant or promotes data.
 """
 

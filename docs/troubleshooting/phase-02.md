@@ -169,7 +169,6 @@
 - BOJ 어댑터 추가 시 Ruff I001 import 순서 위반은 순서 수정으로 해결. 전체 정적 검사/회귀는 [session 09](../../.ai-context/phases/phase-02/2026-11-27-09.md) 참조. 운영 long soak와 실제 source 수집 검증은 미완료.
 
 ## TS-02-29 — 검수형 수동 자료의 fetch 권한 결합
-- 증상: 기존 source registry의 enabled 조건에는 fetch와 storage가 함께 필요. 수동 OCC/CME·SEIBro까지 generic worker permission을 사용하면 보관만 승인된 자료를 처리하려고 자동 수집을 활성화해야 하는 문제가 생김.
 - 수정: 수동 전용 typed 경로에 승인/free_only/storage/evidence/current version 및 기존 audience gate를 적용하고 generic broker fetch 조건은 유지. 실제 자동 수집을 허용하지 않고 수동 capture/검수/조회 가능. 신규 migration 0011/0012; DB role 및 PIT 테스트 추가.
 - 운영 browser/DOM/거래소 원본 일정은 미검증. 저장 허가 자체를 코드로 임의 생성하지 않음.
 
@@ -273,7 +272,6 @@ MEXC pending pong에 다음 ping이 기존 deadline을 덮어쓰지 않도록 �
 
 ## TS-02-51 — CME 직접 iframe 접근 거부 및 Linux sandbox 검수
 
-공개 FedWatch iframe 링크를 일반 웹 열람 도구에서 한 번 열었으나 QuikStrike unexpected null referrer 접근 거부. 직접 FetcherSession 수집 경로 제거, DynamicSession normal parent-page navigation과 reviewed Probabilities 탭만 승인형 운영 대상. 실제 이용권/DOM 미검증, Windows 32 pass. 새 Docker 이미지 빌드에서 Debian fonts-liberation Hash Sum mismatch로 apt exit100. 기존 브라우저 이미지에 현 src/tests를 bind한 network-none/운영 보안 옵션 시험에서 14 pass/2 fail, Chromium No usable sandbox. OS/호스트 제한의 세부 원인은 미확정. 해시 검증, Chromium sandbox, no-new-privileges 유지; 실제 환경 검수 전 활성화 금지. [Session 30](../../.ai-context/phases/phase-02/2026-11-28-30.md).
 ## TS-02-52 — Chromium 사용자 namespace 및 브라우저 이미지 패키지 무결성
 
 Session 31: Docker 기본 seccomp에서 unshare EPERM 재현. Playwright v1.62.0 profile에서 unshare 성공했으나 chroot 단계 실패; namespace-local chroot syscall 추가 후 기존 이미지 16/16, 신규 이미지 3개 브라우저 수집기 68/68 통과. Chromium namespace/BPF/TSYNC 활성 진단, Yama 항목 No. cap_drop ALL/no-new-privileges/sandbox 유지. Debian HTTPS 전환 후 hash mismatch 없이 새 이미지 성공(원인 미확정). 브라우저 전용 프로필/해시 및 browser-check 도입. 실제 provider 승인/DOM/egress 별도. [Session31](../../.ai-context/phases/phase-02/2026-11-28-31.md).
@@ -282,7 +280,6 @@ Session 31: Docker 기본 seccomp에서 unshare EPERM 재현. Playwright v1.62.0
 Session 32: 이전 Windows CRLF 작업본 hash와 Git LF blob hash가 달라 새 체크아웃에서 browser-check가 거부될 수 있었다. LF 정책/바이트 기준 digest 고정(규칙 변경 없음), 실제 17 profile/보안 설정 regression 3 passed 및 browser-check 성공. Backend 전체 최초 397 passed/1 failed: CNN revision2 저장 후 host cutoff 조회가 revision1을 반환. 합성 review time을 양쪽 clock 이하로, PIT cutoff를 DB clock으로 변경. 독립 PG17 및 수정 후 전체 backend 398 passed, 제품 권한·PIT 경계 변경 없음. [Session32](../../.ai-context/phases/phase-02/2026-11-28-32.md).
 ## TS-02-54 — 실제 FedWatch의 iframe 세션 URL 및 postback 구조
 
-일반 Chrome에서 공개 상위 페이지 내 QuikStrike 및 Probabilities 메뉴 표시 확인. iframe src와 실제 frame URL이 다르고 insid/qsid query fields가 추가된다. 메뉴는 __doPostBack 방식. 실제 네트워크 postback 및 확률 표는 iframe input obstructed로 검증하지 못했다. 기존 GET/exact URL/no redirect 계약은 관측된 URL 흐름과 불일치. session URL manifest 거부 및 미검수 method/navigation 전체 실패 처리 보완, 38개 관련 테스트 Windows/Linux Docker 양쪽 통과. 실제 수집 활성화/권한 확대 없음. [Session 34](../../.ai-context/phases/phase-02/2026-11-28-34.md).
 ## TS-02-55 — FedWatch reviewed browser session/postback 후보
 
 Session 35: 합성 302 route.fulfill 후 다음 URL route callback을 받지 못하고 timeout되는 것을 관측하여 HTTP redirect 계속 차단. CME v2 manifest에서 동일 iframe에 한정한 browser-initiated session GET 및 검수 링크 클릭에 따른 단일 form POST 지원. 합성 실 Chromium/Scrapling 전체 flow 통과;
@@ -291,11 +288,9 @@ Session 35: 합성 302 route.fulfill 후 다음 URL route callback을 받지 못
 
 2026-11-29: `CONTEXT.md`에 기록된 Session 38 로그와 CME 실검수 문서가 현재 체크아웃 및 추적 파일에 없다. `Get-Content` 파일 없음, `git ls-files` 마지막은 Session 37. 원인은 확인되지 않았으며 삭제 또는 복구를 추측하지 않는다. Session 37을 확인하고 현 상태를 [Session 39](../../.ai-context/phases/phase-02/2026-11-29-39.md)에 기록했다.
 
-참고 저장소 CSV는 중복 및 비금리 구간 요약 행이 존재하고 코드가 파싱 실패를 0으로 바꾸는 사례가 있다. 실제 CME/제3자 데이터 이용권, 일별 파일 및 실제 browser 계약은 미확인. 기존 검증을 완화하거나 출처를 바꾸어 저장하는 방안은 기각. 제품 수정 및 회귀 시험은 수행하지 않았다.
 
 ## TS-02-57 — 회의별 FedWatch 수집 및 archive provenance
 
-Session 51: 실제 Caddy binary cap-drop ALL 시 exec operation not permitted(격리 재현), fixture Caddy에 NET_BIND_SERVICE만 추가. 이후 HTTPS discovery 성공/정적 Web root 실패는 Vite Host 확인, Caddy static reverse_proxy의 Host localhost로 수정. 다음 internal 경로 실패는 명시 handle @private 404로 분리. 실제 Keycloak PKCE/JWT 및 secure cookie/CSRF/logout, --oidc와 --oidc --fedwatch 모두 exit0. 실제 인증 세션과 합성 수집의 HTTPS read/SSE/restart/revoke 확인. 운영 CA/IdP/공급자 승인과 실수집은 별개. [Session 51](../../.ai-context/phases/phase-02/2026-11-29-51.md).
 
 Session 50: 실제 운영 Compose broker 생성 실패(exit1), Docker daemon CreateFile access denied. Python 3.12 Windows TemporaryDirectory의 private ACL 경로에서 발생; 별도 benign PowerShell bind probe 성공. 실제 운영 비밀 ACL 변경 대신 임시 합성 TLS/비활성 manifest만 Git 무시 .phase0-cache 고유 디렉터리로 옮김. 실제 PG17/API/Web/mTLS/두 scheduler/두 worker 이미지 통합 및 합성 429→archive→8회의 복구→서비스 재시작→receipt/BFF/SSE/폐기 exit0. 임시 컨테이너/네트워크/mount 삭제 확인. 실제 OIDC/HTTPS/공급자 검증은 별도. [Session 50](../../.ai-context/phases/phase-02/2026-11-29-50.md).
 
@@ -311,6 +306,4 @@ Session 44: 이전 root-only CDP/OOPIF 누락을 별도 browser-level flattened 
 
 Session 43: 마지막 primary job이 retry queued/leased/quarantined로 바뀌면 archive_needed가 false가 되는 문제를 latest terminal/expired outcome 기준으로 수정. 실패 후 recovery review pending health, primary 승격 시 archive heartbeat/new result 거부. 임시 PG17 및 실제 mTLS broker 합성 회귀 통과. 기존 CI 호스트 sandbox 오류 대응은 동일 보안 Docker profile을 사용하는 network-none 전체 scraper 시험으로 변경, 원격 CI 미검증. 별도 로컬 CDP 실험에서 초기 302 hop은 관측했지만 OOPIF subresource 보호 미확립 및 Playwright route/Target autoattach 병행 timeout 재현; v5 transport의 redirect 차단을 유지한다. 운영 preflight가 실제 .env.phase2 부재를 명확히 보고. [Session 43](../../.ai-context/phases/phase-02/2026-11-29-43.md).
 
-Session 42 추가 검수: 실제 Current 화면의 2단 헤더, 숫자형 날짜, 숨겨진 행 및 CT footer는 이전 v4 단일 헤더 구조와 불일치한다. v5 별도 manifest 후보로 대응하였으며 Windows 및 격리 Linux Docker FedWatch/archive 회귀 각 57 passed. 정상 브라우저의 실제 두 번째 회의 POST 200 및 화면 변경 확인. 초기 Tools/Account/Login HTTP 302 chain을 실제 관측했으나 기존 redirect 차단을 유지한다. 전체 실제 자동 수집, 권한, 운영 egress 및 DB 저장은 미검증. Linux 최초 테스트 import 오류는 mount target이 이전 이미지의 설치 경로와 불일치한 것이 원인으로, /app/src 및 /app/tests read-only bind로 수정 후 통과. [Session 42](../../.ai-context/phases/phase-02/2026-11-29-42.md).
 
-Session 40: 참고 저장소의 CSV/daily JSON 스키마 및 회의별 탭 수집 코드를 확인했다. current_target 문자열에 다른 숫자가 붙은 사례가 있어 해당 필드를 신뢰하지 않고 명시적인 (Current) range만 사용한다. 각 회의 날짜 일치·유일성, 확률 합계, CSV/JSON 일치 여부를 검사하고 원본 시각은 추정하지 않는다. 이전 직접 수집 경로와 별도 원장/권한으로 구성했다. 처음 mypy에서 archive list의 heterogeneous dict 추론으로 Collection[str] index 오류 2건; list[dict[str, Any]] 명시 후 strict mypy 통과. 기존 오래된 CSV 행의 회의 날짜를 먼저 파싱하지 않고 최신 snapshot 선택 후 처리. 실제 Chromium 합성 탭 전환 및 stale 응답 거부 2/2, archive/기존 FedWatch 53/53, PG17 통합 1/1, UI 17/17, 운영 구성 3/3 통과. Playwright 종료 경고는 남음. 실제 CME/제3자 이용권·DOM 및 운영 egress 미검증; 기존 원격 Chromium sandbox 실패는 이번 작업의 해결 대상으로 변경하지 않음. [Session 40](../../.ai-context/phases/phase-02/2026-11-29-40.md).

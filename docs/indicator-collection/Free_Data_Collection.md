@@ -29,7 +29,6 @@ VIX 원본 TTL 10초 및 나머지 지표별 신선도는 [수집 기술 명세]
 | WTI 가격 동향 | **Binance Futures `CLUSDT` 영구선물 실시간 WS** | EIA `PET.RWTC.D` (일별 현물 참고) | 서비스 장애 시 결측·수동 | Binance 영구선물과 NYMEX `CL=F` 선물은 다름 |
 | Brent 가격 동향 | **Binance Futures `BZUSDT` 영구선물 실시간 WS** | EIA `PET.RBRTE.D` (일별 현물 참고) | 서비스 장애 시 결측·수동 | Binance 영구선물과 NYMEX `BZ=F` 선물은 다름 |
 | 비트코인 | **Binance Spot `BTCUSDT` 무료 WS 실시간 체결** | Coinbase `BTC-USD` 공개 WS (별도 호가/거래소) | 장애 시 수동 | BTC/USDT와 BTC/USD, Yahoo 집계 시세는 별도 시계열 |
-| 나스닥 100 선물·연동 신호 | **MEXC NAS100_USDT 공개 Futures WS/REST** (실시간 저지연 후보, 실제 메시지 검증 전) | Binance QQQUSDT 영구선물(다른 기초상품), Yahoo `NQ=F` 1분봉(실제 CME NQ이나 지연 시세) | 공식 CME 실시간 데이터는 권한/비용 필요; 무료 시 지연 비교 데이터 사용 | **MEXC Protobuf WS 전환 2026-12-01**, 심볼/시간/지연 테스트 필요. 지수 연동 영구선물과 NQ 실제 선물 혼동 금지. [명세](./Nasdaq100_Futures_Data_Sources.md) |
 | Binance 롱숏·Taker 통계 4종 | Binance Futures 공개 REST `/futures/data/*` | | 결측 처리 | 5분 이상 집계; 6개 선물 심볼, 총 24개 시계열. [상세](./Binance_Metals_LongShort_20261123.md) |
 
 **Binance 원자재 가격**
