@@ -6,6 +6,7 @@ Never schedules a collection, alters a circuit or promotes data.
 
 import json
 import os
+from datetime import timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Any
 from uuid import UUID
@@ -13,7 +14,13 @@ from uuid import UUID
 import psycopg
 from psycopg import Connection
 
-from autoaxe.application.scrape_broker import adapter_grant, archive_needed, permission
+from autoaxe.application.scrape_broker import (
+    FEDWATCH_CAPTURES_PER_24H,
+    adapter_grant,
+    archive_needed,
+    fedwatch_window,
+    permission,
+)
 from autoaxe.domain.canonical import canonical_sha256
 from autoaxe.domain.fedwatch import ARCHIVE_SID, ARCHIVE_SOURCE, SID
 from autoaxe.infrastructure.market_store import PermissionDenied
@@ -125,8 +132,18 @@ def status(conn: Connection[Any]) -> dict[str, Any]:
         "autoaxe_market_runtime",
     ):
         raise PermissionDenied("wrong operational database or role")
+    used, oldest = fedwatch_window(conn)
     return {
         "scope": "existing_database_read_only",
+        "capture_window_24h": {
+            "used": used,
+            "remaining": max(0, FEDWATCH_CAPTURES_PER_24H - used),
+            "next_available_at": (
+                (oldest + timedelta(hours=24)).isoformat()
+                if oldest is not None and used >= FEDWATCH_CAPTURES_PER_24H
+                else None
+            ),
+        },
         "fallback_needed_by_primary": archive_needed(conn),
         "sources": [
             inspect_source(conn, "cme_fedwatch", SID),

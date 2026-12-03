@@ -157,6 +157,7 @@ def test_generic_scheduler_and_review_fences(monkeypatch, cnn_details):
         assert tick("cme_fedwatch_archive") == "blocked"
         unavailable = report()
         assert unavailable["fallback_needed_by_primary"]
+        assert unavailable["capture_window_24h"]["remaining"] == 4
         assert not any(item["scheduler_ready"] for item in unavailable["sources"])
         with psycopg.connect(market) as conn:
             fedwatch_status(conn)
@@ -164,6 +165,7 @@ def test_generic_scheduler_and_review_fences(monkeypatch, cnn_details):
                 conn.execute("UPDATE ops.scrape_jobs SET status='revoked' WHERE false")
         configure_fixture_source("cme_fedwatch")
         configure_fixture_source("cme_fedwatch_archive")
+        assert report()["sources"][0]["interval_seconds"] == 6 * 3600
         assert tick("cme_fedwatch_archive") == "not_due"
         assert tick("cme_fedwatch") == "scheduled"
         fw = lease("cme_fedwatch")
@@ -399,6 +401,28 @@ def test_generic_scheduler_and_review_fences(monkeypatch, cnn_details):
         assert tick("cme_fedwatch_archive") == "not_due"
         # Simulate a primary worker outage. The archive must detect an expired
         # lease even if the primary scheduler has not yet called reap().
+        reset_due("cme_fedwatch")
+        # Four distinct starts fit in one rolling day; a fifth cannot be queued.
+        assert tick("cme_fedwatch") == "not_due"
+        assert report()["capture_window_24h"]["remaining"] == 0
+        with psycopg.connect(market) as conn:
+            assert conn.execute("SELECT count(*) FROM ops.fedwatch_capture_starts").fetchone() == (
+                4,
+            )
+            queued = submit(
+                conn,
+                "cme_fedwatch",
+                {},
+                "test-window-limit",
+                datetime.now(UTC) + timedelta(minutes=5),
+            )
+            assert claim(conn, source="cme_fedwatch") is None
+            conn.execute("UPDATE ops.scrape_jobs SET status='revoked' WHERE id=%s", (queued,))
+        # Simulate the next day in the disposable fixture only.
+        with psycopg.connect(admin, dbname="autoaxe_market") as conn:
+            conn.execute(
+                "UPDATE ops.fedwatch_capture_starts SET started_at=started_at-interval '25 hours'"
+            )
         reset_due("cme_fedwatch")
         assert tick("cme_fedwatch") == "scheduled"
         abandoned_fw = lease("cme_fedwatch")

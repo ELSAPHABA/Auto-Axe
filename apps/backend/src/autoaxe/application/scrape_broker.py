@@ -34,6 +34,18 @@ SERIES = {
     "toss": ("UST_2Y_TOSS",),
 }
 
+FEDWATCH_CAPTURES_PER_24H = 4
+
+
+def fedwatch_window(conn: Connection[Any]) -> tuple[int, datetime | None]:
+    """Read the current rolling window under the caller's source lock."""
+    row = conn.execute(
+        """SELECT count(*), min(started_at) FROM ops.fedwatch_capture_starts
+           WHERE started_at > clock_timestamp() - interval '24 hours'"""
+    ).fetchone()
+    assert row is not None
+    return int(row[0]), row[1]
+
 
 def source_lock(conn: Connection[Any], source: str) -> None:
     conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("source:" + source,))
@@ -80,7 +92,9 @@ def adapter_grant(conn: Connection[Any], source: str, version: int) -> int:
         raise PermissionDenied("source circuit open")
     if source == ARCHIVE_SOURCE:
         return max(int(row[0]), 3600)
-    return max(int(row[0]), 900) if source in {"toss", "cme_fedwatch"} else int(row[0])
+    if source == "cme_fedwatch":
+        return max(int(row[0]), 6 * 3600)
+    return max(int(row[0]), 900) if source == "toss" else int(row[0])
 
 
 def reap(conn: Connection[Any], source: str) -> int:
@@ -200,6 +214,16 @@ def schedule_due(conn: Connection[Any], source: str) -> str:
         (source,),
     ).fetchone():
         return "busy"
+    if source == "cme_fedwatch":
+        count, oldest = fedwatch_window(conn)
+        if count >= FEDWATCH_CAPTURES_PER_24H:
+            assert oldest is not None
+            conn.execute(
+                """UPDATE ops.scrape_schedule SET next_due_at=GREATEST(
+                   next_due_at,%s::timestamptz+interval '24 hours') WHERE source_id=%s""",
+                (oldest, source),
+            )
+            return "not_due"
     stamp = conn.execute("SELECT clock_timestamp()").fetchone()
     assert stamp is not None
     job_id = submit(conn, source, {}, "scheduled:" + str(uuid4()), stamp[0] + timedelta(minutes=5))
@@ -352,6 +376,15 @@ def claim(
         if interval is not None:
             if adapter_grant(conn, source, version) != interval:
                 raise PermissionDenied("scheduled interval changed")
+        if source == "cme_fedwatch":
+            count, _ = fedwatch_window(conn)
+            if count >= FEDWATCH_CAPTURES_PER_24H:
+                return None
+            conn.execute(
+                "INSERT INTO ops.fedwatch_capture_starts(id,job_id) VALUES (%s,%s)",
+                (uuid4(), row["id"]),
+            )
+        if interval is not None:
             # Start-to-start spacing, even if an older job sat in the queue.
             cursor.execute(
                 """UPDATE ops.scrape_schedule SET next_due_at=GREATEST(next_due_at,

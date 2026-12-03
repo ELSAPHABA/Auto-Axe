@@ -336,7 +336,22 @@ class CDPGuard:
                 self.command("Fetch.failRequest", {**args, "errorReason": "BlockedByClient"}, sid)
                 return
             if "responseErrorReason" in p:
-                raise SourceBlocked("FedWatch browser transport failed")
+                reason = p["responseErrorReason"]
+                if reason not in {
+                    "Failed",
+                    "Aborted",
+                    "TimedOut",
+                    "ConnectionClosed",
+                    "ConnectionReset",
+                    "ConnectionRefused",
+                    "InternetDisconnected",
+                    "NameNotResolved",
+                    "BlockedByClient",
+                    "BlockedByResponse",
+                    "SslProtocolError",
+                }:
+                    reason = "Other"
+                raise SourceBlocked(f"FedWatch browser transport failed ({reason})")
             if "responseStatusCode" not in p:
                 step = self.fence.request(p)
                 if step is None:

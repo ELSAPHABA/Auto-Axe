@@ -1,0 +1,96 @@
+"""Single opt-in live browser diagnostic; output stays in ignored local cache.
+
+No retries, trade actions, database writes or persistent browser session.
+This uses the same DOM parser and native request fence as the worker.
+"""
+
+import argparse
+import hashlib
+import json
+import os
+import sys
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+from fedwatch_live_probe import CACHE, reserve
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "apps" / "scraper" / "src"))
+
+from autoaxe_scraper.fedwatch import frame_url
+from autoaxe_scraper.fedwatch_native import fetch_native
+from autoaxe_scraper.parsers import SchemaChanged
+from autoaxe_scraper.reviewed_dom import load_contract
+from autoaxe_scraper.transport import SourceBlocked
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--execute", action="store_true")
+    args = parser.parse_args()
+    if not args.execute:
+        parser.error("Use --execute to run exactly one browser capture")
+    public_path = CACHE / "fedwatch-public-entry.txt"
+    if not public_path.is_file():
+        parser.error("public entry must be checked first")
+    entry = frame_url(public_path.read_text(encoding="utf-8").strip())
+    data = json.loads(
+        (ROOT / "docs/examples/fedwatch-v6.contract.example.json").read_text()
+    )
+    data.update(
+        frame_url=entry,
+        permission_version=1,
+        expires_at=(datetime.now(UTC) + timedelta(hours=6)).isoformat(),
+        evidence_ref="local-browser-diagnostic",
+    )
+    raw = json.dumps(data, ensure_ascii=False).encode()
+    manifest = CACHE / "fedwatch-live-contract.json"
+    manifest.write_bytes(raw)
+    os.environ["AUTOAXE_SCRAPE_DOM_CONTRACT"] = str(manifest)
+    os.environ["AUTOAXE_SCRAPE_DOM_CONTRACT_SHA256"] = hashlib.sha256(raw).hexdigest()
+    contract = load_contract("cme_fedwatch")
+    remaining = reserve()
+    checks = 0
+
+    def check() -> None:
+        nonlocal checks
+        checks += 1
+        if checks > 170:
+            raise RuntimeError("browser request budget reached")
+
+    print("Starting a single native browser capture; no automatic retry", flush=True)
+    success = False
+    try:
+        result = fetch_native(contract, permit=check)
+        if result.get("series_id") != "US_FED_RATE_PROBABILITY":
+            raise RuntimeError("unexpected output series")
+        details = result["details"]
+        (CACHE / "fedwatch-live-result.json").write_text(
+            json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+        print(
+            "capture_ok=true; "
+            f"meetings={len(details['meetings'])}; "
+            f"hike_next={result['value']}; fence_checks={checks}",
+            flush=True,
+        )
+        success = True
+    except Exception as exc:  # noqa: BLE001 - suppress sensitive browser exception text
+        # Do not leak session URL, cookies or browser response contents to the terminal.
+        reason = (
+            str(exc) if isinstance(exc, (SourceBlocked, SchemaChanged)) else "redacted"
+        )
+        if len(reason) > 120:
+            reason = "redacted"
+        cause = type(exc.__cause__).__name__ if exc.__cause__ else "none"
+        print(
+            f"capture_ok=false; error_class={type(exc).__name__}; "
+            f"reason={reason}; cause_class={cause}; fence_checks={checks}"
+        )
+    print(f"local_checks_remaining={remaining}", flush=True)
+    if not success:
+        raise SystemExit(1)
+
+
+if __name__ == "__main__":
+    main()
