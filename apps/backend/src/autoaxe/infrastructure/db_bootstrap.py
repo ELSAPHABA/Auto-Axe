@@ -45,7 +45,11 @@ def provision(
         raise ValueError("bootstrap requires postgres admin database")
     passwords: dict[str, str] = {}
     overrides = role_passwords or {}
-    if not overrides.keys() <= {"autoaxe_market_read", "autoaxe_market_runtime"}:
+    if not overrides.keys() <= {
+        "autoaxe_market_read",
+        "autoaxe_market_runtime",
+        "autoaxe_app_runtime",
+    }:
         raise ValueError("unsupported fixture credential override")
     if any(len(x) < 32 for x in overrides.values()) or len(set(overrides.values())) != len(
         overrides
@@ -172,6 +176,7 @@ def main() -> None:
         for role, key in (
             ("autoaxe_market_read", "AUTOAXE_FIXTURE_MARKET_READ_PASSWORD"),
             ("autoaxe_market_runtime", "AUTOAXE_FIXTURE_MARKET_WRITE_PASSWORD"),
+            ("autoaxe_app_runtime", "AUTOAXE_FIXTURE_APP_RUNTIME_PASSWORD"),
         )
         if key in os.environ
     }

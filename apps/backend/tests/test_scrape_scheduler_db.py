@@ -23,11 +23,14 @@ from autoaxe.application.scrape_broker import (
     schedule_due,
     submit,
 )
+from autoaxe.domain.catalog import catalog
+from autoaxe.domain.market import Candidate, Quality
 from autoaxe.entrypoints.fedwatch_status import status as fedwatch_status
 from autoaxe.infrastructure.db_bootstrap import provision
 from autoaxe.infrastructure.market_store import (
     PermissionDenied,
     gate,
+    ingest,
     set_permission,
     two_year_usable,
 )
@@ -461,6 +464,47 @@ def test_generic_scheduler_and_review_fences(monkeypatch, cnn_details):
                 )
                 == []
             )
+
+        # An identical daily snapshot collected under a new source version
+        # must not become invisible merely because its numbers are unchanged.
+        with psycopg.connect(admin, dbname="autoaxe_market") as conn:
+            set_permission(
+                conn,
+                "cme_fedwatch_archive",
+                approved=True,
+                evidence="synthetic archive replay only",
+                fetch=True,
+                storage=True,
+            )
+        stamp = datetime.now(UTC) - timedelta(seconds=2)
+        with psycopg.connect(market) as conn:
+            oid, version, inserted = ingest(
+                conn,
+                Candidate(
+                    archive_sid,
+                    "archive:" + snapshot,
+                    archive_candidate["value"],
+                    None,
+                    stamp,
+                    stamp,
+                    Quality.MANUAL_CHECKED,
+                    {
+                        "fedwatch": archive_candidate["details"],
+                        "source_time_verified": False,
+                        "automated_trading_allowed": False,
+                        "observation_date": snapshot,
+                    },
+                    catalog()[archive_sid].mapping_version,
+                ),
+            )
+            assert inserted and version >= 2 and oid
+        with psycopg.connect(read_dsn) as conn:
+            cutoff = conn.execute("SELECT clock_timestamp()").fetchone()[0]
+            replay = authorized_observations(
+                conn, series_id=archive_sid, cutoff=cutoff, private_use=True
+            )
+            assert len(replay) == 1
+            assert replay[0]["metadata"]["fedwatch"] == archive_candidate["details"]
 
         assert tick("toss") == "blocked"
         configure_fixture_source("toss", adapter=False)

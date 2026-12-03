@@ -814,6 +814,17 @@ export function DashboardHome() {
       </div>
       <SummaryStrip total={data.length} />
       <MarketThermometer />
+      <section className="section-block" aria-label="기준금리 전망">
+        <div className="section-title">
+          <div>
+            <p className="eyebrow">FOMC / INTEREST RATES</p>
+            <h2>미국 기준금리 전망</h2>
+          </div>
+        </div>
+        <div className="indicator-grid">
+          <FedWatchCard />
+        </div>
+      </section>
       <Suspense fallback={<p role="status">CNN 그래프 로딩 중…</p>}>
         <CnnPanel />
       </Suspense>

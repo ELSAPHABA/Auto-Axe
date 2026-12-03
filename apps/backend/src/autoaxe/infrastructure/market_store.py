@@ -262,15 +262,19 @@ def ingest(conn: Connection[Any], item: Candidate) -> tuple[str, int, bool]:
     conn.execute(
         "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("series:" + item.series_id,)
     )
-    digest = canonical_sha256(
-        dict(
-            value=item.value,
-            source_event_at=(utc_string(item.source_event_at) if item.source_event_at else None),
-            quality=item.quality.value,
-            metadata=item.metadata,
-            mapping_version=item.mapping_version,
-        )
+    content = dict(
+        value=item.value,
+        source_event_at=(utc_string(item.source_event_at) if item.source_event_at else None),
+        quality=item.quality.value,
+        metadata=item.metadata,
+        mapping_version=item.mapping_version,
     )
+    if item.series_id in {FEDWATCH_SID, ARCHIVE_SID}:
+        # A reviewed snapshot unchanged across source-version rotation must
+        # still be persisted in the newly active read scope. Deduplication
+        # within one version continues to reject identical payloads.
+        content["source_version"] = permitted["permission_version"]
+    digest = canonical_sha256(content)
     previous = conn.execute(
         """SELECT observation_id,revision FROM market.source_events
         WHERE series_id=%s AND source_event_key=%s AND payload_hash=%s""",
