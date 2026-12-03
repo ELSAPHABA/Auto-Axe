@@ -490,7 +490,8 @@ def test_generic_scheduler_and_review_fences(monkeypatch, cnn_details):
             assert 890 < delay <= 900
         reset_due("toss")
         assert tick("toss") == "blocked"  # Retry-After survives scheduler restart.
-        configure_fixture_source("toss", trading=True)  # A new independently verified version, fixture only.
+        # Refreshing source configuration must preserve the active cooldown.
+        configure_fixture_source("toss", trading=True)
         assert tick("toss") == "blocked"
         # Simulate elapsed time in the disposable fixture only.
         with psycopg.connect(admin, dbname="autoaxe_market") as conn:
