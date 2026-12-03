@@ -1,7 +1,7 @@
 """Read-only operator evidence for the existing FedWatch collection database.
 
 Reports workflow metadata, not market data or credentials.
-Never schedules a collection, alters a circuit, creates a grant or promotes data.
+Never schedules a collection, alters a circuit or promotes data.
 """
 
 import json
@@ -22,8 +22,8 @@ from autoaxe.infrastructure.market_store import PermissionDenied
 def inspect_source(conn: Connection[Any], source: str, series: str) -> dict[str, Any]:
     result: dict[str, Any] = {
         "source": source,
-        "source_permission": False,
-        "adapter_and_circuit_ready": False,
+        "source_configured": False,
+        "scheduler_ready": False,
         "latest_job": None,
         "latest_checked_receipt": None,
     }
@@ -31,10 +31,10 @@ def inspect_source(conn: Connection[Any], source: str, series: str) -> dict[str,
         version = permission(conn, source)
     except PermissionDenied:
         return result
-    result["source_permission"] = True
+    result["source_configured"] = True
     try:
         result["interval_seconds"] = adapter_grant(conn, source, version)
-        result["adapter_and_circuit_ready"] = True
+        result["scheduler_ready"] = True
     except PermissionDenied:
         pass
     job = conn.execute(

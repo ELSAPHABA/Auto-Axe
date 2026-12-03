@@ -148,8 +148,7 @@ and `inbox-export` provide review inputs. Native PDF only, unknown documents
 remain review_required. Product-specific expiration calendars may be imported
 through `expiry_cli --permission-version VERSION submit-calendar FILE` and
 separately reviewed with `review-calendar`. Missing verified coverage gives null,
-not a weekday approximation. Direct OCC/CME/Cboe automated access still needs
-appropriate permission; the original specification allows manual fallback.
+not a weekday approximation. Direct OCC/CME/Cboe automated access requires source-specific operational checks; the original specification allows manual fallback.
 
 `equity_calendar_cli --root PATH refresh --symbol NVDA|QLD --allow-official-refresh`
 stages official reference evidence under a durable 24-hour reservation and

@@ -33,7 +33,7 @@ assert source in ("cme_fedwatch", "cme_fedwatch_archive")
 sid = "US_FED_RATE_PROBABILITY" + ("_ARCHIVE" if source.endswith("_archive") else "")
 with psycopg.connect(os.environ["AUTOAXE_FIXTURE_ADMIN_DSN"], dbname="autoaxe_market") as c:
     assert c.execute("SELECT current_user").fetchone() == ("fixture_admin",)
-    if sys.argv[1] == "grant":
+    if sys.argv[1] == "prepare":
         set_permission(c, source, approved=True, evidence="offline Compose synthetic fixture only",
                        fetch=True, storage=True, trading=False, redistribution=False)
         version = c.execute("SELECT permission_version FROM catalog.source_registry WHERE source_id=%s",
@@ -80,8 +80,8 @@ for source in ("cme_fedwatch","cme_fedwatch_archive"):
     except BrokerError as e:
         assert "(403)" in str(e)
     else:
-        raise AssertionError("unapproved source accepted")
-print("mTLS blocked unapproved sources")
+        raise AssertionError("inactive source accepted")
+print("mTLS rejected inactive sources")
 """
 
 NODE = """
@@ -200,7 +200,7 @@ def prepare(root: Path, values: dict, networks: dict):
 def exercise(run, compose, networks, pg, backend, bootstrap, sid, *, https_edge=False):
     # The core startup already passed the normal production core preflight.
     # The additional profiles are deliberately disabled for external calls;
-    # never mark the synthetic manifest or egress as operationally approved.
+    # never mark the synthetic manifest or egress as production ready.
     model = json.loads(run(compose + ["config", "--format", "json"]).stdout)
     validate(model)
     for service in model["services"].values():
@@ -376,7 +376,7 @@ def exercise(run, compose, networks, pg, backend, bootstrap, sid, *, https_edge=
             raise RuntimeError("FedWatch receipt verification failed")
         dashboard(200)
 
-    # Test both real entrypoints before granting any synthetic permissions.
+    # Test both real entrypoints before configuring the synthetic fixture.
     for service, source in zip(WORKERS, (PRIMARY, ARCHIVE), strict=True):
         if (
             worker(
@@ -385,13 +385,13 @@ def exercise(run, compose, networks, pg, backend, bootstrap, sid, *, https_edge=
             != 1
         ):
             raise RuntimeError("unconfigured worker did not refuse startup")
-        worker(service, ["-c", PROBE], label="mTLS permission probe")
-    if any(s["source_permission"] for s in status()["sources"]):
-        raise RuntimeError("unexpected source permission")
+        worker(service, ["-c", PROBE], label="mTLS source configuration probe")
+    if any(s["source_configured"] for s in status()["sources"]):
+        raise RuntimeError("unexpected active source")
     dashboard(403)
-    print("Both operational workers and BFF reject unapproved sources", flush=True)
-    primary_version = admin("grant", PRIMARY)
-    archive_version = admin("grant", ARCHIVE)
+    print("Both operational workers and BFF reject inactive sources", flush=True)
+    primary_version = admin("prepare", PRIMARY)
+    archive_version = admin("prepare", ARCHIVE)
     schedule(PRIMARY, SERVICES[0])
     capture(WORKERS[0], "rate_limit", primary_version)
     if (

@@ -157,7 +157,7 @@ def test_generic_scheduler_and_review_fences(monkeypatch, cnn_details):
         assert tick("cme_fedwatch_archive") == "blocked"
         unavailable = report()
         assert unavailable["fallback_needed_by_primary"]
-        assert not any(item["source_permission"] for item in unavailable["sources"])
+        assert not any(item["source_configured"] for item in unavailable["sources"])
         with psycopg.connect(market) as conn:
             fedwatch_status(conn)
             with pytest.raises(ReadOnlySqlTransaction):
@@ -269,7 +269,7 @@ def test_generic_scheduler_and_review_fences(monkeypatch, cnn_details):
         assert tick("cme_fedwatch") == "blocked"
         failure = report()
         assert failure["fallback_needed_by_primary"]
-        assert not failure["sources"][0]["adapter_and_circuit_ready"]
+        assert not failure["sources"][0]["scheduler_ready"]
         assert failure["sources"][0]["latest_job"]["status"] == "failed"
         assert failure["sources"][0]["latest_checked_receipt"]["integrity_verified"]
         assert tick("cme_fedwatch_archive") == "scheduled"
@@ -414,7 +414,7 @@ def test_generic_scheduler_and_review_fences(monkeypatch, cnn_details):
         grant("cme_fedwatch", adapter=False)
         revoked = report()
         assert revoked["fallback_needed_by_primary"]
-        assert not revoked["sources"][0]["adapter_and_circuit_ready"]
+        assert not revoked["sources"][0]["scheduler_ready"]
         assert revoked["sources"][0]["latest_checked_receipt"] is None
         with psycopg.connect(read_dsn) as conn:
             cutoff = conn.execute("SELECT clock_timestamp()").fetchone()[0]

@@ -5,14 +5,14 @@
 ## 구성 및 준비
 
 
-1. `docs/examples/phase2.env.example`을 루트 `.env.phase2`에 복사한다. 실제 비밀번호/키/DSN/인증서/공급자 계약은 Git에 저장하지 않는다. 세부 발급 절차는 [PROVIDER_SETUP](PROVIDER_SETUP.md) 참조.
+1. `docs/examples/phase2.env.example`을 루트 `.env.phase2`에 복사한다. 실제 비밀번호/키/DSN/인증서는 Git에 저장하지 않는다. 세부 발급 절차는 [PROVIDER_SETUP](PROVIDER_SETUP.md) 참조.
 2. `AUTOAXE_APP_RUNTIME_DSN`은 `autoaxe_app_runtime`, `AUTOAXE_MARKET_READ_DSN`은 `autoaxe_market_read`, 수집용 DSN은 `autoaxe_market_runtime` 권한의 기존 DB로 설정한다. 사전 provision된 owner의 issuer|subject와 `indicators:read` scope가 필요하다.
 3. 정확한 HTTPS issuer, public origin, client ID/redirect URI(`.../api/v1/auth/callback`), 필요 시 client secret, 32-byte base64url session key를 설정한다. 키는 `python -c "import base64,secrets; print(base64.urlsafe_b64encode(secrets.token_bytes(32)).decode())"`로 로컬 생성 가능하다. 실제 OIDC 로그인/HTTPS 인증서 검증은 별도 수행한다.
 4. app/market은 internal network로, identity/edge 및 provider egress는 서로 구별된 네트워크로 구성한다. Docker 네트워크 이름이나 internal 속성만으로 목적지 allowlist가 보장되지 않으므로 실제 호스트 방화벽, TLS/DNS/redirect 및 격리 테스트를 수행해야 한다. 외부 공개 port 또는 Docker socket을 worker에 추가하지 않는다. broker와 worker의 mTLS 파일 및 지문, Yahoo/DRAM reviewed manifest와 SHA-256, VIX 근거 등 해당 profile에 필요한 실제 증빙은 독립 검수 후 준비한다.
 
 ## 실행
 
-루트에서 실행한다. `config`는 비밀이 포함된 확장 Compose를 출력하지 않고 구조만 확인한다. `up`은 기존 인프라의 실제 존재, runtime 설정 및 읽기 전용 DB/owner preflight를 요구한다. 프로필은 공급자 권한 및 egress 확인 후 필요한 것만 명시한다.
+루트에서 실행한다. `config`는 비밀이 포함된 확장 Compose를 출력하지 않고 구조만 확인한다. `up`은 기존 인프라의 실제 존재, runtime 설정 및 읽기 전용 DB/owner preflight를 요구한다. 프로필은 네트워크 및 운영 설정 검토 후 필요한 것만 명시한다.
 
 ```powershell
 Copy-Item docs/examples/phase2.env.example .env.phase2
@@ -48,12 +48,12 @@ python scripts/phase2_ops.py --profile official --profile pizzint down
 
 
 
-운영 환경과 권한이 준비되면 다음 순서로 상태와 실제 수집을 분리 검증한다. 모든 명령은 기존 운영 DB만 대상으로 하며 예제 값으로 실행하지 않는다.
+운영 환경이 준비되면 다음 순서로 상태와 실제 수집을 분리 검증한다. 모든 명령은 기존 운영 DB만 대상으로 하며 예제 값으로 실행하지 않는다.
 
 ```powershell
 python scripts/phase2_ops.py --profile fedwatch --profile fedwatch-archive preflight
 python scripts/phase2_ops.py --profile fedwatch --profile fedwatch-archive fedwatch-status --confirm-existing-infra
-# 승인/제한 egress 검수 후에만 시작
+# 제한 egress 및 운영 환경 점검 후 실행
 python scripts/phase2_ops.py --profile fedwatch --profile fedwatch-archive up --confirm-existing-infra --confirm-egress
 python scripts/phase2_ops.py --profile fedwatch --profile fedwatch-archive fedwatch-status --confirm-existing-infra
 ```
@@ -72,7 +72,7 @@ uv run --project apps/backend --locked python scripts/phase2_core_smoke.py --oid
 
 첫 명령은 실제 Keycloak 26.4.7과 Caddy 2.10.2 고정 digest 이미지, 임시 PG17, 임시 CA/HTTPS 인증서와 realm/client/user를 구성한다. 실제 OIDC code/PKCE, JWT issuer/audience/nonce/서명 검증, Secure 쿠키, 상태 재사용 차단, CSRF/Origin 및 로그아웃을 검증한다. 두 번째 명령은 같은 실제 인증 세션과 FedWatch 운영 Compose 시험을 결합한다. 로컬 시험에서는 외부 DNS/공개 포트/호스트 CA 등록이 필요 없으며 공급자 응답은 합성이다. Keycloak은 disposable dev mode(내부 HTTP listener도 존재)로, 운영 배포용 realm/계정/DB/TLS 설정이 아니다.
 
-백엔드는 기본 공개 CA 신뢰 정책을 유지한다. 사설 IdP CA가 필요한 경우 신뢰된 CA PEM 파일을 API 컨테이너에 읽기 전용으로 마운트하고 컨테이너 내부 경로를 `AUTOAXE_OIDC_CA_FILE`로 지정할 수 있다. 명시적인 Compose override가 필요하며, fixture 스크립트는 자동 생성한다. TLS 검증 생략이나 전역 프록시/CA 환경 변수 상속은 허용하지 않는다. 공개 도메인·운영 인증서 발급/갱신·실제 사용자 등록·공급자 egress 및 실데이터 승인/soak는 여전히 별도이다.
+백엔드는 기본 공개 CA 신뢰 정책을 유지한다. 사설 IdP CA가 필요한 경우 신뢰된 CA PEM 파일을 API 컨테이너에 읽기 전용으로 마운트하고 컨테이너 내부 경로를 `AUTOAXE_OIDC_CA_FILE`로 지정할 수 있다. 명시적인 Compose override가 필요하며, fixture 스크립트는 자동 생성한다. TLS 검증 생략이나 전역 프록시/CA 환경 변수 상속은 허용하지 않는다. 공개 도메인·운영 인증서 발급/갱신·실제 사용자 등록·공급자 egress 및 실데이터 검증/soak는 여전히 별도이다.
 
 ### FedWatch 실제 운영 Compose 격리 통합 (Session 50)
 

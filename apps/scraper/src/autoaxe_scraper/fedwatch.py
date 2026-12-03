@@ -1,6 +1,6 @@
 """FedWatch adapter; no guessed live selectors or API.
 
-Only an independently reviewed public iframe URL and DOM contract are accepted.
+Only a verified public iframe URL and matching DOM contract are accepted.
 The reviewed rendering mode is explicit; no fallback on failed requests.
 """
 

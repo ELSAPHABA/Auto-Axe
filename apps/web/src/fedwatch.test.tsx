@@ -108,7 +108,7 @@ test("FedWatch displays reviewed meeting probabilities and supports meeting sele
 test("FedWatch does not request data without a session", async () => {
   const fetcher = setup(false);
   expect(
-    await screen.findByText(/승인된 수집 데이터 없음/),
+    await screen.findByText(/표시할 수집 데이터가 없습니다/),
   ).toBeInTheDocument();
   expect(
     fetcher.mock.calls.every(([url]) => url.includes("/auth/session")),

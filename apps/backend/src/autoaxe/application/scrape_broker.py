@@ -75,7 +75,7 @@ def adapter_grant(conn: Connection[Any], source: str, version: int) -> int:
         "FROM ops.poll_circuits WHERE source_id=%s",
         (source,),
     ).fetchone()
-    # A renewed approval is not a license to shorten an outstanding Retry-After.
+    # Never shorten an outstanding Retry-After after configuration changes.
     if circuit and ((circuit[0] == version and circuit[1]) or circuit[2]):
         raise PermissionDenied("source circuit open")
     if source == ARCHIVE_SOURCE:
@@ -122,7 +122,7 @@ def note_primary_schedule_overdue(conn: Connection[Any]) -> None:
 
 
 def archive_needed(conn: Connection[Any]) -> bool:
-    """A separate grant permits archive polling only when primary is unavailable.
+    """Archive polling is only scheduled when the primary is unavailable.
 
     A denied/failed CME request still records its own circuit and Retry-After.
     No provider request or observation is synthesized by this test.
