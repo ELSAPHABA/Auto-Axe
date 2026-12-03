@@ -53,6 +53,39 @@ def test_archive_formats_and_provenance():
     assert b["details"]["current_lower_bp"] == 375
 
 
+def test_csv_accepts_independent_one_decimal_rounding():
+    today, _, _ = fixtures()
+    meeting = today + timedelta(days=10)
+    stream = io.StringIO()
+    writer = csv.writer(stream)
+    writer.writerow(archive.HEADER)
+    for band, probability in (
+        ("375-400 (Current)", "0.0"),
+        ("400-425", "91.3"),
+        ("425-450", "8.8"),
+    ):
+        writer.writerow([today, meeting, band, probability, "", "", "", "", "", "", ""])
+    result = archive.parse_history(stream.getvalue().encode(), today=today)
+    assert result["value"] == "100.1"
+    assert result["details"]["archive_format"] == "csv"
+
+
+def test_csv_rejects_large_distribution_overflow():
+    today, _, _ = fixtures()
+    meeting = today + timedelta(days=10)
+    stream = io.StringIO()
+    writer = csv.writer(stream)
+    writer.writerow(archive.HEADER)
+    for band, probability in (
+        ("375-400 (Current)", "0.0"),
+        ("400-425", "91.3"),
+        ("425-450", "9.8"),
+    ):
+        writer.writerow([today, meeting, band, probability, "", "", "", "", "", "", ""])
+    with pytest.raises(SchemaChanged, match="total mismatch"):
+        archive.parse_history(stream.getvalue().encode(), today=today)
+
+
 @pytest.mark.parametrize("mode", ["total", "marker", "duplicate", "future", "stale", "origin"])
 def test_reject_invalid_archive(mode):
     today, _, daily = fixtures()
@@ -103,13 +136,12 @@ def test_download_selection(monkeypatch, mode):
         with pytest.raises(ProviderHTTPError):
             archive.fetch_archive(permit=MagicMock())
         assert calls == [archive.HISTORY]
-    elif mode == "conflict":
-        with pytest.raises(SchemaChanged, match="disagree"):
-            archive.fetch_archive(permit=MagicMock())
     else:
         result = archive.fetch_archive(permit=MagicMock())
-        assert result["details"]["archive_format"] == ("csv" if mode == "csv_only" else "json")
-        assert calls == [archive.HISTORY, f"daily/{today}.json"]
+        assert result["details"]["archive_format"] == ("json" if mode == "json_only" else "csv")
+        assert calls == (
+            [archive.HISTORY, f"daily/{today}.json"] if mode == "json_only" else [archive.HISTORY]
+        )
 
 
 def test_archive_egress_before_claim(monkeypatch):
@@ -146,9 +178,7 @@ def test_archive_worker_claim_fetch_and_quarantine(monkeypatch, revoked):
             return {"status": "revoked" if revoked else "leased"}
         assert path.endswith("/result")
         assert payload["source_id"] == archive.SOURCE
-        assert payload["candidates"] == [
-            archive.parse_daily(json.dumps(daily).encode(), snapshot=today, today=today)
-        ]
+        assert payload["candidates"] == [archive.parse_history(history, today=today)]
         return {"status": "quarantined"}
 
     def download(name, *, permit):
@@ -168,4 +198,4 @@ def test_archive_worker_claim_fetch_and_quarantine(monkeypatch, revoked):
         assert not any(call.args[0].endswith("/result") for call in broker.post.call_args_list)
     else:
         assert worker.run_once(broker, archive.SOURCE) == "quarantined"
-        assert requests == [archive.HISTORY, f"daily/{today}.json"]
+        assert requests == [archive.HISTORY]

@@ -25,11 +25,11 @@
 
 ## 보조 아카이브
 
-`cme_fedwatch_archive` / `US_FED_RATE_PROBABILITY_ARCHIVE`는 [별도 공개 아카이브](https://github.com/zuowood1234/cme-fedwatch-tracker)의 `fedwatch_history.csv`와 `daily/YYYY-MM-DD.json`을 사용한다. 원본 직접 수집과 섞지 않고 서로 다른 출처로 저장한다.
+`cme_fedwatch_archive` / `US_FED_RATE_PROBABILITY_ARCHIVE`는 [별도 공개 아카이브](https://github.com/zuowood1234/cme-fedwatch-tracker)의 `data/fedwatch_history.csv`를 기본 대체 데이터로 사용한다. CSV가 존재하지 않을 때만 `data/daily/YYYY-MM-DD.json`을 검사한다. 원본 직접 수집과 섞지 않고 서로 다른 출처로 저장한다.
 
-- 동일 날짜의 CSV/JSON은 회의 날짜·목표 구간·확률이 일치해야 한다.
+- 가장 최근 CSV `snapshot_date`의 회의 날짜·목표 구간·확률을 검증한다. 소수점 반올림에 따른 제한적인 합계 차이는 허용하되 원본 확률을 임의 보정하지 않는다.
 - 최대 7일의 UTC snapshot date만 현재 카드 후보로 취급한다. 이보다 오래된 값은 과거 자료로 표시한다.
-- 직접 수집 실패 또는 중단 시 보조 출처를 표시하며, 최신 직접 관측값을 더 오래된 아카이브로 덮어쓰지 않는다.
+- 직접 수집 실패 또는 중단 시 보조 소스의 별도 스케줄러가 CSV를 수집한다. 검수된 데이터만 표시하며, 최신 직접 관측값을 더 오래된 아카이브로 덮어쓰지 않는다.
 - 스케줄러 상태, 예기치 않은 요청 실패, 429/Retry-After와 circuit 상태를 보존한다.
 - 표시와 저장은 개인용 읽기 전용으로 제한한다. 자동 주문 판단이나 외부 재배포에는 사용하지 않는다.
 

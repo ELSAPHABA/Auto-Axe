@@ -70,7 +70,7 @@ function setup(
                     current_lower_bp: 375,
                     current_upper_bp: 400,
                     snapshot_date: archiveDay,
-                    archive_format: "json",
+                    archive_format: "csv",
                     meetings: [meeting("2026-12-09", "12")],
                   },
                 },
@@ -131,7 +131,7 @@ test("FedWatch switches to a labeled archive after primary failure", async () =>
     screen.getByRole("link", { name: "GitHub 아카이브 출처" }),
   ).toHaveAttribute(
     "href",
-    "https://github.com/zuowood1234/cme-fedwatch-tracker/blob/main/data/daily/2026-11-28.json",
+    "https://github.com/zuowood1234/cme-fedwatch-tracker/blob/main/data/fedwatch_history.csv",
   );
 });
 

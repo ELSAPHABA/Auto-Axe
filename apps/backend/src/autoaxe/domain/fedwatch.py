@@ -72,8 +72,9 @@ def validate_details(details: Any, today: date) -> list[dict[str, Any]]:
             a[1] != b[0] for a, b in zip(ranges, ranges[1:], strict=False)
         ):
             raise ValueError("noncontiguous target ranges")
-        if abs(sum(totals, Decimal(0)) - 100) > min(tolerance, Decimal("0.5")) or any(
-            t > 100 for t in totals
+        accepted_rounding = min(tolerance, Decimal("0.5"))
+        if abs(sum(totals, Decimal(0)) - 100) > accepted_rounding or any(
+            t > 100 + accepted_rounding for t in totals
         ):
             raise ValueError("invalid displayed total")
         result.append(

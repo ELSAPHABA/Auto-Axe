@@ -1,4 +1,4 @@
-"""One-request FedWatch entry-page check with a persistent local daily budget.
+"""One-request Scrapling FedWatch entry check with a persistent local budget.
 
 This diagnostic does not submit forms, follow redirects, or download iframe content.
 It does not start a collector or modify a market database.
@@ -7,11 +7,10 @@ It does not start a collector or modify a market database.
 import argparse
 import sqlite3
 import time
-from html.parser import HTMLParser
 from pathlib import Path
-from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qsl, urlsplit
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+from scrapling.fetchers import Fetcher
 
 ROOT = Path(__file__).resolve().parents[1]
 CACHE = ROOT / ".phase0-cache"
@@ -19,21 +18,6 @@ BUDGET = CACHE / "fedwatch-live.sqlite3"
 ENTRY = "https://www.cmegroup.com/ko/markets/interest-rates/cme-fedwatch-tool.html"
 LIMIT = 4
 WINDOW_SECONDS = 24 * 60 * 60
-
-
-class NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
-
-
-class Frames(HTMLParser):
-    def __init__(self):
-        super().__init__()
-        self.urls = []
-
-    def handle_starttag(self, tag, attrs):
-        if tag == "iframe":
-            self.urls.extend(v for k, v in attrs if k == "src" and v)
 
 
 def reserve() -> int:
@@ -60,22 +44,36 @@ def main() -> None:
     if not args.execute:
         parser.error("Use --execute to consume a rolling-window check")
     remaining = reserve()
-    opener = build_opener(NoRedirect())
-    request = Request(
-        ENTRY, headers={"Accept": "text/html", "User-Agent": "Auto-Axe/0.1"}
-    )
     success = False
     try:
-        with opener.open(request, timeout=15) as response:
-            status = response.status
-            mime = response.headers.get_content_type()
-            body = response.read(2 * 1024 * 1024 + 1)
-        if status != 200 or mime != "text/html" or len(body) > 2 * 1024 * 1024:
+        response = Fetcher.get(
+            ENTRY,
+            timeout=15,
+            retries=0,
+            follow_redirects=False,
+            headers={"Accept": "text/html", "User-Agent": "Auto-Axe/0.1"},
+        )
+        status = response.status
+        mime = (
+            next(
+                (v for k, v in response.headers.items() if k.lower() == "content-type"),
+                "",
+            )
+            .split(";", 1)[0]
+            .lower()
+        )
+        body = response.body
+        if (
+            status != 200
+            or response.url != ENTRY
+            or mime != "text/html"
+            or len(body) > 2 * 1024 * 1024
+        ):
             raise RuntimeError("entry response failed status/type/size checks")
-        frames = Frames()
-        frames.feed(body.decode("utf-8", errors="replace"))
+        frames = response.css("iframe[src]")
         public = []
-        for src in frames.urls:
+        for node in frames:
+            src = node.attrib.get("src", "")
             parts = urlsplit(src)
             if (
                 parts.scheme == "https"
@@ -89,7 +87,7 @@ def main() -> None:
             ):
                 public.append(src)
         print(f"HTTP {status}; content-type={mime}; bytes={len(body)}")
-        print(f"iframe_total={len(frames.urls)}; public_entry_candidates={len(public)}")
+        print(f"iframe_total={len(frames)}; public_entry_candidates={len(public)}")
         if len(public) == 1:
             # Only the public entry URL; never persist session-specific identifiers.
             (CACHE / "fedwatch-public-entry.txt").write_text(
@@ -97,9 +95,7 @@ def main() -> None:
             )
             print("public_entry_saved_to_ignored_cache=true")
             success = True
-    except HTTPError as exc:
-        print(f"HTTP {exc.code}; no redirect or retry attempted")
-    except (URLError, TimeoutError, OSError) as exc:
+    except Exception as exc:  # noqa: BLE001 - redact request or transport details
         print(f"Entry fetch unavailable: {type(exc).__name__}; no retry attempted")
     print(f"local_checks_remaining={remaining}")
     if not success:

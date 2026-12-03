@@ -256,13 +256,13 @@ services:
     command: ["/app/.venv/bin/python", "-m", "autoaxe.entrypoints.scrape_scheduler_cli", "schedule", "--sources", "cme_fedwatch", "--daemon"]
   fedwatch-archive-scheduler:
     <<: *backend
-    profiles: [fedwatch-archive]
+    profiles: [fedwatch, fedwatch-archive]
     networks: [market]
     environment: *scheduler-env
     command: ["/app/.venv/bin/python", "-m", "autoaxe.entrypoints.scrape_scheduler_cli", "schedule", "--sources", "cme_fedwatch_archive", "--daemon"]
   fedwatch-archive-worker:
     <<: *worker
-    profiles: [fedwatch-archive]
+    profiles: [fedwatch, fedwatch-archive]
     build:
       context: ../..
       dockerfile: apps/scraper/Dockerfile

@@ -41,14 +41,14 @@ python scripts/phase2_ops.py --profile official --profile pizzint down
 | vix / equity-volume / equity-daily | VIX 10초 TTL, 주식 거래량, OHLCV/지표 |
 | pizzint | DOUGHCON 전용 기존 300초 수집 |
 | cnn / dram / toss | 격리 worker, private mTLS broker, 영속 scheduler |
-| fedwatch | 검수된 CME browser manifest로 직접 수집 |
-| fedwatch-archive | CME 실패/사용 불가 시 별도 GitHub 일별 자료 수집, 최소 1시간 간격 |
+| fedwatch | 직접 수집과 조건부 GitHub CSV 대체 수집을 함께 실행 |
+| fedwatch-archive | 대체 수집만 독립 실행, 최소 1시간 간격 |
 
 
 
 
 
-운영 환경이 준비되면 다음 순서로 상태와 실제 수집을 분리 검증한다. 모든 명령은 기존 운영 DB만 대상으로 하며 예제 값으로 실행하지 않는다.
+운영 환경이 준비되면 다음 순서로 상태와 실제 수집을 분리 검증한다. `fedwatch` profile에는 `fedwatch-archive` 서비스가 포함된다. 대체 수집은 직접 수집 실패/사용 불가 시에만 예약되며 `data/fedwatch_history.csv`를 우선 사용한다. 두 출처 모두 기존 DB 검수·승격 절차를 따르므로 수집 성공만으로 대시보드에 새 값이 게시되지는 않는다. 모든 명령은 기존 운영 DB만 대상으로 하며 예제 값으로 실행하지 않는다.
 
 ```powershell
 python scripts/phase2_ops.py --profile fedwatch --profile fedwatch-archive preflight

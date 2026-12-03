@@ -110,18 +110,18 @@ def normalize(
         )
         if abs(sum(outcomes.values(), Decimal(0)) - 100) > min(tolerance, Decimal("0.5")):
             raise SchemaChanged("archive distribution total mismatch")
+        # Independently rounded percentage columns can sum to 100.1% or
+        # 99.9%. Apply the same precision-dependent bound to subtotals as
+        # the full distribution, without changing any of the source values.
         for direction in (-1, 0, 1):
-            if (
-                sum(
-                    (
-                        p
-                        for (low, _), p in outcomes.items()
-                        if ((low > current_band[0]) - (low < current_band[0])) == direction
-                    ),
-                    Decimal(0),
-                )
-                > 100
-            ):
+            if sum(
+                (
+                    p
+                    for (low, _), p in outcomes.items()
+                    if ((low > current_band[0]) - (low < current_band[0])) == direction
+                ),
+                Decimal(0),
+            ) > 100 + min(tolerance, Decimal("0.5")):
                 raise SchemaChanged("archive probability subtotal exceeds 100")
         meetings.append(
             {
@@ -306,15 +306,6 @@ def fetch_archive(*, permit: Callable[[], None]) -> dict[str, Any]:
                 if daily_error.status != 404:
                     raise
         raise
-    snapshot = day(history["details"]["snapshot_date"])
-    try:
-        daily = parse_daily(
-            download(f"daily/{snapshot}.json", permit=permit), snapshot=snapshot, today=today
-        )
-    except ProviderHTTPError as exc:
-        if exc.status != 404:
-            raise
-        return history
-    if not equivalent(history, daily):
-        raise SchemaChanged("daily JSON and history CSV disagree")
-    return daily
+    # The history CSV is the primary fallback snapshot. Avoid requiring a
+    # second, independently updated file to match its publication instant.
+    return history

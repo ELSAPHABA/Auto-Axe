@@ -284,9 +284,22 @@ def test_generic_scheduler_and_review_fences(monkeypatch, cnn_details):
             "details": {
                 **candidate["details"],
                 "snapshot_date": snapshot,
-                "archive_format": "json",
+                "archive_format": "csv",
             },
         }
+        # The independently rounded historical CSV may total 100.1%.
+        archive_candidate["details"]["meetings"] = [
+            {
+                **candidate["details"]["meetings"][0],
+                "probabilities": [
+                    {
+                        **candidate["details"]["meetings"][0]["probabilities"][0],
+                        "probability": "45.1",
+                    },
+                    *candidate["details"]["meetings"][0]["probabilities"][1:],
+                ],
+            }
+        ]
         quarantine(archived, [archive_candidate])
         review(archived, {archive_sid: "percent"})
         with psycopg.connect(market) as conn:
@@ -317,7 +330,7 @@ def test_generic_scheduler_and_review_fences(monkeypatch, cnn_details):
             assert len(archived_rows) == 1
             view = fedwatch_view(archived_rows[0])
             assert str(view.snapshot_date) == snapshot
-            assert view.archive_format == "json"
+            assert view.archive_format == "csv"
             assert view.meetings[0].hike == "7"
 
         # Simulate elapsed cooldown only in the disposable test database.
