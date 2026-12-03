@@ -236,7 +236,7 @@ def download(filename: str, *, permit: Callable[[], None]) -> bytes:
                 "Accept": "text/plain, text/csv, application/json",
                 "Accept-Encoding": "identity",
                 "Connection": "close",
-                "User-Agent": "Auto-Axe/0.1 permission-gated archive reader",
+                "User-Agent": "Auto-Axe/0.1 archive-reader",
             },
         )
         response = conn.getresponse()

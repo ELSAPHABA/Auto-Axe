@@ -219,7 +219,7 @@ def test_worker_requires_reviewed_egress(monkeypatch, fixture):
     broker.post.assert_not_called()
 
 
-def test_browser_fence_rejects_unapproved_navigation(fixture):
+def test_browser_fence_rejects_unexpected_navigation(fixture):
     from autoaxe_scraper.fedwatch_browser import Fence
 
     contract, _ = fixture

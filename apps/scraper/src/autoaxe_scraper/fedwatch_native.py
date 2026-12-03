@@ -502,7 +502,7 @@ def fetch_native(contract: DOMContract, *, permit: Callable[[], None]) -> dict[s
             if fence.phase != "ready" or not fence.entry_id or not fence.session_url:
                 raise SourceBlocked("FedWatch initial chain incomplete")
             # Confirm that the reviewed DOM selector owns the exact frame ID
-            # whose native document requests were approved.
+            # whose native document requests passed the request filter.
             cdp = context.new_cdp_session(page)
             try:
                 root = cdp.send("DOM.getDocument")["root"]["nodeId"]

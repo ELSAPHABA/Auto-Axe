@@ -88,7 +88,7 @@ class Fence:
             or self.postback_armed
             or (self.postback_complete and not self.meeting_targets)
         ):
-            raise SourceBlocked("FedWatch postback not authorized by browser flow")
+            raise SourceBlocked("FedWatch postback outside expected browser flow")
         if self.permit is not None:
             self.permit()
         self.active_target = target

@@ -1,4 +1,4 @@
-"""Phase 2 operational entry point. Never bootstrap, grant, or seed real DBs."""
+"""Phase 2 operational entry point. Never initialize or seed real DBs."""
 
 import argparse
 import hashlib

@@ -166,7 +166,7 @@ def parse_display(
             else:
                 raise ValueError("unreviewed date format")
         except ValueError as exc:
-            raise SchemaChanged("unverified meeting date") from exc
+            raise SchemaChanged("invalid meeting date") from exc
         if meeting < today or (meeting - today).days > 730:
             raise SchemaChanged("meeting date outside reviewed horizon")
         probabilities: list[dict[str, Any]] = []

@@ -22,7 +22,6 @@ from autoaxe.infrastructure.market_store import PermissionDenied
 def inspect_source(conn: Connection[Any], source: str, series: str) -> dict[str, Any]:
     result: dict[str, Any] = {
         "source": source,
-        "source_configured": False,
         "scheduler_ready": False,
         "latest_job": None,
         "latest_checked_receipt": None,
@@ -31,7 +30,6 @@ def inspect_source(conn: Connection[Any], source: str, series: str) -> dict[str,
         version = permission(conn, source)
     except PermissionDenied:
         return result
-    result["source_configured"] = True
     try:
         result["interval_seconds"] = adapter_grant(conn, source, version)
         result["scheduler_ready"] = True

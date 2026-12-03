@@ -385,8 +385,8 @@ def exercise(run, compose, networks, pg, backend, bootstrap, sid, *, https_edge=
             != 1
         ):
             raise RuntimeError("unconfigured worker did not refuse startup")
-        worker(service, ["-c", PROBE], label="mTLS source configuration probe")
-    if any(s["source_configured"] for s in status()["sources"]):
+        worker(service, ["-c", PROBE], label="mTLS inactive-source probe")
+    if any(s["scheduler_ready"] for s in status()["sources"]):
         raise RuntimeError("unexpected active source")
     dashboard(403)
     print("Both operational workers and BFF reject inactive sources", flush=True)

@@ -54,7 +54,7 @@ def test_generic_scheduler_and_review_fences(monkeypatch, cnn_details):
             password=passwords["autoaxe_market_runtime"],
         )
 
-        def grant(source, *, adapter=True, trading=False):
+        def configure_fixture_source(source, *, adapter=True, trading=False):
             with psycopg.connect(admin, dbname="autoaxe_market") as conn:
                 set_permission(
                     conn,
@@ -157,13 +157,13 @@ def test_generic_scheduler_and_review_fences(monkeypatch, cnn_details):
         assert tick("cme_fedwatch_archive") == "blocked"
         unavailable = report()
         assert unavailable["fallback_needed_by_primary"]
-        assert not any(item["source_configured"] for item in unavailable["sources"])
+        assert not any(item["scheduler_ready"] for item in unavailable["sources"])
         with psycopg.connect(market) as conn:
             fedwatch_status(conn)
             with pytest.raises(ReadOnlySqlTransaction):
                 conn.execute("UPDATE ops.scrape_jobs SET status='revoked' WHERE false")
-        grant("cme_fedwatch")
-        grant("cme_fedwatch_archive")
+        configure_fixture_source("cme_fedwatch")
+        configure_fixture_source("cme_fedwatch_archive")
         assert tick("cme_fedwatch_archive") == "not_due"
         assert tick("cme_fedwatch") == "scheduled"
         fw = lease("cme_fedwatch")
@@ -411,7 +411,7 @@ def test_generic_scheduler_and_review_fences(monkeypatch, cnn_details):
         with psycopg.connect(market) as conn:
             assert archive_needed(conn)
         assert tick("cme_fedwatch_archive") == "scheduled"
-        grant("cme_fedwatch", adapter=False)
+        configure_fixture_source("cme_fedwatch", adapter=False)
         revoked = report()
         assert revoked["fallback_needed_by_primary"]
         assert not revoked["sources"][0]["scheduler_ready"]
@@ -426,7 +426,7 @@ def test_generic_scheduler_and_review_fences(monkeypatch, cnn_details):
             )
 
         assert tick("toss") == "blocked"
-        grant("toss", adapter=False)
+        configure_fixture_source("toss", adapter=False)
         assert tick("toss") == "blocked"
         with psycopg.connect(market) as conn:
             with pytest.raises(InsufficientPrivilege):
@@ -443,7 +443,7 @@ def test_generic_scheduler_and_review_fences(monkeypatch, cnn_details):
                 "WHERE id=%s",
                 (legacy,),
             )
-        version = grant("toss")
+        version = configure_fixture_source("toss")
         with ThreadPoolExecutor(max_workers=2) as pool:
             assert sorted(pool.map(tick, ["toss", "toss"])) == ["not_due", "scheduled"]
         first = lease("toss")
@@ -490,7 +490,7 @@ def test_generic_scheduler_and_review_fences(monkeypatch, cnn_details):
             assert 890 < delay <= 900
         reset_due("toss")
         assert tick("toss") == "blocked"  # Retry-After survives scheduler restart.
-        grant("toss", trading=True)  # A new independently verified version, fixture only.
+        configure_fixture_source("toss", trading=True)  # A new independently verified version, fixture only.
         assert tick("toss") == "blocked"
         # Simulate elapsed time in the disposable fixture only.
         with psycopg.connect(admin, dbname="autoaxe_market") as conn:
@@ -606,7 +606,7 @@ def test_generic_scheduler_and_review_fences(monkeypatch, cnn_details):
             with pytest.raises(PermissionDenied):
                 promote_reviewed(conn, fourth.job_id)
 
-        grant("cnn")
+        configure_fixture_source("cnn")
         assert tick("cnn") == "scheduled"
         cnn = lease("cnn")
         cnn_candidate = {
@@ -708,7 +708,7 @@ def test_generic_scheduler_and_review_fences(monkeypatch, cnn_details):
                 == "unknown"
             )
             assert claim(conn, source="cnn", scheduled_only=True) is None
-        grant("dramexchange")
+        configure_fixture_source("dramexchange")
         assert tick("dramexchange") == "scheduled"
         dram = lease("dramexchange")
         dram_candidates = [

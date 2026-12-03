@@ -304,6 +304,10 @@ def all_indicators() -> list[IndicatorDefinition]:
                 series.source_id,
                 series.unit,
                 series.interval,
-                "수집 설정 및 데이터 검증 대기" if series.source_id == "cme_fedwatch" else "등록만 완료; 권한 확인 전 외부 자동수집 비활성",
+                (
+                    "수집 설정 및 데이터 검증 대기"
+                    if series.source_id == "cme_fedwatch"
+                    else "등록만 완료; 권한 확인 전 외부 자동수집 비활성"
+                ),
             )
     return sorted(records.values(), key=lambda item: (item.category, item.id))

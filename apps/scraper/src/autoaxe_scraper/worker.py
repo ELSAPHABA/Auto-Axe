@@ -1,4 +1,4 @@
-"""One-shot, permission-gated scraper worker; no DB or provider credentials.
+"""One-shot, lease-fenced scraper worker; no DB or provider credentials.
 
 The generic worker deliberately excludes the dedicated DOUGHCON collector and
 browser-only SEIBro. Fixture parsers remain unverified against provider DOM.
@@ -200,7 +200,7 @@ def run_once(
         if broker.post(path + "/heartbeat", job.credentials()) != {"status": "leased"}:
             raise BrokerError("lease no longer valid")
 
-    # Fixed-source readers recheck permission around I/O. Only Toss may
+    # Fixed-source readers recheck their active lease around I/O. Only Toss may
     # render a recognized successful HTML response; HTTP errors never trigger
     # browser fallback. No redirects, arbitrary URLs or provider credentials.
     try:

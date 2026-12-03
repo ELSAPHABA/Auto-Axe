@@ -415,7 +415,7 @@ export function FedWatchCard() {
         <>
           <div className="indicator-value">—</div>
           <p className="indicator-note">
-            표시할 수집 데이터가 없습니다 · 수집 상태 및 데이터 형식을 확인해 주세요
+            수집 데이터가 없습니다. 수집 상태를 확인해 주세요.
           </p>
         </>
       )}
