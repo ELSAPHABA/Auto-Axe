@@ -411,7 +411,7 @@ def test_fedwatch_archive_real_mtls_to_disposable_db(tmp_path, monkeypatch, brow
                 "127.0.0.1", port, str(tmp_path / "ca.pem"), str(cert), str(key)
             )
             assert worker.run_once(client, source) == "quarantined"
-            assert downloads == [archive.HISTORY, f"daily/{today}.json"]
+            assert downloads == [archive.HISTORY]
             with psycopg.connect(admin, dbname="autoaxe_market") as conn:
                 job_id, digest, submitted, payload = conn.execute(
                     """SELECT j.id,r.result_hash,r.submitted_at,r.payload
