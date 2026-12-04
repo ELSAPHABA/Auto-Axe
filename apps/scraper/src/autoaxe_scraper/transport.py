@@ -7,6 +7,7 @@ its own permission and cadence checks. The fixture profile remains offline.
 import http.client
 import ipaddress
 import json
+import os
 import socket
 import ssl
 from collections.abc import Callable, Sequence
@@ -260,6 +261,23 @@ def fetch_cnn_fear_greed(
     resolve: Callable[..., Sequence[tuple[Any, ...]]] = socket.getaddrinfo,
     dial: Callable[[str, str], http.client.HTTPSConnection] = PinnedHTTPS,
 ) -> dict[str, Any]:
+    # Runtime uses the permission-gated Scrapling progression. Dependency-
+    # injected pinned HTTPS remains available for strictly offline test cases.
+    # A verified, externally fenced egress network is mandatory because the
+    # Scrapling convenience clients do not use PinnedHTTPS's IP pin.
+    if resolve is socket.getaddrinfo and dial is PinnedHTTPS:
+        if os.environ.get("AUTOAXE_CNN_EGRESS_VERIFIED") != "1":
+            raise SourceBlocked("CNN Scrapling egress policy not verified")
+        from autoaxe_scraper.scrapling_chain import fetch_cnn_json
+
+        return parse_cnn_json(
+            fetch_cnn_json(
+                permit=permit,
+                browser_egress_verified=(
+                    os.environ.get("AUTOAXE_CNN_BROWSER_EGRESS_VERIFIED") == "1"
+                ),
+            )
+        )
     body = _fetch_exact(
         fixed_target("cnn"), permit=permit, resolve=resolve, dial=dial, media="json"
     )

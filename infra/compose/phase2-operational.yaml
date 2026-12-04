@@ -303,13 +303,21 @@ services:
     mem_limit: 1g
   cnn-worker:
     <<: *worker
+    security_opt: ["no-new-privileges:true", "seccomp:./security/chromium-seccomp.json"]
     profiles: [cnn]
     build:
       context: ../..
       dockerfile: apps/scraper/Dockerfile
-      target: scraper
+      target: toss-browser
     networks: [control, cnn-egress]
+    environment:
+      <<: *worker-env
+      AUTOAXE_CNN_EGRESS_VERIFIED: ${AUTOAXE_CNN_EGRESS_VERIFIED:-0}
+      AUTOAXE_CNN_BROWSER_EGRESS_VERIFIED: ${AUTOAXE_CNN_BROWSER_EGRESS_VERIFIED:-0}
     command: ["cnn", "--daemon"]
+    shm_size: 256m
+    pids_limit: 256
+    mem_limit: 1g
   dram-worker:
     <<: *worker
     profiles: [dram]

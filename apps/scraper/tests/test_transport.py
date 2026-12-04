@@ -219,6 +219,30 @@ def test_cnn_uses_only_fixed_json_and_retains_original_timestamp(cnn_document):
     assert len(conn.requests) == 1 and conn.closed
 
 
+def test_cnn_runtime_scrapling_requires_verified_egress(monkeypatch):
+    monkeypatch.delenv("AUTOAXE_CNN_EGRESS_VERIFIED", raising=False)
+    with pytest.raises(SourceBlocked, match="egress policy"):
+        fetch_cnn_fear_greed(permit=lambda: None)
+
+
+def test_cnn_runtime_scrapling_parses_only_a_valid_document(monkeypatch, cnn_document):
+    from autoaxe_scraper import scrapling_chain
+
+    monkeypatch.setenv("AUTOAXE_CNN_EGRESS_VERIFIED", "1")
+    monkeypatch.delenv("AUTOAXE_CNN_BROWSER_EGRESS_VERIFIED", raising=False)
+    gates = []
+
+    def fetch(*, permit, browser_egress_verified):
+        assert browser_egress_verified is False
+        permit()
+        return cnn_document()
+
+    monkeypatch.setattr(scrapling_chain, "fetch_cnn_json", fetch)
+    result = fetch_cnn_fear_greed(permit=lambda: gates.append("checked"))
+    assert result["value"] == "42.125"
+    assert gates == ["checked"]
+
+
 @pytest.mark.parametrize(
     "body,status",
     [
