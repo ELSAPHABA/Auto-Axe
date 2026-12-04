@@ -40,3 +40,38 @@ services:
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     restart: "no"
+  cnn-e2e:
+    profiles: [cnn-e2e]
+    image: autoaxe-phase0-api:latest
+    command: ["/app/.venv/bin/python", "/run/cnn-e2e.py"]
+    environment:
+      AUTOAXE_ENVIRONMENT: fixture
+      AUTOAXE_LIVE_ENABLED: "false"
+      AUTOAXE_EXTERNAL_MCP_ENABLED: "false"
+      AUTOAXE_DISPOSABLE_DB: "true"
+      AUTOAXE_FIXTURE_ADMIN_DSN: "host=postgres dbname=postgres user=fixture_admin password=${AUTOAXE_FIXTURE_DB_PASSWORD:?fixture DB password missing}"
+      AUTOAXE_FIXTURE_MARKET_WRITE_DSN: "host=postgres dbname=autoaxe_market user=autoaxe_market_runtime password=${AUTOAXE_FIXTURE_MARKET_WRITE_PASSWORD:?fixture write password missing}"
+      AUTOAXE_FIXTURE_APP_RUNTIME_DSN: "host=postgres dbname=autoaxe_app user=autoaxe_app_runtime password=${AUTOAXE_FIXTURE_APP_RUNTIME_PASSWORD:?fixture app password missing}"
+      AUTOAXE_OWNER_SUBJECT_REF: "https://idp.example.test/realms/fixture|phase2-local-owner"
+      AUTOAXE_E2E_CACHE: /run/e2e-output
+    networks: [data, app]
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+      api: {condition: service_healthy}
+    volumes:
+      - type: bind
+        source: ../../scripts/phase2_cnn_local_e2e.py
+        target: /run/cnn-e2e.py
+        read_only: true
+      - type: bind
+        source: ../../apps/scraper/src
+        target: /run/scraper-src
+        read_only: true
+      - type: bind
+        source: ../../.phase0-cache
+        target: /run/e2e-output
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: "no"

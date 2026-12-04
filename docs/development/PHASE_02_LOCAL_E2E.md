@@ -20,3 +20,19 @@ python scripts/phase2_local_browser_e2e.py
 ```powershell
 docker compose --env-file .env.phase0 -f infra/compose/dev.yaml -f infra/compose/phase2-local-e2e.yaml down
 ```
+
+## 데이터 소스 1: CNN Fear & Greed
+
+CNN의 지정 JSON 파서와 영속 스케줄·lease·격리 결과·독립 검수·차트 저장·인증 API·Chromium 대시보드를 별도로 시험한다. 외부 CNN 사이트에는 접속하지 않고, 종합 점수 32(`Fear`), 비교값 40.5, 17종 그래프 키·27개 포인트의 합성 데이터만 사용한다.
+
+```powershell
+docker compose --env-file .env.phase0 -f infra/compose/dev.yaml -f infra/compose/phase2-local-e2e.yaml up -d --build --wait postgres migrate api web
+docker compose --env-file .env.phase0 -f infra/compose/dev.yaml -f infra/compose/phase2-local-e2e.yaml --profile cnn-e2e run --rm --no-deps cnn-e2e
+apps/scraper/.venv/Scripts/python.exe scripts/phase2_cnn_local_browser_e2e.py
+apps/scraper/.venv/Scripts/python.exe -m pytest apps/scraper/tests/test_worker.py apps/scraper/tests/test_transport.py -q
+apps/backend/.venv/Scripts/python.exe -m pytest apps/backend/tests/test_scrape_broker_mtls.py -q -k test_cnn_worker_mtls_to_reviewed_graphs_and_bff
+```
+
+첫 번째 Compose 테스트는 실제 DB 도메인 함수와 Scraper의 JSON 정규화 함수를 사용하며, 원본 수집 소켓을 합성 자료로 대체한다. mTLS 브로커 및 실제 Scraper worker를 포함하는 검증은 별도 임시 PostgreSQL17 테스트 컨테이너에서 실행한다. 로그인되지 않은 API 401, 테스트 세션을 통한 BFF/그래프 API 200, UI 세부 지표와 정규화 점수 전환, HTTP 429와 Retry-After 900초에 따른 DB circuit 차단을 확인한다. 임시 브라우저 세션 파일은 성공 여부와 무관하게 제거한다. 스크린샷은 `.phase0-cache/`에 저장되며 Git에서 무시된다.
+
+실제 CNN 수집 권한·운영용 OIDC/egress 구성·실원본 파싱·장기 안정성은 이 합성 E2E 테스트만으로 확인되지 않는다.
