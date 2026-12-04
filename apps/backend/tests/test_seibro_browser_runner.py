@@ -78,7 +78,7 @@ def daily_ticket():
         "country": "US",
         "scopes": [{"period": p, "basis": b} for p, b in runner.DAILY_SCOPES],
         "permission_version": 7,
-        "deadline": (NOW + timedelta(seconds=490)).isoformat(),
+        "deadline": (NOW + timedelta(seconds=runner.BATCH_TIMEOUT_SECONDS + 10)).isoformat(),
     }
 
 
@@ -100,7 +100,43 @@ def test_daily_exact_scopes_and_validation():
     with pytest.raises(ValueError, match="inconsistent settlement"):
         runner.normalize_daily(result, daily_ticket(), NOW)
     with pytest.raises(ValueError, match="outside reservation"):
-        runner.normalize_daily(daily_sample(), daily_ticket(), NOW + timedelta(seconds=491))
+        runner.normalize_daily(
+            daily_sample(),
+            daily_ticket(),
+            NOW + timedelta(seconds=runner.BATCH_TIMEOUT_SECONDS + 11),
+        )
+
+
+def test_daily_live_query_order_is_slowest_first_but_output_canonical(monkeypatch):
+    assert runner.TIMEOUT_SECONDS == 240
+    assert runner.BATCH_TIMEOUT_SECONDS == 900
+    assert runner.CAPTURE_SCOPES[:3] == (("5", "1"), ("5", "2"), ("5", "4"))
+    assert runner.CAPTURE_SCOPES[-3:] == (("1", "1"), ("1", "2"), ("1", "4"))
+    assert set(runner.CAPTURE_SCOPES) == set(runner.DAILY_SCOPES)
+    monkeypatch.setattr(runner, "verify_connection", lambda *_a, **_kw: None)
+    monkeypatch.setattr(runner, "source_lock", lambda *_a, **_kw: None)
+    monkeypatch.setattr(runner, "browser_permission", lambda *_a, **_kw: 7)
+    monkeypatch.setattr(runner, "daily_adapter_grant", lambda *_a, **_kw: False)
+    monkeypatch.setattr(
+        runner,
+        "reserve_browser",
+        lambda *_a, **_kw: {
+            "deadline": (NOW + timedelta(seconds=runner.TIMEOUT_SECONDS + 10)).isoformat(),
+            "permission_version": 7,
+        },
+    )
+    ticket = runner.reserve_daily(MagicMock())
+    assert ticket is not None
+    assert [(scope["period"], scope["basis"]) for scope in ticket["scopes"]] == list(
+        runner.CAPTURE_SCOPES
+    )
+    assert datetime.fromisoformat(ticket["deadline"]) == NOW + timedelta(
+        seconds=runner.BATCH_TIMEOUT_SECONDS + 10
+    )
+    captures = daily_sample()
+    captures["captures"].reverse()
+    canonical = runner.normalize_daily(captures, ticket, NOW)
+    assert [(c["period_code"], c["rank_basis"]) for c in canonical] == list(runner.DAILY_SCOPES)
 
 
 def test_daily_requires_independent_grant(monkeypatch):
@@ -298,4 +334,7 @@ def test_container_command_has_no_secret_or_build(monkeypatch):
     args, kwargs = run.call_args.args, run.call_args.kwargs
     assert "--no-build" in args[0] and "--no-deps" in args[0]
     assert "--rm" in args[0] and "--pull" in args[0] and "never" in args[0]
-    assert kwargs["timeout"] == 120 and kwargs["input"] == b'{"permission_version": 7}'
+    assert (
+        kwargs["timeout"] == runner.TIMEOUT_SECONDS
+        and kwargs["input"] == b'{"permission_version": 7}'
+    )

@@ -49,9 +49,13 @@ HEADER = {
 MAX_REQUESTS = 400
 MAX_RESPONSE = 8 * 1024 * 1024
 MAX_TOTAL = 48 * 1024 * 1024
-MAX_BATCH_SECONDS = 600
-QUERY_TIMEOUT_SECONDS = 105
-QUERY_REQUEST_TIMEOUT_MS = 90_000
+# The live one-year settlement query exceeded the former 90s POST limit.
+# Maintain strict end-to-end/deadline bounds, no redirect and no retries.
+# The backend's 900s batch slot is smaller than MAX_BATCH_SECONDS.
+MAX_BATCH_SECONDS = 930
+MAX_SINGLE_SECONDS = 260
+QUERY_TIMEOUT_SECONDS = 195
+QUERY_REQUEST_TIMEOUT_MS = 180_000
 DAILY_SCOPES = tuple((str(period), basis) for period in range(1, 6) for basis in ("1", "2", "4"))
 KST = ZoneInfo("Asia/Seoul")
 
@@ -103,8 +107,8 @@ class RequestFence:
         try:
             # This is the intercepted browser request, not a handcrafted
             # submission. route.continue_ would allow unexamined redirects.
-            # Live three-month queries exceeded 10 seconds and the
-            # six-month net query exceeded 30 seconds.
+            # Live three-month queries exceeded 10 seconds, six-month queries
+            # reached 50 seconds, and the one-year buy query exceeded 90s.
             # Only an ordinary intercepted POST/XHR gets the larger budget;
             # no automatic retry, redirect or extension of the batch deadline.
             timeout = (
@@ -485,7 +489,9 @@ def _reservation(ticket: Any) -> tuple[str, list[tuple[str, str]], datetime, boo
         scopes = [(ticket["period"], ticket["basis"])]
     deadline = datetime.fromisoformat(ticket["deadline"])
     if deadline.utcoffset() is None or not (
-        0 < (deadline - datetime.now(UTC)).total_seconds() <= (MAX_BATCH_SECONDS if batch else 180)
+        0
+        < (deadline - datetime.now(UTC)).total_seconds()
+        <= (MAX_BATCH_SECONDS if batch else MAX_SINGLE_SECONDS)
     ):
         raise ValueError("expired launcher reservation")
     return ticket["country"], scopes, deadline, batch

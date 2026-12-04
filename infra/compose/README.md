@@ -235,6 +235,13 @@ python -m autoaxe.entrypoints.seibro_review_cli capture-daily --execute-approved
 
 For continuous daily operation, use
 `python -m autoaxe.entrypoints.seibro_review_cli run-daily --execute-approved --egress-verified`.
+The browser worker accepts up to **180 s** for one normal UI POST, **240 s**
+for a single-scope launch and **900 s** for the 15-scope daily batch. The
+2026-12-04 live page test verified 15 scopes / 750 rows with all one-year
+queries first in 361.7 s; see
+[`SEIBRO_LIVE_15_SCOPE_20261204.md`](../../docs/indicator-collection/SEIBRO_LIVE_15_SCOPE_20261204.md).
+This was a read-only developer run, **not** operational source permission or
+external egress approval. HTTP refusal/fence failure remains terminal.
 The host daemon checks the DB slot every 300 seconds, not the provider;
 the 86400-second reservation controls actual capture frequency.
 

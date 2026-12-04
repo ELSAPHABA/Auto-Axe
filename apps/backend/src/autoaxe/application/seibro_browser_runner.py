@@ -30,11 +30,19 @@ from autoaxe.infrastructure.market_store import PermissionDenied, verify_connect
 
 TASK_ID = "seibro_browser"
 INTERVAL_SECONDS = 86400
-TIMEOUT_SECONDS = 120
+TIMEOUT_SECONDS = 240
 MAX_OUTPUT = 131072
-BATCH_TIMEOUT_SECONDS = 480
+# Longest live SEIBro scope (one-year) exceeded the earlier 90s POST limit.
+# Keep one source-wide 24h slot and strict total timeout without retries.
+BATCH_TIMEOUT_SECONDS = 900
 BATCH_MAX_OUTPUT = 2_097_152
 DAILY_SCOPES = tuple((str(period), basis) for period in range(1, 6) for basis in ("1", "2", "4"))
+# The 2026-12-04 live 15/15 batch succeeded with slowest queries first.
+# This minimizes unnecessary provider requests when a one-year query fails.
+# normalize_daily continues returning the canonical DAILY_SCOPES order.
+CAPTURE_SCOPES = tuple(
+    (str(period), basis) for period in range(5, 0, -1) for basis in ("1", "2", "4")
+)
 COMPOSE = "infra/compose/seibro-browser.yaml"
 
 
@@ -203,7 +211,7 @@ def reserve_daily(conn: Connection[Any]) -> dict[str, Any] | None:
     )
     return {
         "country": "US",
-        "scopes": [{"period": period, "basis": basis} for period, basis in DAILY_SCOPES],
+        "scopes": [{"period": period, "basis": basis} for period, basis in CAPTURE_SCOPES],
         "permission_version": version,
         "deadline": utc_string(deadline),
     }

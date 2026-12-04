@@ -295,6 +295,17 @@ def test_long_settlement_query_timeout_is_bounded_by_reservation():
     assert route.fetch.call_args.kwargs["max_redirects"] == 0
 
 
+def test_one_year_live_budget_remains_bounded_without_retries():
+    # A real one-year UI POST hit the previous 90s ceiling on 2026-12-04.
+    assert browser.QUERY_REQUEST_TIMEOUT_MS == 180_000
+    assert browser.QUERY_TIMEOUT_SECONDS == 195
+    assert browser.MAX_SINGLE_SECONDS == 260
+    assert browser.MAX_BATCH_SECONDS == 930
+    assert browser.QUERY_REQUEST_TIMEOUT_MS < browser.MAX_SINGLE_SECONDS * 1000
+    assert browser.MAX_REQUESTS == 400
+    assert browser.MAX_TOTAL == 48 * 1024 * 1024
+
+
 def test_websocket_is_closed_and_no_cross_navigation():
     context = MagicMock()
     browser.configure_context(context)
@@ -485,7 +496,12 @@ def test_batch_reservation_requires_complete_unique_us_scopes(monkeypatch):
         ticket | {"country": "ALL"},
         ticket | {"scopes": ticket["scopes"][:-1]},
         ticket | {"scopes": ticket["scopes"][:-1] + ticket["scopes"][:1]},
-        ticket | {"deadline": (datetime.now(UTC) + timedelta(seconds=601)).isoformat()},
+        ticket
+        | {
+            "deadline": (
+                datetime.now(UTC) + timedelta(seconds=browser.MAX_BATCH_SECONDS + 1)
+            ).isoformat()
+        },
         ticket | {"deadline": datetime.now().isoformat()},
     ):
         with pytest.raises(ValueError):

@@ -136,3 +136,11 @@ Scrapling 0.4.15의 DynamicSession이 일반 Chromium을 시작하고 종료한�
 - 실사이트의 고정 WebSquare URL을 `Fetcher.get()`으로 **단발 실측**하여 HTTP **200**, `text/html`, **1,048 bytes**, 약 **0.41초**를 확인했다. 완전한 실제 15개 범위 수집은 이번 버전에서 재검증되지 않았다. 운영용 외부 차단 네트워크 `AUTOAXE_SEIBRO_RESTRICTED_EGRESS_NETWORK`가 개발 PC에 없어 운영 container egress 증명과 실제 DB 저장 권한 활성화는 수행하지 않았다.
 - 각 브라우저 이미지의 Patchright/Playwright Chromium이 서로 다른 바이너리를 요구한다는 점을 확인하고 `apps/scraper/Dockerfile`에 Patchright Chromium 설치를 추가했다. 전용 `seibro-browser` Docker 이미지 빌드 성공(약 3.92 GB). **무네트워크·read-only·seccomp·non-root** 환경에서 `DynamicFetcher` 15-scope × 50행 = **750행 모의 UI 검증 성공**, `StealthyFetcher` 순매수 기준 50행 모의 UI 검증 성공. 후자의 최초 실행은 `pids_limit=128`에서 Chromium 시작 타임아웃/스레드 생성 실패가 발생했으나, `pids_limit=256`으로 변경한 뒤 sandbox·seccomp을 유지하면서 성공했다. 이 결과는 실사이트 TOP50 자료가 아니다.
 - 기존 소스/어댑터 grant, 24시간 영속 예약, 폐기형 DB 테스트, 원자적 15 scope 승격, 거래 가능 여부/UNKNOWN 규칙은 변경하지 않았다.
+
+## 12. 2026-12-04 실제 15-scope 완전 검증 및 시간 제한 보정
+
+- **실사이트 15/15 조회 전부 성공, 미국 결제금액 TOP50 750행, 361.7초**. 1년 3개는 각 63.6~66.2초, 6개월 3개는 29.7~30.3초였다. 모두 표시 일자가 2026-12-03에 종료하는 정상 화면 자료를 사용했고, 원본은 파일/운영 DB에 저장하지 않았다.
+- 1차 시도에서는 1년 매수결제 POST가 기존 90초 상한에 도달해 12/15 성공 후 전체 실패 처리했다. 추가 단독 진단에서 일시적 GET script 전송 실패도 확인했으므로 공급자 장애를 데이터 스키마 실패·HTTP 거부와 혼동하지 않는다. 리다이렉트/HTTP 접근 제한 우회 또는 자동 재시도를 추가하지 않았다.
+- 장기 POST 상한을 180초, 전체 배치 상한을 900초(컨테이너에서 허용되는 여유 상한 930초)로 보정했다. 최종 완전 실측 성공은 `Fetcher.get() → DynamicFetcher.fetch()`이며 Stealthy는 사용하지 않았다.
+- 15개 실결과를 별도 백엔드의 `normalize_daily()`로 **메모리 전달하여 15개 범위·750행 검증 통과**. 운영용 배치 조회 순서를 이번 실측과 같은 1년→6개월→3개월→1개월→1주로 전환해 느린 쿼리 실패를 빠르게 감지하지만, 백엔드 반환/원자적 승격은 기존 정순 계약을 유지한다.
+- 개발 PC의 일회성 실사이트 시험이며 `AUTOAXE_SEIBRO_RESTRICTED_EGRESS_NETWORK` 및 출처별 운영 권한을 승인한 것은 아니다. 24시간 운영 예약이나 운영 DB 적재는 실행하지 않았다. 상세 기록: [실사이트 15-scope 보고서](./SEIBRO_LIVE_15_SCOPE_20261204.md).
