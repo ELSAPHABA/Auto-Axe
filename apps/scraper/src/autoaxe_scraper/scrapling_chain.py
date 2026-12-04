@@ -1,6 +1,7 @@
 """Permission-gated, single-target Scrapling transport progression.
 
-The sequence is Fetcher.get -> AsyncFetcher.get -> StealthyFetcher.fetch.
+CNN begins with AsyncFetcher.get and skips the synchronous Fetcher.get.
+Only transport errors may reach the optional StealthyFetcher.fetch stage.
 Only *transport exceptions* advance the sequence. HTTP rejection (including
 401/403/418/429), redirects, wrong MIME, oversized bodies and schema errors
 are terminal and must never become bot-protection bypass attempts.
@@ -14,7 +15,7 @@ from collections.abc import Callable
 from typing import Any
 
 from curl_cffi.curl import CURL_WRITEFUNC_ERROR
-from scrapling.fetchers import AsyncFetcher, Fetcher, StealthyFetcher
+from scrapling.fetchers import AsyncFetcher, StealthyFetcher
 
 from autoaxe_scraper.policy import fixed_target
 from autoaxe_scraper.transport import (
@@ -80,30 +81,6 @@ async def _async_get(url: str, maximum: int) -> bytes:
     request: Any = AsyncFetcher.get
     try:
         response = await request(
-            url,
-            timeout=8,
-            retries=0,
-            follow_redirects=False,
-            stealthy_headers=False,
-            impersonate=None,
-            verify=True,
-            accept_encoding="identity",
-            proxies={"all": ""},
-            headers=HEADERS,
-            content_callback=bounded.consume,
-        )
-    except Exception:
-        if bounded.oversized:
-            raise SourceBlocked("source stream size limit exceeded") from None
-        raise
-    return _response_bytes(response, bytes(bounded.buffer), url, maximum)
-
-
-def _sync_get(url: str, maximum: int) -> bytes:
-    bounded = _BoundedBody(maximum)
-    request: Any = Fetcher.get
-    try:
-        response = request(
             url,
             timeout=8,
             retries=0,
@@ -192,7 +169,6 @@ def fetch_cnn_json(
         public_addresses(host, resolve=resolve)
     last_error: Exception | None = None
     stages: list[Callable[[], bytes]] = [
-        lambda: _sync_get(policy.url, MAX_JSON_BYTES),
         lambda: asyncio.run(_async_get(policy.url, MAX_JSON_BYTES)),
     ]
     if browser_egress_verified:

@@ -30,8 +30,8 @@
 
 ## Scrapling 순차 fallback 구현 범위
 
-- `apps/scraper/src/autoaxe_scraper/scrapling_chain.py`에 `Fetcher.get() → AsyncFetcher.get() → StealthyFetcher.fetch()` 실행기를 추가하고, **CNN의 실제 worker 경로에만** 연결했다. 일반 Fetcher/AsyncFetcher가 요청 수행 중 네트워크·transport 예외를 던진 경우에만 다음 단계로 전환한다.
-- HTTP `401/403/418/429`를 포함한 실제 HTTP 오류, 리다이렉트, MIME/인코딩 불일치, 과대 응답, 파서 스키마 오류 및 권한 취소는 **터미널 차단**이며 다른 Fetcher로 우회하지 않는다. 특히 기존 CNN 일반 Fetcher HTTP 418이 발생한 자동 작업에서 브라우저를 사용해 우회하지 않는다.
+- **CNN 수집 순서는 `AsyncFetcher.get() → StealthyFetcher.fetch()`로 변경했다.** 기존 `Fetcher.get()` 단계는 CNN에서 실행하지 않는다. 첫 단계에서 네트워크·transport 예외가 발생한 경우에만, 브라우저 egress 검증을 통과했을 때 후속 단계로 전환한다. 다른 데이터 소스의 기존 수집 경로는 변경하지 않았다.
+- HTTP `401/403/418/429`를 포함한 실제 HTTP 오류, 리다이렉트, MIME/인코딩 불일치, 과대 응답, 파서 스키마 오류 및 권한 취소는 **터미널 차단**이며 다른 Fetcher로 우회하지 않는다. 현재 CNN의 기본 AsyncFetcher가 HTTP 418을 반환해도 브라우저로 전환하지 않는다. 과거 일반 Fetcher의 HTTP 418 실측은 진단 이력이며 더 이상 CNN 기본 경로가 아니다.
 - 운영 CNN 수집기는 별도 검증된 network egress를 요구하는 `AUTOAXE_CNN_EGRESS_VERIFIED=1`이 있어야 Scrapling HTTP 단계에 진입한다. 마지막 `StealthyFetcher`는 별도의 `AUTOAXE_CNN_BROWSER_EGRESS_VERIFIED=1` 검증이 있어야 네트워크 예외에 한해서만 허용된다. 두 변수 모두 운영 Compose 기본값은 `0`. 기존 source permission은 여전히 별도로 확인한다.
 - 외부 차단과 관계없이 HTTP 수집기/브라우저의 안전성을 유지하기 위해 URL 고정, DNS 공인 주소 검사, 리다이렉트 금지, HTTP body 크기 제한, 브라우저 내 미승인 요청 차단 및 외부 egress 검증을 요구한다. Scrapling 편의 API는 기존 PinnedHTTPS처럼 numeric-IP curl pin을 제공하지 않으므로 **외부 network egress 검사 없이는 운영 활성화 금지**다.
 - 이 공통 단계 실행기는 임의 URL을 요청하거나 그 자체로 모든 수집기에 활성화되지 않는다. PizzINT의 별도 경량 컨테이너, DRAMeXchange의 IP-pinned FetcherSession, Toss의 검수된 DynamicSession, FedWatch/SEIBro의 복잡한 브라우저 흐름, 공공 API/WebSocket 수집기는 별도 검토 없이 보안 절차를 교체하지 않았다. 나머지 적용 상태는 [수집기별 검토표](./SCRAPLING_FALLBACK_SCOPE_20261204.md)를 따른다.
