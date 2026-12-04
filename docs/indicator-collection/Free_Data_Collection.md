@@ -170,7 +170,7 @@ SEIBro의 국가·조회기간별 해외주식 TOP50 매수·매도·순매수 �
 
 **지정 수집 대상(2026-11-28 사용자 확정):** `GET https://production.dataviz.cnn.io/index/fearandgreed/graphdata` JSON만 자동 수집 대상으로 한다. Session 20 이후 종합·하위 지표 및 그래프를 승인형으로 보존한다. HTML fallback 없음. 비문서화 endpoint의 공개 응답 기록은 확인했으나 자동 접근·저장 권한 및 실제 worker 응답은 미검증; 기존 HTML 권한은 승계하지 않는다. 2년물은 별도 토스증권 승인형 수집으로 교체. Treasury 일별 fallback 유지.
 
-**2026-12-04 실환경 점검:** 고정 HTTPS JSON 엔드포인트의 실제 단발 요청은 HTTP 418을 반환했다. 따라서 당일 실제 JSON 파싱·DB 저장 성공은 확인할 수 없으며 운영 자동 수집은 계속 비활성이다. HTTP 418의 지속 차단/무재시도, 합성 데이터 기반 DB·API·UI 검증은 [점검 기록](./CNN_JSON_LIVE_CHECK_20261204.md)에서 구분한다.
+**2026-12-04 실환경 점검:** 일반 HTTPS transport 및 Scrapling `Fetcher` 요청은 HTTP 418을 반환했으나, 같은 JSON 엔드포인트의 `DynamicFetcher` 단일 브라우저 요청은 HTTP 200 JSON을 수신했고 기존 `parse_cnn_json`과 실데이터의 호환성을 확인했다. 실제 데이터는 메모리에서만 검사했으며 DB 저장·검수·승격·API/UI 게시를 수행하지 않았다. 자동 수집·저장 권한은 미확인으로 운영 비활성을 유지한다. HTTP 418의 지속 차단/무재시도, 브라우저 수동 실측 및 합성 데이터 기반 DB·API·UI 검증 범위는 [점검 기록](./CNN_JSON_LIVE_CHECK_20261204.md)에서 구분한다.
 
 ### 5.3 PizzINT DOUGHCON
 
