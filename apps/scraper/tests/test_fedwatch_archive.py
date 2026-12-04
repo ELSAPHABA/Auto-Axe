@@ -89,6 +89,107 @@ def test_csv_accepts_independent_one_decimal_rounding():
     assert result["details"]["archive_format"] == "csv"
 
 
+def comparison_fixtures():
+    """Upstream-shaped synthetic CSV / daily JSON with all four published columns."""
+    today, _, daily = fixtures()
+    outcomes = daily["meetings"][0]["rate_probabilities"]
+    for outcome, now, d1, w1, m1, is_top in zip(
+        outcomes,
+        ("0.0", "73.5", "26.5"),
+        ("0.0", "72.5", "27.5"),
+        ("2.0", "70.0", "28.0"),
+        ("15.0", "60.0", "25.0"),
+        ("0", "1", "0"),
+        strict=True,
+    ):
+        outcome.update(now=now, day1=d1, week1=w1, month1=m1, is_most_likely=is_top)
+    daily["meetings"][0]["summary"] = {"ease": 0, "no_change": 73.5, "hike": 26.5}
+    stream = io.StringIO()
+    writer = csv.DictWriter(stream, fieldnames=archive.HEADER)
+    writer.writeheader()
+    for outcome in outcomes:
+        writer.writerow(
+            {
+                "snapshot_date": today,
+                "meeting_date": daily["meetings"][0]["meeting_date"],
+                "rate_range": outcome["range"],
+                "prob_now": outcome["now"],
+                "prob_1d": outcome["day1"],
+                "prob_1w": outcome["week1"],
+                "prob_1m": outcome["month1"],
+                "is_most_likely": outcome["is_most_likely"],
+                "contract": "ZQZ6",
+                "mid_price": "95.9125",
+                "current_target_rate": "375-40037",  # Upstream may concatenate a counter.
+            }
+        )
+    return today, stream.getvalue().encode(), daily
+
+
+def test_published_comparison_distributions_validated_without_changing_provenance():
+    today, history, daily = comparison_fixtures()
+    a = archive.parse_history(history, today=today)
+    b = archive.parse_daily(json.dumps(daily).encode(), snapshot=today, today=today)
+    assert archive.equivalent(a, b)
+    assert a["value"] == "26.5"
+    # The archive's noncanonical `current_target_rate` is never used to
+    # determine the target; the visible (Current) label is authoritative.
+    assert a["details"]["current_lower_bp"] == 375
+    assert "prob_1d" not in a["details"]["meetings"][0]
+
+
+def test_upstream_all_zero_historical_comparison_means_unavailable():
+    today, history, daily = comparison_fixtures()
+    for outcome in daily["meetings"][0]["rate_probabilities"]:
+        outcome["month1"] = "0"
+    rows = list(csv.DictReader(io.StringIO(history.decode())))
+    for row in rows:
+        row["prob_1m"] = "0"
+    stream = io.StringIO()
+    writer = csv.DictWriter(stream, fieldnames=archive.HEADER)
+    writer.writeheader()
+    writer.writerows(rows)
+    parsed_csv = archive.parse_history(stream.getvalue().encode(), today=today)
+    parsed_json = archive.parse_daily(json.dumps(daily).encode(), snapshot=today, today=today)
+    assert archive.equivalent(parsed_csv, parsed_json)
+    assert parsed_csv["value"] == "26.5"
+
+
+@pytest.mark.parametrize("broken", ["partial", "sum", "top", "duplicate", "metadata"])
+def test_csv_rejects_incomplete_or_inconsistent_upstream_comparisons(broken):
+    today, history, _ = comparison_fixtures()
+    rows = list(csv.DictReader(io.StringIO(history.decode())))
+    if broken == "partial":
+        rows[1]["prob_1w"] = ""
+    elif broken == "sum":
+        rows[1]["prob_1w"] = "55.0"
+    elif broken == "top":
+        rows[2]["is_most_likely"] = "1"
+    elif broken == "duplicate":
+        rows.append(dict(rows[0]))
+    else:
+        rows[0]["contract"] = "OTHER"
+    stream = io.StringIO()
+    writer = csv.DictWriter(stream, fieldnames=archive.HEADER)
+    writer.writeheader()
+    writer.writerows(rows)
+    with pytest.raises(SchemaChanged):
+        archive.parse_history(stream.getvalue().encode(), today=today)
+
+
+@pytest.mark.parametrize("broken", ["partial", "sum", "summary"])
+def test_json_rejects_invalid_upstream_comparison_columns(broken):
+    today, _, daily = comparison_fixtures()
+    if broken == "partial":
+        del daily["meetings"][0]["rate_probabilities"][0]["week1"]
+    elif broken == "sum":
+        daily["meetings"][0]["rate_probabilities"][1]["month1"] = "6.0"
+    else:
+        daily["meetings"][0]["summary"]["hike"] = 90
+    with pytest.raises(SchemaChanged):
+        archive.parse_daily(json.dumps(daily).encode(), snapshot=today, today=today)
+
+
 def test_csv_rejects_large_distribution_overflow():
     today, _, _ = fixtures()
     meeting = today + timedelta(days=10)

@@ -23,12 +23,11 @@ from autoaxe_scraper.fedwatch import (
     session_url_matches,
 )
 from autoaxe_scraper.parsers import SchemaChanged
-from autoaxe_scraper.policy import fixed_target
+from autoaxe_scraper.policy import FEDWATCH_CN_URL, fixed_target
 from autoaxe_scraper.reviewed_dom import DOMContract
 from autoaxe_scraper.transport import ProviderHTTPError, SourceBlocked, public_addresses
 
 URL = fixed_target(SOURCE).url
-HOSTS = frozenset({"www.cmegroup.com", "cmegroup-tools.quikstrike.net"})
 
 
 class Fence:
@@ -39,8 +38,14 @@ class Fence:
         permit: Callable[[], None] | None = None,
         session_path: str | None = None,
         meeting_targets: tuple[str, ...] = (),
+        parent_url: str = URL,
     ) -> None:
         self.frame = frame_url(frame)
+        if parent_url not in (URL, FEDWATCH_CN_URL):
+            raise SchemaChanged("unreviewed FedWatch parent URL")
+        self.parent_url = parent_url
+        # Only the selected parent is allowed in a browser session.
+        self.hosts = frozenset({urlsplit(parent_url).hostname, "cmegroup-tools.quikstrike.net"})
         if postback_target is not None and (
             len(postback_target) > 256
             or not re.fullmatch(r"[A-Za-z0-9_]+(?:\$[A-Za-z0-9_]+)+", postback_target)
@@ -111,9 +116,14 @@ class Fence:
             raise SourceBlocked("FedWatch navigation method requires review")
         frame = req.frame
         parent = frame.parent_frame
-        if req.url == URL and parent is None and req.method == "GET" and self.parent_frame is None:
+        if (
+            req.url == self.parent_url
+            and parent is None
+            and req.method == "GET"
+            and self.parent_frame is None
+        ):
             return "parent"
-        if parent is None or parent != self.parent_frame or parent.url != URL:
+        if parent is None or parent != self.parent_frame or parent.url != self.parent_url:
             raise SourceBlocked("FedWatch request outside reviewed iframe")
         if req.method == "GET":
             if req.url == self.frame and not self.entry_loaded:
@@ -169,7 +179,7 @@ class Fence:
         if (
             self.error is None
             and parts.scheme == "https"
-            and parts.hostname in HOSTS
+            and parts.hostname in self.hosts
             and parts.port in (None, 443)
             and not parts.username
             and not parts.password
@@ -184,12 +194,12 @@ class Fence:
             # Fail the entire capture rather than silently reading stale DOM.
             elif req.method != "GET":
                 self.error = SourceBlocked("FedWatch browser method requires review")
-            elif req.is_navigation_request() and req.url not in (URL, self.frame):
+            elif req.is_navigation_request() and req.url not in (self.parent_url, self.frame):
                 self.error = SourceBlocked("FedWatch browser navigation requires review")
         if (
             self.error
             or parts.scheme != "https"
-            or parts.hostname not in HOSTS
+            or parts.hostname not in self.hosts
             or parts.port not in (None, 443)
             or parts.username
             or parts.password
@@ -197,7 +207,9 @@ class Fence:
                 not self.reviewed_targets
                 and (
                     req.method != "GET"
-                    or (req.is_navigation_request() and req.url not in (URL, self.frame))
+                    or (
+                        req.is_navigation_request() and req.url not in (self.parent_url, self.frame)
+                    )
                 )
             )
             or req.resource_type in ("image", "media", "font", "websocket")
@@ -396,7 +408,8 @@ def read_meeting_tabs(frame: Frame, contract: DOMContract, fence: Fence) -> dict
 
 
 def read_visible(page: Page, contract: DOMContract, fence: Fence | None = None) -> dict[str, Any]:
-    if page.url != URL or not contract.frame_url:
+    parent = contract.parent_url or URL
+    if page.url != parent or not contract.frame_url:
         raise SchemaChanged("FedWatch page changed")
     selectors = contract.selectors
     node = visible_one(page.locator(selectors["iframe"]))
@@ -421,7 +434,7 @@ def read_visible(page: Page, contract: DOMContract, fence: Fence | None = None) 
     if contract.meeting_targets:
         assert fence is not None
         result = read_meeting_tabs(frame, contract, fence)
-        if frame.url != fence.session_url or page.url != URL or frame != fence.entry_frame:
+        if frame.url != fence.session_url or page.url != parent or frame != fence.entry_frame:
             raise SchemaChanged("FedWatch navigation changed during meeting capture")
         return result
     # Current is the default view in the public user guide. Only interact with
@@ -452,7 +465,7 @@ def read_visible(page: Page, contract: DOMContract, fence: Fence | None = None) 
     heads = visible_cells(visible_one(rows.nth(0)).locator("th"), 83)
     data = [visible_cells(visible_one(row).locator("td"), 83) for row in rows.all()[1:]]
     expected_url = fence.session_url if contract.postback_target and fence else contract.frame_url
-    if frame.url != expected_url or page.url != URL:
+    if frame.url != expected_url or page.url != parent:
         raise SchemaChanged("FedWatch navigation changed during capture")
     return parse_display(
         title,
@@ -467,6 +480,11 @@ def read_visible(page: Page, contract: DOMContract, fence: Fence | None = None) 
 
 def fetch_rendered(contract: DOMContract, *, permit: Callable[[], None]) -> dict[str, Any]:
     contract.check(SOURCE)
+    parent = contract.parent_url or URL
+    if parent not in (URL, FEDWATCH_CN_URL):
+        raise SourceBlocked("unreviewed FedWatch parent URL")
+    if parent == FEDWATCH_CN_URL and os.getenv("AUTOAXE_FEDWATCH_CN_EGRESS_VERIFIED") != "1":
+        raise SourceBlocked("independent CME China egress not verified")
     if os.getenv("AUTOAXE_FEDWATCH_EGRESS_VERIFIED") != "1" or not contract.frame_url:
         raise SourceBlocked("restricted FedWatch egress and reviewed frame required")
     fence = Fence(
@@ -475,9 +493,10 @@ def fetch_rendered(contract: DOMContract, *, permit: Callable[[], None]) -> dict
         permit,
         contract.session_path,
         contract.meeting_targets,
+        parent,
     )
     permit()
-    for host in sorted(HOSTS):
+    for host in sorted(fence.hosts):
         public_addresses(host)
     permit()
     if contract.native_redirect_flow:
@@ -532,10 +551,10 @@ def fetch_rendered(contract: DOMContract, *, permit: Callable[[], None]) -> dict
                 except Exception as exc:
                     errors.append(exc)
 
-            response = session.fetch(URL, page_setup=setup, page_action=action)
+            response = session.fetch(parent, page_setup=setup, page_action=action)
             if fence.error:
                 raise fence.error
-            if errors or response.status != 200 or response.url != URL or len(results) != 1:
+            if errors or response.status != 200 or response.url != parent or len(results) != 1:
                 raise SourceBlocked("FedWatch visible capture failed")
     except (SourceBlocked, ProviderHTTPError):
         raise

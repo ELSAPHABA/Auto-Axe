@@ -21,6 +21,7 @@ from playwright.sync_api import BrowserType, sync_playwright
 
 from autoaxe_scraper import fedwatch
 from autoaxe_scraper import fedwatch_browser as browser
+from autoaxe_scraper.parsers import SchemaChanged
 from autoaxe_scraper.reviewed_dom import DOMContract
 from autoaxe_scraper.transport import SourceBlocked
 
@@ -114,6 +115,66 @@ def test_manifest_v6_requires_explicit_version(monkeypatch, tmp_path):
         assert loaded.native_redirect_flow == (version == 6)
 
 
+def test_reviewed_cme_china_parent_needs_separate_egress(monkeypatch, tmp_path):
+    """Reference repo's official CN portal is opt-in, not a 403 fallback."""
+    from autoaxe_scraper.policy import FEDWATCH_CN_URL
+    from autoaxe_scraper.reviewed_dom import load_contract
+    from autoaxe_scraper.transport import SourceBlocked
+
+    c = contract()
+    data = dict(
+        version=6,
+        source_id=c.source_id,
+        source_url=FEDWATCH_CN_URL,
+        permission_version=c.permission_version,
+        expires_at=c.expires_at.isoformat(),
+        evidence_ref="synthetic CN parent fixture; not a live permission grant",
+        selectors=c.selectors,
+        frame_url=c.frame_url,
+        render_mode="dynamic",
+        futures_price_header=None,
+        meeting_date_format="numeric_dmy",
+        session_path=native.VIEW,
+        meeting_targets=list(c.meeting_targets),
+        current_probability_header="NOW *",
+    )
+    path = tmp_path / "cn-contract.json"
+    raw = json.dumps(data).encode()
+    path.write_bytes(raw)
+    monkeypatch.setenv("AUTOAXE_SCRAPE_DOM_CONTRACT", str(path))
+    monkeypatch.setenv("AUTOAXE_SCRAPE_DOM_CONTRACT_SHA256", hashlib.sha256(raw).hexdigest())
+    reviewed = load_contract("cme_fedwatch")
+    assert reviewed.parent_url == FEDWATCH_CN_URL
+    assert reviewed.native_redirect_flow is True
+
+    monkeypatch.setenv("AUTOAXE_FEDWATCH_EGRESS_VERIFIED", "1")
+    monkeypatch.delenv("AUTOAXE_FEDWATCH_CN_EGRESS_VERIFIED", raising=False)
+    permit = MagicMock()
+    with pytest.raises(SourceBlocked, match="China egress"):
+        browser.fetch_rendered(reviewed, permit=permit)
+    permit.assert_not_called()
+
+    fence = native.NativeFence(reviewed, permit)
+    assert (
+        fence.request(
+            {
+                "request": {"url": FEDWATCH_CN_URL, "method": "GET"},
+                "resourceType": "Document",
+                "frameId": "parent-fixture",
+            }
+        )
+        == "parent"
+    )
+    assert fence.parent_id == "parent-fixture"
+
+    data["source_url"] = "https://example.org/fed-watch/"
+    raw = json.dumps(data).encode()
+    path.write_bytes(raw)
+    monkeypatch.setenv("AUTOAXE_SCRAPE_DOM_CONTRACT_SHA256", hashlib.sha256(raw).hexdigest())
+    with pytest.raises(SchemaChanged):
+        load_contract("cme_fedwatch")
+
+
 @pytest.mark.parametrize(
     "mode",
     [
@@ -129,7 +190,16 @@ def test_v6_real_browser_tls_redirects(monkeypatch, tmp_path, mode):
     exercise_v6_fixture(monkeypatch, tmp_path, mode)
 
 
-def exercise_v6_fixture(monkeypatch, tmp_path, mode, *, capture=None, permission_version=1):
+def test_v6_cme_china_real_browser_tls_fixture(monkeypatch, tmp_path):
+    """The explicitly selected CN parent uses the same reviewed iframe fence."""
+    from autoaxe_scraper.policy import FEDWATCH_CN_URL
+
+    exercise_v6_fixture(monkeypatch, tmp_path, "ok", parent_url=FEDWATCH_CN_URL)
+
+
+def exercise_v6_fixture(
+    monkeypatch, tmp_path, mode, *, capture=None, permission_version=1, parent_url=None
+):
     """Shared offline upstream for parser tests and the actual worker smoke."""
     with sync_playwright() as pw:
         if not Path(pw.chromium.executable_path).is_file():
@@ -166,7 +236,8 @@ def exercise_v6_fixture(monkeypatch, tmp_path, mode, *, capture=None, permission
     )
     pub = subprocess.check_output([openssl, "pkey", "-in", str(key), "-pubout", "-outform", "DER"])
     pin = base64.b64encode(hashlib.sha256(pub).digest()).decode()
-    c = replace(contract(), permission_version=permission_version)
+    c = replace(contract(), permission_version=permission_version, parent_url=parent_url)
+    reviewed_parent = parent_url or browser.URL
     dates = [datetime.now(UTC).date() + timedelta(days=10 + i * 42) for i in range(len(TARGETS))]
     links = "".join(
         f"""<a class="meeting" href="javascript:__doPostBack('{target}','')">"""
@@ -215,7 +286,7 @@ def exercise_v6_fixture(monkeypatch, tmp_path, mode, *, capture=None, permission
         def do_GET(self):
             url = "https://" + self.headers["Host"] + self.path
             calls.append(("GET", url))
-            if url == browser.URL:
+            if url == reviewed_parent:
                 self.send(200, f'<iframe id="frame" src="{ENTRY}"></iframe>')
             elif url == ENTRY:
                 if mode == "rate_limit":
@@ -294,6 +365,7 @@ def exercise_v6_fixture(monkeypatch, tmp_path, mode, *, capture=None, permission
         port = server.server_port
         kwargs["args"] += [
             f"--host-resolver-rules=MAP www.cmegroup.com 127.0.0.1:{port},"
+            f"MAP www.cmegroup.cn 127.0.0.1:{port},"
             f"MAP cmegroup-tools.quikstrike.net 127.0.0.1:{port},"
             f"MAP example.test 127.0.0.1:{port},MAP * ~NOTFOUND",
             "--no-proxy-server",
@@ -319,6 +391,8 @@ def exercise_v6_fixture(monkeypatch, tmp_path, mode, *, capture=None, permission
     monkeypatch.setattr(native.CDPGuard, "paused", record)
     monkeypatch.setattr(browser, "public_addresses", lambda host: ["203.0.113.1"])
     monkeypatch.setenv("AUTOAXE_FEDWATCH_EGRESS_VERIFIED", "1")
+    if parent_url is not None:
+        monkeypatch.setenv("AUTOAXE_FEDWATCH_CN_EGRESS_VERIFIED", "1")
     try:
         if mode == "ok":
             if capture is None:
@@ -333,7 +407,7 @@ def exercise_v6_fixture(monkeypatch, tmp_path, mode, *, capture=None, permission
             parent = next(
                 sid
                 for sid, method, url, code in observed
-                if method == "GET" and url == browser.URL and code == 200
+                if method == "GET" and url == reviewed_parent and code == 200
             )
             child = next(
                 sid

@@ -95,6 +95,11 @@ def validate_fedwatch_files(services):
                     worker_env["AUTOAXE_SCRAPE_DOM_CONTRACT_SHA256"]):
                 raise ValueError("FedWatch DOM contract digest mismatch")
             validate_fedwatch_manifest_preflight(raw)
+            if (
+                json.loads(raw).get("source_url") == "https://www.cmegroup.cn/fed-watch/"
+                and worker_env.get("AUTOAXE_FEDWATCH_CN_EGRESS_VERIFIED") != "1"
+            ):
+                raise ValueError("FedWatch China requires independently verified egress")
 
 
 def validate_fedwatch_manifest_preflight(raw):
@@ -105,6 +110,10 @@ def validate_fedwatch_manifest_preflight(raw):
         frame = urlsplit(manifest["frame_url"])
         if (
             manifest["source_id"] != "cme_fedwatch"
+            or manifest["source_url"] not in {
+                "https://www.cmegroup.com/ko/markets/interest-rates/cme-fedwatch-tool.html",
+                "https://www.cmegroup.cn/fed-watch/",
+            }
             or type(manifest["permission_version"]) is not int
             or manifest["permission_version"] < 1
             or not isinstance(manifest["evidence_ref"], str)

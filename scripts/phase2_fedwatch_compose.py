@@ -192,6 +192,7 @@ def prepare(root: Path, values: dict, networks: dict):
                 "fedwatch-archive-egress"
             ],
             "AUTOAXE_FEDWATCH_EGRESS_VERIFIED": "0",
+            "AUTOAXE_FEDWATCH_CN_EGRESS_VERIFIED": "0",
             "AUTOAXE_FEDWATCH_ARCHIVE_EGRESS_VERIFIED": "0",
         }
     )

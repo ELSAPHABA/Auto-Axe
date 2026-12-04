@@ -22,7 +22,7 @@ from playwright.sync_api import sync_playwright
 from websockets.sync.client import connect
 
 from autoaxe_scraper.fedwatch import session_url_matches
-from autoaxe_scraper.fedwatch_browser import HOSTS, URL, Fence, read_visible, visible_one
+from autoaxe_scraper.fedwatch_browser import URL, Fence, read_visible, visible_one
 from autoaxe_scraper.reviewed_dom import DOMContract
 from autoaxe_scraper.transport import ProviderHTTPError, SourceBlocked
 
@@ -95,7 +95,12 @@ class NativeFence(Fence):
     def __init__(self, contract: DOMContract, permit: Callable[[], None]) -> None:
         assert contract.frame_url is not None
         super().__init__(
-            contract.frame_url, None, permit, contract.session_path, contract.meeting_targets
+            contract.frame_url,
+            None,
+            permit,
+            contract.session_path,
+            contract.meeting_targets,
+            contract.parent_url or URL,
         )
         self.phase = "parent"
         self.parent_id: str | None = None
@@ -114,7 +119,7 @@ class NativeFence(Fence):
             raise SourceBlocked("FedWatch browser request budget or previous failure")
         allowed = (
             parts.scheme == "https"
-            and parts.hostname in HOSTS
+            and parts.hostname in self.hosts
             and parts.port in (None, 443)
             and not parts.username
             and not parts.password
@@ -135,7 +140,7 @@ class NativeFence(Fence):
             raise SourceBlocked("FedWatch document outside reviewed scope")
         if any(step != "resource" for step, _ in self.pending.values()):
             raise SourceBlocked("FedWatch concurrent document navigation")
-        if self.phase == "parent" and method == "GET" and url == URL:
+        if self.phase == "parent" and method == "GET" and url == self.parent_url:
             self.parent_id = frame
             return "parent"
         if self.phase == "entry" and method == "GET" and url == self.frame:
@@ -500,8 +505,8 @@ def fetch_native(contract: DOMContract, *, permit: Callable[[], None]) -> dict[s
             if not guard.ready.wait(8):
                 raise SourceBlocked("FedWatch CDP setup timeout")
             guard.check()
-            response = page.goto(URL, wait_until="commit", timeout=12000)
-            if response is None or response.status != 200 or page.url != URL:
+            response = page.goto(fence.parent_url, wait_until="commit", timeout=12000)
+            if response is None or response.status != 200 or page.url != fence.parent_url:
                 raise SourceBlocked("FedWatch parent navigation failed")
             page.locator(contract.selectors["iframe"]).wait_for(state="visible", timeout=8000)
             node = visible_one(page.locator(contract.selectors["iframe"]))

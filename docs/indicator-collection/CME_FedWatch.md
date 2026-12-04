@@ -23,11 +23,24 @@
 - `fedwatch-status`의 `capture_window_24h`에서 현재 사용량과 다음 가능 시각을 조회한다.
 - 운영 DB를 사용하지 않는 단발 진입 점검은 `scripts/fedwatch_live_probe.py --execute`, Chromium 진단은 `scripts/fedwatch_live_capture.py --execute`를 사용한다. 두 명령은 Git에서 무시되는 로컬 캐시에 시행 횟수를 기록한다. 운영 수집과 동시에 실행할 경우 전체 요청 예산을 별도로 조율한다.
 
+### 공식 중국어 포털 — 별도로 승인하는 진입 경로
+
+공개 참고 구현 [zuowood1234/cme-fedwatch-tracker](https://github.com/zuowood1234/cme-fedwatch-tracker) (MIT)은 `https://www.cmegroup.cn/fed-watch/`를 부모 페이지로 사용하며, QuikStrike의 **실제 DOM**과 회의 탭별 postback을 확인한 뒤 일별 JSON 및 누적 CSV를 기록한다. Auto-Axe는 동일한 사이트를 별도로 선택할 수 있도록 지원하지만, **한국어 사이트가 403/429 또는 네트워크 오류를 반환했을 때 자동으로 전환하지 않는다.** 두 포털은 서로 다른 egress·이용 조건 검토가 필요하다.
+
+- 기본 계약은 여전히 한국어 부모 URL이다. 중국어 포털을 쓰려면 검토·서명한 DOM manifest의 `source_url`을 `https://www.cmegroup.cn/fed-watch/`로 명시하고, 그 포털에서 **독립적으로 관찰한 공개** `frame_url`과 선택자·회의 탭 대상을 사용해야 한다. 다른 URL, 임의 세션 ID, 이전 브라우저 세션을 가져와 사용하는 것은 허용하지 않는다.
+- 네트워크/권한 검증이 끝난 환경에서만 기존 `AUTOAXE_FEDWATCH_EGRESS_VERIFIED=1`에 더하여 `AUTOAXE_FEDWATCH_CN_EGRESS_VERIFIED=1`을 명시한다. 두 값은 단순히 환경 변수로 우회하도록 안내하는 것이 아니라, **실제 네트워크 경계와 공급자 이용 조건에 대한 운영 검증을 전제로 하는 별도 허가**다. 기본값은 둘 다 비활성 상태다.
+- 단발 공개 진입 탐색: `python scripts/fedwatch_live_probe.py --portal cn --fetcher dynamic --execute`. 이 단계의 Scrapling `DynamicFetcher`는 공개 부모 페이지만 열어 iframe `src`를 검사하며, iframe 내 데이터 요청·폼 제출은 차단한다. 결과는 무시되는 로컬 캐시의 `fedwatch-cn-public-entry.txt`에만 저장한다.
+- 공개 iframe이 독립적으로 검토된 후 단발 v6 Chromium 검증: `python scripts/fedwatch_live_capture.py --portal cn --execute`. 기존 v6 CDP request fence를 사용하고 모든 회의/확률 검증을 통과해야 결과를 후보로 인정한다. 자동 수집 활성화·DB 승격을 수행하지 않는다. 두 진단은 요청 시작 예산을 공유한다.
+- 참고 구현은 헤드풀/Xvfb 환경과 대기 루프를 사용한다. Auto-Axe는 외부 환경에 대한 headful 전환, 장시간 무조건 대기, 브라우저 신원 변조, 리디렉션 추측 등을 자동으로 적용하지 않는다. 실제 중국어 포털의 렌더링 성공은 아직 검증되지 않았다.
+
 ## 보조 아카이브
 
 `cme_fedwatch_archive` / `US_FED_RATE_PROBABILITY_ARCHIVE`는 [별도 공개 아카이브](https://github.com/zuowood1234/cme-fedwatch-tracker)의 `data/fedwatch_history.csv`를 기본 대체 데이터로 사용한다. CSV가 존재하지 않을 때만 `data/daily/YYYY-MM-DD.json`을 검사한다. 원본 직접 수집과 섞지 않고 서로 다른 출처로 저장한다.
 
 - 가장 최근 CSV `snapshot_date`의 회의 날짜·목표 구간·확률을 검증한다. 소수점 반올림에 따른 제한적인 합계 차이는 허용하되 원본 확률을 임의 보정하지 않는다.
+- 참고 구현의 실제 `2026-12-04` JSON/CSV를 읽어 형식을 확인했다. `NOW` 외 1일·1주·1개월 비교 분포가 완전히 공개된 경우 각 분포의 합계와 누락 여부를 독립적으로 검사한다. CSV 최고 확률 표시와 회의 메타데이터의 일관성, JSON 요약(EASE/NO CHANGE/HIKE)과 상세 분포의 일치 여부도 검사한다. 비교값은 별도 시점의 원본 데이터로 간주하지 않고 현재 카드 값에 섞지 않는다.
+- 참고 구현의 `current_target`/`current_target_rate` 문자열에는 다른 숫자가 붙어 있는 사례가 있어 해당 값을 신뢰하지 않는다. 각 구간의 표시된 `(Current)` 마커에서만 현재 금리 범위를 결정한다. 결측 비교 확률을 `0`으로 간주하거나, 회의 탭 일부 실패를 정상 결과로 승격하지 않는다.
+- 일부 과거 JSON에서 먼 미래 회의의 1개월 전 비교 열은 전부 `0`으로 게시되어 있다. 이 경우 유효한 0% 분포로 취급하지 않고 비교값 미제공으로 분류한다. 반면 현재 `NOW` 분포의 합계 검증은 필수다.
 - 최대 7일의 UTC snapshot date만 현재 카드 후보로 취급한다. 이보다 오래된 값은 과거 자료로 표시한다.
 - 직접 수집 실패 또는 중단 시 보조 소스의 별도 스케줄러가 CSV를 수집한다. 검수된 데이터만 표시하며, 최신 직접 관측값을 더 오래된 아카이브로 덮어쓰지 않는다.
 - 스케줄러 상태, 예기치 않은 요청 실패, 429/Retry-After와 circuit 상태를 보존한다.

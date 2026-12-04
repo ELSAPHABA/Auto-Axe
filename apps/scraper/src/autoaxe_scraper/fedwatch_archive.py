@@ -74,6 +74,51 @@ def label(value: Any) -> tuple[tuple[int, int], bool]:
     return bp(value.removesuffix(" (Current)")), marker
 
 
+def check_comparison_columns(
+    rows: list[dict[str, Any]], *, current_key: str, comparison_keys: tuple[str, ...]
+) -> None:
+    """Validate upstream comparison distributions without treating them as new snapshots.
+
+    The tracker publishes independently rounded NOW / 1D / 1W / 1M columns.
+    A wholly absent historical column is not a zero-percent distribution; a
+    partially populated or malformed one is an invalid capture. This does not
+    interpolate, normalize or publish the historical comparison values.
+    """
+    for key in (current_key, *comparison_keys):
+        raw_values = [row.get(key) for row in rows]
+        present = [value is not None and value != "" for value in raw_values]
+        if not any(present) and key != current_key:
+            continue
+        if not all(present):
+            raise SchemaChanged("incomplete archived comparison column")
+        values = [probability(value) for value in raw_values]
+        # The upstream tracker emits a full column of zeros for some older
+        # 1M comparisons of distant meetings. No historical distribution was
+        # published in that case; never interpret 0% each as a valid 0%-sum
+        # distribution (nor apply this exception to the current NOW column).
+        if key != current_key and all(value == 0 for value in values):
+            continue
+        tolerance = sum(
+            (Decimal(1).scaleb(-len(str(value).partition(".")[2])) / 2 for value in raw_values),
+            Decimal(0),
+        )
+        if abs(sum(values, Decimal(0)) - 100) > min(tolerance, Decimal("0.5")):
+            raise SchemaChanged("archived comparison total mismatch")
+
+
+def check_most_likely(rows: list[dict[str, str]]) -> None:
+    """The CSV's highlight must agree with the actual maximum NOW probability."""
+    flags = [row["is_most_likely"] for row in rows]
+    if not any(flags):
+        return  # Older snapshots may omit highlight metadata entirely.
+    if any(flag not in {"0", "1"} for flag in flags):
+        raise SchemaChanged("invalid archive most-likely marker")
+    values = [probability(row["prob_now"]) for row in rows]
+    highest = max(values)
+    if [flag == "1" for flag in flags] != [v == highest and v > 0 for v in values]:
+        raise SchemaChanged("archive most-likely marker disagrees with probabilities")
+
+
 def normalize(
     snapshot: date, rows: list[tuple[date, str, Any]], *, today: date, file_format: str
 ) -> dict[str, Any]:
@@ -175,6 +220,26 @@ def parse_history(raw: bytes, *, today: date) -> dict[str, Any]:
                 latest_rows.append(row)
         if latest is None:
             raise SchemaChanged("empty archive history")
+        grouped: dict[date, list[dict[str, str]]] = {}
+        seen: set[tuple[date, tuple[int, int]]] = set()
+        for row in latest_rows:
+            meeting = day(row["meeting_date"])
+            band, _ = label(row["rate_range"])
+            key = (meeting, band)
+            if key in seen:
+                raise SchemaChanged("duplicate archived history row")
+            seen.add(key)
+            grouped.setdefault(meeting, []).append(row)
+        for meeting_rows in grouped.values():
+            for metadata in ("contract", "mid_price", "current_target_rate"):
+                if len({row[metadata] for row in meeting_rows}) != 1:
+                    raise SchemaChanged("inconsistent archive meeting metadata")
+            check_comparison_columns(
+                meeting_rows,
+                current_key="prob_now",
+                comparison_keys=("prob_1d", "prob_1w", "prob_1m"),
+            )
+            check_most_likely(meeting_rows)
         rows = [
             (day(row["meeting_date"]), row["rate_range"], row["prob_now"]) for row in latest_rows
         ]
@@ -211,13 +276,44 @@ def parse_daily(raw: bytes, *, snapshot: date, today: date) -> dict[str, Any]:
             if meeting_date in seen or not 1 <= len(meeting["rate_probabilities"]) <= 81:
                 raise SchemaChanged("archive JSON meeting duplicate or empty")
             seen.add(meeting_date)
+            check_comparison_columns(
+                meeting["rate_probabilities"],
+                current_key="now",
+                comparison_keys=("day1", "week1", "month1"),
+            )
             bands: set[tuple[int, int]] = set()
+            current: tuple[int, int] | None = None
+            subtotals = [Decimal(0), Decimal(0), Decimal(0)]
             for outcome in meeting["rate_probabilities"]:
-                band, _ = label(outcome["range"])
+                band, marked = label(outcome["range"])
                 if band in bands:
                     raise SchemaChanged("archive JSON duplicate range")
                 bands.add(band)
+                if marked:
+                    if current is not None:
+                        raise SchemaChanged("duplicate archive current target")
+                    current = band
                 rows.append((meeting_date, outcome["range"], outcome["now"]))
+            if current is None:
+                raise SchemaChanged("missing archive current target")
+            for outcome in meeting["rate_probabilities"]:
+                band, _ = label(outcome["range"])
+                index = 0 if band[0] < current[0] else 1 if band == current else 2
+                subtotals[index] += probability(outcome["now"])
+            summary = meeting.get("summary")
+            if summary is not None:
+                if not isinstance(summary, dict):
+                    raise SchemaChanged("invalid archive summary")
+                if summary:
+                    if set(summary) != {"ease", "no_change", "hike"}:
+                        raise SchemaChanged("invalid archive summary")
+                    for value, expected in zip(
+                        (summary["ease"], summary["no_change"], summary["hike"]),
+                        subtotals,
+                        strict=True,
+                    ):
+                        if abs(probability(value) - expected) > Decimal("0.5"):
+                            raise SchemaChanged("archive summary disagrees with probabilities")
         return normalize(snapshot, rows, today=today, file_format="json")
     except (UnicodeError, json.JSONDecodeError, KeyError, TypeError, AttributeError) as exc:
         raise SchemaChanged("invalid archive JSON") from exc

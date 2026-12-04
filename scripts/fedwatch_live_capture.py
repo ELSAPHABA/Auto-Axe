@@ -12,7 +12,7 @@ import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from fedwatch_live_probe import CACHE, reserve
+from fedwatch_live_probe import CACHE, ENTRIES, reserve
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "apps" / "scraper" / "src"))
@@ -27,10 +27,17 @@ from autoaxe_scraper.transport import SourceBlocked
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--execute", action="store_true")
+    parser.add_argument("--portal", choices=("ko", "cn"), default="ko")
     args = parser.parse_args()
     if not args.execute:
         parser.error("Use --execute to run exactly one browser capture")
-    public_path = CACHE / "fedwatch-public-entry.txt"
+    if args.portal == "cn" and os.getenv("AUTOAXE_FEDWATCH_CN_EGRESS_VERIFIED") != "1":
+        parser.error("CME China portal requires an independently verified egress grant")
+    public_path = CACHE / (
+        "fedwatch-cn-public-entry.txt"
+        if args.portal == "cn"
+        else "fedwatch-public-entry.txt"
+    )
     if not public_path.is_file():
         parser.error("public entry must be checked first")
     entry = frame_url(public_path.read_text(encoding="utf-8").strip())
@@ -38,6 +45,7 @@ def main() -> None:
         (ROOT / "docs/examples/fedwatch-v6.contract.example.json").read_text()
     )
     data.update(
+        source_url=ENTRIES[args.portal],
         frame_url=entry,
         permission_version=1,
         expires_at=(datetime.now(UTC) + timedelta(hours=6)).isoformat(),
