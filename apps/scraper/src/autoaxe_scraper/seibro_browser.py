@@ -1,11 +1,14 @@
-"""Bounded standard Chromium UI capture with Scrapling display parsing.
+"""Bounded SEIBro UI capture: Fetcher GET check -> Dynamic -> conditional Stealthy.
 
-No browser DB credentials, raw response extraction, API submission construction,
-stealth, retries or hidden-cell reads. External egress enforcement is mandatory.
+The GET is only a public page-shell preflight, not settlement data. All 15
+queries still require normal visible UI interaction within ONE browser page.
+No browser DB credentials, raw response extraction, handcrafted API requests,
+challenge solving, retries or hidden-cell reads. External egress is mandatory.
 """
 
 import argparse
 import json
+import os
 import re
 import sys
 from datetime import UTC, date, datetime
@@ -17,8 +20,9 @@ from zoneinfo import ZoneInfo
 
 from playwright.sync_api import BrowserContext, Locator, Page, Route
 from scrapling import Selector
-from scrapling.fetchers import DynamicSession
+from scrapling.fetchers import DynamicFetcher, StealthyFetcher
 
+from autoaxe_scraper.scrapling_chain import _sync_get
 from autoaxe_scraper.seibro_capture import (
     MAX_INPUT,
     SOURCE_URL,
@@ -26,6 +30,7 @@ from autoaxe_scraper.seibro_capture import (
     _unique_pairs,
     normalize_display,
 )
+from autoaxe_scraper.transport import ProviderHTTPError, SourceBlocked
 
 COUNTRIES = ("ALL", "US", "HK", "CN", "JP", "VN")
 COUNTRY_LABELS = ("전체", "미국", "홍콩", "중국", "일본", "베트남")
@@ -486,26 +491,72 @@ def _reservation(ticket: Any) -> tuple[str, list[tuple[str, str]], datetime, boo
     return ticket["country"], scopes, deadline, batch
 
 
-def capture(ticket: Any) -> dict[str, Any]:
-    country, scopes, deadline, batch = _reservation(ticket)
+def _preflight() -> None:
+    """Bounded GET of only the fixed public WebSquare shell.
+
+    A successful GET does NOT prove a TOP50 row exists. Provider rejection
+    or invalid content is terminal; only a transport exception may advance
+    to the required browser UI stage.
+    """
+    _sync_get(SOURCE_URL, 65_536, "html")
+
+
+def _capture_browser(
+    country: str,
+    scopes: list[tuple[str, str]],
+    deadline: datetime,
+    *,
+    stealth: bool,
+) -> dict[str, Any]:
     results: list[dict[str, Any]] = []
     errors: list[Exception] = []
-    # Scrapling owns the ordinary browser/context lifecycle. Install the
-    # context-level fence before fetch(), not inside its swallowed setup hook.
-    with DynamicSession(
-        headless=True,
-        google_search=False,
-        retries=1,
-        timeout=20_000,
-        load_dom=False,
-        network_idle=False,
-        extra_flags=[
+    fences: list[RequestFence] = []
+
+    def setup(page: Page) -> None:
+        # Scrapling silently swallows page_setup exceptions. Register default
+        # deny first; configure_context then registers the vetted last handler.
+        # Page context must be fenced BEFORE navigation to this WebSquare URL.
+        try:
+            context = page.context
+            context.route("**/*", lambda route: route.abort("blockedbyclient"))
+            fence = configure_context(context, deadline)
+            fences.append(fence)
+            context.on("page", lambda popup: popup.close())
+            page.on("dialog", lambda dialog: dialog.dismiss())
+            page.on("download", lambda download: download.cancel())
+        except Exception as exc:
+            errors.append(exc)
+
+    def action(page: Page) -> None:
+        # All scopes stay in ONE page/context and are complete or discarded
+        # together. A callback failure is terminal, not a retry signal.
+        try:
+            if len(fences) != 1 or errors:
+                raise ValueError("SEIBro pre-navigation fence missing")
+            fence = fences[0]
+            for period, basis in scopes:
+                if fence.failed or datetime.now(UTC) >= deadline or page.url != SOURCE_URL:
+                    raise ValueError("browser capture fence failed")
+                results.append(capture_page(page, country, period, basis, fence=fence))
+                if fence.failed or datetime.now(UTC) >= deadline or page.url != SOURCE_URL:
+                    raise ValueError("browser capture fence failed")
+        except Exception as exc:
+            errors.append(exc)
+
+    options: dict[str, Any] = {
+        "headless": True,
+        "google_search": False,
+        "retries": 1,
+        "timeout": 20_000,
+        "load_dom": False,
+        "network_idle": False,
+        "extra_flags": [
             "--disable-background-networking",
             "--disable-sync",
             "--disable-component-update",
             "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
         ],
-        additional_args={
+        "additional_args": {
             "chromium_sandbox": True,
             "accept_downloads": False,
             "service_workers": "block",
@@ -513,46 +564,62 @@ def capture(ticket: Any) -> dict[str, Any]:
             "ignore_default_args": False,
             "user_agent": None,
         },
-    ) as session:
-        context = session.context
-        if context is None:
-            raise ValueError("Scrapling context unavailable")
-        fence = configure_context(context, deadline)
+        "page_setup": setup,
+        "page_action": action,
+    }
+    if stealth:
+        options["solve_cloudflare"] = False
+        options["hide_canvas"] = False
+    fetch = StealthyFetcher.fetch if stealth else DynamicFetcher.fetch
+    try:
+        response = fetch(SOURCE_URL, **options)
+    except Exception as exc:
+        if errors or (fences and fences[0].failed) or datetime.now(UTC) >= deadline:
+            raise ValueError("SEIBro browser fence or capture failed") from exc
+        raise OSError("SEIBro browser transport unavailable") from exc
+    if response.status != 200:
+        raise ProviderHTTPError(
+            response.status, response.headers.get("retry-after") if response.headers else None
+        )
+    if errors:
+        raise ValueError("Scrapling page capture failed") from errors[0]
+    if (
+        len(fences) != 1
+        or fences[0].failed
+        or datetime.now(UTC) >= deadline
+        or response.url != SOURCE_URL
+        or response.history
+        or len(results) != len(scopes)
+    ):
+        raise ValueError("incomplete or blocked Scrapling capture")
+    return {"captures": results} if len(scopes) > 1 else results[0]
 
-        def setup(page: Page) -> None:
-            try:
-                context.on("page", lambda popup: popup.close())
-                page.on("dialog", lambda dialog: dialog.dismiss())
-                page.on("download", lambda download: download.cancel())
-            except Exception as exc:
-                fence.failed = True
-                errors.append(exc)
 
-        def action(page: Page) -> None:
-            # Scrapling logs and swallows callback exceptions; preserve them
-            # out of band and fail closed after the fetch.
-            try:
-                for period, basis in scopes:
-                    if fence.failed or datetime.now(UTC) >= deadline or page.url != SOURCE_URL:
-                        raise ValueError("browser capture fence failed")
-                    results.append(capture_page(page, country, period, basis, fence=fence))
-                    if fence.failed or datetime.now(UTC) >= deadline or page.url != SOURCE_URL:
-                        raise ValueError("browser capture fence failed")
-            except Exception as exc:
-                errors.append(exc)
-
-        response = session.fetch(SOURCE_URL, page_setup=setup, page_action=action)
-        if errors:
-            raise ValueError("Scrapling page capture failed") from errors[0]
-        if (
-            fence.failed
-            or datetime.now(UTC) >= deadline
-            or response.status != 200
-            or response.url != SOURCE_URL
-            or len(results) != len(scopes)
-        ):
-            raise ValueError("incomplete or blocked Scrapling capture")
-        return {"captures": results} if batch else results[0]
+def capture(ticket: Any) -> dict[str, Any]:
+    country, scopes, deadline, batch = _reservation(ticket)
+    # Both probe and browser fetch share the existing pre-authorized ticket.
+    # The probe validates only transport, never a complete WebSquare ranking.
+    if datetime.now(UTC) >= deadline:
+        raise ValueError("SEIBro reservation expired")
+    try:
+        _preflight()
+    except (ProviderHTTPError, SourceBlocked):
+        raise  # HTTP refusal and malformed page are never bypassed
+    except Exception:
+        pass  # transport failure may still attempt normal UI rendering
+    if datetime.now(UTC) >= deadline:
+        raise ValueError("SEIBro reservation expired after preflight")
+    try:
+        result = _capture_browser(country, scopes, deadline, stealth=False)
+    except OSError:
+        if os.environ.get("AUTOAXE_SEIBRO_STEALTH_EGRESS_VERIFIED") != "1":
+            raise
+        if datetime.now(UTC) >= deadline:
+            raise ValueError("SEIBro reservation expired before fallback") from None
+        result = _capture_browser(country, scopes, deadline, stealth=True)
+    if batch and (set(result) != {"captures"} or len(result["captures"]) != 15):
+        raise ValueError("incomplete SEIBro daily capture")
+    return result
 
 
 def main() -> None:
@@ -560,6 +627,8 @@ def main() -> None:
     parser.add_argument("--reserved-capture", action="store_true", required=True)
     parser.parse_args()
     try:
+        if os.environ.get("AUTOAXE_SEIBRO_BROWSER_EGRESS_VERIFIED") != "1":
+            raise ValueError("verified isolated SEIBro browser egress required")
         raw = sys.stdin.buffer.read(MAX_INPUT + 1)
         if len(raw) > MAX_INPUT:
             raise ValueError("reservation too large")

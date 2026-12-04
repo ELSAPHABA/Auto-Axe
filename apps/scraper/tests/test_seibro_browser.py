@@ -2,12 +2,229 @@
 
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
+from scrapling.fetchers import DynamicFetcher, StealthyFetcher
 
 browser = pytest.importorskip("autoaxe_scraper.seibro_browser", exc_type=ImportError)
 sync_playwright = pytest.importorskip("playwright.sync_api").sync_playwright
+
+
+def _single_ticket() -> dict:
+    return {
+        "country": "US",
+        "period": "1",
+        "basis": "4",
+        "permission_version": 1,
+        "deadline": (datetime.now(UTC) + timedelta(seconds=120)).isoformat(),
+    }
+
+
+def test_seibro_fetcher_preflight_then_dynamic_one_page(monkeypatch):
+    events = []
+    page = MagicMock()
+    page.url = browser.SOURCE_URL
+
+    def probe():
+        events.append("fetcher")
+
+    def dynamic(url, **kwargs):
+        events.append("dynamic")
+        assert url == browser.SOURCE_URL
+        assert kwargs["google_search"] is False
+        assert kwargs["additional_args"]["chromium_sandbox"] is True
+        kwargs["page_setup"](page)
+        kwargs["page_action"](page)
+        return SimpleNamespace(
+            status=200, url=url, history=False, headers={"content-type": "text/html"}
+        )
+
+    monkeypatch.setattr(browser, "_preflight", probe)
+    monkeypatch.setattr(DynamicFetcher, "fetch", dynamic)
+    monkeypatch.setattr(StealthyFetcher, "fetch", lambda *_a, **_k: pytest.fail("stealth"))
+    monkeypatch.setattr(
+        browser, "capture_page", lambda *_a, **_k: events.append("capture") or {"ok": True}
+    )
+    assert browser.capture(_single_ticket()) == {"ok": True}
+    assert events == ["fetcher", "dynamic", "capture"]
+    assert page.context.route.call_count >= 2
+    page.context.route_web_socket.assert_called_once()
+
+
+def test_seibro_all_scopes_one_dynamic_page(monkeypatch):
+    events = []
+    page = MagicMock()
+    page.url = browser.SOURCE_URL
+    monkeypatch.setattr(browser, "_preflight", lambda: events.append("fetcher"))
+
+    def dynamic(url, **kwargs):
+        events.append("dynamic")
+        kwargs["page_setup"](page)
+        kwargs["page_action"](page)
+        return SimpleNamespace(
+            status=200, url=url, history=False, headers={"content-type": "text/html"}
+        )
+
+    monkeypatch.setattr(DynamicFetcher, "fetch", dynamic)
+    monkeypatch.setattr(
+        browser,
+        "capture_page",
+        lambda page, country, period, basis, **kwargs: (
+            events.append((period, basis, id(page))) or {"period_code": period, "rank_basis": basis}
+        ),
+    )
+    ticket = daily_ticket()
+    result = browser.capture(ticket)
+    assert len(result["captures"]) == 15
+    assert events[:2] == ["fetcher", "dynamic"]
+    assert [(item[0], item[1]) for item in events[2:]] == [
+        (v["period"], v["basis"]) for v in ticket["scopes"]
+    ]
+    assert len({item[2] for item in events[2:]}) == 1
+
+
+@pytest.mark.parametrize("status", [401, 403, 418, 429, 500])
+def test_seibro_preflight_http_rejection_never_launches_browser(monkeypatch, status):
+    from autoaxe_scraper.transport import ProviderHTTPError
+
+    monkeypatch.setattr(
+        browser, "_preflight", lambda: (_ for _ in ()).throw(ProviderHTTPError(status, None))
+    )
+    monkeypatch.setattr(DynamicFetcher, "fetch", lambda *_a, **_k: pytest.fail("dynamic"))
+    monkeypatch.setattr(StealthyFetcher, "fetch", lambda *_a, **_k: pytest.fail("stealth"))
+    with pytest.raises(ProviderHTTPError) as caught:
+        browser.capture(_single_ticket())
+    assert caught.value.status == status
+
+
+def test_seibro_transport_failure_stealth_only_when_egress_verified(monkeypatch):
+    events = []
+    monkeypatch.setattr(browser, "_preflight", lambda: events.append("fetcher"))
+    monkeypatch.setattr(
+        browser,
+        "_capture_browser",
+        lambda country, scopes, deadline, *, stealth: (
+            events.append("stealth" if stealth else "dynamic")
+            or ({"ok": True} if stealth else (_ for _ in ()).throw(OSError("transport")))
+        ),
+    )
+    monkeypatch.delenv("AUTOAXE_SEIBRO_STEALTH_EGRESS_VERIFIED", raising=False)
+    with pytest.raises(OSError):
+        browser.capture(_single_ticket())
+    assert events == ["fetcher", "dynamic"]
+    events.clear()
+    monkeypatch.setenv("AUTOAXE_SEIBRO_STEALTH_EGRESS_VERIFIED", "1")
+    assert browser.capture(_single_ticket()) == {"ok": True}
+    assert events == ["fetcher", "dynamic", "stealth"]
+
+
+def test_seibro_failed_capture_or_schema_is_terminal(monkeypatch):
+    stages = []
+    monkeypatch.setenv("AUTOAXE_SEIBRO_STEALTH_EGRESS_VERIFIED", "1")
+    monkeypatch.setattr(browser, "_preflight", lambda: None)
+    monkeypatch.setattr(
+        browser,
+        "_capture_browser",
+        lambda country, scopes, deadline, *, stealth: (
+            stages.append(stealth) or (_ for _ in ()).throw(ValueError("incomplete result"))
+        ),
+    )
+    with pytest.raises(ValueError, match="incomplete result"):
+        browser.capture(_single_ticket())
+    assert stages == [False]
+
+
+def test_seibro_dynamic_http_418_is_terminal(monkeypatch):
+    from autoaxe_scraper.transport import ProviderHTTPError
+
+    monkeypatch.setattr(browser, "_preflight", lambda: None)
+    monkeypatch.setenv("AUTOAXE_SEIBRO_STEALTH_EGRESS_VERIFIED", "1")
+    monkeypatch.setattr(
+        DynamicFetcher,
+        "fetch",
+        lambda url, **kwargs: SimpleNamespace(status=418, url=url, history=False, headers={}),
+    )
+    monkeypatch.setattr(StealthyFetcher, "fetch", lambda *_a, **_k: pytest.fail("stealth"))
+    with pytest.raises(ProviderHTTPError) as caught:
+        browser.capture(_single_ticket())
+    assert caught.value.status == 418
+
+
+def test_seibro_fallback_never_enabled_after_fence_failure(monkeypatch):
+
+    monkeypatch.setenv("AUTOAXE_SEIBRO_STEALTH_EGRESS_VERIFIED", "1")
+    monkeypatch.setattr(browser, "_preflight", lambda: None)
+
+    def broken(url, **kwargs):
+        page = MagicMock()
+        page.url = browser.SOURCE_URL
+        kwargs["page_setup"](page)
+        raise TimeoutError("route failed")
+
+    monkeypatch.setattr(DynamicFetcher, "fetch", broken)
+    monkeypatch.setattr(StealthyFetcher, "fetch", lambda *_a, **_k: pytest.fail("stealth"))
+    monkeypatch.setattr(
+        browser, "configure_context", lambda ctx, deadline: SimpleNamespace(failed=True)
+    )
+    with pytest.raises(ValueError, match="fence"):
+        browser.capture(_single_ticket())
+
+
+def test_seibro_stealth_fetcher_uses_same_fenced_visible_page(monkeypatch):
+    page = MagicMock()
+    page.url = browser.SOURCE_URL
+    recorded = []
+
+    def fake_stealth(url, **kwargs):
+        recorded.append("stealth")
+        assert url == browser.SOURCE_URL
+        assert kwargs["solve_cloudflare"] is False
+        assert kwargs["hide_canvas"] is False
+        assert kwargs["additional_args"]["chromium_sandbox"] is True
+        kwargs["page_setup"](page)
+        kwargs["page_action"](page)
+        return SimpleNamespace(
+            status=200, url=url, history=False, headers={"content-type": "text/html"}
+        )
+
+    monkeypatch.setattr(StealthyFetcher, "fetch", fake_stealth)
+    monkeypatch.setattr(
+        browser, "capture_page", lambda *_a, **_k: recorded.append("visible UI") or {"ok": True}
+    )
+    result = browser._capture_browser(
+        "US",
+        [("1", "4")],
+        datetime.now(UTC) + timedelta(seconds=110),
+        stealth=True,
+    )
+    assert result == {"ok": True}
+    assert recorded == ["stealth", "visible UI"]
+    assert page.context.route.call_count >= 2
+    page.context.route_web_socket.assert_called_once()
+
+
+def test_seibro_preflight_is_exact_html_get(monkeypatch):
+    calls = []
+
+    def fetch(url, maximum, media):
+        calls.append((url, maximum, media))
+        return b"<html>WebSquare shell</html>"
+
+    monkeypatch.setattr(browser, "_sync_get", fetch)
+    browser._preflight()
+    assert calls == [(browser.SOURCE_URL, 65_536, "html")]
+
+
+def test_seibro_cli_requires_independent_egress_review(monkeypatch):
+    import sys
+
+    monkeypatch.setattr(sys, "argv", ["seibro_browser", "--reserved-capture"])
+    monkeypatch.delenv("AUTOAXE_SEIBRO_BROWSER_EGRESS_VERIFIED", raising=False)
+    monkeypatch.setattr(browser, "capture", lambda ticket: pytest.fail("unverified launch"))
+    with pytest.raises(SystemExit, match="blocked or invalid"):
+        browser.main()
 
 
 @pytest.mark.parametrize(
@@ -97,7 +314,7 @@ def test_websocket_is_closed_and_no_cross_navigation():
 
 def test_missing_or_expired_ticket_never_launches(monkeypatch):
     launch = MagicMock()
-    monkeypatch.setattr(browser, "DynamicSession", launch)
+    monkeypatch.setattr(DynamicFetcher, "fetch", launch)
     with pytest.raises(ValueError):
         browser.capture({})
     with pytest.raises(ValueError):
@@ -261,7 +478,7 @@ def daily_ticket():
 
 def test_batch_reservation_requires_complete_unique_us_scopes(monkeypatch):
     launch = MagicMock()
-    monkeypatch.setattr(browser, "DynamicSession", launch)
+    monkeypatch.setattr(DynamicFetcher, "fetch", launch)
     ticket = daily_ticket()
     assert set(browser._reservation(ticket)[1]) == set(browser.DAILY_SCOPES)
     for invalid in (
@@ -336,6 +553,7 @@ def batch_html_fixture():
 def test_daily_batch_chromium_all_15_scopes(monkeypatch):
     requests = []
     contexts = []
+    monkeypatch.setattr(browser, "_preflight", lambda: None)
 
     def local_only(context, deadline=None):
         contexts.append(context)

@@ -127,3 +127,12 @@ Scrapling 0.4.15의 DynamicSession이 일반 Chromium을 시작하고 종료한�
 - 기존 정확 일치만 허용한 검증은 실제 표시값을 거부했다. 순매수 기준 browser_capture의 정수 USD에서만 ±1을 허용한다. 원본 순매수를 수정하지 않으며 숨은 합계는 읽지 않는다. 합계는 표시 매수+매도에서 파생한다. 수집기·backend 검증·0025 DB constraint가 일치하며, DB의 net_display_rounding_usd에 원본−계산 차이 및 provenance를 보존한다. 기타 기준과 수동 입력의 산술 검증 및 기존 DB 행의 의미는 그대로 유지한다.
 - 실제 3개월 query POST 약 13초, 6개월 매수·매도 약 29초, 6개월 순매수 30초 초과를 관측했다. 정상 POST XHR/fetch 최대 90초 및 UI 결과 확인 105초, 최초 제어 표시 대기 30초, fence 오류 시 즉시 중단을 적용한다. 전체 예약 deadline, 400 요청 및 응답 byte budget, 무재시도·무redirect·권한/승격 계약 유지. 1년 응답 시간은 미측정.
 - 실사이트 결과: 여러 개발 세션에서 1주/1개월/3개월 매수·매도·순매수 및 6개월 매수·매도 각각 50행, 11/15 scope 총 550행을 backend normalize_capture까지 검증했다. 6개월 순매수 timeout; 최종 검수는 페이지 초기 이미지 요청 socket hang up으로 중단, 1년 3종 미검증. 단일 실제 15-scope 일괄 성공·운영 권한/egress는 미확인. [Session26](../../.ai-context/phases/phase-02/2026-11-28-26.md).
+
+## 11. 2026-12-04 SEIBro Scrapling 단계 통합
+
+- `Fetcher.get()` 정적 GET → `DynamicFetcher.fetch()` 정상 WebSquare UI → 별도 승인 시 `StealthyFetcher.fetch()` 조건부 fallback을 적용했다. GET 성공은 로더 접근 성공일 뿐, 실제 TOP50를 생성하지 못한다. 따라서 정적 페이지 성공 이후에도 브라우저의 화면 제어가 필수다.
+- Dynamic/Stealthy 양쪽 모두 기존의 **한 브라우저 페이지에서 15개 scope**, 실제 클릭·라디오/기간 값 재확인, 표시된 50개행/통화/반올림·freshness 증거, HTTP/WS 요청 펜스, 최대 400회/48 MiB 및 전체 일괄 마감시간을 유지한다. 하나라도 실패하면 전체 배치가 DB로 전달되지 않는다.
+- HTTP 거부(401/403/418/429/기타 비200), 리다이렉트, 응답 스키마/페이지 값 불일치, 날짜/행 데이터 검증 실패, 리소스 제한/접근 펜스 실패에는 fallback하지 않는다. 전송 예외에 한해 브라우저 재시도가 가능하며, 마지막 Stealthy 단계는 `AUTOAXE_SEIBRO_STEALTH_EGRESS_VERIFIED=1`을 별도로 확인한다. Cloudflare challenge solving은 끈다.
+- 실사이트의 고정 WebSquare URL을 `Fetcher.get()`으로 **단발 실측**하여 HTTP **200**, `text/html`, **1,048 bytes**, 약 **0.41초**를 확인했다. 완전한 실제 15개 범위 수집은 이번 버전에서 재검증되지 않았다. 운영용 외부 차단 네트워크 `AUTOAXE_SEIBRO_RESTRICTED_EGRESS_NETWORK`가 개발 PC에 없어 운영 container egress 증명과 실제 DB 저장 권한 활성화는 수행하지 않았다.
+- 각 브라우저 이미지의 Patchright/Playwright Chromium이 서로 다른 바이너리를 요구한다는 점을 확인하고 `apps/scraper/Dockerfile`에 Patchright Chromium 설치를 추가했다. 전용 `seibro-browser` Docker 이미지 빌드 성공(약 3.92 GB). **무네트워크·read-only·seccomp·non-root** 환경에서 `DynamicFetcher` 15-scope × 50행 = **750행 모의 UI 검증 성공**, `StealthyFetcher` 순매수 기준 50행 모의 UI 검증 성공. 후자의 최초 실행은 `pids_limit=128`에서 Chromium 시작 타임아웃/스레드 생성 실패가 발생했으나, `pids_limit=256`으로 변경한 뒤 sandbox·seccomp을 유지하면서 성공했다. 이 결과는 실사이트 TOP50 자료가 아니다.
+- 기존 소스/어댑터 grant, 24시간 영속 예약, 폐기형 DB 테스트, 원자적 15 scope 승격, 거래 가능 여부/UNKNOWN 규칙은 변경하지 않았다.

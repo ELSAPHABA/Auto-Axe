@@ -39,6 +39,10 @@ def main() -> None:
         if args.command in ("capture-browser", "capture-daily", "run-daily"):
             if not os.getenv("AUTOAXE_SEIBRO_RESTRICTED_EGRESS_NETWORK"):
                 raise PermissionDenied("externally enforced browser network required")
+            # Check BEFORE durable 24-hour reserve_daily/reserve_browser.
+            # A missing browser egress approval must not consume today's slot.
+            if os.getenv("AUTOAXE_SEIBRO_BROWSER_EGRESS_VERIFIED") != "1":
+                raise PermissionDenied("SEIBro browser egress verification required")
             if args.command == "run-daily":
                 run_daily_loop(dsn)
             elif args.command == "capture-daily":

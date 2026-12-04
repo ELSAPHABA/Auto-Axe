@@ -11,6 +11,11 @@ services:
       context: ../..
       dockerfile: apps/scraper/Dockerfile
       target: seibro-browser
+    environment:
+      # Independent egress-fence verification required in addition to the
+      # external dedicated allowlisted network supplied below.
+      AUTOAXE_SEIBRO_BROWSER_EGRESS_VERIFIED: ${AUTOAXE_SEIBRO_BROWSER_EGRESS_VERIFIED:-0}
+      AUTOAXE_SEIBRO_STEALTH_EGRESS_VERIFIED: ${AUTOAXE_SEIBRO_STEALTH_EGRESS_VERIFIED:-0}
     stdin_open: true
     tty: false
     networks: [seibro-restricted-egress]
@@ -20,7 +25,9 @@ services:
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true", "seccomp:./security/chromium-seccomp.json"]
     shm_size: 128m
-    pids_limit: 128
+    # Patchright Chromium needs more threads than the historical 128 PID cap.
+    # Keep a bounded 256 cap; retain sandbox, seccomp and dropped capabilities.
+    pids_limit: 256
     mem_limit: 1024m
     cpus: 1.0
     init: true

@@ -205,6 +205,26 @@ the real rendered result and the restricted egress configuration. Use an
 administrator grant in `ops.seibro_adapter_grants` tied to the current
 source permission version (adapter/schema version 1, interval_seconds 86400,
 real reviewer_ref and evidence_ref). Do not seed synthetic grants in production.
+The new SEIBro transport runs `Fetcher.get()` only for the fixed WebSquare
+loader, then `DynamicFetcher.fetch()` for the 15 visible UI queries. A
+`StealthyFetcher.fetch()` retry is permitted only after a browser transport
+exception, in the **same independently reviewed egress network**. Provider HTTP
+denial, redirects, malformed HTML, UI mismatch, partial TOP50, missing
+freshness evidence and fence failure never trigger a retry. SEIBro still
+requires all 15 results from one browser page for atomic promotion.
+
+In addition to supplying `AUTOAXE_SEIBRO_RESTRICTED_EGRESS_NETWORK`, set
+`AUTOAXE_SEIBRO_BROWSER_EGRESS_VERIFIED=1` only after verifying its external
+network filter. Without it, the one-shot browser command fails closed before
+reading a reservation. The optional last stage requires a **second** flag,
+`AUTOAXE_SEIBRO_STEALTH_EGRESS_VERIFIED=1`, which defaults to off. Both flags
+must never substitute for a source-specific fetch/storage permission grant or
+independently reviewed adapter evidence. The image includes both pinned
+Playwright Chromium and Patchright Chromium binaries. The `pids_limit: 256`
+is deliberate: Patchright Chromium exceeded the earlier 128-PID cap.
+The image keeps the checked-in seccomp profile, non-root sandbox and resource
+limits. Offline container tests validate 15 DynamicFetcher scopes and one
+StealthyFetcher TOP50 scope.
 The source's `allow_trading` controls trading eligibility; LIVE order
 approval is separate. Rebuild the browser image after source changes:
 
