@@ -39,4 +39,10 @@
 - `apps/backend/src/autoaxe/application/seibro_browser_runner.py`: 단일 worker 최대 **240초**, 15-scope worker 최대 **900초**로 조정. 영속 source-wide 수집 간격 **86400초**, grant 검증, reserve-before-launch, 원자적 15-scope 승격은 유지. 운영 티켓의 조회 순서를 이번 완전 성공과 동일한 **1년 우선**으로 변경하고 `normalize_daily()`의 반환 순서는 기존 정순 표준 그대로 유지한다.
 - 실행/수집 재시도 없음. 운영용 외부 네트워크·약관/수집 권한 검증 없이는 운영 자동 수집 비활성 유지.
 
+## 최종 이미지 및 회귀 검증
+
+- 변경된 소스로 `apps/scraper/Dockerfile`의 `seibro-browser` 타깃을 실제 Docker에서 **재빌드 성공** (`autoaxe-seibro-browser:live-verified` 로컬 태그; 원격 이미지 레지스트리에 배포하지 않음).
+- `--network none`, non-root `10003`, read-only rootfs, `no-new-privileges`, 체크인된 Chromium seccomp, `pids_limit=256`, 메모리 1 GiB, 샌드박스 유지한 새 이미지에서 `DynamicFetcher` **15개 모의 UI scope·750행** 검증 및 `StealthyFetcher` **1개 모의 UI scope·50행** 검증을 모두 통과했다. 컨테이너 테스트는 실제 SEIBro 네트워크 요청을 허용하지 않았다.
+- 백엔드 SEIBro 예약/승격 관련 회귀 **40 passed**, Scraper SEIBro UI 관련 회귀 **41 passed**. Ruff·mypy·Compose 구성 검증 통과. 테스트에 나타나는 종료 시 Playwright 비동기 연결 경고는 실패와 별개이며, 운영 중 브라우저 불안정성이 절대 없다는 의미는 아니다.
+
 **판정:** 정상 공개 UI를 통한 **실제 15/15 수집 및 백엔드 정규화 기술 검증 성공**. 운영 네트워크·원천 허가·실값 DB 승격까지 검증됐다는 의미는 아님.
