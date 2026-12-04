@@ -45,7 +45,10 @@ class Fence:
             raise SchemaChanged("unreviewed FedWatch parent URL")
         self.parent_url = parent_url
         # Only the selected parent is allowed in a browser session.
-        self.hosts = frozenset({urlsplit(parent_url).hostname, "cmegroup-tools.quikstrike.net"})
+        parent_host = urlsplit(parent_url).hostname
+        if parent_host is None:
+            raise SchemaChanged("invalid FedWatch parent host")
+        self.hosts = frozenset({parent_host, "cmegroup-tools.quikstrike.net"})
         if postback_target is not None and (
             len(postback_target) > 256
             or not re.fullmatch(r"[A-Za-z0-9_]+(?:\$[A-Za-z0-9_]+)+", postback_target)
