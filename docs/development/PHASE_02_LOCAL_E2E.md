@@ -33,6 +33,6 @@ apps/scraper/.venv/Scripts/python.exe -m pytest apps/scraper/tests/test_worker.p
 apps/backend/.venv/Scripts/python.exe -m pytest apps/backend/tests/test_scrape_broker_mtls.py -q -k test_cnn_worker_mtls_to_reviewed_graphs_and_bff
 ```
 
-첫 번째 Compose 테스트는 실제 DB 도메인 함수와 Scraper의 JSON 정규화 함수를 사용하며, 원본 수집 소켓을 합성 자료로 대체한다. mTLS 브로커 및 실제 Scraper worker를 포함하는 검증은 별도 임시 PostgreSQL17 테스트 컨테이너에서 실행한다. 로그인되지 않은 API 401, 테스트 세션을 통한 BFF/그래프 API 200, UI 세부 지표와 정규화 점수 전환, HTTP 429와 Retry-After 900초에 따른 DB circuit 차단을 확인한다. 임시 브라우저 세션 파일은 성공 여부와 무관하게 제거한다. 스크린샷은 `.phase0-cache/`에 저장되며 Git에서 무시된다.
+첫 번째 Compose 테스트는 실제 DB 도메인 함수와 Scraper의 JSON 정규화 함수를 사용하며, 원본 수집 소켓을 합성 자료로 대체한다. mTLS 브로커 및 실제 Scraper worker를 포함하는 검증은 별도 임시 PostgreSQL17 테스트 컨테이너에서 실행한다. 로그인되지 않은 API 401, 테스트 세션을 통한 BFF/그래프 API 200, UI 세부 지표와 정규화 점수 전환, HTTP 429와 Retry-After 900초에 따른 DB circuit 차단을 확인한다. 실제 URL에서 관측된 HTTP 418도 재현해 영속 차단, 원인 표시 보존, 기존 검수 데이터 보존 및 UI의 과거 값 안내를 검증한다. 임시 브라우저 세션 파일은 성공 여부와 무관하게 제거한다. 스크린샷은 `.phase0-cache/`에 저장되며 Git에서 무시된다.
 
 실제 CNN 수집 권한·운영용 OIDC/egress 구성·실원본 파싱·장기 안정성은 이 합성 E2E 테스트만으로 확인되지 않는다.

@@ -223,6 +223,7 @@ def test_cnn_uses_only_fixed_json_and_retains_original_timestamp(cnn_document):
     "body,status",
     [
         (b"{}", 403),
+        (b"{}", 418),
         (b"{}", 429),
         (b"{}", 302),
         (b"{}", 200),

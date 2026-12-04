@@ -121,6 +121,7 @@ def test_worker_never_dials_provider_without_valid_lease(monkeypatch, mode):
             {"reason": "http", "http_status": 429, "retry_header": "900"},
         ),
         (worker.ProviderHTTPError(403, None), {"reason": "http", "http_status": 403}),
+        (worker.ProviderHTTPError(418, None), {"reason": "http", "http_status": 418}),
         (worker.SourceBlocked("untrusted response"), {"reason": "schema"}),
         (OSError("timeout"), {"reason": "transport"}),
     ],

@@ -46,6 +46,9 @@ def main() -> None:
             panel = page.locator('section[aria-label="CNN 공포·탐욕 분석"]')
             panel.wait_for(state="visible", timeout=20000)
             panel.get_by_text("종합 32", exact=False).wait_for(timeout=20000)
+            panel.get_by_text(
+                "CNN 자동 수집이 중단된 상태입니다.", exact=False
+            ).wait_for(timeout=10000)
             assert "Fear" in panel.inner_text()
             assert panel.get_by_label("지표").locator("option").count() == 8
             assert (

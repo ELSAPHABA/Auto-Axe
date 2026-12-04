@@ -187,7 +187,19 @@ def schedule_due(conn: Connection[Any], source: str) -> str:
                AND schedule_interval_seconds IS NOT NULL AND status IN ('queued','leased')""",
             (source,),
         )
-        health(conn, source, "blocked", "scrape_permission_or_adapter_required")
+        circuit = conn.execute(
+            """SELECT c.reason FROM ops.poll_circuits c
+               JOIN catalog.source_registry r USING(source_id)
+               WHERE c.source_id=%s AND c.permission_version=r.permission_version
+                 AND (c.blocked OR c.retry_at>clock_timestamp())""",
+            (source,),
+        ).fetchone()
+        health(
+            conn,
+            source,
+            "blocked",
+            circuit[0] if circuit else "scrape_permission_or_adapter_required",
+        )
         return "blocked"
     if source == ARCHIVE_SOURCE:
         # The archive and primary scheduler may run independently. Serialize
@@ -666,7 +678,9 @@ def fail(
     assert stamp is not None
     now = stamp[0]
     delay = max(row[1], retry_after(1, retry_header, now))
-    blocked = reason == "schema" or http_status in (401, 403) or delay > 604800
+    # 418 is used by providers as an automated-access rejection. Treat it
+    # conservatively as a persistent block, not a periodic retry signal.
+    blocked = reason == "schema" or http_status in (401, 403, 418) or delay > 604800
     if retry_header and retry_header.strip().isdigit() and len(retry_header.strip()) > 7:
         blocked = True
     until = None if blocked else now + timedelta(seconds=delay)

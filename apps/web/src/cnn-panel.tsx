@@ -42,8 +42,10 @@ const headline = "fear_and_greed_historical";
 
 export function CnnPanel() {
   const snapshot = useAuthorizedSnapshot();
-  const allowed =
-    snapshot?.data.some((p) => p.series_id === "CNN_FEAR_GREED_CNN") === true;
+  const point = snapshot?.data.find(
+    (p) => p.series_id === "CNN_FEAR_GREED_CNN",
+  );
+  const allowed = point !== undefined;
   const query = useQuery({
     queryKey: ["authorized", "cnn", "graphs"],
     queryFn: getCnnGraphs,
@@ -57,6 +59,12 @@ export function CnnPanel() {
       <p className="subline">
         검수된 CNN 과거 그래프 · 실시간 VIX 및 거래 신호와 분리
       </p>
+      {point?.collector_status === "blocked" && (
+        <p role="status" className="indicator-note">
+          CNN 자동 수집이 중단된 상태입니다. 아래 값은 마지막 검수 기록이며 최신
+          수치가 아닐 수 있습니다.
+        </p>
+      )}
       {!allowed || query.isError ? (
         <p className="panel-empty">수집·열람 권한 또는 연결 미확인</p>
       ) : query.isPending ? (

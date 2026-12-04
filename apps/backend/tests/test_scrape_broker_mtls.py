@@ -668,6 +668,40 @@ def test_cnn_worker_mtls_to_reviewed_graphs_and_bff(tmp_path, monkeypatch):
                     "SELECT count(*) FROM indicators.cnn_graph_points"
                 ).fetchone() == (27,)
 
+            # A real HTTP 418 was observed from the fixed CNN JSON endpoint.
+            # Ensure the worker records the failure through mTLS while keeping
+            # previously published readings and preventing automatic retries.
+            with psycopg.connect(admin, dbname="autoaxe_market") as conn:
+                conn.execute(
+                    "UPDATE ops.scrape_schedule SET "
+                    "next_due_at=clock_timestamp()-interval '1 second' "
+                    "WHERE source_id='cnn'"
+                )
+            with psycopg.connect(market) as conn:
+                assert schedule_due(conn, "cnn") == "scheduled"
+
+            def rejected_fetch(*, permit):
+                permit()
+                raise worker.ProviderHTTPError(418, None)
+
+            monkeypatch.setattr(worker, "fetch_cnn_fear_greed", rejected_fetch)
+            assert worker.run_once(broker, "cnn") == "failed"
+            with psycopg.connect(market) as conn:
+                assert conn.execute(
+                    "SELECT blocked,retry_at,reason FROM ops.poll_circuits WHERE source_id='cnn'"
+                ).fetchone() == (True, None, "http_418")
+                assert conn.execute(
+                    "SELECT status,reason FROM ops.collector_health "
+                    "WHERE series_id='CNN_FEAR_GREED_CNN'"
+                ).fetchone() == ("blocked", "http_418")
+                assert schedule_due(conn, "cnn") == "blocked"
+                assert conn.execute(
+                    "SELECT count(*) FROM market.observations WHERE series_id='CNN_FEAR_GREED_CNN'"
+                ).fetchone() == (1,)
+                assert conn.execute(
+                    "SELECT count(*) FROM indicators.cnn_graph_points"
+                ).fetchone() == (27,)
+
         issuer = "https://idp.example.test/realms/fixture"
         owner = issuer + "|cnn-owner"
         with psycopg.connect(admin, dbname="autoaxe_app") as conn:

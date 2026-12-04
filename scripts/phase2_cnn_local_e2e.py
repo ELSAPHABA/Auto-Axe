@@ -240,6 +240,66 @@ def main() -> None:
         )
         assert schedule_due(conn, SOURCE) == "blocked"
 
+    # Fixture-only clock advance to test the actual HTTP 418 observed from
+    # CNN: unlike 429, it must require intervention, never a timed retry.
+    with psycopg.connect(admin_dsn, dbname="autoaxe_market") as admin:
+        admin.execute(
+            "UPDATE ops.poll_circuits SET retry_at=clock_timestamp()-interval '1 second' "
+            "WHERE source_id=%s",
+            (SOURCE,),
+        )
+        admin.execute(
+            "UPDATE ops.scrape_schedule SET next_due_at=clock_timestamp()-interval '1 second' "
+            "WHERE source_id=%s",
+            (SOURCE,),
+        )
+    with psycopg.connect(runtime_dsn) as conn:
+        assert schedule_due(conn, SOURCE) == "scheduled"
+    with psycopg.connect(runtime_dsn) as conn:
+        third = claim(conn, source=SOURCE, scheduled_only=True)
+        assert third is not None
+        assert (
+            fail(
+                conn,
+                third.job_id,
+                SOURCE,
+                third.lease_token,
+                third.nonce,
+                reason="http",
+                http_status=418,
+            )
+            == "failed"
+        )
+    with psycopg.connect(runtime_dsn) as conn:
+        assert conn.execute(
+            "SELECT blocked,retry_at,reason FROM ops.poll_circuits WHERE source_id=%s",
+            (SOURCE,),
+        ).fetchone() == (True, None, "http_418")
+        assert schedule_due(conn, SOURCE) == "blocked"
+        assert conn.execute(
+            "SELECT status,reason FROM ops.collector_health WHERE series_id=%s",
+            (SERIES,),
+        ).fetchone() == ("blocked", "http_418")
+        assert (
+            conn.execute(
+                "SELECT count(*) FROM market.observations WHERE series_id=%s "
+                "AND permission_version=%s",
+                (SERIES, version),
+            ).fetchone()[0]
+            == 1
+        )
+
+    with httpx.Client(
+        base_url="http://api:8000", trust_env=False, timeout=10
+    ) as client:
+        client.cookies.set("__Host-autoaxe-sid", session, path="/")
+        response = client.get("/api/v1/dashboard/authorized/snapshot")
+        assert response.status_code == 200
+        point = next(
+            row for row in response.json()["data"] if row["series_id"] == SERIES
+        )
+        assert point["value"] == "32" and point["collector_status"] == "blocked"
+
     cache = Path(os.environ["AUTOAXE_E2E_CACHE"])
     cache.mkdir(parents=True, exist_ok=True)
     secret_path = cache / "phase2-cnn-e2e-session.json"
@@ -254,7 +314,7 @@ def main() -> None:
                 "graph_keys": 17,
                 "graph_points": 27,
                 "bff": "401/200",
-                "failed_request_circuit": "429:900",
+                "failed_request_circuit": "429:900;418:persistent_block",
                 "browser_session_saved": True,
             }
         )

@@ -618,6 +618,7 @@ function MarketThermometer() {
   );
   const score = point?.value == null ? NaN : Number(point.value);
   const valid = Number.isFinite(score) && score >= 0 && score <= 100;
+  const blocked = point?.collector_status === "blocked";
   return (
     <section className="panel thermometer-panel" aria-label="시장 온도계">
       <div>
@@ -653,6 +654,7 @@ function MarketThermometer() {
         </div>
       </div>
       <p className="indicator-note">
+        {blocked && "CNN 자동 수집 중단 · 과거 검수값 표시 · "}
         {valid
           ? "원본 시각: " +
             (point?.source_event_at ?? "미확인") +
