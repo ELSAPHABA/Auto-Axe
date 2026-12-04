@@ -5,19 +5,22 @@ services:
     build:
       context: ../..
       dockerfile: apps/backend/Dockerfile
-      target: pizzint-collector
+      target: ${AUTOAXE_PIZZINT_IMAGE_TARGET:-pizzint-collector}
     environment:
       AUTOAXE_MARKET_RUNTIME_DSN: ${AUTOAXE_MARKET_RUNTIME_DSN:?set the existing market runtime DSN}
       AUTOAXE_LIVE_ENABLED: "false"
       AUTOAXE_EXTERNAL_MCP_ENABLED: "false"
+      AUTOAXE_PIZZINT_SCRAPLING_EGRESS_VERIFIED: ${AUTOAXE_PIZZINT_SCRAPLING_EGRESS_VERIFIED:-0}
+      AUTOAXE_PIZZINT_BROWSER_EGRESS_VERIFIED: ${AUTOAXE_PIZZINT_BROWSER_EGRESS_VERIFIED:-0}
     networks: [market, egress]
     read_only: true
     tmpfs: ["/tmp"]
     cap_drop: [ALL]
-    security_opt: ["no-new-privileges:true"]
-    pids_limit: 64
-    mem_limit: 256m
-    cpus: 0.5
+    security_opt: ["no-new-privileges:true", "seccomp:./security/chromium-seccomp.json"]
+    shm_size: 256m
+    pids_limit: 256
+    mem_limit: 1g
+    cpus: 1.0
     init: true
     restart: unless-stopped
     stop_grace_period: 30s

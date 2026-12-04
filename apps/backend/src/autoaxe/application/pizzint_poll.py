@@ -106,7 +106,7 @@ def _failure(conn: Connection[Any], version: int, exc: Exception) -> str:
         if isinstance(exc, FetchError):
             now = _clock(conn)
             delay = retry_after(1, exc.retry_header, now)
-            blocked = exc.status in (401, 403) or delay > 604800
+            blocked = exc.status in (401, 403, 418) or delay > 604800
             retry = None if blocked else now + timedelta(seconds=max(PERIOD_SECONDS, delay))
             conn.execute(
                 """INSERT INTO ops.poll_circuits VALUES ('pizzint',%s,%s,%s,%s)

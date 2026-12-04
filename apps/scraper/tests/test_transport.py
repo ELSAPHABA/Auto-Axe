@@ -191,6 +191,99 @@ def test_pizzint_uses_documented_public_json_api_only():
     assert conn.closed
 
 
+def test_pizzint_scrapling_chain_is_connected_to_actual_parser(monkeypatch):
+    from autoaxe_scraper import scrapling_chain
+
+    monkeypatch.setenv("AUTOAXE_PIZZINT_SCRAPLING_EGRESS_VERIFIED", "1")
+    monkeypatch.setenv("AUTOAXE_PIZZINT_BROWSER_EGRESS_VERIFIED", "1")
+    stages = []
+    raw = (
+        b'{"success":true,"defcon_level":3,"timestamp":"2026-11-27T00:00:00Z",'
+        b'"restaurants":[{"name":"discard this complete raw record"}]}'
+    )
+    monkeypatch.setattr(scrapling_chain, "public_addresses", lambda *_a: ("8.8.8.8",))
+
+    def unavailable(url, maximum, media="json"):
+        assert url == SOURCES["pizzint"].url and media == "json"
+        stages.append("fetcher")
+        raise TimeoutError("transport disconnected")
+
+    def dynamic(url, maximum, media="json"):
+        assert url == SOURCES["pizzint"].url and media == "json"
+        stages.append("dynamic")
+        return raw
+
+    monkeypatch.setattr(scrapling_chain, "_sync_get", unavailable)
+    monkeypatch.setattr(scrapling_chain, "_dynamic_get", dynamic)
+    monkeypatch.setattr(
+        scrapling_chain, "_stealth_get", lambda *_a: pytest.fail("unused browser stage")
+    )
+
+    gates = []
+    result = fetch_pizzint_doughcon(permit=lambda: gates.append("permit"))
+    assert result == {
+        "series_id": "PENTAGON_PIZZA_PIZZINT",
+        "value": "3",
+        "source_event_at": "2026-11-27T00:00:00+00:00",
+        "quality": "manual_review_required",
+        "automated_trading_allowed": False,
+    }
+    assert stages == ["fetcher", "dynamic"] and len(gates) == 4
+
+
+def test_pizzint_scrapling_http_block_never_falls_back(monkeypatch):
+    from autoaxe_scraper import scrapling_chain
+    from autoaxe_scraper.transport import ProviderHTTPError
+
+    monkeypatch.setenv("AUTOAXE_PIZZINT_SCRAPLING_EGRESS_VERIFIED", "1")
+    monkeypatch.setenv("AUTOAXE_PIZZINT_BROWSER_EGRESS_VERIFIED", "1")
+    monkeypatch.setattr(scrapling_chain, "public_addresses", lambda *_a: ("8.8.8.8",))
+    monkeypatch.setattr(
+        scrapling_chain,
+        "_sync_get",
+        lambda *_a: (_ for _ in ()).throw(ProviderHTTPError(418, None)),
+    )
+    monkeypatch.setattr(scrapling_chain, "_dynamic_get", lambda *_a: pytest.fail("HTTP 418 bypass"))
+    monkeypatch.setattr(scrapling_chain, "_stealth_get", lambda *_a: pytest.fail("HTTP 418 bypass"))
+    with pytest.raises(ProviderHTTPError) as caught:
+        fetch_pizzint_doughcon(permit=lambda: None)
+    assert caught.value.status == 418
+
+
+def test_pizzint_scrapling_uses_only_fetcher_until_browser_egress_verified(monkeypatch):
+    from autoaxe_scraper import scrapling_chain
+
+    monkeypatch.setenv("AUTOAXE_PIZZINT_SCRAPLING_EGRESS_VERIFIED", "1")
+    monkeypatch.delenv("AUTOAXE_PIZZINT_BROWSER_EGRESS_VERIFIED", raising=False)
+    monkeypatch.setattr(scrapling_chain, "public_addresses", lambda *_a: ("8.8.8.8",))
+    monkeypatch.setattr(
+        scrapling_chain,
+        "_sync_get",
+        lambda *_a: (_ for _ in ()).throw(ConnectionError("network")),
+    )
+    monkeypatch.setattr(scrapling_chain, "_dynamic_get", lambda *_a: pytest.fail("no browser"))
+    with pytest.raises(OSError, match="exhausted"):
+        fetch_pizzint_doughcon(permit=lambda: None)
+
+
+def test_pizzint_without_scrapling_verification_keeps_pinned_https(monkeypatch):
+    from autoaxe_scraper import transport
+
+    monkeypatch.delenv("AUTOAXE_PIZZINT_SCRAPLING_EGRESS_VERIFIED", raising=False)
+    monkeypatch.setenv("AUTOAXE_PIZZINT_BROWSER_EGRESS_VERIFIED", "1")
+    payload = b'{"success":true,"defcon_level":4,"timestamp":"2026-11-27T00:00:00Z"}'
+    called = []
+
+    def pinned(_policy, *, permit, resolve, dial, media):
+        assert media == "json"
+        called.append("pinned")
+        return payload
+
+    monkeypatch.setattr(transport, "_fetch_exact", pinned)
+    assert fetch_pizzint_doughcon(permit=lambda: None)["value"] == "4"
+    assert called == ["pinned"]
+
+
 def test_cnn_uses_only_fixed_json_and_retains_original_timestamp(cnn_document):
     payload = cnn_document(count=250)
     conn = FakeConnection(FakeResponse(payload, content_type="application/json"))

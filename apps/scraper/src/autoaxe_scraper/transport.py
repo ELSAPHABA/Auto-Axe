@@ -177,9 +177,32 @@ def fetch_pizzint_doughcon(
     The provider sends a full dashboard response. Other fields are discarded
     in memory and never returned, logged or persisted by this adapter.
     """
-    body = _fetch_exact(
-        fixed_target("pizzint"), permit=permit, resolve=resolve, dial=dial, media="json"
-    )
+    # In a separately verified network, use the common Scrapling progression.
+    # Keep the original IP-pinned reader in unverified deployments and for
+    # deterministic injected TLS fixtures; the source permission is unchanged.
+    if (
+        resolve is socket.getaddrinfo
+        and dial is PinnedHTTPS
+        and os.environ.get("AUTOAXE_PIZZINT_SCRAPLING_EGRESS_VERIFIED") == "1"
+    ):
+        from autoaxe_scraper.scrapling_chain import fetch_http_document
+
+        body = fetch_http_document(
+            "pizzint",
+            permit=permit,
+            browser_egress_verified=(
+                os.environ.get("AUTOAXE_PIZZINT_BROWSER_EGRESS_VERIFIED") == "1"
+            ),
+        )
+    else:
+        body = _fetch_exact(
+            fixed_target("pizzint"), permit=permit, resolve=resolve, dial=dial, media="json"
+        )
+    return parse_pizzint_json(body)
+
+
+def parse_pizzint_json(body: bytes) -> dict[str, Any]:
+    """Pure normalization: keep only the approved DOUGHCON fields."""
     try:
         value: Any = json.loads(
             body, parse_constant=lambda _: (_ for _ in ()).throw(ValueError("nonfinite JSON"))

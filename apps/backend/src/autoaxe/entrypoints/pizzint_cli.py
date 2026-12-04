@@ -38,6 +38,18 @@ def main() -> None:
         parser.error("AUTOAXE_MARKET_RUNTIME_DSN is required")
     # Fail at startup if the fixed transport was not packaged.
     importlib.import_module("autoaxe_scraper.transport")
+    if os.environ.get("AUTOAXE_PIZZINT_SCRAPLING_EGRESS_VERIFIED") == "1":
+        try:
+            from scrapling.fetchers import DynamicFetcher, Fetcher, StealthyFetcher
+
+            importlib.import_module("autoaxe_scraper.scrapling_chain")
+            if not all((Fetcher, DynamicFetcher, StealthyFetcher)):
+                raise ImportError("missing required fetcher")
+        except (ImportError, AttributeError):
+            parser.error(
+                "Scrapling PizzINT requires AUTOAXE_PIZZINT_IMAGE_TARGET="
+                "pizzint-collector-browser and a locked browser runtime"
+            )
     stopped = Event()
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, lambda *_: stopped.set())

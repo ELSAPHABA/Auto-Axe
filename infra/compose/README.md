@@ -16,8 +16,12 @@ To stop this stack: `docker compose --env-file .env.phase0 -f infra/compose/dev.
 
 Private single-user deployment; the separate `pizzint.yaml` never bootstraps a
 database, exposes a port, or enables trading. It contains only the fixed
-DOUGHCON HTTPS API adapter and the market ledger runtime client (not a browser
-worker). Do not run any other PizzINT polling process against the same service.
+DOUGHCON HTTPS API adapter and the market ledger runtime client. The dedicated
+`pizzint-collector-browser` image additionally packages Scrapling 0.4.15 and
+Chromium for an explicitly opted-in, single-endpoint fallback; it is **not**
+a generic browser crawler. Unless the external network is independently
+verified and enabled, this collector retains its IP-pinned HTTPS transport.
+Do not run any other PizzINT polling process against the same service.
 
 1. Use the existing PostgreSQL 17 `autoaxe_market` database with the
    market runtime/read roles, migrated to `0006_pizzint_cadence` using the
@@ -43,6 +47,22 @@ worker). Do not run any other PizzINT polling process against the same service.
    network on which the DB hostname is reachable) through deployment secrets
    or the shell. Do not commit real DSNs or print Compose expanded config.
 
+Optional Scrapling stages (both egress environment variables default to `0`):
+   Select `AUTOAXE_PIZZINT_IMAGE_TARGET=pizzint-collector-browser` **and**
+   `AUTOAXE_PIZZINT_SCRAPLING_EGRESS_VERIFIED=1` to permit the fixed
+   `Fetcher.get()` step only after a separate network egress review;
+   additionally setting `AUTOAXE_PIZZINT_BROWSER_EGRESS_VERIFIED=1` enables
+   `DynamicFetcher.fetch()` then `StealthyFetcher.fetch()` **only for
+   network/transport failures**, not HTTP refusal, bad MIME, schema errors
+   or redirects. The external egress filter must deny private/LAN targets and
+   permit only the public PizzINT API destination. The PizzINT page itself
+   is never scraped. Neither flag grants source fetch/storage permission.
+   The default `AUTOAXE_PIZZINT_IMAGE_TARGET=pizzint-collector` remains the
+   lightweight IP-pinned reader; setting egress flags without installing the
+   browser variant aborts at startup rather than silently falling back. The
+   browser-capable image has higher disk/memory requirements and uses a
+   seccomp profile, sandbox, 1 GiB memory/pids limits and private DB network.
+
    ```sh
    docker compose -f infra/compose/pizzint.yaml config --quiet
    docker compose -f infra/compose/pizzint.yaml up --build -d
@@ -53,7 +73,7 @@ worker). Do not run any other PizzINT polling process against the same service.
    per 300 seconds using the DB clock; no missed-slot backfill or immediate
    retry. Same-DB duplicate instances serialize via advisory lock. Restart
    policy is unless-stopped. HTTP 429 respects Retry-After (at least 300s);
-   401/403 blocks until a new permission version, no bypass. Invalid response
+   401/403/418 blocks until a new permission version, no bypass. Invalid response
    never generates a level. Stored observations deduplicate by API timestamp
    and payload; older source times cannot displace newer observations.
 4. On the existing authenticated BFF/API configure `AUTOAXE_MARKET_READ_DSN`,

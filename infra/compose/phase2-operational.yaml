@@ -196,12 +196,20 @@ services:
     command: ["/app/.venv/bin/python", "-m", "autoaxe.entrypoints.equity_cli", "daily", "--allow-yahoo", "--continuous"]
   pizzint-collector:
     <<: *collector
+    security_opt: ["no-new-privileges:true", "seccomp:./security/chromium-seccomp.json"]
     profiles: [pizzint]
     build:
       context: ../..
       dockerfile: apps/backend/Dockerfile
-      target: pizzint-collector
+      target: ${AUTOAXE_PIZZINT_IMAGE_TARGET:-pizzint-collector}
+    environment:
+      <<: *market-env
+      AUTOAXE_PIZZINT_SCRAPLING_EGRESS_VERIFIED: ${AUTOAXE_PIZZINT_SCRAPLING_EGRESS_VERIFIED:-0}
+      AUTOAXE_PIZZINT_BROWSER_EGRESS_VERIFIED: ${AUTOAXE_PIZZINT_BROWSER_EGRESS_VERIFIED:-0}
     command: ["/app/.venv/bin/python", "-m", "autoaxe.entrypoints.pizzint_cli"]
+    shm_size: 256m
+    pids_limit: 256
+    mem_limit: 1g
   scrape-broker:
     <<: *backend
     profiles: [cnn, dram, toss, fedwatch, fedwatch-archive]
