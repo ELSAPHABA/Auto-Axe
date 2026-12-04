@@ -226,6 +226,16 @@ def parse_daily(raw: bytes, *, snapshot: date, today: date) -> dict[str, Any]:
 def download(filename: str, *, permit: Callable[[], None]) -> bytes:
     if filename != HISTORY and not re.fullmatch(r"daily/\d{4}-\d{2}-\d{2}\.json", filename):
         raise SourceBlocked("unregistered archive file")
+    if os.getenv("AUTOAXE_FEDWATCH_ARCHIVE_SCRAPLING_EGRESS_VERIFIED") == "1":
+        from autoaxe_scraper.scrapling_chain import fetch_reviewed_archive
+
+        return fetch_reviewed_archive(
+            f"https://{HOST}{ROOT}{filename}",
+            permit=permit,
+            browser_egress_verified=(
+                os.getenv("AUTOAXE_FEDWATCH_ARCHIVE_BROWSER_EGRESS_VERIFIED") == "1"
+            ),
+        )
     permit()
     conn = PinnedHTTPS(HOST, public_addresses(HOST)[0])
     try:

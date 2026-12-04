@@ -1,29 +1,35 @@
-# Scrapling 순차 fallback 적용 범위 및 호환성 검토 — 2026-12-04
+# Scrapling fallback 순서 및 실제 적용 범위 — 2026-12-04
 
-## 요청된 공통 순서
+## 2026-12-04 사용자 변경 요청
 
-일반적인 3단계 요구 순서는 `Fetcher.get() → AsyncFetcher.get() → StealthyFetcher.fetch()`다. **CNN Fear & Greed는 예외로 `AsyncFetcher.get() → StealthyFetcher.fetch()`만 사용하며 `Fetcher.get()`은 건너뛴다.** 현재 공통 단계 구현이 실제로 연결된 대상은 CNN뿐이다.
+일반 수집기: **`Fetcher.get() → DynamicFetcher.fetch() → StealthyFetcher.fetch()`**.
 
-네트워크/transport 예외에서만 다음 단계로 넘어간다. 반환된 HTTP 401/403/418/429/5xx 응답이나 리다이렉트, 잘못된 content-type, 권한·스키마 실패는 retry 대상이 아니다. 자동화 접근 차단에 대한 우회 조치로 `StealthyFetcher`를 사용하지 않는다. `StealthyFetcher`는 브라우저 실행을 요구하므로 별도 Chromium 이미지, seccomp, 리소스 제한, 허가된 egress 확인이 필수다.
+CNN Fear & Greed: **`DynamicFetcher.fetch() → StealthyFetcher.fetch()`** (`Fetcher.get()` 및 `AsyncFetcher.get()` 생략).
 
-## 현재 어댑터별 상태
+네트워크/전송 예외에서만 다음 단계로 넘어간다. HTTP 401/403/418/429/5xx, 리다이렉트, 잘못된 MIME/인코딩, 초과 크기, 데이터 검증 실패, 권한 미확인은 후속 Fetcher로 자동 전환하지 않는다. 접근 제한 우회 용도로 브라우저를 사용하지 않는다. 브라우저 단계는 Chromium sandbox, seccomp, 자원 제한 및 별도 승인된 egress가 필수다.
 
-| 수집기 | 기술 프로토콜 | 공통 3단계 적용 여부 | 이유 / 추후 검토 |
-|---|---|---|---|
-| CNN Fear & Greed | 고정 JSON GET | **AsyncFetcher → 조건부 StealthyFetcher**, 운영 비활성 | Fetcher.get 생략; HTTP 418에서 추가 단계로 전환하지 않음; 실측 성공 사례는 별도 `DynamicFetcher` 진단이며 AsyncFetcher의 실사이트 성공을 뜻하지 않음; 소스 사용권 미확인 |
-| PizzINT DOUGHCON | 고정 공개 JSON GET | 미적용 | 독립 경량 backend 이미지의 DNS/IP-pinned HTTPS reader. Scrapling 및 브라우저 도입 시 Docker 이미지와 정책/용량 영향 재검토 |
-| DRAMeXchange | 고정 HTML GET | 미적용 | `FetcherSession`의 `CurlOpt.RESOLVE` 및 TLS pin, 엄격한 DOM 계약; 일반 Fetcher 편의 API로 대체하면 네트워크 보안 보증 감소 |
-| Toss 2Y | HTML + JS 렌더 | 미적용 | 이미 `Fetcher.get()` 정적 probe 후, 정상 렌더가 필요할 때만 제한된 `DynamicSession` 사용. 특수한 요청/DOM 가시성 검증 필요 |
-| CME FedWatch | 다단계 iframe/폼 | 미적용 | 일반 GET 응답만으로 확률 확인 불가. 전용 browser request fence, 세션·폼·postback 계약 존재 |
-| CME FedWatch archive | 특정 고정 파일 GET | 미적용 | 아카이브 manifest, 세부 파일명/형식 승인 및 제한된 외부 파일 fetch 필요 |
-| SEIBro | WebSquare 화면·폼 | 미적용 | 인증·검수된 화면만 수집, 다중 폼 흐름, 독립 browser egress 필수 |
-| Yahoo/yfinance, Binance, MEXC, Coinbase | REST 또는 WebSocket | 미적용 | WebSocket에는 HTTP Fetcher를 적용할 수 없음. API는 각 공급자별 계약·rate-limit·상태 처리 유지 |
-| 국채·Fed/ECB/기타 공식 API·CSV·ICS | 공식 API/파일 | 미적용 | MIME/인증/다운로드/캐시 정책이 달라서 HTTP GET 단순 교체 전에 소스별 보안·정합성 테스트 필요 |
+## 소스별 실제 코드 연결 현황
 
-이 표는 전체 수집기에 이미 3단계가 적용되었다는 의미가 아니다. 정해진 '소스 하나씩' 검증 원칙에 따라 CNN을 우선 구현·검증했다. 다른 소스도 우선순위에 따라 각 독립 테스트를 통과한 뒤 적용한다.
+| 수집기 | 현재 구현·연결 | 남은 조건 |
+|---|---|---|
+| CNN Fear & Greed | **DynamicFetcher → 조건부 StealthyFetcher**로 실제 worker 경로 연결. Async/일반 Fetcher 생략 | source permission 및 CNN/browser egress 승인 필요. HTTP 418은 차단. |
+| DRAMeXchange | 승인된 egress 설정에서 **Fetcher.get → DynamicFetcher → StealthyFetcher** 공통 고정 HTML 경로 연결. 승인 플래그가 없으면 기존 **IP-pinned FetcherSession** 유지 | `AUTOAXE_DRAM_EGRESS_VERIFIED=1` + `AUTOAXE_DRAM_BROWSER_EGRESS_VERIFIED=1`로 브라우저까지 허용. DOM contract 유지. |
+| Toss US 2Y | **Fetcher.get 정적 검사 → DynamicFetcher.fetch 가시 화면 검사 → 조건부 StealthyFetcher.fetch**로 실제 worker 경로 연결. 동적 렌더링이 필요한 정상 HTML도 두 번째 단계 실행 | `AUTOAXE_TOSS_EGRESS_VERIFIED=1` (worker), 마지막 단계는 별도 `AUTOAXE_TOSS_STEALTH_EGRESS_VERIFIED=1`. 정상 UI와 request fence 유지. |
+| PizzINT DOUGHCON | 공통 고정 JSON 경로에 **Fetcher → Dynamic → Stealthy** 단계 구현됨. **하지만 별도 backend/pizzint 경량 컨테이너에는 연결되지 않음** | 별도 이미지에 Scrapling fetchers/Chromium/egress 계약을 추가하고 운영 테스트가 필요. |
+| CME FedWatch | 전용 iframe/폼/세션/Native CDP browser 수집 유지, **공통 fallback 미적용** | 일반 GET이 확률 데이터가 아님. 프레임/폼 계약 및 CDP 보안 필터 보존 필요. |
+| CME FedWatch archive | 검수된 history CSV·daily JSON만 승인된 egress 설정에서 **Fetcher.get → DynamicFetcher → StealthyFetcher** 공통 경로 사용. 승인 플래그가 없으면 기존 IP-pinned HTTPS 유지 | `AUTOAXE_FEDWATCH_ARCHIVE_SCRAPLING_EGRESS_VERIFIED=1` 및 `AUTOAXE_FEDWATCH_ARCHIVE_BROWSER_EGRESS_VERIFIED=1` 필요. URL/크기/MIME·404 처리 유지. |
+| SEIBro | WebSquare 폼·일괄 15-scope 전용 DynamicSession 수집 유지, **공통 fallback 미적용** | 일반 GET만으로 데이터 불가, 페이지 내 폼 조작·원자적 완결성 필요. |
+| Yahoo/yfinance, Binance, MEXC, Coinbase | 제공자별 API 또는 WebSocket, **공통 fallback 미적용** | WebSocket에 HTTP Fetcher는 부적합. API별 인증·속도 제한·쿼리 무결성 유지 필요. |
+| 국채·Fed/ECB/기타 공식 API·CSV·ICS | 지정 형식의 공식 API/파일 수집 유지, **공통 fallback 미적용** | 전송 방식 변경이 원본성·다운로드/배포권·자료 형식 검증을 저해할 수 있음. |
 
-## 재현 및 안전성 테스트
+**주의:** 일반 3단계 공통 기능이 구현되었다는 것과 모든 지수 수집기에 실제 연결됐다는 것은 다르다. 고정 GET 대상 CNN·DRAM·FedWatch archive 및 정상 화면 브라우저 검사 대상 Toss에 우선 연결했다. 다른 프로토콜의 기존 보안 설계와 수집 결과를 임의 교체하지 않았다.
 
-- `apps/scraper/tests/test_scrapling_chain.py`: CNN에서 Fetcher.get 생략, AsyncFetcher 우선 및 전송 오류 시 조건부 StealthyFetcher, 성공 시 조기 종료, 권한 갱신 전 차단, HTTP 418/429·MIME/리다이렉트·크기 초과 무우회.
-- `apps/backend/tests/test_cnn_live_disposable.py`: 명시적 opt-in 실원본 `DynamicFetcher`, 임시 PostgreSQL 17, worker/mTLS/broker, 독립 시험 검수·승격, 그래프 저장, BFF 401/200, 418 장애 후 기존 관측 유지. 임시 DB 자동 폐기.
-- `infra/compose/phase2-operational.yaml`: CNN은 별도 Chromium 이미지와 격리 네트워크 및 명시적 검증 플래그를 요구한다. 플래그 기본값 `0`; 자동 수집 권한과 무관하게 단독으로 활성화할 수 없음.
+## 변경 테스트
+
+- `apps/scraper/tests/test_scrapling_chain.py`: 일반 3단계/CNN 2단계 순서, 이전 단계 성공 시 중단, HTTP 418 중단, 대상 URL 및 request fence, 스키마·MIME·크기 제한, 권한 재확인.
+- `apps/scraper/tests/test_dram_fetcher.py`: 승인된 shared chain으로의 분기와 검증되지 않은 기존 IP 고정 실행 경로 보존.
+- `apps/scraper/tests/test_toss_browser.py`: 3단계 실행/정상 HTML 렌더/인증 오류 차단/Stealthy egress 정책 검증.
+- `apps/scraper/tests/test_fedwatch_archive.py`: 정해진 파일에 한해서 승인된 조건부 3단계 경로 호출.
+- `apps/scraper/tests/test_transport.py`: CNN DynamicFetcher/browser 외부 egress 승인 양쪽 모두 필요.
+- `infra/compose/phase2-operational.yaml`: CNN/DRAM/Toss/FedWatch archive 브라우저 컨테이너 보안 설정과 옵트인 환경 변수를 분리. **운영 source permission 기본값은 변경하지 않음.**
+- `apps/backend/tests/test_cnn_live_disposable.py`: 이전에 성공한 격리 PostgreSQL 실데이터 검증. 이번 fallback 변경의 별도 실사이트 E2E라고 해석하지 않는다.

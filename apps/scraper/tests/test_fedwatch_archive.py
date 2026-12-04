@@ -13,6 +13,25 @@ from autoaxe_scraper.parsers import SchemaChanged
 from autoaxe_scraper.transport import ProviderHTTPError
 
 
+def test_archive_scrapling_path_only_with_verified_egress(monkeypatch):
+    from autoaxe_scraper import scrapling_chain
+
+    monkeypatch.setenv("AUTOAXE_FEDWATCH_ARCHIVE_SCRAPLING_EGRESS_VERIFIED", "1")
+    monkeypatch.setenv("AUTOAXE_FEDWATCH_ARCHIVE_BROWSER_EGRESS_VERIFIED", "1")
+    calls = []
+
+    def fetch(url, *, permit, browser_egress_verified):
+        assert browser_egress_verified is True
+        assert url == f"https://{archive.HOST}{archive.ROOT}{archive.HISTORY}"
+        permit()
+        calls.append("fetch")
+        return b"fixture"
+
+    monkeypatch.setattr(scrapling_chain, "fetch_reviewed_archive", fetch)
+    assert archive.download(archive.HISTORY, permit=lambda: calls.append("permit")) == (b"fixture")
+    assert calls == ["permit", "fetch"]
+
+
 def fixtures():
     today = datetime.now(UTC).date()
     meeting = today + timedelta(days=10)

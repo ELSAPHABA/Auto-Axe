@@ -268,14 +268,14 @@ def fetch_cnn_fear_greed(
     if resolve is socket.getaddrinfo and dial is PinnedHTTPS:
         if os.environ.get("AUTOAXE_CNN_EGRESS_VERIFIED") != "1":
             raise SourceBlocked("CNN Scrapling egress policy not verified")
+        if os.environ.get("AUTOAXE_CNN_BROWSER_EGRESS_VERIFIED") != "1":
+            raise SourceBlocked("CNN DynamicFetcher browser egress policy not verified")
         from autoaxe_scraper.scrapling_chain import fetch_cnn_json
 
         return parse_cnn_json(
             fetch_cnn_json(
                 permit=permit,
-                browser_egress_verified=(
-                    os.environ.get("AUTOAXE_CNN_BROWSER_EGRESS_VERIFIED") == "1"
-                ),
+                browser_egress_verified=True,
             )
         )
     body = _fetch_exact(

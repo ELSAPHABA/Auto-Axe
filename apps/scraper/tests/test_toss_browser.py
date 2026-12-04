@@ -10,7 +10,7 @@ import pytest
 
 from autoaxe_scraper import worker
 from autoaxe_scraper.policy import fixed_target
-from autoaxe_scraper.transport import SourceBlocked
+from autoaxe_scraper.transport import ProviderHTTPError, SourceBlocked
 
 browser = pytest.importorskip("autoaxe_scraper.toss_browser", exc_type=ImportError)
 sync_playwright = pytest.importorskip("playwright.sync_api").sync_playwright
@@ -144,7 +144,7 @@ def stub_http(monkeypatch, html=STATIC, status=200, headers=None):
 def test_static_success_no_browser(monkeypatch):
     stub_http(monkeypatch)
     launch = MagicMock()
-    monkeypatch.setattr(browser, "DynamicSession", launch)
+    monkeypatch.setattr(browser.DynamicFetcher, "fetch", launch)
     permit = MagicMock()
     assert browser.fetch_toss_two_year(permit=permit)["value"] == "4.70"
     assert permit.call_count == 2
@@ -154,29 +154,108 @@ def test_static_success_no_browser(monkeypatch):
 def test_permission_rechecked_before_dynamic(monkeypatch):
     stub_http(monkeypatch, DYNAMIC)
     launch = MagicMock()
-    monkeypatch.setattr(browser, "DynamicSession", launch)
+    monkeypatch.setattr(browser.DynamicFetcher, "fetch", launch)
     permit = MagicMock(side_effect=[None, SourceBlocked("revoked")])
     with pytest.raises(SourceBlocked, match="revoked"):
         browser.fetch_toss_two_year(permit=permit)
     launch.assert_not_called()
 
 
+def test_toss_fetcher_network_error_falls_back_to_dynamic(monkeypatch):
+    monkeypatch.setattr(
+        browser.Fetcher,
+        "get",
+        lambda *_a, **_k: (_ for _ in ()).throw(TimeoutError("network error")),
+    )
+    events = []
+    monkeypatch.setattr(
+        browser,
+        "_render_toss",
+        lambda *, channel, stealth: events.append(stealth) or {"value": "4.70"},
+    )
+    assert browser.fetch_toss_two_year(permit=lambda: None)["value"] == "4.70"
+    assert events == [False]
+
+
+def test_toss_dynamic_transport_error_conditionally_falls_back_to_stealth(monkeypatch):
+    stub_http(monkeypatch, DYNAMIC)
+    monkeypatch.setenv("AUTOAXE_TOSS_STEALTH_EGRESS_VERIFIED", "1")
+    events = []
+
+    def render(*, channel, stealth):
+        events.append(stealth)
+        if not stealth:
+            raise OSError("temporary browser transport failure")
+        return {"value": "4.70"}
+
+    monkeypatch.setattr(browser, "_render_toss", render)
+    permit = MagicMock()
+    assert browser.fetch_toss_two_year(permit=permit)["value"] == "4.70"
+    assert events == [False, True]
+    assert permit.call_count == 4
+
+
+def test_toss_schema_failure_does_not_invoke_stealth(monkeypatch):
+    stub_http(monkeypatch, DYNAMIC)
+    monkeypatch.setenv("AUTOAXE_TOSS_STEALTH_EGRESS_VERIFIED", "1")
+    calls = []
+
+    def render(*, channel, stealth):
+        calls.append(stealth)
+        raise SourceBlocked("visible schema mismatch")
+
+    monkeypatch.setattr(browser, "_render_toss", render)
+    with pytest.raises(SourceBlocked, match="schema mismatch"):
+        browser.fetch_toss_two_year(permit=lambda: None)
+    assert calls == [False]
+
+
+def test_toss_stealth_requires_explicit_egress_verification(monkeypatch):
+    stub_http(monkeypatch, DYNAMIC)
+    monkeypatch.delenv("AUTOAXE_TOSS_STEALTH_EGRESS_VERIFIED", raising=False)
+    calls = []
+
+    def render(*, channel, stealth):
+        calls.append(stealth)
+        raise OSError("temporary network error")
+
+    monkeypatch.setattr(browser, "_render_toss", render)
+    with pytest.raises(OSError, match="temporary network error"):
+        browser.fetch_toss_two_year(permit=lambda: None)
+    assert calls == [False]
+
+
+def test_toss_http_418_at_dynamic_stage_never_uses_stealth(monkeypatch):
+    stub_http(monkeypatch, DYNAMIC)
+    monkeypatch.setenv("AUTOAXE_TOSS_STEALTH_EGRESS_VERIFIED", "1")
+    calls = []
+
+    def render(*, channel, stealth):
+        calls.append(stealth)
+        raise ProviderHTTPError(418, None)
+
+    monkeypatch.setattr(browser, "_render_toss", render)
+    with pytest.raises(ProviderHTTPError) as caught:
+        browser.fetch_toss_two_year(permit=lambda: None)
+    assert caught.value.status == 418
+    assert calls == [False]
+
+
 def test_swallowed_page_action_failure_fails_closed(monkeypatch):
     stub_http(monkeypatch, DYNAMIC)
-    manager = MagicMock()
-    session = manager.__enter__.return_value
-    monkeypatch.setattr(browser, "DynamicSession", lambda **kwargs: manager)
     configured = MagicMock()
     monkeypatch.setattr(browser, "configure", configured)
     page = MagicMock()
     page.url = "https://www.tossinvest.com/wrong"
 
     def fetch(url, **kwargs):
+        kwargs["page_setup"](page)
         configured.assert_called_once()
+        assert configured.call_args.args[0] is page.context
         kwargs["page_action"](page)
         return MagicMock(status=200, url=url)
 
-    session.fetch.side_effect = fetch
+    monkeypatch.setattr(browser.DynamicFetcher, "fetch", fetch)
     with pytest.raises(SourceBlocked, match="page capture failed"):
         browser.fetch_toss_two_year(permit=lambda: None)
 
@@ -185,7 +264,7 @@ def test_swallowed_page_action_failure_fails_closed(monkeypatch):
 def test_http_block_never_falls_back(monkeypatch, status):
     stub_http(monkeypatch, DYNAMIC, status, {"retry-after": "900"})
     launch = MagicMock()
-    monkeypatch.setattr(browser, "DynamicSession", launch)
+    monkeypatch.setattr(browser.DynamicFetcher, "fetch", launch)
     with pytest.raises(browser.ProviderHTTPError) as error:
         browser.fetch_toss_two_year(permit=lambda: None)
     assert error.value.status == status
@@ -195,7 +274,7 @@ def test_http_block_never_falls_back(monkeypatch, status):
 
 def test_unknown_html_and_hidden_quote_fail_closed(monkeypatch):
     launch = MagicMock()
-    monkeypatch.setattr(browser, "DynamicSession", launch)
+    monkeypatch.setattr(browser.DynamicFetcher, "fetch", launch)
     for html in (
         "<title>Access denied</title><script></script>",
         STATIC.replace('role="listitem"', 'role="listitem" hidden'),

@@ -262,16 +262,22 @@ services:
     command: ["/app/.venv/bin/python", "-m", "autoaxe.entrypoints.scrape_scheduler_cli", "schedule", "--sources", "cme_fedwatch_archive", "--daemon"]
   fedwatch-archive-worker:
     <<: *worker
+    security_opt: ["no-new-privileges:true", "seccomp:./security/chromium-seccomp.json"]
     profiles: [fedwatch, fedwatch-archive]
     build:
       context: ../..
       dockerfile: apps/scraper/Dockerfile
-      target: scraper
+      target: toss-browser
     networks: [control, fedwatch-archive-egress]
     environment:
       <<: *worker-env
       AUTOAXE_FEDWATCH_ARCHIVE_EGRESS_VERIFIED: ${AUTOAXE_FEDWATCH_ARCHIVE_EGRESS_VERIFIED:-0}
+      AUTOAXE_FEDWATCH_ARCHIVE_SCRAPLING_EGRESS_VERIFIED: ${AUTOAXE_FEDWATCH_ARCHIVE_SCRAPLING_EGRESS_VERIFIED:-0}
+      AUTOAXE_FEDWATCH_ARCHIVE_BROWSER_EGRESS_VERIFIED: ${AUTOAXE_FEDWATCH_ARCHIVE_BROWSER_EGRESS_VERIFIED:-0}
     command: ["cme_fedwatch_archive", "--daemon"]
+    shm_size: 256m
+    pids_limit: 256
+    mem_limit: 1g
   fedwatch-worker:
     <<: *worker
     security_opt: ["no-new-privileges:true", "seccomp:./security/chromium-seccomp.json"]
@@ -320,16 +326,19 @@ services:
     mem_limit: 1g
   dram-worker:
     <<: *worker
+    security_opt: ["no-new-privileges:true", "seccomp:./security/chromium-seccomp.json"]
     profiles: [dram]
     build:
       context: ../..
       dockerfile: apps/scraper/Dockerfile
-      target: scraper
+      target: toss-browser
     networks: [control, dram-egress]
     environment:
       <<: *worker-env
       AUTOAXE_SCRAPE_DOM_CONTRACT: /run/dram/contract.json
       AUTOAXE_SCRAPE_DOM_CONTRACT_SHA256: ${AUTOAXE_DRAM_DOM_SHA256:-}
+      AUTOAXE_DRAM_EGRESS_VERIFIED: ${AUTOAXE_DRAM_EGRESS_VERIFIED:-0}
+      AUTOAXE_DRAM_BROWSER_EGRESS_VERIFIED: ${AUTOAXE_DRAM_BROWSER_EGRESS_VERIFIED:-0}
     volumes:
       - type: bind
         source: ${AUTOAXE_SCRAPER_TLS_DIR:-./unconfigured-worker-tls}
@@ -342,6 +351,9 @@ services:
         read_only: true
         bind: {create_host_path: false}
     command: ["dramexchange", "--daemon"]
+    shm_size: 256m
+    pids_limit: 256
+    mem_limit: 1g
   toss-worker:
     <<: *worker
     security_opt: ["no-new-privileges:true", "seccomp:./security/chromium-seccomp.json"]
@@ -354,6 +366,7 @@ services:
     environment:
       <<: *worker-env
       AUTOAXE_TOSS_EGRESS_VERIFIED: ${AUTOAXE_TOSS_EGRESS_VERIFIED:-0}
+      AUTOAXE_TOSS_STEALTH_EGRESS_VERIFIED: ${AUTOAXE_TOSS_STEALTH_EGRESS_VERIFIED:-0}
     command: ["toss", "--daemon"]
     shm_size: 256m
     pids_limit: 256

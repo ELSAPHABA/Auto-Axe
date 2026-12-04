@@ -22,6 +22,8 @@ SEIBro는 해외주식 TOP50 결제금액(매수/매도/순매수 USD)이며 전
 
 ### 1.1 Scrapling 수집 표준
 
+**2026-12-04 최신 코드 적용:** 고정 HTTP 소스의 표준 단계는 `Fetcher.get() → DynamicFetcher.fetch() → 조건부 StealthyFetcher.fetch()`이며, CNN Fear & Greed는 예외로 `DynamicFetcher → 조건부 StealthyFetcher`다. HTTP 오류·차단 및 스키마 실패는 절대로 브라우저 우회하지 않고 전송 예외일 때만 다음 단계로 이동한다. CNN, DRAM, Toss, FedWatch archive에 한정해 분기 로직을 연결했으며 나머지 API/WebSocket/전용 브라우저 수집기는 기존 프로토콜을 유지한다. 출처 권한과 외부 egress 승인은 별도 필수 조건이다. [실제 소스별 적용표](../indicator-collection/SCRAPLING_FALLBACK_SCOPE_20261204.md). 아래 Session25/27 기록은 당시 구현에 대한 역사적 기술 설명이다.
+
 [공식 저장소](https://github.com/D4Vinci/Scrapling) 및 설치된 릴리스의 공개 API를 확인했다. Session25: 0.5.1은 DynamicSession/DynamicFetcher를 export하지 않으므로 정상 브라우저 수집 API를 제공하는 0.4.15로 고정하고 browser 그룹에 scrapling[fetchers]==0.4.15를 추가한다. Python 3.12/Playwright 1.62.0의 lock을 재생성·설치했다. 신규 수집의 브라우저 실행·세션 수명은 Scrapling이 관리하며, 기존 DOM 조작과 request fence의 Page/Route 타입만 Playwright에 의존한다. 프론트 E2E는 별개다.
 
 | 용도 | 선택 |
@@ -44,7 +46,7 @@ ScrapeRequest는 사용자 URL 대신 source_id, approved adapter version, 조�
 
 ### 공급원 선택 및 신선도
 
-토스증권 `ROB.US2YT-RR` (`UST_2Y_TOSS`)을 15분 승인형 Scrapling Fetcher→DynamicSession 수집의 최우선 원본으로 지정한다. 최근 검수된 표시값이 없거나 수집 실패·권한 제한 시 미국 재무부 `BC_2YEAR` 일별값(`UST_2Y_TREASURY`)으로 임시 fallback한다. 원본 갱신 시각 미확인 토스값은 수집 시각과 구분한다. 2026-11-28 사용자 승인에 따라 독립 검수 및 현재 source trading grant를 충족한 최신 관측값은 개인 자동매매 판단에 사용할 수 있다. 제3자 재배포는 금지한다. 960초 수집 시각 유효성은 원본 시세 TTL이 아니며, 원본 시각이 필수인 Workflow는 UNKNOWN 처리한다. 원본 시계열과 전환 이력을 분리하며 기존 네이버 관측값은 변경하지 않는다.
+토스증권 `ROB.US2YT-RR` (`UST_2Y_TOSS`)을 15분 승인형 Scrapling Fetcher→DynamicFetcher→조건부 StealthyFetcher 수집의 최우선 원본으로 지정한다. 최근 검수된 표시값이 없거나 수집 실패·권한 제한 시 미국 재무부 `BC_2YEAR` 일별값(`UST_2Y_TREASURY`)으로 임시 fallback한다. 원본 갱신 시각 미확인 토스값은 수집 시각과 구분한다. 2026-11-28 사용자 승인에 따라 독립 검수 및 현재 source trading grant를 충족한 최신 관측값은 개인 자동매매 판단에 사용할 수 있다. 제3자 재배포는 금지한다. 960초 수집 시각 유효성은 원본 시세 TTL이 아니며, 원본 시각이 필수인 Workflow는 UNKNOWN 처리한다. 원본 시계열과 전환 이력을 분리하며 기존 네이버 관측값은 변경하지 않는다.
 
 indicator_id는 논리 지표, series_id는 원본 제공자·상품·단위·계약·정의가 고정된 시계열이다. 가격, VIX, 국채, Nasdaq 등 동일 관심 자산의 다른 계약·공급원은 분리 저장한다. Workflow는 원본 series_id 고정 기본, 사용자 명시적 허용 시에만 호환 정의의 fallback을 사용한다. UST_2Y 화면은 위 우선순위로 표시하되 장중 전략은 일별 fallback 사용을 명시적으로 허용하고 해당 신선도·정의 조건을 만족할 때만 평가한다. 전환 경계의 수익률/EDGE/rolling 계산은 재기준화 또는 UNKNOWN 처리한다.
 

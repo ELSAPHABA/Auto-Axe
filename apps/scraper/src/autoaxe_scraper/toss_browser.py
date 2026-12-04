@@ -1,5 +1,6 @@
 """Read only the visible US 2Y row of the fixed public TossInvest page."""
 
+import os
 import re
 from collections.abc import Callable
 from decimal import Decimal
@@ -9,7 +10,7 @@ from urllib.parse import urlsplit
 from curl_cffi.curl import CURL_WRITEFUNC_ERROR
 from playwright.sync_api import BrowserContext, Error, Page, Route
 from scrapling import Selector
-from scrapling.fetchers import DynamicSession, Fetcher
+from scrapling.fetchers import DynamicFetcher, Fetcher, StealthyFetcher
 
 from autoaxe_scraper.policy import fixed_target
 from autoaxe_scraper.transport import ProviderHTTPError, SourceBlocked
@@ -165,7 +166,9 @@ def fetch_static() -> dict[str, Any] | None:
     try:
         response = Fetcher.get(URL, **options)
     except Exception as exc:
-        raise SourceBlocked("Toss HTTP probe unavailable or oversized") from exc
+        if oversized:
+            raise SourceBlocked("Toss HTTP response budget exceeded") from exc
+        raise OSError("Toss HTTP probe transport unavailable") from exc
     if oversized:
         raise SourceBlocked("Toss HTTP response budget exceeded")
     if response.status != 200:
@@ -223,15 +226,8 @@ def fetch_static() -> dict[str, Any] | None:
     return parse_row("\n".join(t.strip() for t in rows[0].xpath(".//text()").getall() if t.strip()))
 
 
-def fetch_toss_two_year(
-    *, permit: Callable[[], None], channel: str | None = None
-) -> dict[str, Any]:
-    permit()
-    static = fetch_static()
-    if static is not None:
-        permit()
-        return static
-    permit()
+def _render_toss(*, channel: str | None, stealth: bool) -> dict[str, Any]:
+    """Source-specific visible quote, with a pre-navigation request fence."""
     fence = Fence()
     # Count the HTTP probe in the original per-job budget. Reserve its full
     # possible body size instead of allowing an additional 8 MiB on fallback.
@@ -239,66 +235,98 @@ def fetch_toss_two_year(
     fence.total = MAX_STATIC_BYTES
     results: list[dict[str, Any]] = []
     errors: list[Exception] = []
-    try:
-        with DynamicSession(
-            headless=True,
-            real_chrome=channel == "chrome",
-            google_search=False,
-            retries=1,
-            timeout=8000,
-            load_dom=False,
-            network_idle=False,
-            locale="ko-KR",
-            timezone_id="Asia/Seoul",
-            extra_flags=[
-                "--disable-background-networking",
-                "--disable-sync",
-                "--disable-component-update",
-                "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
-            ],
-            additional_args={
-                "chromium_sandbox": True,
-                "accept_downloads": False,
-                "service_workers": "block",
-                "ignore_https_errors": False,
-                "ignore_default_args": False,
-                "user_agent": None,
-            },
-        ) as session:
-            context = session.context
-            if context is None:
-                raise SourceBlocked("Scrapling context unavailable")
+
+    def setup(page: Page) -> None:
+        try:
+            context = page.context
+            # Scrapling may swallow page_setup failures. Install a default-
+            # deny route first; the vetted Fence handler takes precedence
+            # only after it is successfully registered.
+            context.route("**/*", lambda route: route.abort("blockedbyclient"))
             configure(context, fence)
+            context.on("page", lambda popup: popup.close())
+            page.on("dialog", lambda dialog: dialog.dismiss())
+            page.on("download", lambda download: download.cancel())
+        except Exception as exc:
+            fence.error = SourceBlocked("Toss browser fence setup failed")
+            errors.append(exc)
 
-            def setup(page: Page) -> None:
-                try:
-                    context.on("page", lambda popup: popup.close())
-                    page.on("dialog", lambda dialog: dialog.dismiss())
-                    page.on("download", lambda download: download.cancel())
-                except Exception as exc:
-                    fence.error = SourceBlocked("Toss page setup failed")
-                    errors.append(exc)
-
-            def action(page: Page) -> None:
-                try:
-                    if fence.error:
-                        raise fence.error
-                    results.append(read_visible(page))
-                except Exception as exc:
-                    errors.append(exc)
-
-            response = session.fetch(URL, page_setup=setup, page_action=action)
+    def action(page: Page) -> None:
+        try:
             if fence.error:
                 raise fence.error
-            if errors:
-                raise SourceBlocked("Toss page capture failed") from errors[0]
-            if response.status != 200 or response.url != URL or len(results) != 1:
-                raise SourceBlocked("Toss navigation or capture failed")
-    except SourceBlocked:
+            results.append(read_visible(page))
+        except Exception as exc:
+            errors.append(exc)
+
+    options: dict[str, Any] = {
+        "headless": True,
+        "google_search": False,
+        "retries": 1,
+        "timeout": 8000,
+        "load_dom": False,
+        "network_idle": False,
+        "locale": "ko-KR",
+        "timezone_id": "Asia/Seoul",
+        "extra_flags": [
+            "--disable-background-networking",
+            "--disable-sync",
+            "--disable-component-update",
+            "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+        ],
+        "additional_args": {
+            "chromium_sandbox": True,
+            "accept_downloads": False,
+            "service_workers": "block",
+            "ignore_https_errors": False,
+            "ignore_default_args": False,
+            "user_agent": None,
+        },
+        "page_setup": setup,
+        "page_action": action,
+    }
+    if stealth:
+        options["solve_cloudflare"] = False
+    else:
+        options["real_chrome"] = channel == "chrome"
+    try:
+        fetch = StealthyFetcher.fetch if stealth else DynamicFetcher.fetch
+        response = fetch(URL, **options)
+        if fence.error:
+            raise fence.error
+        if errors:
+            raise SourceBlocked("Toss page capture failed") from errors[0]
+        if response.status != 200:
+            raise ProviderHTTPError(response.status, response.headers.get("retry-after"))
+        if response.url != URL or len(results) != 1 or response.history:
+            raise SourceBlocked("Toss navigation or capture failed")
+    except (SourceBlocked, ProviderHTTPError):
         raise
     except Exception as exc:
         if fence.error:
             raise fence.error from exc
-        raise SourceBlocked("Toss browser capture unavailable") from exc
-    permit()
+        raise OSError("Toss browser transport unavailable") from exc
     return results[0]
+
+
+def fetch_toss_two_year(
+    *, permit: Callable[[], None], channel: str | None = None
+) -> dict[str, Any]:
+    permit()
+    try:
+        static = fetch_static()
+    except OSError:
+        static = None
+    if static is not None:
+        permit()
+        return static
+    permit()
+    try:
+        result = _render_toss(channel=channel, stealth=False)
+    except OSError:
+        if os.environ.get("AUTOAXE_TOSS_STEALTH_EGRESS_VERIFIED") != "1":
+            raise
+        permit()
+        result = _render_toss(channel=channel, stealth=True)
+    permit()
+    return result

@@ -29,6 +29,41 @@ def test_fixed_target_and_permission_checks(monkeypatch):
     fetch.assert_not_called()
 
 
+def test_verified_dram_uses_shared_three_stage_document_transport(monkeypatch):
+    from autoaxe_scraper import scrapling_chain
+
+    monkeypatch.setenv("AUTOAXE_DRAM_EGRESS_VERIFIED", "1")
+    monkeypatch.setenv("AUTOAXE_DRAM_BROWSER_EGRESS_VERIFIED", "1")
+    captured = []
+
+    def shared(source_id, *, permit, browser_egress_verified):
+        captured.append((source_id, browser_egress_verified))
+        permit()
+        return b"<html>contract fixture</html>"
+
+    monkeypatch.setattr(scrapling_chain, "fetch_http_document", shared)
+    assert dram.fetch_dramexchange_html(permit=lambda: captured.append("permit")) == (
+        "<html>contract fixture</html>"
+    )
+    assert captured == [("dramexchange", True), "permit"]
+
+
+def test_dram_legacy_pin_preserved_without_egress_verification(monkeypatch):
+    monkeypatch.delenv("AUTOAXE_DRAM_EGRESS_VERIFIED", raising=False)
+    monkeypatch.setattr(
+        dram,
+        "_fetch_pinned_html",
+        lambda *args: "<html>pinned fixture</html>",
+    )
+    assert (
+        dram.fetch_dramexchange_html(
+            permit=lambda: None,
+            resolve=lambda *_a, **_k: [(socket.AF_INET, 1, 6, "", ("8.8.8.8", 443))],
+        )
+        == "<html>pinned fixture</html>"
+    )
+
+
 def test_revocation_after_dns_prevents_fetch(monkeypatch):
     fetch = MagicMock()
     monkeypatch.setattr(dram, "_fetch_pinned_html", fetch)

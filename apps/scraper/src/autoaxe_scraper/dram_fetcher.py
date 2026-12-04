@@ -1,10 +1,13 @@
-"""Fixed DRAMeXchange HTTPS acquisition using Scrapling's HTTP FetcherSession.
+"""Fixed DRAMeXchange HTTPS acquisition.
 
 The pinned Scrapling release does not expose curl_options in its public
 constructor. Configure its per-session curl client before any request and
-fail closed if that integration contract changes. No browser fallback.
+fail closed if that integration contract changes. In a separately verified
+browser egress environment, use the shared Fetcher -> Dynamic -> Stealthy
+chain; otherwise retain the IP-pinned FetcherSession transport.
 """
 
+import os
 import socket
 from collections.abc import Callable, Sequence
 from typing import Any
@@ -121,6 +124,18 @@ def fetch_dramexchange_html(
     resolve: Callable[..., Sequence[tuple[Any, ...]]] = socket.getaddrinfo,
 ) -> str:
     """One approved public request, no arbitrary source URL or fallback."""
+    if resolve is socket.getaddrinfo and os.environ.get("AUTOAXE_DRAM_EGRESS_VERIFIED") == "1":
+        from autoaxe_scraper.scrapling_chain import fetch_http_document
+
+        body = fetch_http_document(
+            "dramexchange",
+            permit=permit,
+            browser_egress_verified=(os.environ.get("AUTOAXE_DRAM_BROWSER_EGRESS_VERIFIED") == "1"),
+        )
+        try:
+            return body.decode("utf-8", errors="strict")
+        except UnicodeError as exc:
+            raise SourceBlocked("unsupported HTML encoding") from exc
     permit()
     target = fixed_target("dramexchange")
     host = urlsplit(target.url).hostname

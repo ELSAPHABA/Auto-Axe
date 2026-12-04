@@ -30,16 +30,17 @@
 
 ## Scrapling 순차 fallback 구현 범위
 
-- **CNN 수집 순서는 `AsyncFetcher.get() → StealthyFetcher.fetch()`로 변경했다.** 기존 `Fetcher.get()` 단계는 CNN에서 실행하지 않는다. 첫 단계에서 네트워크·transport 예외가 발생한 경우에만, 브라우저 egress 검증을 통과했을 때 후속 단계로 전환한다. 다른 데이터 소스의 기존 수집 경로는 변경하지 않았다.
-- HTTP `401/403/418/429`를 포함한 실제 HTTP 오류, 리다이렉트, MIME/인코딩 불일치, 과대 응답, 파서 스키마 오류 및 권한 취소는 **터미널 차단**이며 다른 Fetcher로 우회하지 않는다. 현재 CNN의 기본 AsyncFetcher가 HTTP 418을 반환해도 브라우저로 전환하지 않는다. 과거 일반 Fetcher의 HTTP 418 실측은 진단 이력이며 더 이상 CNN 기본 경로가 아니다.
-- 운영 CNN 수집기는 별도 검증된 network egress를 요구하는 `AUTOAXE_CNN_EGRESS_VERIFIED=1`이 있어야 Scrapling HTTP 단계에 진입한다. 마지막 `StealthyFetcher`는 별도의 `AUTOAXE_CNN_BROWSER_EGRESS_VERIFIED=1` 검증이 있어야 네트워크 예외에 한해서만 허용된다. 두 변수 모두 운영 Compose 기본값은 `0`. 기존 source permission은 여전히 별도로 확인한다.
+- **최신 요청(2026-12-04): CNN 기본 순서를 `DynamicFetcher.fetch() → StealthyFetcher.fetch()`로 변경했다.** `Fetcher.get()`과 `AsyncFetcher.get()`은 CNN 운영 수집 경로에서 실행하지 않는다. `apps/scraper/src/autoaxe_scraper/scrapling_chain.py`에 일반 고정 GET용 `Fetcher.get() → DynamicFetcher.fetch() → StealthyFetcher.fetch()`도 구현했다. DRAM은 별도 검증된 egress일 때 새 HTTP 단계 실행기로 전환되고, Toss는 원래의 정적 probe 다음에 `DynamicFetcher`/조건부 `StealthyFetcher`를 사용한다.
+- **실제 수정된 코드 재검증 (2026-12-04 15:39 KST):** `scrapling_chain._dynamic_get()`를 동일 CNN JSON URL에 직접 호출하여 HTTP 200, **178,024 bytes**, `parse_cnn_json` 통과, 지수 **47.1142857142857 (Neutral)**, `2026-12-04T01:00:00+00:00`, 그래프 10블록, 2.08초를 확인했다. StealthyFetcher 호출 없이 성공했다. 실원본은 파일·운영 DB에 저장하지 않았다. 운영 worker의 broker·권한 연계를 함께 재실행한 E2E는 아니다.
+- HTTP `401/403/418/429`를 포함한 실제 HTTP 오류, 리다이렉트, MIME/인코딩 불일치, 과대 응답, 파서 스키마 오류 및 권한 취소는 **터미널 차단**이며 다른 Fetcher로 우회하지 않는다. CNN 기본 DynamicFetcher가 HTTP 418을 반환해도 StealthyFetcher로 전환하지 않는다. 이전 `Fetcher.get()` 및 `AsyncFetcher.get()` HTTP 418 실측은 역사적 진단 결과다.
+- 운영 CNN 수집기는 `AUTOAXE_CNN_EGRESS_VERIFIED=1` **및** `AUTOAXE_CNN_BROWSER_EGRESS_VERIFIED=1`이 모두 있어야 DynamicFetcher부터 시작할 수 있다. StealthyFetcher는 DynamicFetcher의 전송 예외에서만 사용한다. 두 변수 모두 운영 Compose 기본값은 `0`. 기존 source permission은 여전히 별도로 확인한다.
 - 외부 차단과 관계없이 HTTP 수집기/브라우저의 안전성을 유지하기 위해 URL 고정, DNS 공인 주소 검사, 리다이렉트 금지, HTTP body 크기 제한, 브라우저 내 미승인 요청 차단 및 외부 egress 검증을 요구한다. Scrapling 편의 API는 기존 PinnedHTTPS처럼 numeric-IP curl pin을 제공하지 않으므로 **외부 network egress 검사 없이는 운영 활성화 금지**다.
-- 이 공통 단계 실행기는 임의 URL을 요청하거나 그 자체로 모든 수집기에 활성화되지 않는다. PizzINT의 별도 경량 컨테이너, DRAMeXchange의 IP-pinned FetcherSession, Toss의 검수된 DynamicSession, FedWatch/SEIBro의 복잡한 브라우저 흐름, 공공 API/WebSocket 수집기는 별도 검토 없이 보안 절차를 교체하지 않았다. 나머지 적용 상태는 [수집기별 검토표](./SCRAPLING_FALLBACK_SCOPE_20261204.md)를 따른다.
+- 이 공통 단계 실행기는 임의 URL을 요청하지 않으며, 모든 프로토콜 수집기에 자동으로 연결된 것은 아니다. PizzINT의 별도 경량 컨테이너, FedWatch/SEIBro의 복잡한 브라우저 흐름, 공공 API/WebSocket 수집기는 별도 검토 없이 보안 절차를 교체하지 않았다. DRAM은 명시적 승인 플래그가 없을 때 기존 IP-pinned FetcherSession을 유지한다. 나머지 적용 상태는 [수집기별 검토표](./SCRAPLING_FALLBACK_SCOPE_20261204.md)를 따른다.
 
 ## 운영 활성화 판단
 
 - CNN은 비문서화된 내부용 JSON 엔드포인트이며, CNN 공식 도움말은 별도 [CNN 서비스 이용약관](https://www.cnn.com/terms)을 가리킨다. [독립 약관 색인](https://edit.tosdr.org/documents/186)에는 CNN 서비스 자동 접근 제한 항목이 표시되지만, 이는 제3자 요약이며 정확한 JSON 호스트에 대한 예외나 계약 여부를 확정할 수는 없다.
-- **판정: 수동 DynamicFetcher 실데이터 수집·파싱·격리 DB 저장/승격·BFF 기술 검증 성공; 자동 순차 수집은 기존 일반 Fetcher HTTP 418에서 중단; 운영 자동 수집 비활성 유지.** 저장소의 `permission_status='unverified'`, `enabled=false`, `allow_fetch=false`, `allow_storage=false` 상태를 변경하지 않는다.
+- **판정: 수정된 DynamicFetcher 경로의 수동 실데이터 직접 수집·파싱 성공.** 이전 임시 DB 저장/승격·BFF E2E는 별도 검증으로 유지하며 **운영 자동 수집은 비활성**이다. 저장소의 `permission_status='unverified'`, `enabled=false`, `allow_fetch=false`, `allow_storage=false` 상태를 변경하지 않는다.
 - 활성화 전제: 관련 이용 조건과 이 JSON 경로의 이용 권리(자동 조회·원문 저장·검수·보존·재배포)를 독립 확인하고, 실제 외부 egress를 별도 검증하며, 허가된 자동 수집 경로의 반복 동작과 자원비용·장기 안정성을 검증한다. 임시 DB에서 완료한 저장/서빙 기술 검증을 운영 권한으로 승계하지 않는다.
 
 합성 로컬 테스트: [PHASE_02_LOCAL_E2E](../development/PHASE_02_LOCAL_E2E.md). 선택적 실데이터 검증: Docker/Testcontainers 및 각 Python venv가 설치된 개발 PC에서 명시적으로 `AUTOAXE_TEST_CNN_LIVE=1` 설정 후 `apps/backend/.venv/Scripts/python.exe -m pytest apps/backend/tests/test_cnn_live_disposable.py -q -s` 실행. 원본 JSON을 디스크에 저장하지 않으며 원본 확인·격리 테스트 DB 생성·테스트 DB 폐기까지 수행한다. CI 기본 실행은 외부 수집 없이 skip한다.

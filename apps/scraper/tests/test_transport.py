@@ -223,17 +223,21 @@ def test_cnn_runtime_scrapling_requires_verified_egress(monkeypatch):
     monkeypatch.delenv("AUTOAXE_CNN_EGRESS_VERIFIED", raising=False)
     with pytest.raises(SourceBlocked, match="egress policy"):
         fetch_cnn_fear_greed(permit=lambda: None)
+    monkeypatch.setenv("AUTOAXE_CNN_EGRESS_VERIFIED", "1")
+    monkeypatch.delenv("AUTOAXE_CNN_BROWSER_EGRESS_VERIFIED", raising=False)
+    with pytest.raises(SourceBlocked, match="DynamicFetcher browser egress"):
+        fetch_cnn_fear_greed(permit=lambda: None)
 
 
 def test_cnn_runtime_scrapling_parses_only_a_valid_document(monkeypatch, cnn_document):
     from autoaxe_scraper import scrapling_chain
 
     monkeypatch.setenv("AUTOAXE_CNN_EGRESS_VERIFIED", "1")
-    monkeypatch.delenv("AUTOAXE_CNN_BROWSER_EGRESS_VERIFIED", raising=False)
+    monkeypatch.setenv("AUTOAXE_CNN_BROWSER_EGRESS_VERIFIED", "1")
     gates = []
 
     def fetch(*, permit, browser_egress_verified):
-        assert browser_egress_verified is False
+        assert browser_egress_verified is True
         permit()
         return cnn_document()
 
