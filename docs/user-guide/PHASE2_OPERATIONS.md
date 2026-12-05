@@ -38,7 +38,7 @@ python scripts/phase2_ops.py --profile official --profile pizzint down
 | mexc / binance-qqq | MEXC REST/WS, Binance QQQ REST |
 | ratios / yahoo-treasury / treasury-fallback | 기존 5분 ratio, Yahoo 900초 국채 4종, 미 재무부 2Y 일별 원본 조회 및 source 선택 |
 | treasury-official | 미 재무부 3M/2Y/5Y/10Y/30Y 공식 일별 par yield, 3,600초 확인 주기; 5종은 같은 월별 XML 응답 공유, 2Y source 선택 포함. 기존 2Y 전용 treasury-fallback과 중복 기동 불필요 |
-| binance-spot / binance-metals / oil | BTC 현물, 금·은·구리, WTI/Brent 전용 스트림 |
+| binance-spot / binance-metals / oil | BTC 현물, 금·은·구리, WTI/Brent 전용 스트림 + Yahoo 보조 History |
 | vix / equity-volume / equity-daily | VIX WS + History Chart 휴장 fallback, 10초 TTL, 주식 거래량, OHLCV/지표 |
 | pizzint | DOUGHCON 전용 기존 300초 수집 |
 | cnn / dram / toss | 격리 worker, private mTLS broker, 영속 scheduler |
@@ -71,6 +71,8 @@ EC2 Spot 운영: 호스트 chrony/NTP 동기화, 3개 Binance 공개 호스트�
 Binance `ratios`: BTC 및 금·은·구리·WTI·Brent 영구선물의 4종 공개 REST 통계, 총 24개 시계열. 300초 cadence, 600초 TTL, `fapi.binance.com:443` egress. 공식 동일 통계 WS는 확인되지 않았다. 실제 Linux/PG17 48개 관측값과 인증 API 검증 성공; Taker 6종은 실제 원본 지연으로 stale 판정되어 기존 TTL을 유지했다. [실제 Linux DB 검증](../indicator-collection/BINANCE_RATIOS_LIVE_DB_20261205.md). EC2 호스트 시간 동기화, source-wide cooldown, 개별 health/TTL 감시 및 실제 운영 DB 검증이 필요하다.
 
 원유 `oil`: `CLUSDT`/`BZUSDT`의 독립 Binance aggTrade WebSocket에서 가격 스냅샷만 적재한다. 전체 체결 ID 연속 복구는 하지 않으며 기존 trade ledger와 분리한다. 60초 bounded session/영속 예약, 10초 TTL, Linux 종료 유예 30초. 원본 시각 TTL 초과 또는 unhealthy 상태의 primary는 dashboard 선택에서 제외한다. EC2 egress는 `fstream.binance.com:443`, 호스트 시간 동기화, private DB/TLS, 공급원 circuit 및 개별 health/선택 상태 감시 필요. 실제 Linux/PG17 재기동과 13개 실제 관측값, 마지막 2개 REST 대조 및 인증 API 통과. Yahoo fallback은 별도 승인 및 검수 대상이다. [실측 검증](../indicator-collection/BINANCE_OIL_LIVE_DB_20261205.md).
+
+Yahoo 보조 원유: [하이브리드 명세 및 검증 범위](../indicator-collection/YAHOO_OIL_HYBRID_20261206.md). 개별 Binance 연결 실패 시에만 Yahoo WS 또는 휴장 History를 사용한다. 마이그레이션 0067, `AUTOAXE_YAHOO_OIL_EVIDENCE`, 동일 근거의 chart-only manifest와 SHA-256 (`AUTOAXE_YAHOO_OIL_HTTP_CONTRACT`, `AUTOAXE_YAHOO_OIL_HTTP_CONTRACT_SHA256`) 필요. USD/bbl과 USDT 상품을 구분하며 Yahoo 자동거래는 금지한다. 장중 WS 실측은 보류 상태이다.
 
 DRAM `dram`: 실제 공개 Module Spot Price의 두 DDR5 행을 reviewed DOM으로 파싱하여 Linux scheduler/mTLS worker/PG17 격리 저장 및 독립 검수 승격, 인증 API까지 확인했다. 사용자 지정 USD/module (currency USD, mapping version 2), 원본 단위 미확인 provenance 보존, 86400초 점검 및 원본 GMT+8 시각 유지. [USD 적용 보고서](../indicator-collection/DRAM_USD_PROMOTION_20261206.md), [비활성 selector 예제](../examples/dram-dom.contract.example.json). 기존 DB는 0065 마이그레이션과 mapping version 2 adapter grant 재검수가 필요하며 운영 권한·manifest·제한 egress·실제 DB 승인 조건은 유지한다. 자동거래는 허용하지 않는다.
 

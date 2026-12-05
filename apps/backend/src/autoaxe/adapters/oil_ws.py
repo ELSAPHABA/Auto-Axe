@@ -122,11 +122,14 @@ async def _frames(
     seconds: int,
     subscribe: str | None = None,
     opener: Callable[..., Any] = FixedConnect,
+    session_allowed: Callable[[], bool] = lambda: True,
 ) -> AsyncGenerator[tuple[str | bytes, datetime], None]:
     if not 1 <= seconds <= SESSION_SECONDS:
         raise ValueError("invalid bounded oil session")
     loop = asyncio.get_running_loop()
     permit()
+    if not session_allowed():
+        return
     try:
         async with opener(
             url,
@@ -143,7 +146,7 @@ async def _frames(
             deadline = loop.time() + seconds
             next_sub = loop.time()
             count = 0
-            while loop.time() < deadline and count < MAX_MESSAGES:
+            while loop.time() < deadline and count < MAX_MESSAGES and session_allowed():
                 if subscribe is not None and loop.time() >= next_sub:
                     permit()
                     try:
@@ -212,6 +215,7 @@ async def yahoo_quotes(
     *,
     authorized: bool = False,
     seconds: int = SESSION_SECONDS,
+    session_allowed: Callable[[], bool] = lambda: True,
 ) -> AsyncGenerator[Candidate, None]:
     from contextlib import aclosing
 
@@ -220,8 +224,14 @@ async def yahoo_quotes(
     symbol = OIL[oil][2]
     if version("yfinance") != "1.8.0":
         raise SourceUnavailable("unsupported Yahoo wire schema")
-    async with aclosing(_frames(YAHOO_URL, permit, seconds=seconds, subscribe=symbol)) as frames:
+    async with aclosing(
+        _frames(
+            YAHOO_URL, permit, seconds=seconds, subscribe=symbol, session_allowed=session_allowed
+        )
+    ) as frames:
         async for raw, received in frames:
+            if not session_allowed():
+                return
             row = decode_yahoo(raw)
             if row is not None:
                 yield yahoo_candidate(oil, row, received)

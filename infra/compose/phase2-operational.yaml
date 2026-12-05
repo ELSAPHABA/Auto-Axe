@@ -161,6 +161,14 @@ services:
     environment:
       <<: *market-env
       AUTOAXE_YAHOO_OIL_EVIDENCE: ${AUTOAXE_YAHOO_OIL_EVIDENCE:-}
+      AUTOAXE_YAHOO_OIL_HTTP_CONTRACT: /run/yahoo/oil-history.json
+      AUTOAXE_YAHOO_OIL_HTTP_CONTRACT_SHA256: ${AUTOAXE_YAHOO_OIL_HTTP_CONTRACT_SHA256:-}
+    volumes:
+      - type: bind
+        source: ${AUTOAXE_YAHOO_OIL_HTTP_CONTRACT:-../../docs/examples/oil-history.contract.example.json}
+        target: /run/yahoo/oil-history.json
+        read_only: true
+        bind: {create_host_path: false}
     command: ["/app/.venv/bin/python", "-m", "autoaxe.entrypoints.oil_fallback_cli", "--allow-binance-oil", "--daemon"]
   vix:
     <<: *collector

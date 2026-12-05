@@ -217,11 +217,13 @@ function IndicatorCard({ row }: { row: IndicatorView }) {
     ? selected === "UST_2Y_TREASURY"
       ? "미국 국채 2년 (미 재무부 일별 fallback)"
       : "미국 국채 2년 (토스증권)"
-    : selected?.endsWith("_YAHOO_FUTURES_WS")
-      ? `${oilName} (Yahoo 선물 fallback)`
-      : selected?.endsWith("_SNAPSHOT")
-        ? `${oilName} (Binance WS)`
-        : row.label;
+    : selected?.endsWith("_YAHOO_FUTURES_HISTORY")
+      ? `${oilName} (Yahoo 선물 History fallback)`
+      : selected?.endsWith("_YAHOO_FUTURES_WS")
+        ? `${oilName} (Yahoo 선물 fallback)`
+        : selected?.endsWith("_SNAPSHOT")
+          ? `${oilName} (Binance WS)`
+          : row.label;
   if (row.indicator_id === "PENTAGON_PIZZA_PIZZINT")
     return <DoughconCard row={row} />;
   if (row.indicator_id === "US_FED_RATE_PROBABILITY") return <FedWatchCard />;
@@ -262,18 +264,24 @@ function IndicatorCard({ row }: { row: IndicatorView }) {
                 : "Yahoo 기존 관측값") +
             " · 원본 시각 (UTC): " +
             (point.source_event_at ?? "—")
-          : twoYear && selected === "UST_2Y_TOSS"
-            ? "원본 갱신 시각 미확인 · 수집 시각 (UTC): " +
-              (point?.received_at ?? "—")
-            : twoYear && selected === "UST_2Y_TREASURY"
-              ? "미 재무부 공식 일별값 · 장중 실시간 아님"
-              : twoYear && selected === null
-                ? "승인된 2년물 관측값 없음"
-                : point?.source_event_at
-                  ? "원본 시각 (UTC): " + point.source_event_at
-                  : selected === null
-                    ? "활성 원유 공급원 없음"
-                    : row.source_note || row.cadence}
+          : selected?.endsWith("_YAHOO_FUTURES_HISTORY") && point
+            ? (point.collector_status === "session_closed"
+                ? "시장 휴장 · "
+                : "") +
+              "Yahoo 선물 마지막 가격/종가 후보 · 정산가/계약월 미검증 · 원본 시각 (UTC): " +
+              (point.source_event_at ?? "—")
+            : twoYear && selected === "UST_2Y_TOSS"
+              ? "원본 갱신 시각 미확인 · 수집 시각 (UTC): " +
+                (point?.received_at ?? "—")
+              : twoYear && selected === "UST_2Y_TREASURY"
+                ? "미 재무부 공식 일별값 · 장중 실시간 아님"
+                : twoYear && selected === null
+                  ? "승인된 2년물 관측값 없음"
+                  : point?.source_event_at
+                    ? "원본 시각 (UTC): " + point.source_event_at
+                    : selected === null
+                      ? "활성 원유 공급원 없음"
+                      : row.source_note || row.cadence}
       </p>
       <span className="indicator-frequency">
         {twoYear && selected === "UST_2Y_TREASURY" ? "1d" : row.cadence}
