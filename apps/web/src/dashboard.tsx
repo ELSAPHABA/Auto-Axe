@@ -21,6 +21,7 @@ import {
   SeibroPanel,
 } from "./reviewed-panels";
 import { useUi, type RatioKind } from "./store";
+import { selectVix } from "./vix-selection";
 
 const FixtureChart = lazy(() =>
   import("./fixture-chart").then((item) => ({ default: item.FixtureChart })),
@@ -199,17 +200,17 @@ function DoughconCard({ row }: { row: IndicatorView }) {
 
 function IndicatorCard({ row }: { row: IndicatorView }) {
   const snapshot = useAuthorizedSnapshot();
+  const vix =
+    row.indicator_id === "VIX" ? selectVix(snapshot?.data) : undefined;
   const twoYear = row.indicator_id === "UST_2Y_TOSS";
   const selected = twoYear
     ? (snapshot?.meta.two_year_selected ?? null)
     : snapshot?.meta.oil_selected?.[row.indicator_id];
-  const sourceId =
-    row.indicator_id === "VIX" &&
-    snapshot?.data.some((p) => p.series_id === "VIX_YAHOO_WS")
-      ? "VIX_YAHOO_WS"
-      : selected === undefined
-        ? row.indicator_id
-        : selected;
+  const sourceId = vix?.point
+    ? vix.point.series_id
+    : selected === undefined
+      ? row.indicator_id
+      : selected;
   const point = snapshot?.data.find((item) => item.series_id === sourceId);
   const oilName = row.indicator_id === "WTI_BINANCE_PERP" ? "WTI" : "Brent";
   const label = twoYear
@@ -252,18 +253,27 @@ function IndicatorCard({ row }: { row: IndicatorView }) {
         </span>
       </div>
       <p className="indicator-note">
-        {twoYear && selected === "UST_2Y_TOSS"
-          ? "원본 갱신 시각 미확인 · 수집 시각 (UTC): " +
-            (point?.received_at ?? "—")
-          : twoYear && selected === "UST_2Y_TREASURY"
-            ? "미 재무부 공식 일별값 · 장중 실시간 아님"
-            : twoYear && selected === null
-              ? "승인된 2년물 관측값 없음"
-              : point?.source_event_at
-                ? "원본 시각 (UTC): " + point.source_event_at
-                : selected === null
-                  ? "활성 원유 공급원 없음"
-                  : row.source_note || row.cadence}
+        {vix && point
+          ? (vix.closed ? "시장 휴장 · " : "") +
+            (sourceId === "VIX_YAHOO_HISTORY"
+              ? "History Chart · 마지막 가격/종가 후보"
+              : sourceId === "VIX_YAHOO_WS"
+                ? "Yahoo WS · 실시간성 미검증"
+                : "Yahoo 기존 관측값") +
+            " · 원본 시각 (UTC): " +
+            (point.source_event_at ?? "—")
+          : twoYear && selected === "UST_2Y_TOSS"
+            ? "원본 갱신 시각 미확인 · 수집 시각 (UTC): " +
+              (point?.received_at ?? "—")
+            : twoYear && selected === "UST_2Y_TREASURY"
+              ? "미 재무부 공식 일별값 · 장중 실시간 아님"
+              : twoYear && selected === null
+                ? "승인된 2년물 관측값 없음"
+                : point?.source_event_at
+                  ? "원본 시각 (UTC): " + point.source_event_at
+                  : selected === null
+                    ? "활성 원유 공급원 없음"
+                    : row.source_note || row.cadence}
       </p>
       <span className="indicator-frequency">
         {twoYear && selected === "UST_2Y_TREASURY" ? "1d" : row.cadence}

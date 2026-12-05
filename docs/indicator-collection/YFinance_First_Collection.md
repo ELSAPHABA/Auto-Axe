@@ -1,6 +1,6 @@
 # Auto-Axe yfinance 수집 적용 범위
 
-> yfinance는 VIX·국채 3M/5Y/10Y/30Y 및 미국 주식·ETF 지정 지표의 기본 도구이며, 실제 CME NQ 등 별도 지연 비교 시계열에 사용한다. 금·은·구리·WTI·Brent·BTC의 기본 가격은 Binance 계약/Spot이다. [시장 데이터 소스 정책](./Market_Source_Policy_20261123.md) 및 [무료 수집 명세](./Free_Data_Collection.md)를 따른다.
+> yfinance는 VIX·국채 3M/5Y/10Y/30Y 및 미국 주식·ETF 지정 지표의 기본 도구이며, 실제 CME NQ 등 별도 지연 비교 시계열에 사용한다. 금·은·구리·WTI·Brent·BTC의 기본 가격은 Binance 계약/Spot이다. [시장 데이터 소스 정책](./Market_Source_Policy_20261123.md) 및 [무료 수집 명세](./Free_Data_Collection.md)를 따른다. 2026-12-06 VIX 전용 운영 경로는 [WS + History Chart 하이브리드](./VIX_HYBRID_20261206.md)로 변경했다. Quote Summary는 401 재현으로 VIX 경로에서 제외했다. 아래 폴링 예시는 기존 비교·진단용이다.
 
 ## 기본 채권 만기 5종 (필수)
 
@@ -66,7 +66,7 @@ python docs/examples/realtime_collector.py gold-spot-reference
 
 1. yfinance가 지원하는 시계열도 각 종목별 **시장 운영시간, 최신바 시각, 제공 지연, 빈봉, 서머타임**을 측정한다.
 2. **금 현물(spot)과 선물, 원유 현물과 선물, Treasury 공식 par yield와 Yahoo Cboe 금리지표는 서로 다른 시리즈**로 유지한다.
-3. yfinance 공식 WebSocket 클래스는 있지만 실제 `^IRX,^FVX,^TNX,^TYX,^VIX,CL=F,BZ=F`의 WS 이벤트 전달 및 무지연 업데이트를 확인하지 못했다. **기본은 `Ticker.history` 폴링**, WebSocket은 [진단 예제](../examples/yfinance_probe.py)로만 검증한다.
+3. 실제 `^IRX,^FVX,^TNX,^TYX,^VIX,CL=F,BZ=F`의 무지연 업데이트는 확인하지 못했다. VIX는 전용 WS 연결 및 휴장 History Chart fallback의 실제 Linux/DB 경로를 검증했으며 장중 WS 가격 수신은 별도 검증 대상이다. [진단 예제](../examples/yfinance_probe.py)는 운영 수집기와 구분한다.
 4. Yahoo/yfinance는 [개인·연구용 이용 제한](https://github.com/ranaroussi/yfinance)과 Yahoo의 콘텐츠 이용권 문제가 있어 **자동매매와 외부 재배포**에 사용하기 전 관련 약관을 반드시 확인한다.
 5. **2년물**: 토스증권 최우선, 실패/실행 불가 시에만 Treasury 임시 일별 fallback, 정상 복구 시 복귀. Treasury 장애 시 결측·지연으로 표시한다. 2년 금리 선물을 공식 현물 수익률로 위장하지 않는다.
 

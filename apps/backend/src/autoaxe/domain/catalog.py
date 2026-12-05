@@ -121,6 +121,17 @@ def catalog() -> dict[str, Series]:
             10,
         ),
         Series(
+            "VIX_YAHOO_HISTORY",
+            "VIX",
+            "yfinance",
+            "^VIX",
+            "volatility_index",
+            "index_point",
+            None,
+            "snapshot",
+            10,
+        ),
+        Series(
             "WTI_YAHOO_FUTURES_WS",
             "WTI_YAHOO_FUTURES_WS",
             "yfinance",

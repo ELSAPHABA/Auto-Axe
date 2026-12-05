@@ -15,7 +15,7 @@
 | 나스닥 100 지수 연동 영구선물(후보) | MEXC Futures `NAS100_USDT` WebSocket (Protobuf 사양 확인 필요) | 무료 저지연 후보, 실시간 메시지 직접 검증 전. 실제 CME NQ와 별개 |
 | 나스닥 100 관련 QQQ 연동 선물(보조) | Binance Futures `QQQUSDT` WebSocket (구독 동작 검증 전) | QQQ ETF 연동 영구선물; NQ·NDX 수준과 별개 |
 | 실제 CME 나스닥 100 선물(지연) | yfinance `NQ=F` 1분봉 | Yahoo의 CME 지연 시세; 라이선스된 실시간 피드가 아님 |
-| VIX 원지수 | yfinance `^VIX` | 원본 TTL 10초, 지연 가능 최신봉, 미검증 WS 미사용 |
+| VIX 원지수 | Yahoo `^VIX` WS → History Chart fallback | 원본 TTL 10초 유지. Cboe 거래일 기반 연결·휴장 종가 캐시, 실제 휴장 HTTP/DB 검증 완료. 장중 WS 가격·지연 미검증. [상세](./VIX_HYBRID_20261206.md) |
 | 미국 국채 3M/5Y/10Y/30Y | yfinance `^IRX/^FVX/^TNX/^TYX` | 지연 가능한 금리지표 |
 | 미국 국채 2Y | [Toss `ROB.US2YT-RR`](https://www.tossinvest.com/indices/ROB.US2YT-RR) 최우선 | 허가 전 자동화 금지; 실패/실행 불가 시에만 Treasury XML 임시 일별 fallback. 원본 분리·복구 시 복귀 |
 

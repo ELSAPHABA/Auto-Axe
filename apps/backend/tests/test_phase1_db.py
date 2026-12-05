@@ -359,7 +359,11 @@ def test_ledger_jobs_and_mode_ingress(monkeypatch):
             )
 
         assert "VIX" not in CADENCE
-        vix_kwargs = {"enabled": True, "evidence_ref": "synthetic cadence test"}
+        vix_kwargs = {
+            "enabled": True,
+            "evidence_ref": "synthetic cadence test",
+            "calendar_enabled": False,
+        }
         assert asyncio.run(refresh_vix(market, stream=vix_fixture, **vix_kwargs)) == "unknown"
         assert asyncio.run(refresh_vix(market, stream=vix_fixture, **vix_kwargs)) == (
             "reconnect_limited:unknown"

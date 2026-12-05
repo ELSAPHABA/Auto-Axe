@@ -108,7 +108,7 @@ def read_snapshot(
                          AND o.mapping_version=s.mapping_version
                          AND (s.series_id NOT IN
                               ('UST_2Y_TOSS','UST_2Y_TREASURY','US_FED_RATE_PROBABILITY',
-                               'US_FED_RATE_PROBABILITY_ARCHIVE')
+                               'US_FED_RATE_PROBABILITY_ARCHIVE','VIX_YAHOO_WS','VIX_YAHOO_HISTORY')
                               OR o.permission_version=r.permission_version)
                          AND o.available_at<=%s AND o.ingested_at<=%s
                        LEFT JOIN ops.collector_health h ON h.series_id=s.series_id
@@ -182,7 +182,11 @@ def read_snapshot(
                 continue
             quality = row["quality"] or "no_data"
             stamp = row["source_event_at"]
-            if series_id in {"VIX", "VIX_YAHOO_WS"} and quality == "unknown" and stamp is not None:
+            if (
+                series_id in {"VIX", "VIX_YAHOO_WS", "VIX_YAHOO_HISTORY"}
+                and quality == "unknown"
+                and stamp is not None
+            ):
                 if (as_of - stamp).total_seconds() > 10:
                     quality = "stale"
             if quality == "valid" and series.ttl is not None:

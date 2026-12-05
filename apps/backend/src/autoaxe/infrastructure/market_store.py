@@ -113,6 +113,7 @@ def gate(conn: Connection[Any], series_id: str, action: str = "storage") -> dict
         "NASDAQ100_MEXC_PERP_USDT_WS",
         "WTI_YAHOO_FUTURES_WS",
         "BRENT_YAHOO_FUTURES_WS",
+        "VIX_YAHOO_HISTORY",
         "VIX_YAHOO_WS",
         "CNN_FEAR_GREED_CNN",
         "US_FED_RATE_PROBABILITY",

@@ -39,11 +39,13 @@ python scripts/phase2_ops.py --profile official --profile pizzint down
 | ratios / yahoo-treasury / treasury-fallback | 기존 5분 ratio, Yahoo 900초 국채 4종, 미 재무부 2Y 일별 원본 조회 및 source 선택 |
 | treasury-official | 미 재무부 3M/2Y/5Y/10Y/30Y 공식 일별 par yield, 3,600초 확인 주기; 5종은 같은 월별 XML 응답 공유, 2Y source 선택 포함. 기존 2Y 전용 treasury-fallback과 중복 기동 불필요 |
 | binance-spot / binance-metals / oil | BTC 현물, 금·은·구리, WTI/Brent 전용 스트림 |
-| vix / equity-volume / equity-daily | VIX 10초 TTL, 주식 거래량, OHLCV/지표 |
+| vix / equity-volume / equity-daily | VIX WS + History Chart 휴장 fallback, 10초 TTL, 주식 거래량, OHLCV/지표 |
 | pizzint | DOUGHCON 전용 기존 300초 수집 |
 | cnn / dram / toss | 격리 worker, private mTLS broker, 영속 scheduler |
 | fedwatch | 직접 수집과 조건부 GitHub CSV 대체 수집을 함께 실행 |
 | fedwatch-archive | 대체 수집만 독립 실행, 최소 1시간 간격 |
+
+VIX `vix`: [하이브리드 검증 보고서](../indicator-collection/VIX_HYBRID_20261206.md). 0066 마이그레이션으로 History 전용 시계열을 등록한다. Cboe 2026/2027 캘린더와 America/New_York 기준 휴장/개장 제어, 60초 무수신, REST 최소 300초, 휴장 종가 캐시 및 원본 시각 보존. 독립 Quote Summary는 401 재현으로 제외. `AUTOAXE_VIX_EVIDENCE`와 동일한 검수 근거의 chart-only manifest 및 SHA-256 (`AUTOAXE_VIX_HTTP_CONTRACT`, `AUTOAXE_VIX_HTTP_CONTRACT_SHA256`)이 필요하다. [비활성 예제](../examples/vix-history.contract.example.json). 실제 주말 REST→DB→인증 API와 재시작 검증 완료, 장중 WS 가격 수신 및 실제 운영 권한/EC2 네트워크 미검증. 두 경로는 자동거래 금지.
 
 
 

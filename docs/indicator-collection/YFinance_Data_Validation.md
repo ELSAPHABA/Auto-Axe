@@ -6,7 +6,7 @@
 
 | 목표 | 검증한 Yahoo 심볼 | 1분봉·일봉 조회 | yfinance WS API 사용 가능성 | **실제 지연 없는 실시간 지원** | 판정 |
 |---|---|---|---|---|---|
-| VIX 지수 | `^VIX` | 조회 가능한 Yahoo 심볼, API 응답·1분봉 여부 환경별 테스트 | WS API는 있지만 `^VIX` 이벤트 전달 보증 없음 | **검증되지 않음** | **준실시간 후보(지수), 공식 일별 Cboe와 교차검증** |
+| VIX 지수 | `^VIX` | History Chart HTTP 200·휴장 종가 PostgreSQL/API 실측 검증 | 실제 주말 WS 연결 성공, 가격 0건 | **장중 지연 미검증** | [WS + History fallback](./VIX_HYBRID_20261206.md), TTL 10초; Quote Summary 401 제외 |
 | 미국 10년 국채금리 지표 | `^TNX` | Yahoo CBOE 10Y 금리 지표 시계열 | WS가 해당 지표 구독을 지원하는지 별도 테스트 | **검증되지 않음** | **미 국채 Treasury par yield 공식 실시간 제공이 아님** |
 | 미국 5년 국채금리 지표 | `^FVX` | Yahoo 5Y yield 지표 | 미보증 | 미보증 | 비교용/지연 가능 |
 | 미국 단기국채 13주 지표 | `^IRX` | Yahoo 단기 T-bill 지표 | 미보증 | 미보증 | 비교용/지연 가능 |

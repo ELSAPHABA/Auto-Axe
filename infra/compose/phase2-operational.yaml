@@ -165,10 +165,21 @@ services:
   vix:
     <<: *collector
     profiles: [vix]
+    stop_grace_period: 30s
     build:
       context: ../..
       dockerfile: apps/backend/Dockerfile
       target: equity-collector
+    environment:
+      <<: *market-env
+      AUTOAXE_VIX_HTTP_CONTRACT: /run/yahoo/vix-history.json
+      AUTOAXE_VIX_HTTP_CONTRACT_SHA256: ${AUTOAXE_VIX_HTTP_CONTRACT_SHA256:-}
+    volumes:
+      - type: bind
+        source: ${AUTOAXE_VIX_HTTP_CONTRACT:-../../docs/examples/vix-history.contract.example.json}
+        target: /run/yahoo/vix-history.json
+        read_only: true
+        bind: {create_host_path: false}
     command: ["/app/.venv/bin/python", "-m", "autoaxe.entrypoints.vix_cli", "--allow-vix-ws", "--evidence-ref", "${AUTOAXE_VIX_EVIDENCE:-}", "--daemon"]
   equity-volume:
     <<: *collector

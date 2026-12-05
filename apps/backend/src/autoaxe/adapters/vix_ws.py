@@ -82,6 +82,9 @@ async def stream_quotes(
     permit: Callable[[], None],
     *,
     duration: float = 900,
+    session_allowed: Callable[[], bool] = lambda: True,
+    expect_quotes: Callable[[], bool] = lambda: False,
+    on_quiet: Callable[[], None] = lambda: None,
 ) -> AsyncGenerator[Candidate, None]:
     """One fixed session; no library reconnect, redirects, proxies or raw logs."""
     if not 1 <= duration <= 900:
@@ -106,8 +109,17 @@ async def stream_quotes(
             subscription = json.dumps({"subscribe": [SYMBOL]})
             await asyncio.wait_for(ws.send(subscription), timeout=5)
             heartbeat = loop.time() + 15
-            while loop.time() < deadline:
+            quiet_since: float | None = None
+            while loop.time() < deadline and session_allowed():
                 permit()
+                if expect_quotes():
+                    if quiet_since is None:
+                        quiet_since = loop.time()
+                    elif loop.time() - quiet_since >= 60:
+                        on_quiet()
+                        return
+                else:
+                    quiet_since = None
                 try:
                     raw = await asyncio.wait_for(
                         ws.recv(),
@@ -123,6 +135,7 @@ async def stream_quotes(
                 permit()
                 item = decode_frame(raw, received)
                 if item is not None:
+                    quiet_since = loop.time()
                     yield item
                 if loop.time() >= heartbeat and loop.time() < deadline:
                     permit()
