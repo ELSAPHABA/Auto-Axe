@@ -89,3 +89,5 @@ Binance 공식 롱숏 4종(전체 계정, 상위 계정, 상위 포지션, Taker
 2026-12-05 추가 실측: 24/24 REST 조합 HTTP 200, 실제 Linux scheduler → PG17 48개 관측값 → 인증 API 통합 확인. Taker 6종의 TTL 초과는 stale로 유지. [실측 및 DB 검증](./BINANCE_RATIOS_LIVE_DB_20261205.md).
 
 2026-12-05 원유 추가 실측: 두 개별 aggTrade WebSocket과 실제 Linux 원유 전용 worker → PG17 13개 가격 스냅샷 → 인증 API, 영속 예약 및 재기동 검증. 연속 체결 ledger와 분리하며 실제 Yahoo fallback은 별도 검수한다. [원유 실측 및 DB 검증](./BINANCE_OIL_LIVE_DB_20261205.md).
+
+2026-12-06 Yahoo 보조 경로: [History Chart 하이브리드 검증](./YAHOO_OIL_HYBRID_20261206.md). Binance 우선, Yahoo 거래시간에 따른 WS/History 분기, USD/bbl 별도 시계열, 실제 REST 검증 및 장중 WS 보류.

@@ -174,7 +174,15 @@ def list_authorized_market_observations(
                     (series_id,),
                 ).fetchone()
                 if entry.source_id in {"pizzint", "cme_fedwatch", "cme_fedwatch_archive"}
-                or series_id in {"VIX_YAHOO_WS", "VIX_YAHOO_HISTORY"}
+                or series_id
+                in {
+                    "VIX_YAHOO_WS",
+                    "VIX_YAHOO_HISTORY",
+                    "WTI_YAHOO_FUTURES_WS",
+                    "BRENT_YAHOO_FUTURES_WS",
+                    "WTI_YAHOO_FUTURES_HISTORY",
+                    "BRENT_YAHOO_FUTURES_HISTORY",
+                }
                 else None
             )
     except PermissionError as exc:
@@ -191,7 +199,13 @@ def list_authorized_market_observations(
                 value=str(row["value"]) if row["value"] is not None else None,
                 quality=(
                     "stale"
-                    if series_id in {"VIX_YAHOO_WS", "VIX_YAHOO_HISTORY"}
+                    if series_id
+                    in {
+                        "VIX_YAHOO_WS",
+                        "VIX_YAHOO_HISTORY",
+                        "WTI_YAHOO_FUTURES_HISTORY",
+                        "BRENT_YAHOO_FUTURES_HISTORY",
+                    }
                     and row["quality"] == "unknown"
                     and row["source_event_at"] is not None
                     and (cutoff - row["source_event_at"]).total_seconds() > 10

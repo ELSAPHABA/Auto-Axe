@@ -49,7 +49,15 @@ def main() -> None:
             if not args.daemon:
                 if any(
                     status
-                    not in ("primary_received", "fallback_received", "quiet", "not_due", "stopped")
+                    not in (
+                        "primary_received",
+                        "fallback_received",
+                        "quiet",
+                        "not_due",
+                        "stopped",
+                        "fallback_history_received",
+                        "fallback_history_cached",
+                    )
                     for status in result.values()
                 ):
                     raise SystemExit(1)

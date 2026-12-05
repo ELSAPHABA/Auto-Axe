@@ -11,10 +11,12 @@ from types import SimpleNamespace
 import pytest
 
 from autoaxe.adapters import oil_ws
+from autoaxe.adapters.equity_http import ApprovedHTTP
+from autoaxe.adapters.oil_http import HISTORY
 from autoaxe.application import oil_fallback as worker
 from autoaxe.application.collection import FetchError, SourceUnavailable
 from autoaxe.domain.catalog import catalog
-from autoaxe.domain.market import Quality
+from autoaxe.domain.market import Candidate, Quality
 from autoaxe.infrastructure.market_store import PermissionDenied
 
 NOW = datetime(2026, 11, 27, 12, 0, tzinfo=UTC)
@@ -89,6 +91,18 @@ class DB:
             row = self.selections.get(params[0])
         elif "INSERT INTO market.source_selections" in sql:
             self.selections[params[0]] = params[1:]
+        elif "FROM market.latest_observations l" in sql:
+            matching = [x for x in self.saved if x.series_id == params[0]]
+            if matching and params[1] == self.versions["yfinance"]:
+                if len(params) == 3:
+                    item = matching[-1]
+                    if (
+                        item.metadata.get("price_type") == "last_close"
+                        and item.metadata.get("bar_session_date", "") >= params[2]
+                    ):
+                        row = (1,)
+                elif self.now - self.slots[params[0]] <= timedelta(seconds=300):
+                    row = (1,)
         else:
             raise AssertionError(sql)
         return SimpleNamespace(fetchone=lambda: row)
@@ -288,3 +302,101 @@ async def test_primary_stop_marks_disconnected_and_clears_selection(db):
     assert len(db.saved) == 1
     assert db.health[-1] == (sid, "disconnected", "stopped")
     assert db.selections[sid.removesuffix("_SNAPSHOT")] == (None, "stopped")
+
+
+@pytest.mark.asyncio
+async def test_closed_chart_only_after_genuine_primary_failure(db):
+    db.now = datetime(2026, 12, 6, tzinfo=UTC)
+    contract = ApprovedHTTP(db.evidence, db.now + timedelta(days=2), "oil_test", {})
+    calls = []
+
+    async def p(oil, permit):
+        permit()
+        raise oil_ws.StreamFailure("synthetic disconnect")
+        yield primary(oil)
+
+    async def y(oil, permit):
+        pytest.fail("closed Yahoo must not open socket")
+        yield yahoo(oil)
+
+    def h(oil, permit, approved):
+        permit()
+        assert approved is contract
+        calls.append(oil)
+        return Candidate(
+            HISTORY[oil],
+            "close:2026-12-04",
+            "83.15",
+            datetime(2026, 12, 4, 21, 59, 58, tzinfo=UTC),
+            db.now,
+            db.now,
+            Quality.STALE,
+            {
+                "symbol": oil_ws.OIL[oil][2],
+                "quote_currency": "USD",
+                "provenance": "yahoo_oil_chart_fallback",
+                "price_type": "last_close",
+                "bar_session_date": "2026-12-04",
+                "automated_trading_allowed": False,
+                "contract_month_verified": False,
+            },
+        )
+
+    kwargs = dict(
+        primary=p,
+        fallback=y,
+        yahoo_evidence=db.evidence,
+        calendar_enabled=True,
+        history_contract=contract,
+        history_fetch=h,
+    )
+    assert await worker.run_oil(db, "WTI", **kwargs) == "fallback_history_received"
+    assert db.selections["WTI_BINANCE_PERP"][0] == HISTORY["WTI"]
+    assert oil_ws.OIL["WTI"][3] not in db.slots
+    assert await worker.run_oil(db, "WTI", **kwargs) == "not_due"
+    assert db.selections["WTI_BINANCE_PERP"][0] == HISTORY["WTI"]
+    db.now += timedelta(seconds=61)
+    assert await worker.run_oil(db, "WTI", **kwargs) == "fallback_history_cached"
+    assert calls == ["WTI"] and len(db.saved) == 1
+    db.now += timedelta(seconds=61)
+
+    async def recovered(oil, permit):
+        permit()
+        yield primary(oil)
+
+    assert await worker.run_oil(db, "WTI", **{**kwargs, "primary": recovered}) == "primary_received"
+    assert db.selections["WTI_BINANCE_PERP"][0] == oil_ws.OIL["WTI"][1]
+    assert calls == ["WTI"]
+
+
+@pytest.mark.asyncio
+async def test_chart_http_denial_shared_circuit_and_no_bypass(db):
+    db.now = datetime(2026, 12, 6, tzinfo=UTC)
+    contract = ApprovedHTTP(db.evidence, db.now + timedelta(days=2), "oil_test", {})
+    calls = []
+
+    async def p(oil, permit):
+        permit()
+        raise oil_ws.StreamFailure("synthetic disconnect")
+        yield primary(oil)
+
+    async def y(oil, permit):
+        pytest.fail("closed Yahoo must not open socket")
+        yield yahoo(oil)
+
+    def h(oil, permit, approved):
+        permit()
+        calls.append(oil)
+        raise FetchError(429, "600")
+
+    kwargs = dict(
+        primary=p,
+        fallback=y,
+        yahoo_evidence=db.evidence,
+        calendar_enabled=True,
+        history_contract=contract,
+        history_fetch=h,
+    )
+    assert await worker.run_oil(db, "WTI", **kwargs) == "fallback_http_error"
+    assert await worker.run_oil(db, "BRENT", **kwargs) == "permission_changed"
+    assert calls == ["WTI"] and not db.saved

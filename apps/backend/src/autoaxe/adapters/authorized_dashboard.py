@@ -108,7 +108,9 @@ def read_snapshot(
                          AND o.mapping_version=s.mapping_version
                          AND (s.series_id NOT IN
                               ('UST_2Y_TOSS','UST_2Y_TREASURY','US_FED_RATE_PROBABILITY',
-                               'US_FED_RATE_PROBABILITY_ARCHIVE','VIX_YAHOO_WS','VIX_YAHOO_HISTORY')
+                               'US_FED_RATE_PROBABILITY_ARCHIVE','VIX_YAHOO_WS','VIX_YAHOO_HISTORY',
+                               'WTI_YAHOO_FUTURES_WS','BRENT_YAHOO_FUTURES_WS',
+                               'WTI_YAHOO_FUTURES_HISTORY','BRENT_YAHOO_FUTURES_HISTORY')
                               OR o.permission_version=r.permission_version)
                          AND o.available_at<=%s AND o.ingested_at<=%s
                        LEFT JOIN ops.collector_health h ON h.series_id=s.series_id
@@ -183,7 +185,14 @@ def read_snapshot(
             quality = row["quality"] or "no_data"
             stamp = row["source_event_at"]
             if (
-                series_id in {"VIX", "VIX_YAHOO_WS", "VIX_YAHOO_HISTORY"}
+                series_id
+                in {
+                    "VIX",
+                    "VIX_YAHOO_WS",
+                    "VIX_YAHOO_HISTORY",
+                    "WTI_YAHOO_FUTURES_HISTORY",
+                    "BRENT_YAHOO_FUTURES_HISTORY",
+                }
                 and quality == "unknown"
                 and stamp is not None
             ):
@@ -214,8 +223,9 @@ def read_snapshot(
             selected = selection["series_id"]
             primary = indicator + "_SNAPSHOT"
             fallback = indicator.removesuffix("_BINANCE_PERP") + "_YAHOO_FUTURES_WS"
+            history = indicator.removesuffix("_BINANCE_PERP") + "_YAHOO_FUTURES_HISTORY"
             # Do not disclose selections for an entirely unauthorized indicator.
-            if not ({indicator, primary, fallback} & by_id.keys()):
+            if not ({indicator, primary, fallback, history} & by_id.keys()):
                 continue
             point = by_id.get(selected)
             if (
@@ -232,6 +242,15 @@ def read_snapshot(
                 and point.value is not None
                 and point.collector_checked_at is not None
                 and 0 <= (as_of - point.collector_checked_at).total_seconds() <= 60
+            ):
+                oil_selected[indicator] = selected
+            elif (
+                selected == history
+                and point
+                and point.value is not None
+                and point.collector_status in {"session_closed", "unknown", "stale"}
+                and point.collector_checked_at is not None
+                and 0 <= (as_of - point.collector_checked_at).total_seconds() <= 360
             ):
                 oil_selected[indicator] = selected
             else:

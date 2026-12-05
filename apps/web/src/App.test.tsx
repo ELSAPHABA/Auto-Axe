@@ -74,7 +74,12 @@ const fake = [
   },
 ];
 
-function setup(failure = false, authorized = false, seibroTrading?: boolean) {
+function setup(
+  failure = false,
+  authorized = false,
+  seibroTrading?: boolean,
+  oilHistory = false,
+) {
   vi.stubGlobal(
     "fetch",
     vi.fn((url: string) =>
@@ -110,6 +115,22 @@ function setup(failure = false, authorized = false, seibroTrading?: boolean) {
                         collector_status: "healthy",
                         collector_checked_at: null,
                       },
+                      ...(oilHistory
+                        ? [
+                            {
+                              series_id: "WTI_YAHOO_FUTURES_HISTORY",
+                              source_id: "yfinance",
+                              unit: "USD/bbl",
+                              value: "83.15",
+                              quality: "stale",
+                              version: 1,
+                              source_event_at: "2026-12-04T21:59:58Z",
+                              received_at: "2026-12-05T12:00:00Z",
+                              collector_status: "session_closed",
+                              collector_checked_at: "2026-12-05T12:00:00Z",
+                            },
+                          ]
+                        : []),
                     ],
                     meta: {
                       mode: "market_read",
@@ -120,6 +141,13 @@ function setup(failure = false, authorized = false, seibroTrading?: boolean) {
                       as_of: "2026-11-27T02:00:00Z",
                       request_id: "test",
                       schema_version: 1,
+                      ...(oilHistory
+                        ? {
+                            oil_selected: {
+                              WTI_BINANCE_PERP: "WTI_YAHOO_FUTURES_HISTORY",
+                            },
+                          }
+                        : {}),
                     },
                   }
                 : String(url).includes("dashboard/authorized/seibro")
@@ -250,7 +278,18 @@ function setup(failure = false, authorized = false, seibroTrading?: boolean) {
                             ? { meta: { authenticated: authorized } }
                             : String(url).includes("dashboard/indicators")
                               ? {
-                                  data: fake,
+                                  data: oilHistory
+                                    ? [
+                                        ...fake,
+                                        {
+                                          ...fake[2],
+                                          indicator_id: "WTI_BINANCE_PERP",
+                                          label: "WTI Binance",
+                                          source_id: "binance_futures",
+                                          unit: "USDT/bbl",
+                                        },
+                                      ]
+                                    : fake,
                                   meta: {
                                     next_cursor: null,
                                     environment: "fixture",
@@ -328,6 +367,20 @@ test("fixture dashboard backend failure never displays a live price", async () =
   setup(true);
   expect(await screen.findByText(/지표를 불러오지 못했습니다/)).toBeVisible();
   expect(screen.queryByText("123.45")).not.toBeInTheDocument();
+});
+
+test("oil History fallback is visibly separate from the Binance perpetual", async () => {
+  setup(false, true, undefined, true);
+  const card = await screen.findByRole("article", {
+    name: "WTI (Yahoo 선물 History fallback)",
+  });
+  expect(within(card).getByText("83.15")).toBeVisible();
+  expect(within(card).getByText("USD/bbl")).toBeVisible();
+  expect(within(card).getByText("stale")).toBeVisible();
+  expect(
+    within(card).getByText(/시장 휴장.*정산가\/계약월 미검증/),
+  ).toBeVisible();
+  expect(within(card).getByText(/2026-12-04T21:59:58Z/)).toBeVisible();
 });
 
 test("only authorized, permission-gated official events appear separately", async () => {

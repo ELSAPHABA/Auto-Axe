@@ -113,6 +113,8 @@ def gate(conn: Connection[Any], series_id: str, action: str = "storage") -> dict
         "NASDAQ100_MEXC_PERP_USDT_WS",
         "WTI_YAHOO_FUTURES_WS",
         "BRENT_YAHOO_FUTURES_WS",
+        "WTI_YAHOO_FUTURES_HISTORY",
+        "BRENT_YAHOO_FUTURES_HISTORY",
         "VIX_YAHOO_HISTORY",
         "VIX_YAHOO_WS",
         "CNN_FEAR_GREED_CNN",
@@ -270,7 +272,14 @@ def ingest(conn: Connection[Any], item: Candidate) -> tuple[str, int, bool]:
         metadata=item.metadata,
         mapping_version=item.mapping_version,
     )
-    if item.series_id in {FEDWATCH_SID, ARCHIVE_SID}:
+    if item.series_id in {
+        FEDWATCH_SID,
+        ARCHIVE_SID,
+        "WTI_YAHOO_FUTURES_HISTORY",
+        "BRENT_YAHOO_FUTURES_HISTORY",
+        "WTI_YAHOO_FUTURES_WS",
+        "BRENT_YAHOO_FUTURES_WS",
+    }:
         # A reviewed snapshot unchanged across source-version rotation must
         # still be persisted in the newly active read scope. Deduplication
         # within one version continues to reject identical payloads.

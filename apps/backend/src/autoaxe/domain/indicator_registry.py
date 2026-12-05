@@ -294,7 +294,12 @@ def all_indicators() -> list[IndicatorDefinition]:
     for series in catalog().values():
         # The archive is an alternate source on the single FedWatch card,
         # not a second independent indicator.
-        if series.id in {"US_FED_RATE_PROBABILITY_ARCHIVE", "VIX_YAHOO_HISTORY"}:
+        if series.id in {
+            "US_FED_RATE_PROBABILITY_ARCHIVE",
+            "VIX_YAHOO_HISTORY",
+            "WTI_YAHOO_FUTURES_HISTORY",
+            "BRENT_YAHOO_FUTURES_HISTORY",
+        }:
             continue
         if series.id not in records:
             records[series.id] = IndicatorDefinition(

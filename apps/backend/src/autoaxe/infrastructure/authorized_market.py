@@ -81,7 +81,15 @@ def authorized_observations(
                 series.mapping_version,
                 series.source_id
                 in {"toss", "cme_fedwatch", "cme_fedwatch_archive", "yfinance_equity_price"}
-                or series_id in {"VIX_YAHOO_WS", "VIX_YAHOO_HISTORY"},
+                or series_id
+                in {
+                    "VIX_YAHOO_WS",
+                    "VIX_YAHOO_HISTORY",
+                    "WTI_YAHOO_FUTURES_WS",
+                    "BRENT_YAHOO_FUTURES_WS",
+                    "WTI_YAHOO_FUTURES_HISTORY",
+                    "BRENT_YAHOO_FUTURES_HISTORY",
+                },
                 row[9],
                 series_id
                 in {"NVDA_DAILY_OHLCV", "QLD_DAILY_OHLCV", "US_FED_RATE_PROBABILITY_ARCHIVE"},

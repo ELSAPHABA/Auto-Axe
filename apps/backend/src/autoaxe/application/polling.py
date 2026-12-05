@@ -20,7 +20,13 @@ CADENCE = {
     for s in catalog().values()
     if s.source_id != "pizzint"
     and s.id not in {"VIX", "VIX_YAHOO_WS", "VIX_YAHOO_HISTORY"}  # dedicated quote worker
-    and s.id not in {"WTI_YAHOO_FUTURES_WS", "BRENT_YAHOO_FUTURES_WS"}
+    and s.id
+    not in {
+        "WTI_YAHOO_FUTURES_WS",
+        "BRENT_YAHOO_FUTURES_WS",
+        "WTI_YAHOO_FUTURES_HISTORY",
+        "BRENT_YAHOO_FUTURES_HISTORY",
+    }
     and s.symbol not in {"NVDA", "QLD"}
     and (s.source_id in {"yfinance", "treasury"} or s.interval == "5m")
 }
