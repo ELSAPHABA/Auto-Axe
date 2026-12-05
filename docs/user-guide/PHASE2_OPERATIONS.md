@@ -70,6 +70,8 @@ Binance `ratios`: BTC 및 금·은·구리·WTI·Brent 영구선물의 4종 공�
 
 원유 `oil`: `CLUSDT`/`BZUSDT`의 독립 Binance aggTrade WebSocket에서 가격 스냅샷만 적재한다. 전체 체결 ID 연속 복구는 하지 않으며 기존 trade ledger와 분리한다. 60초 bounded session/영속 예약, 10초 TTL, Linux 종료 유예 30초. 원본 시각 TTL 초과 또는 unhealthy 상태의 primary는 dashboard 선택에서 제외한다. EC2 egress는 `fstream.binance.com:443`, 호스트 시간 동기화, private DB/TLS, 공급원 circuit 및 개별 health/선택 상태 감시 필요. 실제 Linux/PG17 재기동과 13개 실제 관측값, 마지막 2개 REST 대조 및 인증 API 통과. Yahoo fallback은 별도 승인 및 검수 대상이다. [실측 검증](../indicator-collection/BINANCE_OIL_LIVE_DB_20261205.md).
 
+DRAM `dram`: 실제 공개 Module Spot Price의 두 DDR5 행을 reviewed DOM으로 파싱하여 Linux scheduler/mTLS worker/PG17 격리 저장까지 확인했다. 단위 미확인으로 정상 관측 승격은 차단되며 인증 API에는 결측으로 표시한다. [실측 보고서](../indicator-collection/DRAM_LIVE_QUARANTINE_20261205.md), [비활성 selector 예제](../examples/dram-dom.contract.example.json). 86400초 점검 주기와 원본 GMT+8 시각을 유지한다. EC2 운영 활성화 전 공급자 허용 범위·단위 근거, 승인된 manifest, 제한 egress, 실제 DB를 확인해야 한다.
+
 ## 검수 및 남은 단계
 
 ### 실제 Keycloak/Caddy 인증 통합 (Session 51)

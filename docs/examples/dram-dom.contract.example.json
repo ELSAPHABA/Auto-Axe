@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "source_id": "dramexchange",
+  "source_url": "https://www.dramexchange.com/",
+  "permission_version": 0,
+  "expires_at": "2000-01-01T00:00:00Z",
+  "evidence_ref": "",
+  "selectors": {
+    "root": "div.left_tab:has(a[href='/Price/Module_Spot'])",
+    "title": "a[href='/Price/Module_Spot'] font",
+    "table": "tbody#tb_ModuleSpotPrice",
+    "timestamp": ".tab_time"
+  }
+}

@@ -61,6 +61,45 @@ def test_dram_module_section_visible_timestamp_and_unknown_unit():
         parse_reviewed(c, html.replace("GMT+8", "GMT+9"))
 
 
+def test_dram_live_shape_td_headers_nested_item_and_notice():
+    c = contract(
+        "dramexchange",
+        {
+            "root": "div.left_tab:has(a[href='/Price/Module_Spot'])",
+            "title": "a[href='/Price/Module_Spot'] font",
+            "table": "tbody#tb_ModuleSpotPrice",
+            "timestamp": ".tab_time",
+        },
+    )
+    # Synthetic values, live-reviewed structural shape only.
+    html = (
+        '<div class="left_tab"><table><tbody id="tb_ModuleSpotPrice">'
+        "<tr><td>unrelated</td></tr></tbody></table></div>"
+        '<div class="left_tab"><a href="/Price/Module_Spot"><font>Module Spot Price</font></a>'
+        '<span class="tab_time">Last Update:Aug.3 2026 14:40 (GMT+8)'
+        '<a href="/Service/Spot_Price_Notice"> &lt;Price Notice&gt;</a></span>'
+        '<table><tbody id="tb_ModuleSpotPrice"><tr><td class="tab_title">Item</td>'
+        '<td class="tab_title">Weekly High</td><td class="tab_title">Session Average</td></tr>'
+        "<tr><td><a>DDR5 UDIMM 16GB 4800/5600</a></td><td>15</td><td>12.5</td></tr>"
+        "<tr><td><a>DDR5 RDIMM 32GB 4800/5600</a></td><td>30</td><td>22.5</td></tr>"
+        "</tbody></table></div>"
+    )
+    rows = parse_reviewed(c, html)
+    assert [r["value"] for r in rows] == ["22.5", "12.5"]
+    assert all(
+        r["unit"] is None and r["source_event_at"] == "2026-08-03T06:40:00+00:00" for r in rows
+    )
+    for bad in (
+        html.replace('class="tab_title">Session Average', ">Session Average"),
+        html.replace("Price Notice", "unexpected"),
+        html.replace("32GB", "64GB"),
+        html.replace("Weekly High", "Session Average"),
+        html.replace("22.5", "0"),
+    ):
+        with pytest.raises(SchemaChanged):
+            parse_reviewed(c, bad)
+
+
 def test_manifest_hash_url_expiry_and_scope(tmp_path, monkeypatch):
     path = tmp_path / "contract.json"
     doc = {

@@ -57,8 +57,7 @@ def test_candidate_schema_rejects_unrelated_and_trade_fields(cnn_details):
             validate_candidates("cnn", [bad])
 
 
-@contextmanager
-def running_broker(tmp_path, market_dsn=None):
+def broker_certificates(tmp_path):
     now = datetime.now(UTC)
     ca_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     ca_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "offline-test-ca")])
@@ -115,6 +114,14 @@ def running_broker(tmp_path, market_dsn=None):
     server_cert, server_key, _ = issue("broker", server=True)
     worker_cert, worker_key, pin = issue("worker")
     other_cert, other_key, _ = issue("other")
+    return ca_path, server_cert, server_key, worker_cert, worker_key, pin, other_cert, other_key
+
+
+@contextmanager
+def running_broker(tmp_path, market_dsn=None):
+    ca_path, server_cert, server_key, worker_cert, worker_key, pin, other_cert, other_key = (
+        broker_certificates(tmp_path)
+    )
     with socket.socket() as reserve:
         reserve.bind(("127.0.0.1", 0))
         port = reserve.getsockname()[1]

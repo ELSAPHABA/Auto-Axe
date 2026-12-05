@@ -1,6 +1,6 @@
 # DRAMeXchange DDR5 모듈 가격 지표 수집 명세
 
-> 상태(2026-11-28 Session27): 지정 공개 홈페이지의 대상 행 및 열은 2026-11-24 조사에서 확인했다. 승인형 Scrapling FetcherSession + Selector 운영 코드 및 일일 점검 계약 구현, 격리 합성 HTTPS 검증 완료. 실제 공급자 HTTP/DOM 및 자동 수집·적재·활용 권한은 미검증. 유료 서비스 제외.
+> 상태(2026-12-05): 실제 공개 홈페이지 HTTP 200, 실사이트 DOM 수정 및 Linux scheduler → mTLS worker → PG17 후보 2종 격리 저장 검증 완료. 공개 표의 단위 미확인으로 정상 관측 승격은 차단 상태이며 운영 권한/네트워크는 미검증. [실측 보고서](./DRAM_LIVE_QUARANTINE_20261205.md) · [검토용 selector 예제](../examples/dram-dom.contract.example.json).
 
 ## 1. 지정 수집 대상
 
@@ -98,7 +98,7 @@ def extract_module_averages(rows):
 
 - 홈페이지에 두 행 및 Session Average가 공개 표시되는 것은 확인했다.
 - 상세 [Module Spot Price](https://www.dramexchange.com/Price/Module_Spot) 페이지는 조사에서 로그인 페이지로 이동했다. 공개 홈페이지만 목표로 하며 제한된 상세자료·유료 히스토리 다운로드는 사용하지 않는다.
-- 현재 운영 경로는 승인형 worker의 FetcherSession과 reviewed DOM parser이며 운영 승인 및 공급자 실측 전 비활성이다. [Session27](../../.ai-context/phases/phase-02/2026-11-28-27.md).
+- 현재 운영 경로는 승인형 worker의 FetcherSession과 reviewed DOM parser이며 공급자 실측 및 격리 저장은 완료했다. 단위/운영 승인 미확인으로 게시 및 운영 활성화는 보류한다. 별도 검증된 egress 환경에서만 기존 Scrapling browser fallback 옵션을 사용할 수 있으며 이번 실측은 정적 HTTP 경로만 사용했다.
 
 ## 출처
 

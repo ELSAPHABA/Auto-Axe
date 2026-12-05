@@ -224,7 +224,7 @@ def stamp(raw: str, *, dram: bool = False) -> str:
         if dram:
             match = re.fullmatch(
                 r"Last Update:\s*([A-Z][a-z]{2})\.\s*([0-9]{1,2}) "
-                r"([0-9]{4}) ([0-9]{2}:[0-9]{2}) \(GMT\+8\)",
+                r"([0-9]{4}) ([0-9]{2}:[0-9]{2}) \(GMT\+8\)(?: <Price Notice>)?",
                 raw,
             )
             if not match:
@@ -269,7 +269,13 @@ def parse_reviewed(contract: DOMContract, html: str) -> Any:
     rows = one(root, selectors["table"]).css("tr")
     if not rows:
         raise SchemaChanged("missing module rows")
-    columns = [text(cell) for cell in rows[0].css("th")]
+    # The public module table uses td.tab_title rather than th headers.
+    header = rows[0].css("th")
+    if not header:
+        header = rows[0].css("td.tab_title")
+        if len(header) != len(rows[0].css("td")):
+            raise SchemaChanged("module header mismatch")
+    columns = [text(cell) for cell in header]
     if columns.count("Item") != 1 or columns.count("Session Average") != 1:
         raise SchemaChanged("module header mismatch")
     result = {}
