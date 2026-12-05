@@ -78,6 +78,38 @@ async def recover_spot(transport: ProviderTransport, start: int, end: int) -> li
     return rows
 
 
+async def recover_metal(
+    transport: ProviderTransport, symbol: str, start: int, end: int
+) -> list[Candidate]:
+    """Only the scoped contract's exact aggregate IDs, at most 10 pages."""
+    if symbol not in METALS or not 1 <= start <= end or end - start + 1 > 10000:
+        raise SourceUnavailable("metal gap outside recovery bound")
+    rows: list[Candidate] = []
+    for _ in range(10):
+        if start > end:
+            return rows
+        try:
+            page = await transport.futures_recovery(symbol, start - 1)
+        except (httpx.HTTPError, TimeoutError) as exc:
+            raise SourceUnavailable("metal recovery transport unavailable") from exc
+        count = len(rows)
+        received = datetime.now(UTC)
+        for raw in page:
+            row = binance_rest_trade(symbol, raw, received, spot=False)
+            key = int(row.key)
+            if key > end:
+                break
+            if key != start:
+                raise SourceUnavailable("unresolved metal gap")
+            rows.append(row)
+            start += 1
+        if len(rows) == count:
+            raise SourceUnavailable("unresolved metal gap")
+    if start <= end:
+        raise SourceUnavailable("metal recovery page limit reached")
+    return rows
+
+
 async def run(dsn: str, *, spot: bool) -> None:
     ids = ("BITCOIN_BINANCE_SPOT",) if spot else tuple(FUTURES[s][0] for s in METALS)
     with psycopg.connect(dsn, autocommit=True, connect_timeout=3) as authority:
@@ -104,28 +136,8 @@ async def run(dsn: str, *, spot: bool) -> None:
             if spot:
                 return await recover_spot(transport, start, end)
             symbol = next(s for s in METALS if FUTURES[s][0] == sid)
-            if not 0 < end - start + 1 <= 10000:
-                raise SourceUnavailable("gap outside recovery bound")
-            rows: list[Candidate] = []
-            for _ in range(10):
-                if start > end:
-                    return rows
-                permit(sid)
-                page = await transport.futures_recovery(symbol, start - 1)
-                count = len(rows)
-                for raw in page:
-                    row = binance_rest_trade(symbol, raw, datetime.now(UTC), spot=False)
-                    key = int(row.key)
-                    if key > end:
-                        break
-                    if key != start:
-                        raise SourceUnavailable("unresolved metal gap")
-                    rows.append(row)
-                    start += 1
-                if len(rows) == count:
-                    raise SourceUnavailable("unresolved metal gap")
-            if start <= end:
-                raise SourceUnavailable("metal recovery page limit reached")
+            rows = await recover_metal(transport, symbol, start, end)
+            print(f"metal recovery: {symbol} {start}-{end}, {len(rows)} aggregate IDs", flush=True)
             return rows
 
         try:
@@ -136,7 +148,7 @@ async def run(dsn: str, *, spot: bool) -> None:
                 lambda: transport.trades(spot=spot, futures_symbols=None if spot else METALS),
                 recover,
                 spot=spot,
-                max_reconnects=3 if spot else 0,
+                max_reconnects=3,
                 sleep=asyncio.sleep,
                 futures_symbols=None if spot else METALS,
             ):

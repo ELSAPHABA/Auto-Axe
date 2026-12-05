@@ -148,6 +148,7 @@ services:
     <<: *collector
     profiles: [binance-metals]
     restart: "no"
+    stop_grace_period: 30s
     command: ["/app/.venv/bin/python", "-m", "autoaxe.entrypoints.market_stream_cli", "--scope", "metals", "--execute-approved"]
   oil:
     <<: *collector

@@ -64,6 +64,8 @@ SEIBro는 기존 신뢰 호스트의 backend 환경에서 별도 실행한다. D
 
 EC2 Spot 운영: 호스트 chrony/NTP 동기화, 3개 Binance 공개 호스트의 443 egress, private DB/TLS 및 runtime role, 30초 종료 유예와 체크포인트/health/TTL 감시를 확인한다. `restart: "no"`는 복구 불가·공급자 거부 상태의 무한 재기동을 막기 위해 유지한다. 운영 인스턴스와 DB의 실제 검증은 별도 수행한다.
 
+금·은·구리 `binance-metals`: 전송 장애 최대 3회 재연결, 정확한 aggregate ID 10페이지/10,000개 복구, HTTP 오류·미복구 gap은 중단. Linux 종료 유예 30초, `restart: "no"` 유지. EC2에서는 호스트 시간 동기화 및 `fstream.binance.com`/`fapi.binance.com` 443 egress, 계약별 체크포인트 및 health/TTL을 감시한다. [실제 Linux DB/재기동 검증](../indicator-collection/BINANCE_METALS_LIVE_DB_20261205.md).
+
 ## 검수 및 남은 단계
 
 ### 실제 Keycloak/Caddy 인증 통합 (Session 51)

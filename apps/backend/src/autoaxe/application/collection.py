@@ -169,17 +169,11 @@ async def reconnecting_trades(
         except (OSError, SourceUnavailable) as exc:
             for sid in series:
                 await health(sid, "disconnected")
-            if spot and isinstance(exc, SourceUnavailable):
+            if isinstance(exc, SourceUnavailable):
                 # A provider HTTP error needs the persisted circuit; an
-                # unfilled raw-trade gap cannot be healed by more WS opens.
-                raise
-            if isinstance(exc, FetchError) and exc.status not in (429, 500, 502, 503, 504):
+                # unfilled trade gap cannot be healed by more WS opens.
                 raise
             if attempt == max_reconnects:
                 raise
-            delay = (
-                retry_after(attempt, exc.retry_header, clock())
-                if isinstance(exc, FetchError)
-                else min(60, 2**attempt)
-            )
+            delay = min(60, 2**attempt)
             await sleep(delay + random.random())
