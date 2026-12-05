@@ -68,12 +68,16 @@ def main() -> None:
 
     print("Starting a single native browser capture; no automatic retry", flush=True)
     success = False
+    failure_class = "none"
+    failure_reason = "none"
+    cause_class = "none"
+    diagnostics: dict[str, str | int] = {}
     try:
-        result = fetch_native(contract, permit=check)
+        result = fetch_native(contract, permit=check, diagnostics=diagnostics)
         if result.get("series_id") != "US_FED_RATE_PROBABILITY":
             raise RuntimeError("unexpected output series")
         details = result["details"]
-        (CACHE / "fedwatch-live-result.json").write_text(
+        (CACHE / f"fedwatch-{args.portal}-live-result.json").write_text(
             json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8"
         )
         print(
@@ -90,11 +94,37 @@ def main() -> None:
         )
         if len(reason) > 120:
             reason = "redacted"
-        cause = type(exc.__cause__).__name__ if exc.__cause__ else "none"
+        failure_class = type(exc).__name__
+        failure_reason = reason
+        cause_class = type(exc.__cause__).__name__ if exc.__cause__ else "none"
         print(
             f"capture_ok=false; error_class={type(exc).__name__}; "
-            f"reason={reason}; cause_class={cause}; fence_checks={checks}"
+            f"reason={reason}; cause_class={cause_class}; fence_checks={checks}"
         )
+    # Persist only non-sensitive status labels and counts in the ignored cache.
+    # No provider response bodies, generated session URLs, or cookies are logged.
+    audit = {
+        "portal": args.portal,
+        "attempt_utc": datetime.now(UTC).isoformat(),
+        "capture_ok": success,
+        "error_class": failure_class,
+        "reason": failure_reason,
+        "cause_class": cause_class,
+        "fence_checks": checks,
+        "diagnostics": diagnostics,
+        "local_checks_remaining": remaining,
+    }
+    (CACHE / f"fedwatch-{args.portal}-live-attempt.json").write_text(
+        json.dumps(audit, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    print(
+        "diagnostic_checkpoint="
+        f"{diagnostics.get('checkpoint', 'unavailable')}; "
+        f"flow_phase={diagnostics.get('flow_phase', 'unavailable')}; "
+        f"browser_requests={diagnostics.get('request_count', 0)}; "
+        f"completed_meetings={diagnostics.get('completed_meetings', 0)}",
+        flush=True,
+    )
     print(f"local_checks_remaining={remaining}", flush=True)
     if not success:
         raise SystemExit(1)

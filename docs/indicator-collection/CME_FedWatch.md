@@ -48,6 +48,8 @@
 
 ## 확인
 
+2026-12-05 실제 공식 포털 비교에서는 **한국어·중국어 부모 페이지 HTTP 200 및 공개 QuikStrike iframe 1개씩 확인**에 성공했지만, **최신 회의별 확률값 직접 추출은 두 포털 모두 실패**했다. 한국어 Chromium 네트워크 실패와 중국어 Chromium 타임아웃이 관측되었고, HTTP 403/429로 단정할 근거는 없다. 24시간 4회 단발 진단 예산이 소모되어 해당 창 안에서는 재시도하지 않았다. 단계별 진단 개선은 후속 오프라인 테스트 대상이다. [2026-12-05 실사이트 진단 기록](./CME_LIVE_DUAL_PORTAL_20261205.md).
+
 `apps/scraper/tests/test_fedwatch.py`, `test_fedwatch_native.py`, `test_fedwatch_archive.py` 및 backend의 격리 integration 테스트로 파서·복구·영속성·세션을 검사한다. 합성 fixture 및 임시 서비스 검증은 실제 외부 서비스 수집 성공의 증거가 아니다.
 
 `python scripts/phase2_ops.py --profile fedwatch --profile fedwatch-archive preflight`로 설정과 격리된 네트워크를 확인하고, `fedwatch-status`에서 읽기 전용 상태를 조회한다.

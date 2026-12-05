@@ -467,8 +467,21 @@ def endpoint(profile: Path) -> str:
     return "ws://127.0.0.1:" + lines[0] + lines[1]
 
 
-def fetch_native(contract: DOMContract, *, permit: Callable[[], None]) -> dict[str, Any]:
+def fetch_native(
+    contract: DOMContract,
+    *,
+    permit: Callable[[], None],
+    diagnostics: dict[str, str | int] | None = None,
+) -> dict[str, Any]:
+    """Capture reviewed DOM, optionally recording only fixed, non-secret progress labels.
+
+    The diagnostics do not contain visited session URLs, response bodies, or cookies.
+    The optional observer never changes the request fence or retry behavior.
+    """
     fence = NativeFence(contract, permit)
+    checkpoint = "chromium_launch"
+    if diagnostics is not None:
+        diagnostics["checkpoint"] = checkpoint
     with TemporaryDirectory(prefix="autoaxe-fedwatch-") as tmp, sync_playwright() as pw:
         context = pw.chromium.launch_persistent_context(
             tmp,
@@ -490,6 +503,7 @@ def fetch_native(contract: DOMContract, *, permit: Callable[[], None]) -> dict[s
         )
         guard: CDPGuard | None = None
         try:
+            checkpoint = "cdp_guard_attach"
             if len(context.pages) != 1:
                 raise SourceBlocked("FedWatch browser initial page count changed")
             page = context.pages[0]
@@ -505,24 +519,29 @@ def fetch_native(contract: DOMContract, *, permit: Callable[[], None]) -> dict[s
             if not guard.ready.wait(8):
                 raise SourceBlocked("FedWatch CDP setup timeout")
             guard.check()
+            checkpoint = "parent_navigation"
             response = page.goto(fence.parent_url, wait_until="commit", timeout=12000)
             if response is None or response.status != 200 or page.url != fence.parent_url:
                 raise SourceBlocked("FedWatch parent navigation failed")
+            checkpoint = "iframe_presence"
             page.locator(contract.selectors["iframe"]).wait_for(state="visible", timeout=8000)
             node = visible_one(page.locator(contract.selectors["iframe"]))
             element = node.element_handle(timeout=1000)
             frame = element.content_frame() if element else None
             if frame is None or node.get_attribute("src") != contract.frame_url:
                 raise SourceBlocked("FedWatch reviewed iframe absent")
+            checkpoint = "iframe_session"
             frame.wait_for_url(
                 lambda url: url == fence.session_url, timeout=12000, wait_until="commit"
             )
+            checkpoint = "frame_root"
             frame.locator(contract.selectors["root"]).wait_for(state="visible", timeout=4000)
             guard.check()
             if fence.phase != "ready" or not fence.entry_id or not fence.session_url:
                 raise SourceBlocked("FedWatch initial chain incomplete")
             # Confirm that the reviewed DOM selector owns the exact frame ID
             # whose native document requests passed the request filter.
+            checkpoint = "frame_owner"
             cdp = context.new_cdp_session(page)
             try:
                 root = cdp.send("DOM.getDocument")["root"]["nodeId"]
@@ -542,7 +561,9 @@ def fetch_native(contract: DOMContract, *, permit: Callable[[], None]) -> dict[s
             finally:
                 cdp.detach()
             fence.entry_frame = frame
+            checkpoint = "meeting_extraction"
             result = read_visible(page, contract, fence)
+            checkpoint = "request_drain"
             until = time.monotonic() + 2
             while fence.pending and time.monotonic() < until:
                 guard.check()
@@ -552,6 +573,7 @@ def fetch_native(contract: DOMContract, *, permit: Callable[[], None]) -> dict[s
             guard.check()
             permit()
             guard.check()
+            checkpoint = "complete"
             return result
         except Exception as exc:
             if fence.error:
@@ -560,6 +582,13 @@ def fetch_native(contract: DOMContract, *, permit: Callable[[], None]) -> dict[s
                 raise
             raise SourceBlocked("FedWatch native browser capture failed") from exc
         finally:
+            if diagnostics is not None:
+                diagnostics.update(
+                    checkpoint=checkpoint,
+                    flow_phase=fence.phase,
+                    request_count=fence.requests,
+                    completed_meetings=len(fence.completed_targets),
+                )
             if guard:
                 guard.closing.set()
             with suppress(Exception):

@@ -197,8 +197,26 @@ def test_v6_cme_china_real_browser_tls_fixture(monkeypatch, tmp_path):
     exercise_v6_fixture(monkeypatch, tmp_path, "ok", parent_url=FEDWATCH_CN_URL)
 
 
+def test_v6_native_safe_diagnostic_checkpoint(monkeypatch, tmp_path):
+    """Local-only progress reports a phase/count, never a generated session URL."""
+    diagnostics = {}
+    exercise_v6_fixture(monkeypatch, tmp_path, "ok", diagnostics=diagnostics)
+    assert diagnostics["checkpoint"] == "complete"
+    assert diagnostics["flow_phase"] == "ready"
+    assert diagnostics["request_count"] >= 10
+    assert diagnostics["completed_meetings"] == 7
+    assert not any("https" in str(value) for value in diagnostics.values())
+
+
 def exercise_v6_fixture(
-    monkeypatch, tmp_path, mode, *, capture=None, permission_version=1, parent_url=None
+    monkeypatch,
+    tmp_path,
+    mode,
+    *,
+    capture=None,
+    permission_version=1,
+    parent_url=None,
+    diagnostics=None,
 ):
     """Shared offline upstream for parser tests and the actual worker smoke."""
     with sync_playwright() as pw:
@@ -396,7 +414,11 @@ def exercise_v6_fixture(
     try:
         if mode == "ok":
             if capture is None:
-                result = fedwatch.fetch_fedwatch(c, permit=MagicMock())
+                result = (
+                    native.fetch_native(c, permit=MagicMock(), diagnostics=diagnostics)
+                    if diagnostics is not None
+                    else fedwatch.fetch_fedwatch(c, permit=MagicMock())
+                )
                 assert result["value"] == "7"
                 assert len(result["details"]["meetings"]) == len(TARGETS)
             else:
