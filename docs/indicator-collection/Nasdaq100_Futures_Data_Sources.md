@@ -1,6 +1,6 @@
 # 나스닥 100 선물·연동상품 무료 실시간 수집 방안
 
-> 조사 기준: **2026-11-23** · Auto-Axe 데이터 소스 제안서 · **문서화만 완료, 실제 수집기 구현/WS 수신 검증 전** · 유료 서비스는 기본 설계에서 제외
+> 최초 조사 기준: **2026-11-23** · 역사적 제안서 · MEXC의 최신 구현 및 2026-12-06 실제 수신 결과는 [검증 기록](./MEXC_NAS100_LIVE_20261206.md) 참조. 아래 초기 조사 내용은 최신 운영 상태와 다를 수 있음.
 
 ## 목적과 상품 식별
 
@@ -30,7 +30,7 @@ GET https://api.mexc.com/api/v1/contract/ticker?symbol=NAS100_USDT
 
 - **WebSocket**: 공식 [Futures WebSocket 프로토콜 및 Protobuf 가이드](https://www.mexc.com/api-docs/futures/websocket-api/protocol-buffers-integration/)에서 `sub.ticker` 등 시장 데이터 구독을 지원한다. 운영에서는 해당 문서에 명시된 WS 연결 주소, 구독 요청, 메시지 스키마와 heartbeat를 실제 세션으로 테스트하고 확정한다. **본 문서에 미검증 고정 WS URL·JSON 메시지 구조를 하드코딩하지 않는다.**
 - **중요한 변경 예정:** [MEXC Futures WebSocket JSON→Protobuf 전환 공지](https://www.mexc.com/pt-BR/announcements/article/mexc-to-migrate-futures-websocket-market-data-from-json-to-protobuf-17827791539697)에 따른 **2026-12-01 10:00 UTC 마이그레이션 마감**. 신규 수집기는 **Protobuf 대응을 기본 계획**으로 하고 [공식 스키마 저장소](https://github.com/mexcdevelop/websocket-future-proto/)를 확인한다. **Spot WebSocket 규칙/마감과 혼동하지 않는다.**
-- **거래시간**: [상품 상장 안내](https://www.mexc.com/announcements/article/mexc-to-launch-stock-index-futures-starting-with-nas100-us30-sp500-usdt-m-pairs-on-jan-29-17827791533334)에 거래 세션 및 일일 중단이 안내된다. **24시간 365일 연속 거래를 가정하지 않는다**. 미국 DST·휴장·거래소 공지 변경은 매번 확인한다.
+- **거래시간**: 초기 상장 안내 이후 [2026-03-17 공식 변경 공지](https://www.mexc.com/announcements/article/stock-index-futures-upgraded-17827791534302)에서 NAS100과 SP500의 거래시간을 24/7로 확대했다. 서킷브레이커·지역별 제한은 적용될 수 있다. CME/Nasdaq 현물 휴장시간으로 MEXC 수신을 중단하지 않는다. 2026-12-06 일요일 실제 수신을 확인했다.
 - **지연 측정**: 원본 메시지의 이벤트시각, 클라이언트 수신시각, 현재 상품시장 상태로 *end-to-end delay*를 측정한 후 `real_time_observed` 표기를 결정한다. WS 연결 여부만으로 0초 지연이라 말하지 않는다.
 
 ## Binance: QQQ ETF 연계 저지연 보조 신호
