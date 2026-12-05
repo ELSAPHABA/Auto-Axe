@@ -106,6 +106,20 @@ def test_fence_429_stops_later_requests():
     route.fulfill.assert_not_called()
 
 
+def test_blocked_assets_do_not_consume_upstream_request_budget():
+    fence = browser.Fence()
+    route = MagicMock()
+    route.request.url = "https://www.tossinvest.com/unused.png"
+    route.request.method = "GET"
+    route.request.resource_type = "image"
+    route.request.is_navigation_request.return_value = False
+    for _ in range(301):
+        fence.handle(route)
+    assert fence.attempted == 301 and fence.requests == 0
+    assert fence.error is None
+    route.fetch.assert_not_called()
+
+
 def test_retired_naver_and_missing_egress_never_claim(monkeypatch):
     broker = MagicMock()
     monkeypatch.delenv("AUTOAXE_TOSS_EGRESS_VERIFIED", raising=False)
@@ -149,6 +163,21 @@ def test_static_success_no_browser(monkeypatch):
     assert browser.fetch_toss_two_year(permit=permit)["value"] == "4.70"
     assert permit.call_count == 2
     launch.assert_not_called()
+
+
+def test_passive_gtm_noscript_shell_requires_rendering(monkeypatch):
+    frame = '<iframe src="https://www.googletagmanager.com/ns.html?id=GTM-fixture"></iframe>'
+    stub_http(monkeypatch, DYNAMIC.replace("</body>", f"<noscript>{frame}</noscript></body>"))
+    assert browser.fetch_static() is None
+    for html in (
+        DYNAMIC.replace("</body>", frame + "</body>"),
+        DYNAMIC.replace(
+            "</body>", '<noscript><iframe src="https://example.test/"></iframe></noscript></body>'
+        ),
+    ):
+        stub_http(monkeypatch, html)
+        with pytest.raises(SourceBlocked):
+            browser.fetch_static()
 
 
 def test_permission_rechecked_before_dynamic(monkeypatch):

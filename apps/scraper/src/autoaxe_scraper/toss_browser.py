@@ -72,14 +72,15 @@ class Fence:
 
     def __init__(self) -> None:
         self.requests = 0
+        self.attempted = 0
         self.total = 0
         self.error: ProviderHTTPError | SourceBlocked | None = None
 
     def handle(self, route: Route) -> None:
         req = route.request
         parts = urlsplit(req.url)
-        self.requests += 1
-        if self.requests > 300:
+        self.attempted += 1
+        if self.attempted > 1500:
             self.error = SourceBlocked("Toss request budget exceeded")
         if (
             self.error
@@ -92,6 +93,13 @@ class Fence:
             or (req.is_navigation_request() and req.url != URL)
             or req.resource_type in ("image", "media", "font")
         ):
+            route.abort("blockedbyclient")
+            return
+        # Count only requests actually sent to an approved upstream toward
+        # the provider budget. Blocked UI assets never reach the network.
+        self.requests += 1
+        if self.requests > 300:
+            self.error = SourceBlocked("Toss provider request budget exceeded")
             route.abort("blockedbyclient")
             return
         try:
@@ -186,10 +194,21 @@ def fetch_static() -> dict[str, Any] | None:
     title = " ".join(doc.css("title::text").getall()).strip()
     if "토스증권" not in title and "tossinvest" not in title.lower():
         raise SourceBlocked("unrecognized Toss document")
+    # The public app shell contains a passive GTM noscript iframe. It is not
+    # a quote frame or access challenge; the browser fence still blocks it.
+    for iframe in doc.css("iframe"):
+        parts = urlsplit(iframe.attrib.get("src", ""))
+        if not (
+            parts.scheme == "https"
+            and parts.netloc == "www.googletagmanager.com"
+            and parts.path == "/ns.html"
+            and iframe.xpath("ancestor::noscript")
+        ):
+            raise SourceBlocked("unexpected Toss iframe")
     if doc.xpath(
         "//meta[translate(@http-equiv,'ABCDEFGHIJKLMNOPQRSTUVWXYZ',"
         "'abcdefghijklmnopqrstuvwxyz')='refresh']"
-    ) or doc.css("iframe, form[action*='challenge'], #challenge-form, #cf-challenge-running"):
+    ) or doc.css("form[action*='challenge'], #challenge-form, #cf-challenge-running"):
         raise SourceBlocked("unexpected Toss navigation or challenge")
     headings = " ".join(doc.css("title::text, h1::text, h2::text").getall()).lower()
     if any(
