@@ -135,6 +135,20 @@ class ProviderTransport:
             raise ValueError("invalid spot recent trades array")
         return result
 
+    async def spot_historical_trades(self, start: int, limit: int) -> list[dict[str, Any]]:
+        """Official public old-trade lookup; exact raw trade IDs, no credentials."""
+        if start < 0 or not 1 <= limit <= 1000:
+            raise ValueError("bad spot historical request")
+        raw = await self._get(
+            "https://api.binance.com/api/v3/historicalTrades",
+            {"symbol": "BTCUSDT", "fromId": start, "limit": limit},
+            ["BITCOIN_BINANCE_SPOT"],
+        )
+        result = strict_json(raw.decode("utf-8"))
+        if not isinstance(result, list) or len(result) > limit:
+            raise ValueError("invalid spot historical trades array")
+        return result
+
     async def trades(
         self, *, spot: bool, futures_symbols: tuple[str, ...] | None = None
     ) -> AsyncIterator[dict[str, Any]]:

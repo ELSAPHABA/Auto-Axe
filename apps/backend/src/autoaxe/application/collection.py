@@ -137,24 +137,34 @@ async def reconnecting_trades(
         for sid in series:
             allowed(sid)
         try:
-            async for message in open_stream():
-                item = binance_trade(message, clock(), spot=spot)
-                allowed(item.series_id)
-                gap = tracker.gap(item)
-                if gap:
-                    await health(item.series_id, "gap")
-                    recovered = await recover(item.series_id, *gap)
-                    if [int(x.key) for x in recovered] != list(range(gap[0], gap[1] + 1)):
-                        raise SourceUnavailable("unresolved gap")
-                    for row in recovered:
-                        allowed(row.series_id)
-                        if row.series_id != item.series_id:
-                            raise SourceUnavailable("recovery instrument mismatch")
-                        await persist(row)
-                        tracker.observe(row)
-                await persist(item)
-                tracker.observe(item)
-                await health(item.series_id, "healthy")
+            messages = open_stream()
+            try:
+                async for message in messages:
+                    item = binance_trade(message, clock(), spot=spot)
+                    allowed(item.series_id)
+                    gap = tracker.gap(item)
+                    if gap:
+                        await health(item.series_id, "gap")
+                        recovered = await recover(item.series_id, *gap)
+                        if [int(x.key) for x in recovered] != list(range(gap[0], gap[1] + 1)):
+                            raise SourceUnavailable("unresolved gap")
+                        for row in recovered:
+                            allowed(row.series_id)
+                            if row.series_id != item.series_id:
+                                raise SourceUnavailable("recovery instrument mismatch")
+                            await persist(row)
+                            tracker.observe(row)
+                            await asyncio.sleep(0)
+                    await persist(item)
+                    tracker.observe(item)
+                    await health(item.series_id, "healthy")
+                    # Buffered recv and synchronous DB operations may not
+                    # yield to the loop. Allow pending SIGTERM/IO callbacks.
+                    await asyncio.sleep(0)
+            finally:
+                close = getattr(messages, "aclose", None)
+                if close is not None:
+                    await close()
             raise ConnectionError("stream ended")
         except (OSError, SourceUnavailable) as exc:
             for sid in series:

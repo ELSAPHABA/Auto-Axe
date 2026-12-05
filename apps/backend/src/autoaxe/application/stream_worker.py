@@ -1,5 +1,6 @@
 """Connect fake/authorized transport to the durable trade checkpoint and health store."""
 
+import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from datetime import UTC, datetime
 from typing import Any
@@ -73,7 +74,10 @@ async def run_stream(
                 raise PermissionDenied("stream permission changed")
 
         async def persist(item: Candidate) -> None:
-            with psycopg.connect(dsn) as conn:
+            # Reuse the leader connection. Opening two database connections
+            # per trade is particularly expensive with a remote EC2/RDS DB.
+            with leader.transaction():
+                conn = leader
                 conn.execute(
                     "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("source:" + source,)
                 )
@@ -85,8 +89,8 @@ async def run_stream(
                 persist_trade(conn, item)
 
         async def health(sid: str, status: str) -> None:
-            with psycopg.connect(dsn) as conn:
-                record_health(conn, sid, status, "stream_session")
+            with leader.transaction():
+                record_health(leader, sid, status, "stream_session")
 
         try:
             await reconnecting_trades(
@@ -105,5 +109,11 @@ async def run_stream(
         except PermissionDenied:
             for sid in ids:
                 await health(sid, "blocked")
+            raise
+        except asyncio.CancelledError:
+            # Docker/EC2 orderly shutdown: invalidate live health before
+            # releasing the leader lock. Never advance a checkpoint on stop.
+            for sid in ids:
+                await health(sid, "disconnected")
             raise
     return True

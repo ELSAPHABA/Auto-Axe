@@ -3,6 +3,7 @@
 import argparse
 import asyncio
 import os
+import signal
 from datetime import UTC, datetime
 
 import httpx
@@ -43,6 +44,40 @@ async def recover_spot_recent(
     return rows
 
 
+async def recover_spot(transport: ProviderTransport, start: int, end: int) -> list[Candidate]:
+    """Bounded raw-ID recovery; public history only for an unavailable recent window."""
+    if not 0 <= start <= end or end - start + 1 > 10000:
+        raise SourceUnavailable("spot gap outside bounded recovery")
+    if end - start + 1 <= 1000:
+        try:
+            return await recover_spot_recent(transport, start, end)
+        except FetchError:
+            raise  # never switch hosts after an HTTP denial or rate limit
+        except SourceUnavailable as exc:
+            if str(exc) != "spot gap outside available recent trades":
+                raise
+    rows: list[Candidate] = []
+    for _ in range(10):
+        if start > end:
+            return rows
+        try:
+            page = await transport.spot_historical_trades(start, min(1000, end - start + 1))
+        except (httpx.HTTPError, TimeoutError) as exc:
+            raise SourceUnavailable("spot historical recovery transport unavailable") from exc
+        if not page:
+            raise SourceUnavailable("spot historical gap unavailable")
+        received = datetime.now(UTC)
+        for raw in page:
+            row = binance_rest_trade("BTCUSDT", raw, received, spot=True)
+            if int(row.key) != start or start > end:
+                raise SourceUnavailable("unresolved spot historical gap")
+            rows.append(row)
+            start += 1
+    if start <= end:
+        raise SourceUnavailable("spot historical page limit reached")
+    return rows
+
+
 async def run(dsn: str, *, spot: bool) -> None:
     ids = ("BITCOIN_BINANCE_SPOT",) if spot else tuple(FUTURES[s][0] for s in METALS)
     with psycopg.connect(dsn, autocommit=True, connect_timeout=3) as authority:
@@ -67,7 +102,7 @@ async def run(dsn: str, *, spot: bool) -> None:
 
         async def recover(sid: str, start: int, end: int) -> list[Candidate]:
             if spot:
-                return await recover_spot_recent(transport, start, end)
+                return await recover_spot(transport, start, end)
             symbol = next(s for s in METALS if FUTURES[s][0] == sid)
             if not 0 < end - start + 1 <= 10000:
                 raise SourceUnavailable("gap outside recovery bound")
@@ -121,6 +156,28 @@ async def run(dsn: str, *, spot: bool) -> None:
             raise
 
 
+async def run_until_signal(dsn: str, *, spot: bool) -> None:
+    """Linux SIGTERM (Docker stop/systemd) cancels the stream cleanly."""
+    loop = asyncio.get_running_loop()
+    task = asyncio.create_task(run(dsn, spot=spot))
+    installed = False
+    try:
+        try:
+            loop.add_signal_handler(signal.SIGTERM, task.cancel)
+            installed = True
+        except (NotImplementedError, RuntimeError):
+            # Windows event loops have no add_signal_handler; Ctrl-C is
+            # handled by asyncio.run's normal cancellation path.
+            pass
+        await task
+    except asyncio.CancelledError:
+        if not installed:
+            raise
+    finally:
+        if installed:
+            loop.remove_signal_handler(signal.SIGTERM)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--scope", choices=("spot", "metals"), required=True)
@@ -130,9 +187,21 @@ def main() -> None:
     if not dsn:
         parser.error("existing runtime DB required")
     try:
-        asyncio.run(run(dsn, spot=args.scope == "spot"))
-    except (psycopg.Error, OSError, WebSocketException, SourceUnavailable, ValueError):
-        print("market stream: blocked or unavailable; operator review required", flush=True)
+        asyncio.run(run_until_signal(dsn, spot=args.scope == "spot"))
+    except (psycopg.Error, OSError, WebSocketException, SourceUnavailable, ValueError) as exc:
+        reason = type(exc).__name__
+        if isinstance(exc, FetchError):
+            reason = f"provider_http_{exc.status}"
+        elif isinstance(exc, psycopg.Error) and exc.sqlstate:
+            reason += f":{exc.sqlstate}"
+        elif isinstance(exc, ValueError) and str(exc) == "future source event":
+            reason = "future_source_event_check_host_clock"
+        elif type(exc) is SourceUnavailable:
+            # All SourceUnavailable messages in this CLI are fixed strings.
+            reason = str(exc)
+        print(
+            f"market stream: {reason}; blocked or unavailable; operator review required", flush=True
+        )
         raise SystemExit(1) from None
 
 
