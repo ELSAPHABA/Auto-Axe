@@ -58,6 +58,15 @@ QUERY_TIMEOUT_SECONDS = 195
 QUERY_REQUEST_TIMEOUT_MS = 180_000
 DAILY_SCOPES = tuple((str(period), basis) for period in range(1, 6) for basis in ("1", "2", "4"))
 KST = ZoneInfo("Asia/Seoul")
+LOCAL_EGRESS_PROXY = "http://seibro-egress-proxy:3128"
+
+
+def _restricted_proxy() -> str | None:
+    """Only the dedicated local allowlist relay is accepted, never an arbitrary proxy."""
+    value = os.getenv("AUTOAXE_SEIBRO_BROWSER_PROXY", "")
+    if value and value != LOCAL_EGRESS_PROXY:
+        raise ValueError("unreviewed SEIBro browser proxy")
+    return value or None
 
 
 def allowed_url(url: str) -> bool:
@@ -504,7 +513,11 @@ def _preflight() -> None:
     or invalid content is terminal; only a transport exception may advance
     to the required browser UI stage.
     """
-    _sync_get(SOURCE_URL, 65_536, "html")
+    proxy = _restricted_proxy()
+    if proxy:
+        _sync_get(SOURCE_URL, 65_536, "html", proxy=proxy)
+    else:
+        _sync_get(SOURCE_URL, 65_536, "html")
 
 
 def _capture_browser(
@@ -573,6 +586,8 @@ def _capture_browser(
         "page_setup": setup,
         "page_action": action,
     }
+    if proxy := _restricted_proxy():
+        options["proxy"] = proxy
     if stealth:
         options["solve_cloudflare"] = False
         options["hide_canvas"] = False

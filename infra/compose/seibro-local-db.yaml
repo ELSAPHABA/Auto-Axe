@@ -1,0 +1,5 @@
+# Local workstation only: standalone disposable PostgreSQL, not an existing
+# production database. Loopback publication is for the trusted host launcher.
+services:
+  postgres:
+    ports: ["127.0.0.1:15432:5432"]

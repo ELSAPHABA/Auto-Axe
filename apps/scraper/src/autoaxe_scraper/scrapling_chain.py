@@ -88,7 +88,7 @@ def _response_bytes(
     return body
 
 
-def _sync_get(url: str, maximum: int, media: str = "json") -> bytes:
+def _sync_get(url: str, maximum: int, media: str = "json", *, proxy: str | None = None) -> bytes:
     bounded = _BoundedBody(maximum)
     # curl_cffi's streaming callback is forwarded in Scrapling 0.4.15.
     request: Any = Fetcher.get
@@ -102,7 +102,7 @@ def _sync_get(url: str, maximum: int, media: str = "json") -> bytes:
             impersonate=None,
             verify=True,
             accept_encoding="identity",
-            proxies={"all": ""},
+            proxies={"all": proxy or ""},
             discard_cookies=True,
             headers={**HEADERS, "Accept": _accept(media)},
             content_callback=bounded.consume,

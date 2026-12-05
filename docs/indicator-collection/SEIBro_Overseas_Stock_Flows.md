@@ -2,6 +2,8 @@
 
 > 상태(2026-11-28 Session26): Scrapling 0.4.15 DynamicSession + Selector 실제 공개 화면 조회 검수 및 표시 금액 보정 없는 반올림 차이 처리. 미국 15개 scope 일괄 자동 검증·영속 일일 스케줄 및 조건부 거래 권한 유지. 운영 자동 이용 권한·egress 미확인, 운영 미배포. 무료 정책 적용. §10의 실측 결과가 이전 검수 이력을 보완한다.
 
+> **2026-12-05 추가 검증:** SEIBro 실제 공개 사이트에서 15/15 scope·750행 수집 후, 전용 내부 네트워크·HTTPS 허용목록 프록시를 통해 **별도의 PostgreSQL 검증 DB에 15개 검증 스냅샷·750행 원자적 적재 완료**. 스케줄러 1회 실행 `not_due` 및 중복 방지 확인. [실사이트/DB E2E 보고서](./SEIBRO_LOCAL_LIVE_DB_E2E_20261205.md). **기존 운영 DB에 배포하거나 상시 실행 스케줄러를 가동한 것은 아님.**
+
 공식 [국제거래외화증권예탁결제정보](https://www.data.go.kr/data/15043445/openapi.do)는 무료 REST(JSON/XML), 공공누리 2유형, 개발/운영 자동승인 및 인증키 신청 경로를 제공한다. 제공 설명은 국가/시장/증권구분 결제 통계이며 지정 TOP50의 ISIN·순위·기간별 정확한 종목 결제금액 제공은 확인되지 않았다. 따라서 별도 통계를 TOP50 원장에 대체 저장하지 않는다. 한국예탁결제원 [공유자원포털](https://api.seibro.or.kr/pubc/pubr/cmm/CMPubrHome/viewCMPubrHome.do)에서 정확한 API 계약을 확인하거나 portal@ksd.or.kr에 문의한다. 상세 검증은 [Session 18](../../.ai-context/phases/phase-02/2026-11-28-18.md).
 
 ## 1. 원본 페이지와 확인한 범위

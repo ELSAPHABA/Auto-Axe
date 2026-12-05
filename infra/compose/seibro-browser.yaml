@@ -16,6 +16,7 @@ services:
       # external dedicated allowlisted network supplied below.
       AUTOAXE_SEIBRO_BROWSER_EGRESS_VERIFIED: ${AUTOAXE_SEIBRO_BROWSER_EGRESS_VERIFIED:-0}
       AUTOAXE_SEIBRO_STEALTH_EGRESS_VERIFIED: ${AUTOAXE_SEIBRO_STEALTH_EGRESS_VERIFIED:-0}
+      AUTOAXE_SEIBRO_BROWSER_PROXY: ${AUTOAXE_SEIBRO_BROWSER_PROXY:-}
     stdin_open: true
     tty: false
     networks: [seibro-restricted-egress]
