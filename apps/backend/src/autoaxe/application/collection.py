@@ -156,9 +156,13 @@ async def reconnecting_trades(
                 tracker.observe(item)
                 await health(item.series_id, "healthy")
             raise ConnectionError("stream ended")
-        except (ConnectionError, TimeoutError, SourceUnavailable) as exc:
+        except (OSError, SourceUnavailable) as exc:
             for sid in series:
                 await health(sid, "disconnected")
+            if spot and isinstance(exc, SourceUnavailable):
+                # A provider HTTP error needs the persisted circuit; an
+                # unfilled raw-trade gap cannot be healed by more WS opens.
+                raise
             if isinstance(exc, FetchError) and exc.status not in (429, 500, 502, 503, 504):
                 raise
             if attempt == max_reconnects:

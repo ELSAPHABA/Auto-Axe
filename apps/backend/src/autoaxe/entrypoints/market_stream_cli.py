@@ -5,6 +5,7 @@ import asyncio
 import os
 from datetime import UTC, datetime
 
+import httpx
 import psycopg
 from websockets.exceptions import WebSocketException
 
@@ -19,6 +20,27 @@ from autoaxe.domain.market import Candidate
 from autoaxe.infrastructure.market_store import PermissionDenied, gate
 
 METALS = ("XAUUSDT", "XAGUSDT", "COPPERUSDT")
+
+
+async def recover_spot_recent(
+    transport: ProviderTransport, start: int, end: int
+) -> list[Candidate]:
+    """Fill only an exact contiguous gap in the public recent-trade window."""
+    if not 0 <= start <= end or end - start + 1 > 1000:
+        raise SourceUnavailable("spot gap outside public recovery window")
+    try:
+        page = await transport.spot_recent_trades()
+    except (httpx.HTTPError, TimeoutError) as exc:
+        raise SourceUnavailable("spot recovery transport unavailable") from exc
+    received = datetime.now(UTC)
+    rows = [
+        binance_rest_trade("BTCUSDT", raw, received, spot=True)
+        for raw in page
+        if start <= int(raw["id"]) <= end
+    ]
+    if [int(row.key) for row in rows] != list(range(start, end + 1)):
+        raise SourceUnavailable("spot gap outside available recent trades")
+    return rows
 
 
 async def run(dsn: str, *, spot: bool) -> None:
@@ -45,9 +67,7 @@ async def run(dsn: str, *, spot: bool) -> None:
 
         async def recover(sid: str, start: int, end: int) -> list[Candidate]:
             if spot:
-                # Historical spot trades require a separate provider API key.
-                # Never replace trade IDs with aggregate trade IDs.
-                raise PermissionDenied("spot gap requires independently verified recovery")
+                return await recover_spot_recent(transport, start, end)
             symbol = next(s for s in METALS if FUTURES[s][0] == sid)
             if not 0 < end - start + 1 <= 10000:
                 raise SourceUnavailable("gap outside recovery bound")
@@ -81,7 +101,7 @@ async def run(dsn: str, *, spot: bool) -> None:
                 lambda: transport.trades(spot=spot, futures_symbols=None if spot else METALS),
                 recover,
                 spot=spot,
-                max_reconnects=0,
+                max_reconnects=3 if spot else 0,
                 sleep=asyncio.sleep,
                 futures_symbols=None if spot else METALS,
             ):

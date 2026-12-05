@@ -60,7 +60,7 @@ python scripts/phase2_ops.py --profile fedwatch --profile fedwatch-archive fedwa
 ```
 
 
-SEIBro는 기존 신뢰 호스트의 backend 환경에서 별도 실행한다. Docker socket을 컨테이너에 노출하지 않는 설계이다. 전용 이미지 빌드/네트워크/승인 후 `python -m autoaxe.entrypoints.seibro_review_cli run-daily --execute-approved --egress-verified` (backend venv, `AUTOAXE_MARKET_RUNTIME_DSN`, `AUTOAXE_SEIBRO_RESTRICTED_EGRESS_NETWORK` 및 기존 이미지/Compose 설정 필요). 운영 예약·15 scope 원자적 승격을 유지한다. 기존 [Compose 안내](../../infra/compose/README.md) 및 SEIBro 문서를 참조한다. BTC 현물 gap 복구는 검증된 historicalTrades 경로가 준비되기 전 fail closed; 금속 복구는 10 페이지/10,000 ID 제한. spot/metals 장애 시 검수 후 재시작하며 무제한 재접속하지 않는다.
+SEIBro는 기존 신뢰 호스트의 backend 환경에서 별도 실행한다. Docker socket을 컨테이너에 노출하지 않는 설계이다. 전용 이미지 빌드/네트워크/승인 후 `python -m autoaxe.entrypoints.seibro_review_cli run-daily --execute-approved --egress-verified` (backend venv, `AUTOAXE_MARKET_RUNTIME_DSN`, `AUTOAXE_SEIBRO_RESTRICTED_EGRESS_NETWORK` 및 기존 이미지/Compose 설정 필요). 운영 예약·15 scope 원자적 승격을 유지한다. 기존 [Compose 안내](../../infra/compose/README.md) 및 SEIBro 문서를 참조한다. BTC 현물은 공개 최근 1,000개 raw trade ID 안에서만 gap 복구, 전송 장애 재접속 최대 3회. 복구 실패 또는 공급자 HTTP 오류는 중단하며 historicalTrades/aggTrades 대체는 하지 않는다. 금속 복구는 기존 10 페이지/10,000 ID 제한. 무제한 재접속하지 않는다. [Spot 실측 및 DB 재생 검증](../indicator-collection/BINANCE_SPOT_LIVE_DB_20261205.md).
 
 ## 검수 및 남은 단계
 

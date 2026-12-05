@@ -10,12 +10,13 @@ from typing import Any
 
 import httpx
 from websockets.asyncio.client import connect
-from websockets.exceptions import InvalidStatus
+from websockets.exceptions import ConnectionClosed, InvalidStatus
 
 from autoaxe.adapters.providers import (
     FUTURES_REST,
     FUTURES_WS,
     MAX_BYTES,
+    SPOT_REST,
     SPOT_WS,
     TREASURY_XML,
     normalize_ratio,
@@ -122,6 +123,18 @@ class ProviderTransport:
             raise ValueError("invalid recovery array")
         return result
 
+    async def spot_recent_trades(self) -> list[dict[str, Any]]:
+        """Public raw trade IDs, not aggTrades or authenticated history."""
+        raw = await self._get(
+            SPOT_REST + "/trades",
+            {"symbol": "BTCUSDT", "limit": 1000},
+            ["BITCOIN_BINANCE_SPOT"],
+        )
+        result = strict_json(raw.decode("utf-8"))
+        if not isinstance(result, list) or len(result) > 1000:
+            raise ValueError("invalid spot recent trades array")
+        return result
+
     async def trades(
         self, *, spot: bool, futures_symbols: tuple[str, ...] | None = None
     ) -> AsyncIterator[dict[str, Any]]:
@@ -173,6 +186,8 @@ class ProviderTransport:
             raise FetchError(
                 exc.response.status_code, exc.response.headers.get("Retry-After")
             ) from None
+        except ConnectionClosed as exc:
+            raise ConnectionError("provider websocket closed") from exc
         finally:
             for sid in series:
                 self.check(sid)
