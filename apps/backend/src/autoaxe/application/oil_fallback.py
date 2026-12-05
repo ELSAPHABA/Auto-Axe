@@ -223,6 +223,9 @@ async def _consume(
                 )
                 _select(conn, oil, sid, "fallback_received" if fallback else "primary_received")
             seen += 1
+            # Buffered frames and synchronous DB writes must not starve the
+            # other oil socket or shutdown handling.
+            await asyncio.sleep(0)
     if not seen:
         with conn.transaction():
             _lock(conn, source)
@@ -255,6 +258,7 @@ async def run_oil(
         _select(conn, oil, None, "primary_probe")
         return await _consume(conn, oil, sid, "binance_futures", version, primary, stopped=stopped)
     except Stopped:
+        record_health(conn, sid, "disconnected", "stopped")
         _select(conn, oil, None, "stopped")
         return "stopped"
     except PermissionDenied:
@@ -267,7 +271,7 @@ async def run_oil(
         # Provider-wide HTTP denial/rate/maintenance cannot be a per-symbol
         # outage determination. Never initiate fallback merely from a circuit.
         return "http_error"
-    except (ValueError, SourceUnavailable):
+    except (ValueError, KeyError, TypeError, OverflowError, SourceUnavailable):
         record_health(conn, sid, "schema_error", "primary_invalid_response")
         _select(conn, oil, None, "primary_invalid_response")
         return "primary_invalid"
@@ -304,6 +308,7 @@ async def run_oil(
             primary_permit=primary_permit,
         )
     except Stopped:
+        record_health(conn, fallback_sid, "disconnected", "stopped")
         _select(conn, oil, None, "stopped")
         return "stopped"
     except PermissionDenied:
@@ -314,7 +319,7 @@ async def run_oil(
         _http_failure(conn, fallback_sid, "yfinance", yversion, exc, yahoo_evidence)
         _select(conn, oil, None, "fallback_http_error")
         return "fallback_http_error"
-    except (ValueError, SourceUnavailable):
+    except (ValueError, KeyError, TypeError, OverflowError, SourceUnavailable):
         record_health(conn, fallback_sid, "schema_error", "fallback_invalid_response")
         _select(conn, oil, None, "fallback_invalid_response")
         return "fallback_invalid"

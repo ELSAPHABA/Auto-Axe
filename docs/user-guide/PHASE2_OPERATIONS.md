@@ -68,6 +68,8 @@ EC2 Spot 운영: 호스트 chrony/NTP 동기화, 3개 Binance 공개 호스트�
 
 Binance `ratios`: BTC 및 금·은·구리·WTI·Brent 영구선물의 4종 공개 REST 통계, 총 24개 시계열. 300초 cadence, 600초 TTL, `fapi.binance.com:443` egress. 공식 동일 통계 WS는 확인되지 않았다. 실제 Linux/PG17 48개 관측값과 인증 API 검증 성공; Taker 6종은 실제 원본 지연으로 stale 판정되어 기존 TTL을 유지했다. [실제 Linux DB 검증](../indicator-collection/BINANCE_RATIOS_LIVE_DB_20261205.md). EC2 호스트 시간 동기화, source-wide cooldown, 개별 health/TTL 감시 및 실제 운영 DB 검증이 필요하다.
 
+원유 `oil`: `CLUSDT`/`BZUSDT`의 독립 Binance aggTrade WebSocket에서 가격 스냅샷만 적재한다. 전체 체결 ID 연속 복구는 하지 않으며 기존 trade ledger와 분리한다. 60초 bounded session/영속 예약, 10초 TTL, Linux 종료 유예 30초. 원본 시각 TTL 초과 또는 unhealthy 상태의 primary는 dashboard 선택에서 제외한다. EC2 egress는 `fstream.binance.com:443`, 호스트 시간 동기화, private DB/TLS, 공급원 circuit 및 개별 health/선택 상태 감시 필요. 실제 Linux/PG17 재기동과 13개 실제 관측값, 마지막 2개 REST 대조 및 인증 API 통과. Yahoo fallback은 별도 승인 및 검수 대상이다. [실측 검증](../indicator-collection/BINANCE_OIL_LIVE_DB_20261205.md).
+
 ## 검수 및 남은 단계
 
 ### 실제 Keycloak/Caddy 인증 통합 (Session 51)

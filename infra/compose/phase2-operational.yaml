@@ -153,6 +153,7 @@ services:
   oil:
     <<: *collector
     profiles: [oil]
+    stop_grace_period: 30s
     build:
       context: ../..
       dockerfile: apps/backend/Dockerfile

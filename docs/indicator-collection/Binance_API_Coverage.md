@@ -87,3 +87,5 @@ Binance Spot BTC/USDT 및 금·은·구리·WTI·Brent 연동 영구선물 체�
 Binance 공식 롱숏 4종(전체 계정, 상위 계정, 상위 포지션, Taker 매수·매도 거래량 비율)은 BTCUSDT 선물 및 금·은·구리·WTI·Brent 연동 선물의 `/futures/data/*` 공개 REST 최소 5분 집계로 수집한다. BTC 가격은 Spot, 비율은 Futures로 별도 표기한다. Taker 거래량 비율은 포지션 비율이 아니며 WS 실시간 틱으로 표시하지 않는다. [API·실측 및 실행 명세](./Binance_Metals_LongShort_20261123.md).
 
 2026-12-05 추가 실측: 24/24 REST 조합 HTTP 200, 실제 Linux scheduler → PG17 48개 관측값 → 인증 API 통합 확인. Taker 6종의 TTL 초과는 stale로 유지. [실측 및 DB 검증](./BINANCE_RATIOS_LIVE_DB_20261205.md).
+
+2026-12-05 원유 추가 실측: 두 개별 aggTrade WebSocket과 실제 Linux 원유 전용 worker → PG17 13개 가격 스냅샷 → 인증 API, 영속 예약 및 재기동 검증. 연속 체결 ledger와 분리하며 실제 Yahoo fallback은 별도 검수한다. [원유 실측 및 DB 검증](./BINANCE_OIL_LIVE_DB_20261205.md).

@@ -209,6 +209,9 @@ async def test_independent_failure_and_recovery(db):
     [
         (None, "quiet"),
         (ValueError("future source event"), "primary_invalid"),
+        (KeyError("missing trade timestamp"), "primary_invalid"),
+        (TypeError("wrong trade field type"), "primary_invalid"),
+        (OverflowError("invalid trade timestamp"), "primary_invalid"),
         (SourceUnavailable("schema"), "primary_invalid"),
         (PermissionDenied("revoked"), "permission_changed"),
         (FetchError(403), "http_error"),
@@ -267,3 +270,21 @@ async def test_yahoo_network_default_blocked():
     with pytest.raises(SourceUnavailable, match="affirmative"):
         async for _ in oil_ws.yahoo_quotes("WTI", lambda: None):
             pytest.fail("unauthorized network")
+
+
+@pytest.mark.asyncio
+async def test_primary_stop_marks_disconnected_and_clears_selection(db):
+    stop = False
+
+    async def p(oil, permit):
+        nonlocal stop
+        permit()
+        yield primary(oil)
+        stop = True
+        permit()
+
+    assert await worker.run_oil(db, "WTI", primary=p, stopped=lambda: stop) == "stopped"
+    sid = oil_ws.OIL["WTI"][1]
+    assert len(db.saved) == 1
+    assert db.health[-1] == (sid, "disconnected", "stopped")
+    assert db.selections[sid.removesuffix("_SNAPSHOT")] == (None, "stopped")

@@ -214,7 +214,13 @@ def read_snapshot(
             if not ({indicator, primary, fallback} & by_id.keys()):
                 continue
             point = by_id.get(selected)
-            if selected == primary and point and point.value is not None:
+            if (
+                selected == primary
+                and point
+                and point.value is not None
+                and point.quality == "valid"
+                and point.collector_status == "healthy"
+            ):
                 oil_selected[indicator] = selected
             elif (
                 selected == fallback
