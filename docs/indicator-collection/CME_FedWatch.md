@@ -31,6 +31,9 @@
 - 네트워크/권한 검증이 끝난 환경에서만 기존 `AUTOAXE_FEDWATCH_EGRESS_VERIFIED=1`에 더하여 `AUTOAXE_FEDWATCH_CN_EGRESS_VERIFIED=1`을 명시한다. 두 값은 단순히 환경 변수로 우회하도록 안내하는 것이 아니라, **실제 네트워크 경계와 공급자 이용 조건에 대한 운영 검증을 전제로 하는 별도 허가**다. 기본값은 둘 다 비활성 상태다.
 - 단발 공개 진입 탐색: `python scripts/fedwatch_live_probe.py --portal cn --fetcher dynamic --execute`. 이 단계의 Scrapling `DynamicFetcher`는 공개 부모 페이지만 열어 iframe `src`를 검사하며, iframe 내 데이터 요청·폼 제출은 차단한다. 결과는 무시되는 로컬 캐시의 `fedwatch-cn-public-entry.txt`에만 저장한다.
 - 공개 iframe이 독립적으로 검토된 후 단발 v6 Chromium 검증: `python scripts/fedwatch_live_capture.py --portal cn --execute`. 기존 v6 CDP request fence를 사용하고 모든 회의/확률 검증을 통과해야 결과를 후보로 인정한다. 자동 수집 활성화·DB 승격을 수행하지 않는다. 두 진단은 요청 시작 예산을 공유한다.
+- **2026-12-05 후속 브라우저 개선(실사이트 재검증 전):** Headless Chromium을 유지하면서 부모 페이지 `domcontentloaded` 최대 30초, iframe 세션·본문·확률표 렌더링을 하나의 180초 상한 내에서 최대 30초 단위로 대기한다. 동일 공급자 도메인의 일반 GET 리소스(XHR/Fetch/이미지/폰트 포함) 및 QuikStrike `/User/` 경로의 브라우저 생성 XHR/Fetch POST를 제한적으로 허용한다. 인증 우회·무제한 도메인·검증되지 않은 문서 전환은 허용하지 않는다.
+- 화면 진입 후 본문 `EASE` 표식과 확률표의 가시성을 별도로 검사하여 민감정보 없는 진단 플래그로 기록한다. `EASE` 표식은 UI 변경에 따라 없을 수 있으므로 성공의 유일한 조건이 아니다. **모든 검토된 회의 탭과 확률 합계·날짜·원본 출처 검증이 통과해야만 수집 성공**이다. iframe/CDP 소유권 검증은 렌더링 이후에도 적용한다.
+- 지연 실행과 실제 운영 상한을 일치시켰다: 수집 프로세스 최대 720초, CME 작업 기한 최대 15분, 무요청 렌더링 중 브로커 리스 유지 heartbeat 10초. *수집 시작 24시간 4회 예산, 도메인 고정, HTTP 401/403/429 중단 및 운영 옵트인*은 그대로 유지한다. [수정/검증 명세](./CME_RELAXED_BROWSER_20261205.md).
 - 참고 구현은 헤드풀/Xvfb 환경과 대기 루프를 사용한다. Auto-Axe는 외부 환경에 대한 headful 전환, 장시간 무조건 대기, 브라우저 신원 변조, 리디렉션 추측 등을 자동으로 적용하지 않는다. 실제 중국어 포털의 렌더링 성공은 아직 검증되지 않았다.
 
 ## 보조 아카이브

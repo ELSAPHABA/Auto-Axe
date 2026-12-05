@@ -1,3 +1,4 @@
+import time
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
@@ -58,6 +59,33 @@ def test_worker_checks_lease_and_quarantines_exact_candidate(monkeypatch, cnn_do
     candidate = broker.calls[-1][1]["candidates"][0]
     assert candidate["value"] == "32" and candidate["quality"] == "manual_review_required"
     assert candidate["automated_trading_allowed"] is False
+
+
+def test_fedwatch_long_render_keeps_broker_lease_alive(monkeypatch):
+    from autoaxe_scraper import fedwatch
+    from autoaxe_scraper.reviewed_dom import DOMContract
+
+    broker = FakeBroker()
+    broker.job["source_id"] = "cme_fedwatch"
+    contract = DOMContract(
+        "cme_fedwatch",
+        1,
+        datetime.now(UTC) + timedelta(hours=1),
+        {"probabilities_tab": "#probabilities"},
+        render_mode="dynamic",
+    )
+    monkeypatch.setenv("AUTOAXE_FEDWATCH_EGRESS_VERIFIED", "1")
+    monkeypatch.setattr(worker, "FEDWATCH_LEASE_HEARTBEAT_SECONDS", 0.02)
+
+    def slow_capture(_contract, *, permit):
+        time.sleep(0.11)
+        permit()
+        return {"series_id": "US_FED_RATE_PROBABILITY", "value": "7"}
+
+    monkeypatch.setattr(fedwatch, "fetch_fedwatch", slow_capture)
+    assert worker.run_once(broker, "cme_fedwatch", contract=contract) == "quarantined"
+    assert sum(path.endswith("/heartbeat") for path, _ in broker.calls) >= 3
+    assert worker.FEDWATCH_JOB_BUDGET_SECONDS >= 180 + 8 * 30
 
 
 def test_dram_worker_uses_fetcher_and_reviewed_selector(monkeypatch):

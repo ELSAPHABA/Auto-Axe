@@ -63,7 +63,7 @@ def main() -> None:
     def check() -> None:
         nonlocal checks
         checks += 1
-        if checks > 170:
+        if checks > 550:
             raise RuntimeError("browser request budget reached")
 
     print("Starting a single native browser capture; no automatic retry", flush=True)
@@ -77,6 +77,12 @@ def main() -> None:
         if result.get("series_id") != "US_FED_RATE_PROBABILITY":
             raise RuntimeError("unexpected output series")
         details = result["details"]
+        if (
+            not isinstance(details, dict)
+            or not isinstance(details.get("meetings"), list)
+            or len(details["meetings"]) != len(contract.meeting_targets)
+        ):
+            raise RuntimeError("incomplete FedWatch meeting distribution")
         (CACHE / f"fedwatch-{args.portal}-live-result.json").write_text(
             json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8"
         )
@@ -122,7 +128,10 @@ def main() -> None:
         f"{diagnostics.get('checkpoint', 'unavailable')}; "
         f"flow_phase={diagnostics.get('flow_phase', 'unavailable')}; "
         f"browser_requests={diagnostics.get('request_count', 0)}; "
-        f"completed_meetings={diagnostics.get('completed_meetings', 0)}",
+        f"completed_meetings={diagnostics.get('completed_meetings', 0)}; "
+        f"ease_visible={diagnostics.get('ease_visible', 'unavailable')}; "
+        f"probability_table_visible={diagnostics.get('probability_table_visible', 'unavailable')}; "
+        f"optional_resource_failures={diagnostics.get('optional_resource_failures', 0)}",
         flush=True,
     )
     print(f"local_checks_remaining={remaining}", flush=True)

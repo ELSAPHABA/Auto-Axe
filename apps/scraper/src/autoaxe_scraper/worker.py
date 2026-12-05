@@ -10,6 +10,7 @@ import json
 import multiprocessing
 import os
 import ssl
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -29,6 +30,10 @@ HTTP_SOURCES = frozenset({"cnn", "dramexchange", "toss", "cme_fedwatch", "cme_fe
 BROKER_PATH = "/internal/v1/scrape/jobs"
 MAX_BROKER_BYTES = 262_144
 JOB_BUDGET_SECONDS = 25
+# One reviewed FedWatch iframe may render for up to 180 s, followed by eight
+# distinct meeting tabs. Keep the outer process alive for that bounded flow.
+FEDWATCH_JOB_BUDGET_SECONDS = 720
+FEDWATCH_LEASE_HEARTBEAT_SECONDS = 10
 
 
 class BrokerError(RuntimeError):
@@ -191,8 +196,11 @@ def run_once(
     if contract is not None:
         contract.check(source, job.permission_version)
     path = f"{BROKER_PATH}/{job.job_id}"
+    heartbeat_failed = threading.Event()
 
     def permit() -> None:
+        if heartbeat_failed.is_set():
+            raise BrokerError("FedWatch broker lease heartbeat failed")
         if contract is not None:
             contract.check(source, job.permission_version)
         if datetime.now(UTC) >= job.deadline_at:
@@ -214,7 +222,29 @@ def run_once(
             from autoaxe_scraper.fedwatch import fetch_fedwatch
 
             assert contract is not None
-            parsed = fetch_fedwatch(contract, permit=permit)
+            stop_heartbeat = threading.Event()
+
+            def keep_lease_alive() -> None:
+                # The browser can legitimately be idle while its iframe
+                # renders. Without an independent heartbeat, the 30 s broker
+                # lease expires before the reviewed 180 s render allowance.
+                while not stop_heartbeat.wait(FEDWATCH_LEASE_HEARTBEAT_SECONDS):
+                    try:
+                        response = broker.post(path + "/heartbeat", job.credentials())
+                        if response != {"status": "leased"}:
+                            heartbeat_failed.set()
+                            return
+                    except Exception:  # noqa: BLE001 - no provider/lease details in logs
+                        heartbeat_failed.set()
+                        return
+
+            keepalive = threading.Thread(target=keep_lease_alive, daemon=True)
+            keepalive.start()
+            try:
+                parsed = fetch_fedwatch(contract, permit=permit)
+            finally:
+                stop_heartbeat.set()
+                keepalive.join(5)
         elif source == "cme_fedwatch_archive":
             from autoaxe_scraper.fedwatch_archive import fetch_archive
 
@@ -293,7 +323,7 @@ def run_bounded(source: str) -> int:
     child.start()
     # Reviewed meeting-tab flow may visit several distinct form postbacks.
     # Each click refreshes the broker lease, the outer process remains bounded.
-    child.join(120 if source == "cme_fedwatch" else JOB_BUDGET_SECONDS)
+    child.join(FEDWATCH_JOB_BUDGET_SECONDS if source == "cme_fedwatch" else JOB_BUDGET_SECONDS)
     if child.is_alive():
         child.kill()
         child.join()

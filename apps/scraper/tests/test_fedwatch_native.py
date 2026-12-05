@@ -7,6 +7,7 @@ import shutil
 import ssl
 import subprocess
 import threading
+import time
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from html import escape
@@ -205,7 +206,79 @@ def test_v6_native_safe_diagnostic_checkpoint(monkeypatch, tmp_path):
     assert diagnostics["flow_phase"] == "ready"
     assert diagnostics["request_count"] >= 10
     assert diagnostics["completed_meetings"] == 7
+    assert diagnostics["ease_visible"] == 1
+    assert diagnostics["probability_table_visible"] == 1
     assert not any("https" in str(value) for value in diagnostics.values())
+
+
+def test_native_render_budget_and_provider_resource_policy():
+    assert native.STEP_TIMEOUT_MS == 30_000
+    assert native.IFRAME_RENDER_TIMEOUT_MS == 180_000
+    assert native.MAX_BROWSER_REQUESTS == 500
+    deadline = time.monotonic() + 180
+    assert 0 < native.iframe_remaining_ms(deadline) <= 30_000
+    assert 170_000 < native.iframe_wait_ms(deadline) <= 180_000
+    with pytest.raises(SourceBlocked, match="180-second"):
+        native.iframe_remaining_ms(time.monotonic() - 1)
+
+    fence = native.NativeFence(contract(), MagicMock())
+    fence.parent_id = "parent"
+    fence.entry_id = "iframe"
+    document = "https://cmegroup-tools.quikstrike.net/User/render.js"
+    xhr = "https://cmegroup-tools.quikstrike.net/optional"
+    for url, kind in ((document, "Script"), (xhr, "XHR")):
+        assert (
+            fence.request(
+                {
+                    "request": {"url": url, "method": "GET"},
+                    "resourceType": kind,
+                    "frameId": "iframe",
+                }
+            )
+            == "resource"
+        )
+    assert fence.response("resource", xhr, 404, []) is False
+    assert (
+        fence.request(
+            {
+                "request": {"url": "https://example.test/escape", "method": "GET"},
+                "resourceType": "XHR",
+                "frameId": "iframe",
+            }
+        )
+        is None
+    )
+    assert (
+        fence.request(
+            {
+                "request": {"url": xhr, "method": "POST", "postData": "{}"},
+                "resourceType": "Fetch",
+                "frameId": "iframe",
+            }
+        )
+        is None
+    )
+
+
+def test_native_optional_resource_transport_failure_is_nonfatal(monkeypatch):
+    fence = native.NativeFence(contract(), MagicMock())
+    guard = native.CDPGuard("ws://127.0.0.1:1", "unused", fence)
+    emitted = []
+    monkeypatch.setattr(guard, "command", lambda *args, **kwargs: emitted.append(args))
+    key = ("session", "request")
+    fence.pending[key] = ("resource", "https://cmegroup-tools.quikstrike.net/optional")
+    guard.paused(
+        key[0],
+        {
+            "requestId": key[1],
+            "request": {"url": fence.pending[key][1], "method": "GET"},
+            "resourceType": "Fetch",
+            "responseErrorReason": "Failed",
+        },
+    )
+    assert fence.error is None and key not in fence.pending
+    assert fence.optional_resource_failures == 1
+    assert emitted[0][0] == "Fetch.failRequest"
 
 
 def exercise_v6_fixture(
@@ -272,7 +345,7 @@ def exercise_v6_fixture(
             '<script src="https://example.test/unreviewed.js"></script>'
             '<script>fetch("/unreviewed-api").catch(()=>{})</script>'
             '<script src="/fixture.js"></script>'
-            f'<div id="rates"><p id="date">{d.day} {d.month} {d.year}</p><table>'
+            f'<div id="rates"><p>EASE</p><p id="date">{d.day} {d.month} {d.year}</p><table>'
             '<tr><th rowspan="2">TARGET RATE (BPS)</th><th colspan="4">PROBABILITY(%)</th></tr>'
             "<tr><th>NOW *</th><th>1 DAY<br>1 1 2026</th><th>1 WEEK<br>1 1 2026</th>"
             "<th>1 MONTH<br>1 1 2026</th></tr>"
@@ -466,7 +539,10 @@ def exercise_v6_fixture(
                 assert ("POST", POST_VIEW) in calls, str(failure.value)
         assert ("GET", "https://example.test/escape") not in calls
         assert ("GET", "https://example.test/unreviewed.js") not in calls
-        assert ("GET", "https://cmegroup-tools.quikstrike.net/unreviewed-api") not in calls
+        # A browser-originated same-provider GET is now allowed to complete
+        # (its fixture 404 remains non-fatal); no external origin is allowed.
+        if mode in ("ok", "stale", "wrong_postback"):
+            assert ("GET", "https://cmegroup-tools.quikstrike.net/unreviewed-api") in calls
         if mode == "unexpected_login":
             assert ("GET", LOGIN) in calls
             assert ("GET", VIEW) not in calls

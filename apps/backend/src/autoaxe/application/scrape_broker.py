@@ -35,6 +35,12 @@ SERIES = {
 }
 
 FEDWATCH_CAPTURES_PER_24H = 4
+FEDWATCH_JOB_DEADLINE = timedelta(minutes=15)
+
+
+def scrape_deadline_window(source: str) -> timedelta:
+    """Longer reviewed CME UI flow only; other source deadlines stay unchanged."""
+    return FEDWATCH_JOB_DEADLINE if source == "cme_fedwatch" else timedelta(minutes=5)
 
 
 def fedwatch_window(conn: Connection[Any]) -> tuple[int, datetime | None]:
@@ -238,7 +244,9 @@ def schedule_due(conn: Connection[Any], source: str) -> str:
             return "not_due"
     stamp = conn.execute("SELECT clock_timestamp()").fetchone()
     assert stamp is not None
-    job_id = submit(conn, source, {}, "scheduled:" + str(uuid4()), stamp[0] + timedelta(minutes=5))
+    job_id = submit(
+        conn, source, {}, "scheduled:" + str(uuid4()), stamp[0] + scrape_deadline_window(source)
+    )
     conn.execute(
         "UPDATE ops.scrape_jobs SET max_attempts=1,schedule_interval_seconds=%s WHERE id=%s",
         (interval, job_id),
@@ -318,7 +326,7 @@ def submit(
     version = permission(conn, source)
     current = conn.execute("SELECT clock_timestamp()").fetchone()
     assert current is not None
-    if not current[0] < deadline <= current[0] + timedelta(minutes=5):
+    if not current[0] < deadline <= current[0] + scrape_deadline_window(source):
         raise ValueError("invalid scrape deadline")
     job_id = str(uuid4())
     row = conn.execute(

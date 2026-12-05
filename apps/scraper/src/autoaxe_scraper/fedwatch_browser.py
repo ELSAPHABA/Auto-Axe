@@ -28,6 +28,7 @@ from autoaxe_scraper.reviewed_dom import DOMContract
 from autoaxe_scraper.transport import ProviderHTTPError, SourceBlocked, public_addresses
 
 URL = fixed_target(SOURCE).url
+STEP_TIMEOUT_MS = 30_000
 
 
 class Fence:
@@ -270,7 +271,7 @@ def configure(context: BrowserContext, fence: Fence) -> None:
 
 
 def visible_one(locator: Locator) -> Locator:
-    locator.wait_for(state="visible", timeout=4000)
+    locator.wait_for(state="visible", timeout=STEP_TIMEOUT_MS)
     if locator.count() != 1 or not locator.is_visible():
         raise SchemaChanged("FedWatch visible selector absent or ambiguous")
     return locator
@@ -279,7 +280,10 @@ def visible_one(locator: Locator) -> Locator:
 def visible_cells(locator: Locator, limit: int) -> list[str]:
     if not 1 <= locator.count() <= limit:
         raise SchemaChanged("FedWatch rendered cell count invalid")
-    return [" ".join(visible_one(cell).inner_text(timeout=1000).split()) for cell in locator.all()]
+    return [
+        " ".join(visible_one(cell).inner_text(timeout=STEP_TIMEOUT_MS).split())
+        for cell in locator.all()
+    ]
 
 
 def read_grouped_current_table(table: Locator) -> tuple[list[str], list[list[str]], str]:
@@ -337,12 +341,14 @@ def read_meeting_tabs(frame: Frame, contract: DOMContract, fence: Fence) -> dict
             link = visible_one(link)
             if link.get_attribute("href") != f"javascript:__doPostBack('{target}','')":
                 raise SchemaChanged("FedWatch meeting postback target changed")
-            records.append((" ".join(link.inner_text(timeout=1000).split()), target))
+            records.append((" ".join(link.inner_text(timeout=STEP_TIMEOUT_MS).split()), target))
         return records
 
     def displayed_date() -> date:
         root = visible_one(frame.locator(selectors["root"]))
-        raw = visible_one(root.locator(selectors["meeting_date"])).inner_text(timeout=1000)
+        raw = visible_one(root.locator(selectors["meeting_date"])).inner_text(
+            timeout=STEP_TIMEOUT_MS
+        )
         return meeting_label_date(
             " ".join(raw.split()), today=today, numeric=contract.grouped_current_view
         )
@@ -364,15 +370,15 @@ def read_meeting_tabs(frame: Frame, contract: DOMContract, fence: Fence) -> dict
             fence.arm_postback(frame.url, target)
             link = visible_one(frame.locator(selectors["meeting_tabs"]).nth(index))
             with frame.expect_navigation(
-                timeout=8000 if contract.native_redirect_flow else 4000,
-                wait_until="commit" if contract.native_redirect_flow else "domcontentloaded",
+                timeout=STEP_TIMEOUT_MS if contract.native_redirect_flow else 4000,
+                wait_until="domcontentloaded",
             ):
-                link.click(timeout=3000)
+                link.click(timeout=STEP_TIMEOUT_MS if contract.native_redirect_flow else 3000)
             if contract.native_redirect_flow:
                 # Separate CDP interception can delay lifecycle events. The
                 # reviewed document commit and visible DOM are the acceptance
                 # criteria, not a duplicate renderer lifecycle notification.
-                frame.locator(selectors["root"]).wait_for(state="visible", timeout=4000)
+                frame.locator(selectors["root"]).wait_for(state="visible", timeout=STEP_TIMEOUT_MS)
             if not fence.postback_complete or fence.error or frame.url != fence.session_url:
                 raise SourceBlocked("FedWatch meeting postback did not complete")
         if displayed_date() != meeting:
@@ -427,8 +433,8 @@ def read_visible(page: Page, contract: DOMContract, fence: Fence | None = None) 
             raise SchemaChanged("reviewed browser flow required")
         frame.wait_for_url(
             lambda url: session_url_matches(contract.frame_url or "", url, contract.session_path),
-            timeout=4000,
-            wait_until="commit" if contract.native_redirect_flow else "domcontentloaded",
+            timeout=STEP_TIMEOUT_MS if contract.native_redirect_flow else 4000,
+            wait_until="domcontentloaded",
         )
         if frame.url != fence.session_url or frame != fence.entry_frame:
             raise SchemaChanged("FedWatch session transition not observed")
@@ -513,7 +519,7 @@ def fetch_rendered(contract: DOMContract, *, permit: Callable[[], None]) -> dict
             headless=True,
             google_search=False,
             retries=1,
-            timeout=8000,
+            timeout=STEP_TIMEOUT_MS,
             load_dom=False,
             network_idle=False,
             extra_flags=[

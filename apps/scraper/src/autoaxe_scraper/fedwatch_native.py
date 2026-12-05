@@ -18,6 +18,7 @@ from tempfile import TemporaryDirectory
 from typing import Any
 from urllib.parse import parse_qsl, urljoin, urlsplit
 
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from playwright.sync_api import sync_playwright
 from websockets.sync.client import connect
 
@@ -30,6 +31,28 @@ TOOLS = "/User/QuikStrikeTools.aspx"
 LOGIN = "/Account/Login.aspx"
 VIEW = "/User/QuikStrikeView.aspx"
 MAX_RESPONSE = 8 * 1024**2
+# The reviewed page can take substantially longer to establish its first
+# QuikStrike session than a simple static page.  The 180 s limit is shared by
+# iframe session navigation, rendered UI and EASE/probability inspection.
+STEP_TIMEOUT_MS = 30_000
+IFRAME_RENDER_TIMEOUT_MS = 180_000
+MAX_BROWSER_REQUESTS = 500
+
+
+def iframe_remaining_ms(deadline: float) -> int:
+    """Bound every iframe wait by one shared wall-clock deadline."""
+    remaining = int((deadline - time.monotonic()) * 1000)
+    if remaining <= 0:
+        raise SourceBlocked("FedWatch iframe 180-second render deadline exceeded")
+    return max(1, min(STEP_TIMEOUT_MS, remaining))
+
+
+def iframe_wait_ms(deadline: float) -> int:
+    """Permit the initial iframe navigation to use the whole 180-second budget."""
+    remaining = int((deadline - time.monotonic()) * 1000)
+    if remaining <= 0:
+        raise SourceBlocked("FedWatch iframe 180-second render deadline exceeded")
+    return max(1, remaining)
 
 
 def same_url(a: str, b: str) -> bool:
@@ -108,6 +131,7 @@ class NativeFence(Fence):
         self.tools_url: str | None = None
         self.expected: str | None = None
         self.pending: dict[tuple[str, str], tuple[str, str]] = {}
+        self.optional_resource_failures = 0
 
     def request(self, event: dict[str, Any]) -> str | None:
         req = event["request"]
@@ -115,7 +139,7 @@ class NativeFence(Fence):
         kind, frame = event["resourceType"], event.get("frameId")
         parts = urlsplit(url)
         self.requests += 1
-        if self.requests > 160 or self.error:
+        if self.requests > MAX_BROWSER_REQUESTS or self.error:
             raise SourceBlocked("FedWatch browser request budget or previous failure")
         allowed = (
             parts.scheme == "https"
@@ -128,11 +152,32 @@ class NativeFence(Fence):
         if kind != "Document":
             if (
                 allowed
-                and method == "GET"
-                and kind in {"Script", "Stylesheet"}
                 and frame in {self.parent_id, self.entry_id}
                 and frame is not None
-                and not event.get("redirectedRequestId")
+                and (
+                    (
+                        method == "GET"
+                        and kind
+                        in {
+                            "Script",
+                            "Stylesheet",
+                            "Image",
+                            "Font",
+                            "XHR",
+                            "Fetch",
+                            "Other",
+                            "Media",
+                        }
+                    )
+                    or (
+                        method == "POST"
+                        and kind in {"XHR", "Fetch"}
+                        and parts.hostname == "cmegroup-tools.quikstrike.net"
+                        and parts.path.startswith("/User/")
+                        and isinstance(req.get("postData"), str)
+                        and len(req["postData"]) <= 512 * 1024
+                    )
+                )
             ):
                 return "resource"
             return None
@@ -199,6 +244,20 @@ class NativeFence(Fence):
         if status in {401, 403, 429}:
             retry = values("retry-after")
             raise ProviderHTTPError(status, retry[0] if len(retry) == 1 else None)
+        if step == "resource":
+            # Ordinary browser resources may redirect, be absent or fail
+            # independently; the reviewed DOM and every meeting still have
+            # to validate. Provider 401/403/429 remains terminal above.
+            if not 200 <= status < 300:
+                return False
+            lengths = values("content-length")
+            if lengths and (
+                len(lengths) != 1
+                or not re.fullmatch(r"[0-9]{1,12}", lengths[0])
+                or int(lengths[0]) > MAX_RESPONSE
+            ):
+                raise SourceBlocked("FedWatch resource response length outside budget")
+            return status == 200
         if step in {"entry", "tools_redirect", "login_redirect"}:
             locations = values("location")
             if status >= 400:
@@ -275,7 +334,7 @@ class CDPGuard:
             message["sessionId"] = session
         self.socket.send(json.dumps(message))
         while key not in self.replies:
-            self.receive(5)
+            self.receive(STEP_TIMEOUT_MS / 1000)
         reply = self.replies.pop(key)
         if "error" in reply:
             raise SourceBlocked("FedWatch CDP command failed")
@@ -342,6 +401,21 @@ class CDPGuard:
                 return
             if "responseErrorReason" in p:
                 reason = p["responseErrorReason"]
+                # A failed optional image, font, stylesheet, script or XHR
+                # must not veto an otherwise fully validated probability
+                # table. A failed navigation still fails the entire capture.
+                if self.fence.pending.get(key, ("", ""))[0] == "resource" or (
+                    p.get("resourceType") != "Document" and key not in self.fence.pending
+                ):
+                    self.fence.pending.pop(key, None)
+                    self.fence.optional_resource_failures += 1
+                    with suppress(Exception):
+                        self.command(
+                            "Fetch.failRequest",
+                            {**args, "errorReason": "BlockedByClient"},
+                            sid,
+                        )
+                    return
                 if reason not in {
                     "Failed",
                     "Aborted",
@@ -407,7 +481,7 @@ class CDPGuard:
                 self.endpoint,
                 proxy=None,
                 compression=None,
-                open_timeout=3,
+                open_timeout=30,
                 close_timeout=1,
                 max_size=16 * 1024**2,
             ) as socket:
@@ -516,26 +590,76 @@ def fetch_native(
             cdp.detach()
             guard = CDPGuard(endpoint(Path(tmp)), target, fence)
             guard.thread.start()
-            if not guard.ready.wait(8):
+            if not guard.ready.wait(STEP_TIMEOUT_MS / 1000):
                 raise SourceBlocked("FedWatch CDP setup timeout")
             guard.check()
             checkpoint = "parent_navigation"
-            response = page.goto(fence.parent_url, wait_until="commit", timeout=12000)
+            response = page.goto(
+                fence.parent_url, wait_until="domcontentloaded", timeout=STEP_TIMEOUT_MS
+            )
             if response is None or response.status != 200 or page.url != fence.parent_url:
                 raise SourceBlocked("FedWatch parent navigation failed")
             checkpoint = "iframe_presence"
-            page.locator(contract.selectors["iframe"]).wait_for(state="visible", timeout=8000)
+            page.locator(contract.selectors["iframe"]).wait_for(
+                state="visible", timeout=STEP_TIMEOUT_MS
+            )
             node = visible_one(page.locator(contract.selectors["iframe"]))
-            element = node.element_handle(timeout=1000)
+            element = node.element_handle(timeout=STEP_TIMEOUT_MS)
             frame = element.content_frame() if element else None
             if frame is None or node.get_attribute("src") != contract.frame_url:
                 raise SourceBlocked("FedWatch reviewed iframe absent")
+            iframe_deadline = time.monotonic() + IFRAME_RENDER_TIMEOUT_MS / 1000
             checkpoint = "iframe_session"
-            frame.wait_for_url(
-                lambda url: url == fence.session_url, timeout=12000, wait_until="commit"
-            )
+            while True:
+                try:
+                    frame.wait_for_url(
+                        lambda url: url == fence.session_url,
+                        timeout=iframe_remaining_ms(iframe_deadline),
+                        wait_until="domcontentloaded",
+                    )
+                    break
+                except PlaywrightTimeoutError:
+                    guard.check()
+                    iframe_wait_ms(iframe_deadline)
             checkpoint = "frame_root"
-            frame.locator(contract.selectors["root"]).wait_for(state="visible", timeout=4000)
+            while True:
+                try:
+                    frame.locator(contract.selectors["root"]).wait_for(
+                        state="visible", timeout=iframe_remaining_ms(iframe_deadline)
+                    )
+                    break
+                except PlaywrightTimeoutError:
+                    guard.check()
+                    iframe_wait_ms(iframe_deadline)
+            checkpoint = "iframe_content"
+            root = visible_one(frame.locator(contract.selectors["root"]))
+            table = root.locator(contract.selectors["table"])
+            while True:
+                try:
+                    table.wait_for(state="visible", timeout=iframe_remaining_ms(iframe_deadline))
+                    probability_table_visible = (
+                        "PROBABILITY"
+                        in table.inner_text(timeout=iframe_remaining_ms(iframe_deadline)).upper()
+                    )
+                    if probability_table_visible:
+                        break
+                except PlaywrightTimeoutError:
+                    guard.check()
+                guard.check()
+                iframe_wait_ms(iframe_deadline)
+                frame.wait_for_timeout(min(250, iframe_remaining_ms(iframe_deadline)))
+            # An "EASE" marker is a useful diagnostic of the public embedded
+            # tool, not a substitute for validating real meeting probability
+            # tables. Some approved layouts may omit the branding text.
+            ease_visible = (
+                "EASE"
+                in frame.locator("body")
+                .inner_text(timeout=iframe_remaining_ms(iframe_deadline))
+                .upper()
+            )
+            if diagnostics is not None:
+                diagnostics["ease_visible"] = int(ease_visible)
+                diagnostics["probability_table_visible"] = int(probability_table_visible)
             guard.check()
             if fence.phase != "ready" or not fence.entry_id or not fence.session_url:
                 raise SourceBlocked("FedWatch initial chain incomplete")
@@ -588,6 +712,7 @@ def fetch_native(
                     flow_phase=fence.phase,
                     request_count=fence.requests,
                     completed_meetings=len(fence.completed_targets),
+                    optional_resource_failures=fence.optional_resource_failures,
                 )
             if guard:
                 guard.closing.set()
