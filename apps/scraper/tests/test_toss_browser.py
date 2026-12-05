@@ -323,8 +323,11 @@ def test_static_callback_bounds_response(monkeypatch):
         raise RuntimeError("curl aborted")
 
     monkeypatch.setattr(browser.Fetcher, "get", get)
-    with pytest.raises(SourceBlocked):
+    launch = MagicMock()
+    monkeypatch.setattr(browser.DynamicFetcher, "fetch", launch)
+    with pytest.raises(SourceBlocked, match="^Toss HTTP response budget exceeded$"):
         browser.fetch_toss_two_year(permit=lambda: None)
+    launch.assert_not_called()
 
 
 @pytest.mark.skipif(
@@ -368,8 +371,11 @@ def test_actual_fetcher_loopback_stream_and_no_redirect(monkeypatch):
             assert error.value.status == 302
             monkeypatch.setattr(browser, "URL", root + "/quote")
             monkeypatch.setattr(browser, "MAX_STATIC_BYTES", 8)
-            with pytest.raises(SourceBlocked, match="oversized"):
-                browser.fetch_static()
+            launch = MagicMock()
+            monkeypatch.setattr(browser.DynamicFetcher, "fetch", launch)
+            with pytest.raises(SourceBlocked, match="^Toss HTTP response budget exceeded$"):
+                browser.fetch_toss_two_year(permit=lambda: None)
+            launch.assert_not_called()
             assert paths == ["/quote", "/redirect", "/quote"]
         finally:
             server.shutdown()
