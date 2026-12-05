@@ -1,6 +1,6 @@
 # DRAMeXchange DDR5 모듈 가격 지표 수집 명세
 
-> 상태(2026-12-05): 실제 공개 홈페이지 HTTP 200, 실사이트 DOM 수정 및 Linux scheduler → mTLS worker → PG17 후보 2종 격리 저장 검증 완료. 공개 표의 단위 미확인으로 정상 관측 승격은 차단 상태이며 운영 권한/네트워크는 미검증. [실측 보고서](./DRAM_LIVE_QUARANTINE_20261205.md) · [검토용 selector 예제](../examples/dram-dom.contract.example.json).
+> 상태(2026-12-06): 사용자 지시에 따라 자동 수집 두 시계열을 USD/module로 설정했다. 실제 Linux scheduler → mTLS worker → PG17 격리 저장 → 독립 검수 승격 → 인증 API 실측 검증 완료. 공급자 HTML의 통화 표기가 확인된 것은 아니며 운영 권한/네트워크는 미검증. [USD 적용 보고서](./DRAM_USD_PROMOTION_20261206.md) · [기존 실측 보고서](./DRAM_LIVE_QUARANTINE_20261205.md) · [검토용 selector 예제](../examples/dram-dom.contract.example.json).
 
 ## 1. 지정 수집 대상
 
@@ -10,8 +10,8 @@
 
 | Item (원문 완전 일치) | series_id | 분석 용도 |
 |---|---|---|
-| DDR5 UDIMM 16GB 4800/5600 | `DRAM_DDR5_UDIMM_16GB_SESSION_AVG` | 일반 PC용 DDR5 모듈 현물가격 동향 |
-| DDR5 RDIMM 32GB 4800/5600 | `DRAM_DDR5_RDIMM_32GB_SESSION_AVG` | 서버용 DDR5 등록형 모듈 현물가격 동향 |
+| DDR5 UDIMM 16GB 4800/5600 | `DRAM_DDR5_UDIMM_AUTO` | 일반 PC용 DDR5 모듈 현물가격 동향 |
+| DDR5 RDIMM 32GB 4800/5600 | `DRAM_DDR5_RDIMM_AUTO` | 서버용 DDR5 등록형 모듈 현물가격 동향 |
 
 4800/5600은 원본에서 하나의 통합 항목명이다. 속도별 네 개 시계열로 임의 분할하지 않는다. 용량 단위는 모듈 **GB**이며 DRAM 칩의 Gb와 다르다. 일반 `DRAM Spot Price` 섹션의 DDR5 16Gb 칩 가격, DRAM 계약가격, HBM 가격, 소매점 가격, DXI 지수로 대체하지 않는다. 두 상품의 단위·용량·시장 차이가 있으므로 별도 시계열로 유지한다.
 
@@ -35,7 +35,7 @@
 2. 제목이 정확히 `Module Spot Price`인 섹션과 인접한 Last Update 및 표를 식별한다. `DRAM Spot Price`나 다른 표의 동일한 열 이름은 제외한다.
 3. 헤더의 공백·개행을 정규화한 뒤 `Item`, `Session Average`의 열 위치를 이름으로 찾는다. rowspan/colspan 등은 실제 DOM에 맞게 정규화한다.
 4. 지정된 두 원문 Item과 정규화 공백 기준으로 정확히 일치하는 행을 각각 1개 확인한다. `Session Average` 텍스트를 Decimal로 파싱한다. `Weekly High/Low`, `Session High/Low`, `Average Change`는 목표 열이 아니다.
-5. 양 행의 존재·중복·수치 형식·업데이트 시각·양수 여부를 검증하고 원본 문자열을 보존한다. 행이나 값이 누락되면 0으로 채우지 않는다. `SCHEMA_CHANGED`, `MISSING_VALUE`, `PERMISSION_REQUIRED`, `FETCH_FAILED` 등으로 구분한다. 통화와 가격 단위는 제공자 공식 표기 확인 전 확정하지 않는다.
+5. 양 행의 존재·중복·수치 형식·업데이트 시각·양수 여부를 검증하고 원본 문자열을 보존한다. 행이나 값이 누락되면 0으로 채우지 않는다. `SCHEMA_CHANGED`, `MISSING_VALUE`, `PERMISSION_REQUIRED`, `FETCH_FAILED` 등으로 구분한다. 원본 후보의 단위는 null, unit_verified=false로 유지하고 독립 검수 이후 사용자 지정 USD/module 단위를 적용한다.
 6. 현재는 정적 FetcherSession만 사용하며 browser fallback은 없다. 정상 표 부재, 로그인 벽, 유료 멤버십, CAPTCHA, 403/429 등은 중단하거나 허용 범위에서 백오프한다. 숨은 API는 역공학하지 않는다.
 
 ### 파서 핵심 예시 (DOM 식별 이후, 네트워크 호출 없는 예제)
@@ -44,8 +44,8 @@
 from decimal import Decimal
 
 ITEMS = {
-    "DDR5 UDIMM 16GB 4800/5600": "DRAM_DDR5_UDIMM_16GB_SESSION_AVG",
-    "DDR5 RDIMM 32GB 4800/5600": "DRAM_DDR5_RDIMM_32GB_SESSION_AVG",
+    "DDR5 UDIMM 16GB 4800/5600": "DRAM_DDR5_UDIMM_AUTO",
+    "DDR5 RDIMM 32GB 4800/5600": "DRAM_DDR5_RDIMM_AUTO",
 }
 
 def normalize(value):
@@ -84,7 +84,8 @@ def extract_module_averages(rows):
 | section | `Module Spot Price` |
 | metric | `Session Average` |
 | raw_value / value | 원문 문자열 및 Decimal |
-| currency / unit | 공식 표기 확인 후 설정. 미확인 시 null + unit_unverified. 임의 USD/모듈 단정 금지 |
+| currency / unit | 사용자 지정 USD / USD/module, 환산하지 않음. 원본 후보의 단위는 미확인으로 보존 |
+| unit_basis / source_unit_verified | user_configured / false |
 | frequency | `WEEKLY` |
 | source_updated_at | 섹션 Last Update → UTC |
 | observed_at_utc | 실제 수집 시각 |
@@ -98,7 +99,7 @@ def extract_module_averages(rows):
 
 - 홈페이지에 두 행 및 Session Average가 공개 표시되는 것은 확인했다.
 - 상세 [Module Spot Price](https://www.dramexchange.com/Price/Module_Spot) 페이지는 조사에서 로그인 페이지로 이동했다. 공개 홈페이지만 목표로 하며 제한된 상세자료·유료 히스토리 다운로드는 사용하지 않는다.
-- 현재 운영 경로는 승인형 worker의 FetcherSession과 reviewed DOM parser이며 공급자 실측 및 격리 저장은 완료했다. 단위/운영 승인 미확인으로 게시 및 운영 활성화는 보류한다. 별도 검증된 egress 환경에서만 기존 Scrapling browser fallback 옵션을 사용할 수 있으며 이번 실측은 정적 HTTP 경로만 사용했다.
+- 현재 운영 경로는 승인형 worker의 FetcherSession과 reviewed DOM parser이며 공급자 실측, 격리 저장 및 사용자 지정 USD/module 독립 검수 승격을 격리 DB에서 검증했다. 운영 활성화에는 공급자 권한, mapping version 2에 맞는 adapter grant, manifest, 제한 egress 및 실제 DB 설정이 필요하다. 자동거래는 허용하지 않는다. 별도 검증된 egress 환경에서만 기존 Scrapling browser fallback 옵션을 사용할 수 있으며 이번 실측은 정적 HTTP 경로만 사용했다.
 
 ## 출처
 

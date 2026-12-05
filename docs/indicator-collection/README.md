@@ -115,4 +115,4 @@ python docs/examples/realtime_collector.py treasury-five
 ## DRAM DDR5 모듈 현물가격
 
 - [DRAMeXchange](https://www.dramexchange.com/)의 `Module Spot Price` 표에서 **DDR5 UDIMM 16GB 4800/5600** 및 **DDR5 RDIMM 32GB 4800/5600**의 `Session Average`를 독립 지표로 수집한다. 공개 HTML 스크래핑은 자동 수집·저장·활용 권한을 확인한 뒤 활성화한다. 원본 주간 갱신 시각을 보존한다.
-- [DRAMeXchange 수집 상세 명세](./DRAMeXchange_Module_Spot_Prices.md). 문서화 완료, 운영 스크래퍼 미구현.
+- [DRAMeXchange 수집 상세 명세](./DRAMeXchange_Module_Spot_Prices.md). 실제 Linux 수집·검수 승격·인증 API 검증 완료, 사용자 지정 USD/module, 운영 승인 조건 유지.

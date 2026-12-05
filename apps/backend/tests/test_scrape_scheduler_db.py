@@ -7,8 +7,11 @@ from pathlib import Path
 
 import psycopg
 import pytest
+from alembic import command
+from alembic.config import Config
 from psycopg.errors import InsufficientPrivilege, ReadOnlySqlTransaction
 from psycopg.types.json import Jsonb
+from sqlalchemy import create_engine
 from testcontainers.postgres import PostgresContainer
 
 from autoaxe.adapters.authorized_cnn import read_cnn_graphs
@@ -50,6 +53,61 @@ def test_generic_scheduler_and_review_fences(monkeypatch, cnn_details):
             **opts, dbname="postgres", user="fixture_admin", password=secret
         )
         passwords = provision(admin, Path(__file__).resolve().parents[1] / "alembic.ini")
+        # Reconstruct the prior v1 catalog in this disposable database and
+        # exercise the actual incremental Alembic upgrade, not just fresh seed.
+        engine = create_engine(
+            "postgresql+psycopg://",
+            creator=lambda: psycopg.connect(admin, dbname="autoaxe_market"),
+        )
+        try:
+            with engine.begin() as migration:
+                migration.exec_driver_sql("""
+                    INSERT INTO catalog.instrument_mappings
+                    SELECT series_id,1,definition || jsonb_build_object(
+                        'unit','unverified','currency',NULL,'mapping_version',1)
+                    FROM catalog.instrument_mappings
+                    WHERE mapping_version=2 AND series_id IN (
+                        'DRAM_DDR5_UDIMM_AUTO','DRAM_DDR5_RDIMM_AUTO');
+                    DELETE FROM catalog.instrument_mappings WHERE mapping_version=2
+                        AND series_id IN ('DRAM_DDR5_UDIMM_AUTO','DRAM_DDR5_RDIMM_AUTO');
+                    UPDATE catalog.instruments SET currency=NULL
+                        WHERE provider='dramexchange';
+                    UPDATE catalog.series SET unit='unverified',mapping_version=1
+                        WHERE source_id='dramexchange';
+                    UPDATE ops.alembic_version SET version_num='0064_fedwatch_capture_budget';
+                """)
+                config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
+                config.attributes["connection"] = migration
+                command.upgrade(config, "head")
+                assert (
+                    migration.exec_driver_sql(
+                        "SELECT count(*) FROM catalog.instrument_mappings "
+                        "WHERE series_id IN ('DRAM_DDR5_UDIMM_AUTO','DRAM_DDR5_RDIMM_AUTO') "
+                        "AND mapping_version=1 "
+                        "AND definition->>'unit'='unverified'"
+                    ).scalar_one()
+                    == 2
+                )
+                assert (
+                    migration.exec_driver_sql(
+                        "SELECT count(*) FROM catalog.series s JOIN catalog.instruments i "
+                        "USING(instrument_id) JOIN catalog.instrument_mappings m "
+                        "ON m.series_id=s.series_id AND m.mapping_version=s.mapping_version "
+                        "WHERE s.source_id='dramexchange' AND s.mapping_version=2 "
+                        "AND s.unit='USD/module' AND i.currency='USD' "
+                        "AND m.definition->>'unit'='USD/module' AND m.definition->>'currency'='USD'"
+                    ).scalar_one()
+                    == 2
+                )
+                assert (
+                    migration.exec_driver_sql(
+                        "SELECT permission_status FROM catalog.source_registry "
+                        "WHERE source_id='dramexchange'"
+                    ).scalar_one()
+                    == "unverified"
+                )
+        finally:
+            engine.dispose()
         market = psycopg.conninfo.make_conninfo(
             **opts,
             dbname="autoaxe_market",
@@ -80,7 +138,7 @@ def test_generic_scheduler_and_review_fences(monkeypatch, cnn_details):
                         (
                             source,
                             version,
-                            Jsonb(dict.fromkeys(SERIES[source], 1)),
+                            Jsonb({sid: catalog()[sid].mapping_version for sid in SERIES[source]}),
                             86400
                             if source == "dramexchange"
                             else 900
@@ -813,14 +871,22 @@ def test_generic_scheduler_and_review_fences(monkeypatch, cnn_details):
         quarantine(dram, dram_candidates)
         review(dram, dict.fromkeys(SERIES["dramexchange"], "USD/module"))
         with psycopg.connect(market) as conn:
-            with pytest.raises(PermissionDenied, match="verified source units"):
-                promote_reviewed(conn, dram.job_id)
+            assert promote_reviewed(conn, dram.job_id) == "promoted"
+            assert promote_reviewed(conn, dram.job_id) == "duplicate"
             assert (
                 conn.execute(
                     "SELECT count(*) FROM market.observations "
                     "WHERE series_id LIKE 'DRAM_DDR5_%_AUTO'"
                 ).fetchone()[0]
-                == 0
+                == 2
             )
+            assert conn.execute(
+                "SELECT count(*) FROM market.observations WHERE series_id=ANY(%s) "
+                "AND mapping_version=2 AND quality='manual_checked' "
+                "AND metadata->>'unit_basis'='user_configured' "
+                "AND metadata->>'source_unit_verified'='false' "
+                "AND metadata->>'automated_trading_allowed'='false'",
+                (list(SERIES["dramexchange"]),),
+            ).fetchone() == (2,)
             with pytest.raises(ValueError):
                 schedule_due(conn, "pizzint")

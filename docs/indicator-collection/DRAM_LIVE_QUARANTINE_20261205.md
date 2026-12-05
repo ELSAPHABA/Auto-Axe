@@ -1,5 +1,10 @@
 # DRAMeXchange — live Linux quarantine integration (2026-12-05 KST)
 
+Historical result at mapping version 1. On 2026-12-06 KST the user explicitly
+configured USD/module. See [the subsequent USD promotion verification](./DRAM_USD_PROMOTION_20261206.md)
+for the current mapping and publication behavior. The original source-unit
+evidence and earlier quarantine-only result below remain unchanged.
+
 ## Actual provider and parser
 
 - Fixed public homepage https://www.dramexchange.com/ via the existing IP-pinned

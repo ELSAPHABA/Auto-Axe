@@ -273,18 +273,18 @@ STATIC = (
         "DDR5 UDIMM 16GB 4800/5600",
         "industry",
         "dramexchange",
-        "unverified",
+        "USD/module",
         "weekly",
-        "Session Average; 원본 단위 검수 전 수집값 반영 금지",
+        "Session Average; 사용자 지정 USD/module, 독립 검수 후 반영",
     ),
     IndicatorDefinition(
         "DRAM_DDR5_RDIMM_AUTO",
         "DDR5 RDIMM 32GB 4800/5600",
         "industry",
         "dramexchange",
-        "unverified",
+        "USD/module",
         "weekly",
-        "Session Average; 원본 단위 검수 전 수집값 반영 금지",
+        "Session Average; 사용자 지정 USD/module, 독립 검수 후 반영",
     ),
 )
 

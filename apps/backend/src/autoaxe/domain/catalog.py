@@ -403,10 +403,11 @@ def catalog() -> dict[str, Series]:
                 "dramexchange",
                 "DDR5 UDIMM 16GB 4800/5600",
                 "module_spot_session_average",
-                "unverified",
-                None,
+                "USD/module",
+                "USD",
                 "weekly",
                 None,
+                mapping_version=2,
             ),
             Series(
                 "DRAM_DDR5_RDIMM_AUTO",
@@ -414,10 +415,11 @@ def catalog() -> dict[str, Series]:
                 "dramexchange",
                 "DDR5 RDIMM 32GB 4800/5600",
                 "module_spot_session_average",
-                "unverified",
-                None,
+                "USD/module",
+                "USD",
                 "weekly",
                 None,
+                mapping_version=2,
             ),
         ]
     )

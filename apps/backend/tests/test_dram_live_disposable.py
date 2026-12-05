@@ -20,9 +20,10 @@ from testcontainers.postgres import PostgresContainer
 
 from autoaxe.application.scrape_broker import SERIES, promote_reviewed, schedule_due
 from autoaxe.domain.canonical import canonical_sha256
+from autoaxe.domain.catalog import catalog
 from autoaxe.entrypoints.api import create_app
 from autoaxe.infrastructure.db_bootstrap import provision
-from autoaxe.infrastructure.market_store import PermissionDenied, set_permission
+from autoaxe.infrastructure.market_store import set_permission
 from autoaxe.infrastructure.sessions import create_session
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -37,7 +38,7 @@ IDS = SERIES[SOURCE]
     or not os.getenv("AUTOAXE_TEST_DRAM_BACKEND_IMAGE"),
     reason="explicit live Linux opt-in",
 )
-def test_dram_live_linux_quarantine(tmp_path, monkeypatch):
+def test_dram_live_linux_usd_promotion(tmp_path, monkeypatch):
     monkeypatch.setenv("AUTOAXE_DISPOSABLE_DB", "true")
     secret = secrets.token_urlsafe(24)
     scraper_image = os.environ["AUTOAXE_TEST_DRAM_LINUX_IMAGE"]
@@ -85,7 +86,7 @@ def test_dram_live_linux_quarantine(tmp_path, monkeypatch):
                 (source_id,permission_version,adapter_version,schema_version,mapping_versions,
                 interval_seconds,evidence_ref)
                 VALUES (%s,%s,1,1,%s,86400,'disposable DRAM technical test only')""",
-                (SOURCE, version, Jsonb(dict.fromkeys(IDS, 1))),
+                (SOURCE, version, Jsonb({sid: catalog()[sid].mapping_version for sid in IDS})),
             )
         manifest = json.loads(
             (ROOT / "docs/examples/dram-dom.contract.example.json").read_text(encoding="utf-8")
@@ -263,7 +264,7 @@ def test_dram_live_linux_quarantine(tmp_path, monkeypatch):
             print("DRAM_REAL_CANDIDATES", json.dumps(candidates), flush=True)
             assert "scheduled" not in schedule()
             assert "scraper: idle" in run_worker("-m", "autoaxe_scraper.worker", SOURCE)
-            # Even a test administrator's USD assertion cannot publish an unverified unit.
+            # Independent test review applies the user's configured unit, not upstream evidence.
             with psycopg.connect(admin, dbname="autoaxe_market") as conn:
                 for _ in range(100):
                     reviewed = min(
@@ -278,17 +279,26 @@ def test_dram_live_linux_quarantine(tmp_path, monkeypatch):
                     """INSERT INTO ops.scrape_reviews
                     (job_id,result_hash,decision,reviewer_ref,evidence_ref,units,reviewed_at)
                     VALUES (%s,%s,'checked','isolated-test-reviewer',
-                    'synthetic unit assertion only',%s,%s)""",
+                    'user-configured USD/module; disposable technical review',%s,%s)""",
                     (job, result_hash, Jsonb(dict.fromkeys(IDS, "USD/module")), reviewed),
                 )
-            with (
-                psycopg.connect(market) as conn,
-                pytest.raises(
-                    PermissionDenied,
-                    match="verified source units",
-                ),
-            ):
-                promote_reviewed(conn, str(job))
+            with psycopg.connect(market) as conn:
+                assert promote_reviewed(conn, str(job)) == "promoted"
+                assert promote_reviewed(conn, str(job)) == "duplicate"
+                rows = conn.execute(
+                    "SELECT series_id,value,source_event_at,quality,mapping_version,metadata "
+                    "FROM market.observations WHERE series_id=ANY(%s)",
+                    (list(IDS),),
+                ).fetchall()
+                assert len(rows) == 2
+                for sid, value, stamp, quality, mapping, metadata in rows:
+                    assert value == Decimal(candidates[sid]["value"])
+                    assert stamp == datetime.fromisoformat(candidates[sid]["source_event_at"])
+                    assert quality == "manual_checked" and mapping == 2
+                    assert metadata["unit"] == "USD/module" and metadata["currency"] == "USD"
+                    assert metadata["unit_basis"] == "user_configured"
+                    assert metadata["source_unit_verified"] is False
+                    assert metadata["automated_trading_allowed"] is False
             app = dsn("autoaxe_app", "autoaxe_app_runtime")
             reader = dsn("autoaxe_market", "autoaxe_market_read")
             issuer = "https://idp.example.test/realms/fixture"
@@ -314,12 +324,18 @@ def test_dram_live_linux_quarantine(tmp_path, monkeypatch):
                 assert response.status_code == 200
                 points = {r["series_id"]: r for r in response.json()["data"]}
                 for sid in IDS:
-                    assert points[sid]["value"] is None
-                    assert points[sid]["quality"] == "no_data"
+                    assert Decimal(points[sid]["value"]) == Decimal(candidates[sid]["value"])
+                    assert points[sid]["unit"] == "USD/module"
+                    assert points[sid]["quality"] == "manual_checked"
                     assert points[sid]["collector_status"] == "manual_required"
-                    assert (
-                        api.get("/api/v1/dashboard/authorized/market/" + sid).json()["data"] == []
-                    )
+                    history = api.get("/api/v1/dashboard/authorized/market/" + sid)
+                    assert history.status_code == 200
+                    body = history.json()
+                    assert body["meta"]["unit"] == "USD/module"
+                    assert body["meta"]["currency"] == "USD"
+                    assert len(body["data"]) == 1
+                    assert Decimal(body["data"][0]["value"]) == Decimal(candidates[sid]["value"])
+                    assert body["data"][0]["quality"] == "manual_checked"
             # Simulate next due in disposable DB only; no extra live request.
             with psycopg.connect(admin, dbname="autoaxe_market") as conn:
                 conn.execute(
@@ -357,9 +373,7 @@ print('SYNTHETIC_FAILURE', worker.run_once(broker, 'dramexchange',
                 assert conn.execute(
                     "SELECT count(*) FROM market.observations WHERE series_id=ANY(%s)",
                     (list(IDS),),
-                ).fetchone() == (0,)
-            print(
-                "DRAM_LINUX_LIVE_QUARANTINE_PASS 2; PUBLICATION_BLOCKED_UNVERIFIED_UNIT", flush=True
-            )
+                ).fetchone() == (2,)
+            print("DRAM_LINUX_LIVE_USD_PROMOTION_PASS 2; USER_CONFIGURED_UNIT", flush=True)
         finally:
             docker("rm", "-f", name, check=False)

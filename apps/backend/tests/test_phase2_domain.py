@@ -33,7 +33,10 @@ def test_all_indicator_catalog_is_registered_without_claiming_permission():
     rows = all_indicators()
     assert len(rows) >= 90 and len({x.id for x in rows}) == len(rows)
     assert next(x for x in rows if x.id == "NASDAQ100_MEXC_PERP_USDT").source_id == "mexc"
-    assert any(x.id == "DRAM_DDR5_RDIMM_AUTO" and x.unit == "unverified" for x in rows)
+    assert {x.id: x.unit for x in rows if x.source_id == "dramexchange"} == {
+        "DRAM_DDR5_UDIMM_AUTO": "USD/module",
+        "DRAM_DDR5_RDIMM_AUTO": "USD/module",
+    }
     pizza = [x for x in rows if "PENTAGON_PIZZA" in x.id or x.source_id == "pizzint"]
     assert len(pizza) == 1
     assert (pizza[0].id, pizza[0].label, pizza[0].unit, pizza[0].cadence) == (

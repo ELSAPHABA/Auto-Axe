@@ -814,6 +814,17 @@ def promote_reviewed(conn: Connection[Any], job_id: str) -> str:
                     symbol="ROB.US2YT-RR",
                     source_time_verified=False,
                 )
+            if source == "dramexchange":
+                # User explicitly chose the interpretation of the public numbers.
+                # The upstream HTML itself does not establish the price unit.
+                metadata.update(
+                    source_url=SOURCE_URLS[source],
+                    item=item["item"],
+                    unit=series.unit,
+                    currency=series.currency,
+                    unit_basis="user_configured",
+                    source_unit_verified=False,
+                )
             if source in {"cme_fedwatch", ARCHIVE_SOURCE}:
                 metadata.update(fedwatch=item["details"], source_time_verified=False)
                 if source == ARCHIVE_SOURCE:
