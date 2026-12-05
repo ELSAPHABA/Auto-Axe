@@ -37,6 +37,7 @@ python scripts/phase2_ops.py --profile official --profile pizzint down
 | official | BLS/Fed 일정, ECB/BoE/BOJ 및 BOJ 문서; BEA/Census/FRED/SEC 제외 |
 | mexc / binance-qqq | MEXC REST/WS, Binance QQQ REST |
 | ratios / yahoo-treasury / treasury-fallback | 기존 5분 ratio, Yahoo 900초 국채 4종, 미 재무부 2Y 일별 원본 조회 및 source 선택 |
+| treasury-official | 미 재무부 3M/2Y/5Y/10Y/30Y 공식 일별 par yield, 3,600초 확인 주기; 5종은 같은 월별 XML 응답 공유, 2Y source 선택 포함. 기존 2Y 전용 treasury-fallback과 중복 기동 불필요 |
 | binance-spot / binance-metals / oil | BTC 현물, 금·은·구리, WTI/Brent 전용 스트림 |
 | vix / equity-volume / equity-daily | VIX 10초 TTL, 주식 거래량, OHLCV/지표 |
 | pizzint | DOUGHCON 전용 기존 300초 수집 |

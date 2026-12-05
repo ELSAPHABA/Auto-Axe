@@ -56,6 +56,8 @@ Phase 3 개발 추가 (2026-11-30, 운영 승인 아님): 0045에서 NVDA/QLD �
 
 2026-12-05 추가 검증: 정상 GTM noscript iframe 및 차단 리소스 요청 계수 문제를 보정한 뒤 실제 화면에서 4.80%를 추출했다. 해당 후보로 폐기형 PostgreSQL 17·mTLS broker·검수·승격·인증 dashboard 조회·15분 중복 예약 방지·합성 429 장애 처리를 검증했다. 운영 egress 및 상시 배포는 아직 미검증이다. [실사이트/DB E2E 기록](./TOSS_2Y_LIVE_DB_E2E_20261205.md).
 
+2026-12-05 공식 Treasury 추가 검증: 3M/2Y/5Y/10Y/30Y 전체를 `treasury-official` CLI/Compose에 연결했다. 실제 월별 XML 한 번을 공유하여 5개 스케줄러 작업과 15개 관측값 저장, 인증 API, 2Y fallback, 중복 방지 및 합성 429 cooldown을 일회용 PG17에서 검증했다. 기존 `treasury-fallback`은 2Y 전용으로 유지한다. [공식 Treasury E2E 기록](./TREASURY_LIVE_DB_E2E_20261205.md).
+
 2026-11-28 사용자 승인 및 단발 검증: robots.txt 대상 경로 허용, HTTP 200 정적 HTML에는 수익률 미포함. 정상 Chrome/Playwright 렌더링 후 미국 채권 목록의 정확한 2년물 행을 확인했다. 숫자 표시 애니메이션 및 전일 대비 변동률을 수익률로 혼동하지 않는다. 원본 시세 갱신 시각은 미확인이다. 독립 source/adapter grant와 검수 전 승격 금지. 수집 시각은 원본 시각이 아니며 공급자 약관 전문 및 원천 라이선스 별도 검토. 기존 Naver 2026-11-23 조사 기록은 Git 이력에 보존한다.
 
 ## 4. 수집 PoC 실행

@@ -14,7 +14,7 @@ import psycopg
 from autoaxe.adapters.equity_http import DailyTransportUnavailable, load_approved_http
 from autoaxe.adapters.transport import ProviderTransport, fetch_yahoo
 from autoaxe.application.polling import YAHOO_TREASURY_SERIES, tick
-from autoaxe.domain.catalog import FUTURES, RATIOS
+from autoaxe.domain.catalog import FUTURES, RATIOS, TREASURY
 from autoaxe.domain.market import Candidate
 from autoaxe.infrastructure.market_store import (
     PermissionDenied,
@@ -28,24 +28,34 @@ RATIO_SERIES = {
     for symbol in ("BTCUSDT", *FUTURES)
     for kind in RATIOS
 }
+TREASURY_SERIES = tuple(
+    "UST_2Y_TREASURY" if tenor == "2Y" else f"UST_{tenor}_PAR_YIELD" for tenor in TREASURY
+)
 SCOPES = {
     "ratios": tuple(sorted(RATIO_SERIES)),
     "yahoo-treasury": tuple(sorted(YAHOO_TREASURY_SERIES)),
     "treasury-fallback": ("UST_2Y_TREASURY",),
+    "treasury-official": TREASURY_SERIES,
 }
 
 
 def collect(
-    dsn: str, sid: str, *, transport_options: dict[str, Any] | None = None
+    dsn: str,
+    sid: str,
+    *,
+    transport_options: dict[str, Any] | None = None,
+    treasury_cycle: dict[tuple[str, int], list[Candidate]] | None = None,
 ) -> list[Candidate]:
     """Pin the approval throughout each request; the job runner fences storage."""
     with psycopg.connect(dsn, autocommit=True, connect_timeout=3) as conn:
         verify_connection(conn, write=True)
         version = gate(conn, sid, "fetch")["permission_version"]
+        shared = treasury_cycle is not None and sid in TREASURY_SERIES
+        scope = TREASURY_SERIES if shared else (sid,)
 
         def permit(requested: str) -> None:
-            if requested != sid or any(
-                gate(conn, sid, action)["permission_version"] != version
+            if requested not in scope or any(
+                gate(conn, requested, action)["permission_version"] != version
                 for action in ("fetch", "storage")
             ):
                 raise PermissionDenied("poll approval changed")
@@ -60,18 +70,40 @@ def collect(
                 return asyncio.run(transport.ratios(symbol, kind))
             if sid in YAHOO_TREASURY_SERIES:
                 return [fetch_yahoo(sid, permit, network_opt_in=True)]
-            if sid == "UST_2Y_TREASURY":
+            if sid in TREASURY_SERIES:
+                month = datetime.now(UTC).strftime("%Y%m")
+                if shared:
+                    assert treasury_cycle is not None
+                    key = (month, version)
+                    # Each cycle is ephemeral. Every series checks its own
+                    # current grant even when sharing the official response.
+                    if key not in treasury_cycle:
+                        transport = ProviderTransport(
+                            permit, network_opt_in=True, **(transport_options or {})
+                        )
+                        treasury_cycle[key] = asyncio.run(transport.treasury(month))
+                    permit(sid)
+                    return [row for row in treasury_cycle[key] if row.series_id == sid]
                 transport = ProviderTransport(
                     permit, network_opt_in=True, **(transport_options or {})
                 )
-                return asyncio.run(
-                    transport.treasury(datetime.now(UTC).strftime("%Y%m"), series_id=sid)
-                )
+                return asyncio.run(transport.treasury(month, series_id=sid))
             raise ValueError("unregistered operational polling series")
         except httpx.HTTPError as exc:
             raise ConnectionError("provider transport unavailable") from exc
         except DailyTransportUnavailable as exc:
             raise ValueError("reviewed HTTP contract unavailable") from exc
+
+
+def poll_once(dsn: str, scope: str) -> dict[str, int]:
+    cycle: dict[tuple[str, int], list[Candidate]] | None = (
+        {} if scope == "treasury-official" else None
+    )
+    result = tick(dsn, SCOPES[scope], lambda sid: collect(dsn, sid, treasury_cycle=cycle))
+    if scope in {"treasury-fallback", "treasury-official"}:
+        with psycopg.connect(dsn, connect_timeout=3) as conn:
+            select_two_year(conn, datetime.now(UTC))
+    return result
 
 
 def main() -> None:
@@ -91,10 +123,7 @@ def main() -> None:
         signal.signal(sig, lambda *_: stopped.set())
     while not stopped.is_set():
         try:
-            result = tick(dsn, SCOPES[args.scope], lambda sid: collect(dsn, sid))
-            if args.scope == "treasury-fallback":
-                with psycopg.connect(dsn, connect_timeout=3) as conn:
-                    select_two_year(conn, datetime.now(UTC))
+            result = poll_once(dsn, args.scope)
             print(
                 f"{args.scope}: scheduled={result['scheduled']} processed={result['processed']}",
                 flush=True,

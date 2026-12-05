@@ -19,6 +19,7 @@ BROWSER_PROFILE_SHA256 = "77b352bf6d10708bea372c0067ad4ba9b45b082746bebc93274648
 BROWSER_SERVICES = {"fedwatch-worker", "toss-worker"}
 PROFILES = (
     "official", "mexc", "binance-qqq", "ratios", "yahoo-treasury", "treasury-fallback",
+    "treasury-official",
     "binance-spot", "binance-metals", "oil", "vix", "equity-volume",
     "equity-daily", "pizzint", "cnn", "dram", "toss", "fedwatch", "fedwatch-archive",
 )

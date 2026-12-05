@@ -134,6 +134,10 @@ services:
     <<: *collector
     profiles: [treasury-fallback]
     command: ["/app/.venv/bin/python", "-m", "autoaxe.entrypoints.market_poll_cli", "--scope", "treasury-fallback", "--execute-approved", "--daemon"]
+  treasury-official:
+    <<: *collector
+    profiles: [treasury-official]
+    command: ["/app/.venv/bin/python", "-m", "autoaxe.entrypoints.market_poll_cli", "--scope", "treasury-official", "--execute-approved", "--daemon"]
   binance-spot:
     <<: *collector
     profiles: [binance-spot]
