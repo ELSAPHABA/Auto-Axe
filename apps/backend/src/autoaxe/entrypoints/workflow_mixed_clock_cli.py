@@ -37,6 +37,7 @@ def run_once(
     capture_market_vector: bool = False,
     capture_group_event: bool = False,
     capture_mixed_event: bool = False,
+    capture_multi_group_event: bool = False,
 ) -> str:
     if (
         sum(
@@ -49,6 +50,7 @@ def run_once(
                 capture_market_vector,
                 capture_group_event,
                 capture_mixed_event,
+                capture_multi_group_event,
             )
         )
         > 1
@@ -139,6 +141,7 @@ def run_once(
                     or capture_market_vector
                     or capture_group_event
                     or capture_mixed_event
+                    or capture_multi_group_event
                 ):
                     before = None
                     if (
@@ -146,6 +149,7 @@ def run_once(
                         or capture_market_vector
                         or capture_group_event
                         or capture_mixed_event
+                        or capture_multi_group_event
                     ):
                         before_row = mode.execute(
                             "SELECT count(*) FROM workflow.committed_interrupt_receipts "
@@ -168,12 +172,14 @@ def run_once(
                         capture_market_vector=capture_market_vector,
                         capture_group_event=capture_group_event,
                         capture_mixed_event=capture_mixed_event,
+                        capture_multi_group_event=capture_multi_group_event,
                     )
                     if (
                         capture_market_event
                         or capture_market_vector
                         or capture_group_event
                         or capture_mixed_event
+                        or capture_multi_group_event
                     ):
                         after_row = mode.execute(
                             "SELECT count(*) FROM workflow.committed_interrupt_receipts "
@@ -197,6 +203,7 @@ def run_once(
                             or capture_market_vector
                             or capture_group_event
                             or capture_mixed_event
+                            or capture_multi_group_event
                         )
                         else "observed"
                     )
@@ -305,6 +312,11 @@ def main() -> None:
         action="store_true",
         help="capture one serial event across fully pinned scalars and one group",
     )
+    lane.add_argument(
+        "--capture-next-multi-group-event",
+        action="store_true",
+        help="capture one witnessed source advance across multiple pinned groups and scalars",
+    )
     parser.add_argument("--once", action="store_true")
     parser.add_argument("--interval", type=int, default=5, choices=range(1, 61))
     parser.add_argument("--refresh-scope", choices=sorted(SCOPES))
@@ -332,6 +344,7 @@ def main() -> None:
                 capture_market_vector=args.capture_next_market_vector,
                 capture_group_event=args.capture_next_group_event,
                 capture_mixed_event=args.capture_next_mixed_event,
+                capture_multi_group_event=args.capture_next_multi_group_event,
                 poll_scope=args.refresh_scope,
                 intent_enabled=args.dry_run_intents,
                 dispatch_dsn=os.getenv("AUTOAXE_MARKET_RUNTIME_DSN")

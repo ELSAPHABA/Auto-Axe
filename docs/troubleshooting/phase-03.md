@@ -1,5 +1,13 @@
 # Phase 3 트러블슈팅
 
+## TS-03-67 — 복수 Group에서 중복된 구성 가격 시리즈의 원본 동일성 및 Worker 경합
+
+- 배경: 현재 지원되는 확정 정규장 가격 원본 매핑은 NVDA·QLD 두 시리즈뿐이다. Group이 여러 개라도 구성 시리즈가 겹칠 수 있다. 동일 NVDA price update를 Group마다 별개의 원본 event로 잘못 세거나 Group마다 다른 version으로 받아들이면 가짜 중간 Stop 또는 같은 이벤트의 중복 Receipt를 기록할 위험이 있다.
+- 기각: Group 간 PriceRef가 서로 다른데도 source ID만 보고 합치기, 같은 source event를 Group 수만큼 중복 수신, 원본 commit timestamp로 서로 다른 소스에 가짜 전역 순서 부여, 기존 Session68~71 producer와 묵시 혼용, 미관측 구간을 임의 성공으로 소급.
+- 수정: Session72 `--capture-next-multi-group-event`는 2~8 Group, 0개 이상 scalar에 대해 source ID 기준 유일 원본 <=32개를 전수 검사한다. 공유 price의 이전/current 모든 Group 참조가 동일해야 하며 한 원본만 +1 전진 가능하다. 원본 Group policy/baseline/permission/mapping과 event hash를 검증하고 0063 Receipt의 새 선택 marker로 독립 producer lane을 구분한다. Replay는 공유 Group 원본 일치성을 다시 점검한다. `workflow.runs FOR UPDATE` 선행 잠금 재사용, 2개 Worker 중 하나만 Receipt를 생성하고 나머지는 `idle`을 기대한다.
+- 검증: 초기 pure fixture `source_event_at` 누락으로 2 failed/35 passed 이후 수정해 37 passed. 초기 PG17 마지막 실패는 기존 Session71 오류 문구 `skipped scalar` 기대와 신규 `skipped source event` 메시지 불일치(48.26s)이며, 조건을 완화하지 않고 기대문만 수정. 최종 pure **37 passed**, backend nonintegration **632 passed/42 deselected/2 warnings (26.78s)**, Session71+72 독립 PG17 **2 passed (76.81s)**, 최종 Session72 PG17 **1 passed (39.31s)**, 기존 Group PG17 **1 passed/1 deselected (331.78s)**, Ruff/mypy 170 소스/포맷/CLI/공백 검사 통과. 실제 외부 원본/운영 장기 Worker 경합 시험이 아님. [Session72 기록](../../.ai-context/phases/phase-03/2026-12-06-72.md).
+- 잔여 위험: DRY_RUN 합성/폐기 PG17과 실제 원본 실시간 운영은 다르며, 서로 다른 이벤트의 글로벌 순서·영구 무손실·분산 원자 커밋·provider 활성화 및 실거래는 미검증.
+
 ## TS-03-66 — Group+Scalar 이벤트의 혼합 수신과 입증되지 않은 선후 순서
 
 - 원인/재현: Session69 Scalar outbox, Session70 Group 구성 종목 price outbox는 각각 검증 가능하지만, 서로 다른 두 원본이 한 market snapshot 전에 모두 전진하면 실제 순서 및 두 사건 사이의 잠재적인 Stop을 재구성할 수 없다. 기존 분리 producer를 순차 호출해 성공으로 표시하는 방식은 안전하지 않다.

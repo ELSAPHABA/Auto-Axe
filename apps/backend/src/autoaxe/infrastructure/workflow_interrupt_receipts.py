@@ -52,6 +52,10 @@ class Receipt(Model):
     # Session71 receipts are exclusively mixed-lane events; legacy digests
     # omit this field entirely.
     mixed_event_witness: Literal[True] | None = Field(default=None, exclude_if=lambda v: v is None)
+    # Session72: separate producer with two or more pinned Group frames.
+    multi_group_event_witness: Literal[True] | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
 
 
 class Outcome(Model):
@@ -75,6 +79,15 @@ def active_at(payload: store.Imported, body: mixed.MixedPreviewInput, now: datet
     )
 
 
+def group_origin_bound(frames: tuple[groups.Frame, ...], origin: GroupEventOrigin) -> bool:
+    selected = [g for g in frames if g.group_checksum == origin.group_checksum]
+    return (
+        len(selected) == 1
+        and origin.member_id in selected[0].pairs
+        and selected[0].pairs[origin.member_id].current == origin.current
+    )
+
+
 def checked(row: tuple[Any, ...], proof: interrupt.Enrollment) -> Receipt:
     item = Receipt.model_validate(row[2])
     if (
@@ -93,14 +106,13 @@ def checked(row: tuple[Any, ...], proof: interrupt.Enrollment) -> Receipt:
             and (
                 item.event_origin is not None
                 or not item.active
-                or (item.scalars and item.mixed_event_witness is None)
-                or len(item.groups) != 1
-                or item.groups[0].group_checksum != item.group_event_origin.group_checksum
                 or (
-                    item.groups[0].pairs.get(item.group_event_origin.member_id) is None
-                    or item.groups[0].pairs[item.group_event_origin.member_id].current
-                    != item.group_event_origin.current
+                    item.scalars
+                    and item.mixed_event_witness is None
+                    and item.multi_group_event_witness is None
                 )
+                or (len(item.groups) != 1 and item.multi_group_event_witness is None)
+                or not group_origin_bound(item.groups, item.group_event_origin)
             )
         )
         or (
@@ -110,6 +122,17 @@ def checked(row: tuple[Any, ...], proof: interrupt.Enrollment) -> Receipt:
                 or not item.scalars
                 or len(item.groups) != 1
                 or ((item.event_origin is None) == (item.group_event_origin is None))
+                or item.multi_group_event_witness is not None
+            )
+        )
+        or (
+            item.multi_group_event_witness is not None
+            and (
+                not item.active
+                or not 2 <= len(item.groups) <= 8
+                or item.mixed_event_witness is not None
+                or ((item.event_origin is None) == (item.group_event_origin is None))
+                or len({g.group_checksum for g in item.groups}) != len(item.groups)
             )
         )
     ):
@@ -225,6 +248,7 @@ def append(
     event_origin: sequence.ScalarRef | None = None,
     group_event_origin: GroupEventOrigin | None = None,
     mixed_event_witness: Literal[True] | None = None,
+    multi_group_event_witness: Literal[True] | None = None,
 ) -> None:
     end, cursor, last, _ = bounds(mode, proof)
     refs, pairs = vector(captured)
@@ -232,13 +256,9 @@ def append(
         raise store.Conflict("interrupt market event not in witnessed snapshot")
     if group_event_origin is not None and (
         event_origin is not None
-        or (refs and mixed_event_witness is None)
-        or len(pairs) != 1
-        or pairs[0].group_checksum != group_event_origin.group_checksum
-        or (
-            pairs[0].pairs.get(group_event_origin.member_id) is None
-            or pairs[0].pairs[group_event_origin.member_id].current != group_event_origin.current
-        )
+        or (refs and mixed_event_witness is None and multi_group_event_witness is None)
+        or (len(pairs) != 1 and multi_group_event_witness is None)
+        or not group_origin_bound(pairs, group_event_origin)
     ):
         raise store.Conflict("interrupt group event not in witnessed snapshot")
     if mixed_event_witness is not None and (
@@ -246,8 +266,17 @@ def append(
         or not refs
         or len(pairs) != 1
         or ((event_origin is None) == (group_event_origin is None))
+        or multi_group_event_witness is not None
     ):
         raise store.Conflict("interrupt mixed event origin missing or ambiguous")
+    if multi_group_event_witness is not None and (
+        captured is None
+        or not 2 <= len(pairs) <= 8
+        or mixed_event_witness is not None
+        or ((event_origin is None) == (group_event_origin is None))
+        or len({g.group_checksum for g in pairs}) != len(pairs)
+    ):
+        raise store.Conflict("interrupt multi-group event origin missing or ambiguous")
     latest = mode.execute(
         "SELECT max(as_of) FROM workflow.committed_scalar_interrupt_history WHERE run_id=%s",
         (proof.run_id,),
@@ -276,6 +305,7 @@ def append(
         event_origin=event_origin,
         group_event_origin=group_event_origin,
         mixed_event_witness=mixed_event_witness,
+        multi_group_event_witness=multi_group_event_witness,
     )
     mode.execute(
         "INSERT INTO workflow.committed_interrupt_receipts "
@@ -306,6 +336,7 @@ def next_market_event(
     if last is not None and (
         last.event_origin is None
         or getattr(last, "mixed_event_witness", None) is not None
+        or getattr(last, "multi_group_event_witness", None) is not None
         or set(last.scalars) != {sid}
         or last.event_origin.series_id != sid
     ):
@@ -352,6 +383,7 @@ def next_market_vector(
     if last is not None and (
         last.event_origin is None
         or getattr(last, "mixed_event_witness", None) is not None
+        or getattr(last, "multi_group_event_witness", None) is not None
         or last.scalars.keys() != deps.keys()
         or not last.active
     ):
@@ -445,6 +477,7 @@ def next_group_event(
     if last is not None and (
         last.group_event_origin is None
         or getattr(last, "mixed_event_witness", None) is not None
+        or getattr(last, "multi_group_event_witness", None) is not None
         or not last.active
         or last.scalars
         or len(last.groups) != 1
@@ -520,12 +553,20 @@ def verify_group_capture(
     now: datetime,
     *,
     allow_scalars: bool = False,
+    allow_multiple_groups: bool = False,
 ) -> GroupEventOrigin:
     member, version, event_id, envelope, previous = advance
     refs, frames = vector(captured)
-    if captured is None or (refs and not allow_scalars) or len(frames) != 1:
+    if (
+        captured is None
+        or (refs and not allow_scalars)
+        or (len(frames) != 1 and not allow_multiple_groups)
+    ):
         raise store.Conflict("interrupt group event incomplete current snapshot")
-    current = frames[0]
+    matches = [g for g in frames if g.group_checksum == previous.group_checksum]
+    if len(matches) != 1:
+        raise store.Conflict("interrupt group event original group missing or duplicated")
+    current = matches[0]
     if (
         current.group_checksum != previous.group_checksum
         or current.permissions != previous.permissions
@@ -705,6 +746,179 @@ def verify_mixed_event(
     raise store.Conflict("interrupt mixed event origin type")
 
 
+def multi_group_frames(
+    source: tuple[groups.Frame, ...],
+    enrollment: tuple[groups.Frame, ...],
+) -> dict[str, groups.Frame]:
+    """Validate every immutable Group pin, independent of frame ordering."""
+    if not 2 <= len(source) == len(enrollment) <= 8:
+        raise store.Conflict("interrupt multi-group requires two to eight pinned groups")
+    original = {frame.group_checksum: frame for frame in enrollment}
+    current = {frame.group_checksum: frame for frame in source}
+    if (
+        len(original) != len(enrollment)
+        or len(current) != len(source)
+        or current.keys() != original.keys()
+    ):
+        raise store.Conflict("interrupt multi-group duplicate or missing pinned group")
+    for key, frame in current.items():
+        pinned = original[key]
+        if (
+            frame.reason != "ready"
+            or pinned.reason != "ready"
+            or frame.permissions != pinned.permissions
+            or frame.pairs.keys() != pinned.pairs.keys()
+            or frame.policy.checksum() != pinned.policy.checksum()
+            or frame.policy.reference_at != pinned.policy.reference_at
+            or not frame.pairs
+        ):
+            raise store.Conflict("interrupt multi-group pinned group changed")
+    return current
+
+
+def next_multi_group_event(
+    mode: Connection[Any],
+    market: Connection[Any],
+    proof: interrupt.Enrollment,
+    seed: sequence.Frame,
+    deps: dict[str, tuple[str, int]],
+) -> tuple[tuple[str, tuple[Any, ...]], sequence.Frame | Receipt] | None:
+    """Read all unique scalar/member heads; admit one proven +1 advance.
+
+    Shared price series may be referenced by several Groups, but they are a
+    single original event. Every reference to that series must agree.
+    """
+    if seed.reason != "ready" or seed.scalars.keys() != deps.keys():
+        raise store.Conflict("interrupt multi-group requires complete ready seed")
+    original = multi_group_frames(seed.groups, seed.groups)
+    _, _, last, _ = bounds(mode, proof)
+    if last is not None and (
+        last.multi_group_event_witness is not True
+        or not last.active
+        or last.scalars.keys() != deps.keys()
+    ):
+        raise store.Conflict("interrupt multi-group producer lane mismatch")
+    baseline: sequence.Frame | Receipt = last if last is not None else seed
+    pinned = multi_group_frames(baseline.groups, seed.groups)
+    # Group overlap is allowed only for identical original current PriceRefs.
+    unique: dict[str, tuple[price.PriceRef, list[tuple[str, str]]]] = {}
+    for checksum, frame in sorted(pinned.items()):
+        for member, pair in sorted(frame.pairs.items()):
+            sid = pair.current.series_id
+            if sid in deps:
+                raise store.Conflict("interrupt multi-group scalar/price source overlap")
+            if sid in unique:
+                if unique[sid][0] != pair.current:
+                    raise store.Conflict("interrupt multi-group shared source mismatch")
+                unique[sid][1].append((checksum, member))
+            else:
+                unique[sid] = (pair.current, [(checksum, member)])
+    if not unique or len(unique) + len(deps) > 32:
+        raise store.Conflict("interrupt multi-group unique source capacity")
+    if any(
+        frame.pairs[member].current.series_id not in unique
+        for frame in original.values()
+        for member in frame.pairs
+    ):
+        raise store.Conflict("interrupt multi-group seed source mismatch")
+    admitted: list[tuple[str, tuple[Any, ...]]] = []
+    for sid in sorted(set(deps) | set(unique)):
+        old_version = (
+            baseline.scalars[sid].series_version if sid in deps else unique[sid][0].series_version
+        )
+        row = market.execute(
+            "SELECT version FROM market.series_versions WHERE series_id=%s", (sid,)
+        ).fetchone()
+        if row is None or row[0] < old_version:
+            raise store.Conflict("interrupt multi-group source version regressed")
+        if row[0] > old_version + 1:
+            raise store.Conflict("interrupt multi-group skipped source event")
+        if row[0] == old_version + 1:
+            if sid in deps:
+                outbox = market.execute(
+                    "SELECT event_id::text FROM market.workflow_observation_events "
+                    "WHERE series_id=%s AND series_version=%s",
+                    (sid, row[0]),
+                ).fetchone()
+                if outbox is None:
+                    raise store.Conflict("interrupt multi-group scalar original missing")
+                admitted.append(("scalar", (sid, row[0], outbox[0])))
+            else:
+                outbox = market.execute(
+                    "SELECT event_id::text,envelope FROM market.workflow_observation_events "
+                    "WHERE series_id=%s AND series_version=%s",
+                    (sid, row[0]),
+                ).fetchone()
+                if outbox is None:
+                    raise store.Conflict("interrupt multi-group price original missing")
+                first_checksum, first_member = unique[sid][1][0]
+                admitted.append(
+                    ("group", (first_member, row[0], outbox[0], outbox[1], pinned[first_checksum]))
+                )
+    if len(admitted) > 1:
+        raise store.Conflict("interrupt multi-group unordered simultaneous sources")
+    return (admitted[0], baseline) if admitted else None
+
+
+def verify_multi_group_event(
+    market: Connection[Any],
+    captured: mixed.Capture | None,
+    admitted: tuple[tuple[str, tuple[Any, ...]], sequence.Frame | Receipt],
+    now: datetime,
+) -> tuple[sequence.ScalarRef | None, GroupEventOrigin | None]:
+    (kind, event), baseline = admitted
+    refs, frames = vector(captured)
+    if captured is None or refs.keys() != baseline.scalars.keys():
+        raise store.Conflict("interrupt multi-group incomplete scalar snapshot")
+    previous = multi_group_frames(baseline.groups, baseline.groups)
+    current = multi_group_frames(frames, baseline.groups)
+    if kind == "scalar":
+        scalar = verify_market_vector(captured, baseline, (event[0], event[1], event[2]))
+        return scalar, None
+    if kind != "group" or refs != baseline.scalars:
+        raise store.Conflict("interrupt multi-group event source mismatch")
+    member, version, _, _, selected = event
+    target = selected.pairs[member].current.series_id
+    new_ref: price.PriceRef | None = None
+    changed = 0
+    for checksum, frame in current.items():
+        earlier = previous[checksum]
+        for key, pair in frame.pairs.items():
+            old = earlier.pairs[key]
+            if pair.baseline != old.baseline:
+                raise store.Conflict("interrupt multi-group baseline modified")
+            if old.current.series_id == target:
+                if (
+                    pair.current.series_id != target
+                    or pair.current.series_version != old.current.series_version + 1
+                    or pair.current.series_version != version
+                    or pair.current.source_event_at <= old.current.source_event_at
+                    or pair.current.permission_version != old.current.permission_version
+                    or pair.current.mapping_version != old.current.mapping_version
+                    or pair.current.calendar_version != old.current.calendar_version
+                ):
+                    raise store.Conflict("interrupt multi-group shared source not advanced")
+                if new_ref is not None and new_ref != pair.current:
+                    raise store.Conflict("interrupt multi-group shared source current mismatch")
+                new_ref = pair.current
+                changed += 1
+            elif pair.current != old.current:
+                raise store.Conflict("interrupt multi-group unrelated source modified")
+    if changed == 0:
+        raise store.Conflict("interrupt multi-group witnessed source missing")
+    origin = verify_group_capture(
+        market,
+        captured,
+        (event[0], event[1], event[2], event[3], event[4]),
+        now,
+        allow_scalars=True,
+        allow_multiple_groups=True,
+    )
+    if origin.current != new_ref:
+        raise store.Conflict("interrupt multi-group origin current mismatch")
+    return None, origin
+
+
 def pending(
     mode: Connection[Any],
     proof: interrupt.Enrollment,
@@ -789,6 +1003,20 @@ def resolve(
         raise store.Conflict("interrupt receipt snapshot binding")
     if not receipt.active:
         return None
+    if receipt.multi_group_event_witness is not None:
+        pinned = multi_group_frames(receipt.groups, seed.groups)
+        unique_prices: dict[str, price.PriceRef] = {}
+        for frame in pinned.values():
+            for pair in frame.pairs.values():
+                current = pair.current
+                if current.series_id in receipt.scalars:
+                    raise store.Conflict("interrupt multi-group replay scalar/price overlap")
+                earlier = unique_prices.get(current.series_id)
+                if earlier is not None and earlier != current:
+                    raise store.Conflict("interrupt multi-group replay shared source mismatch")
+                unique_prices[current.series_id] = current
+        if len(unique_prices) + len(receipt.scalars) > 32:
+            raise store.Conflict("interrupt multi-group replay source capacity")
     if receipt.group_event_origin is not None:
         verified_group_outbox(market, receipt.group_event_origin, receipt.as_of)
     observations = []
@@ -801,6 +1029,12 @@ def resolve(
     snapshots = []
     group_status = []
     by_checksum = {g.checksum(): key for key, g in definitions.items()}
+    if receipt.multi_group_event_witness is not None and (
+        len(receipt.groups) != len(definitions)
+        or len({g.group_checksum for g in receipt.groups}) != len(definitions)
+        or receipt.scalars.keys() != deps.keys()
+    ):
+        raise store.Conflict("interrupt multi-group receipt full pin missing")
     seen = set()
     for frame in receipt.groups:
         key = by_checksum.get(frame.group_checksum)

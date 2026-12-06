@@ -1407,6 +1407,7 @@ def enrolled_interrupt_snapshot(
     market_vector_only: bool = False,
     group_event_only: bool = False,
     mixed_event_only: bool = False,
+    multi_group_event_only: bool = False,
 ) -> tuple[bool, bool, mixed.Capture | None, str] | None:
     """Evaluate Stop using its immutable enrollment, not ordinary replay state."""
     from autoaxe.infrastructure import workflow_interrupt_receipts as receipts
@@ -1425,10 +1426,19 @@ def enrolled_interrupt_snapshot(
     next_vector = None
     next_group = None
     next_mixed = None
-    if market_event_only or market_vector_only or group_event_only or mixed_event_only:
+    next_multi = None
+    if (
+        market_event_only
+        or market_vector_only
+        or group_event_only
+        or mixed_event_only
+        or multi_group_event_only
+    ):
         if not capture_only:
             raise ValueError("committed event capture is receipt-only")
-        if mixed_event_only:
+        if multi_group_event_only:
+            next_multi = receipts.next_multi_group_event(mode, market, proof, seed, deps)
+        elif mixed_event_only:
             next_mixed = receipts.next_mixed_event(mode, market, proof, seed, deps)
         elif group_event_only:
             if deps or len(seed.groups) != 1:
@@ -1443,6 +1453,7 @@ def enrolled_interrupt_snapshot(
             and next_vector is None
             and next_group is None
             and next_mixed is None
+            and next_multi is None
         ):
             return False, False, None, pin
     latest_receipt = None
@@ -1492,6 +1503,10 @@ def enrolled_interrupt_snapshot(
             group_origin = receipts.verify_group_capture(market, captured, next_group, now)
         if next_mixed is not None:
             event_ref, group_origin = receipts.verify_mixed_event(market, captured, next_mixed, now)
+        if next_multi is not None:
+            event_ref, group_origin = receipts.verify_multi_group_event(
+                market, captured, next_multi, now
+            )
         receipts.append(
             mode,
             proof,
@@ -1500,6 +1515,7 @@ def enrolled_interrupt_snapshot(
             event_origin=event_ref,
             group_event_origin=group_origin,
             mixed_event_witness=True if next_mixed is not None else None,
+            multi_group_event_witness=True if next_multi is not None else None,
         )
         return False, False, captured, pin
     if latest_receipt is not None and latest_receipt.as_of == now:
@@ -1556,6 +1572,7 @@ def replay(
     capture_market_vector: bool = False,
     capture_group_event: bool = False,
     capture_mixed_event: bool = False,
+    capture_multi_group_event: bool = False,
 ) -> MixedSequenceResult | None:
     if (
         sum(
@@ -1568,6 +1585,7 @@ def replay(
                 capture_market_vector,
                 capture_group_event,
                 capture_mixed_event,
+                capture_multi_group_event,
             )
         )
         > 1
@@ -1581,6 +1599,7 @@ def replay(
                 or capture_market_vector
                 or capture_group_event
                 or capture_mixed_event
+                or capture_multi_group_event
             )
             and body is not None
         )
@@ -1593,6 +1612,7 @@ def replay(
                 or capture_market_vector
                 or capture_group_event
                 or capture_mixed_event
+                or capture_multi_group_event
             )
             and (dispatch_writer is not None or dispatch_context is not None)
         )
@@ -1609,6 +1629,7 @@ def replay(
         or capture_market_vector
         or capture_group_event
         or capture_mixed_event
+        or capture_multi_group_event
     )
     if append and (fixture.stopped or fixture.evaluation_seq):
         raise store.Conflict("mixed sequence requires fresh active run")
@@ -1656,6 +1677,7 @@ def replay(
         or capture_market_vector
         or capture_group_event
         or capture_mixed_event
+        or capture_multi_group_event
     ) and (not action_mode or target is not None):
         raise store.Conflict("independent interrupt requires enrolled action run")
     if (
@@ -1669,6 +1691,7 @@ def replay(
             or capture_market_vector
             or capture_group_event
             or capture_mixed_event
+            or capture_multi_group_event
         )
         and target is None
     ):
@@ -1689,11 +1712,13 @@ def replay(
                 or capture_market_vector
                 or capture_group_event
                 or capture_mixed_event
+                or capture_multi_group_event
             ),
             market_event_only=capture_market_event,
             market_vector_only=capture_market_vector,
             group_event_only=capture_group_event,
             mixed_event_only=capture_mixed_event,
+            multi_group_event_only=capture_multi_group_event,
         )
         if independent is not None and independent[1]:
             return None
@@ -1704,6 +1729,7 @@ def replay(
         or capture_market_vector
         or capture_group_event
         or capture_mixed_event
+        or capture_multi_group_event
     ):
         if independent is None:
             raise store.Conflict("independent interrupt requires enrollment proof")

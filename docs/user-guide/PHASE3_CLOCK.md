@@ -282,6 +282,15 @@ apps/backend/.venv/Scripts/python.exe -m pytest apps/backend/tests/test_workflow
 - 수신은 Stop을 평가하지 않는다. 기존 `--interrupt-only --once` 또는 등록된 Mixed worker가 Receipt의 **증명된 관측 FIFO 순서**로 소비하고 최초 proven Stop에서 종료하며 이후 receipt suffix는 미소비로 보존한다. 실제 provider 연락·실주문·새 수집 transport/자동 서비스·운영 DB 배포를 하지 않는다.
 - **범위 한계:** 한 개의 pinned Group과 scalar 혼합의 직렬 단일 이벤트 관측에 한정한다. 여러 Group 동시 업데이트, 동일 snapshot의 복수 시장 이벤트에 대한 전역 발생 순서, 잃어버린 중간 이벤트의 lossless 복원, provider/global clock 또는 DB 간 원자 커밋, 운영 장기 경합 검증은 별도 과제. 단위 `test_workflow_interrupt_mixed_event.py`, 별도 폐기 PostgreSQL 17 `test_workflow_interrupt_mixed_db.py`, 기존 Group 회귀 `test_workflow_group_sequence.py`, [Session71](../../.ai-context/phases/phase-03/2026-12-06-71.md) 기록 참조.
 
+## 복수 Group 공유 원본·병렬 Worker 안전 수신 (Session 72)
+
+- **명시적 실행:** 신규 0063+ enrolled Action Mixed Run에서 정책·버전·권한이 고정된 ready Group이 2~8개이고 scalar 의존성이 0개 이상인 경우에만 `python -m autoaxe.entrypoints.workflow_mixed_clock_cli <run_id> --capture-next-multi-group-event --once` 사용. 유일한 source series ID 기준 Group 가격 + scalar 총합 최대 32개. 기존 --capture-next-group-event(1 Group), --capture-next-mixed-event(1 Group+scalar)와 producer lane을 혼용하지 않는다.
+- 동일 가격 series가 두 Group에 포함되어도 원본은 **독립 이벤트 2개가 아닌 하나**로 계산한다. Group마다 현재 PriceRef는 동일해야 한다. 동일 read-only repeatable-read market DB 스냅샷에서 **유일 원본 전체**의 head를 확인해 정확히 한 source만 등록 seed/이전 Session72 Receipt보다 버전 +1이고 나머지는 그대로면 수신한다. 공유 가격이 전진한 경우 그 값을 사용하는 **모든 Group의 current PriceRef가 같은 원본으로 함께 전진**해야 한다. 변경되지 않은 Group pair·baseline·정책 체크섬/기준시각·permission 및 모든 scalar도 원본 고정 상태여야 한다.
+- 선택적 `multi_group_event_witness: true` 및 단 하나의 `event_origin` 또는 `group_event_origin`을 기존 0063 Receipt에 저장한다. `group_event_origin`은 원본 가격 시리즈의 대표 Group/member 참조이며, 원본 시장 event ID/envelope SHA-256과 **전체 2~8개 Group의 검증된 snapshot**으로 결합된다. 기존 Receipt JSON/hash, 수량·가격 데이터 분리, 권한·원본 Replay/Stop-first FIFO와 뒤쪽 미소비 suffix 정책은 변경하지 않는다. 자동 DB migration이나 공개 API 추가 없음.
+- 가격 시리즈 중복 자체는 허용하되 그 current가 서로 다르거나 Scalar와 Group 사이에서 같은 source ID가 중복되면 Fail-Closed. Group 체크섬 중복, source version gap/regression, 여러 **서로 다른** source가 한 스냅샷에서 전진, outbox 결손·원본해시/권한/quality/매핑/기준가 불일치 시 전체 capture rollback. 서로 다른 provider commit/event 시각을 근거 없이 정렬하거나 누락된 중간 이벤트를 복원하지 않는다. 원본 head의 변화가 없을 때 `idle`은 건강/무손실의 보증이 아니다.
+- 병렬 수신 Worker는 기존 DRY_RUN `workflow.runs ... FOR UPDATE` row lock을 사용한다. 재시도 Worker가 같은 원본을 다시 본 경우 이미 저장된 Receipt 뒤에서는 `idle`로 끝난다. 수신과 Stop 소비를 분리하며 `--interrupt-only` 또는 기존 Mixed worker가 첫 proven Stop을 처리하고 뒤의 Receipt는 남겨 둔다.
+- **검증 한계:** 폐기 PostgreSQL17의 합성 원본과 Worker 경합으로 검증한다. 다른 공급자의 사건 전역 순서, 외부 공급자 실시간 전달·영구 구독, lossless history backfill, 장애 중 완전 무손실·분산 DB atomicity, 운영 부하/실거래/실제 배포는 별도로 검증해야 한다. [Session72 원장](../../.ai-context/phases/phase-03/2026-12-06-72.md), `test_workflow_interrupt_multi_group_event.py`, `test_workflow_interrupt_multi_group_db.py` 참조.
+
 ## 독립 Market Ingress 즉시 갱신 (Session 39)
 
 - 0054 이후 신규 run에 `python -m autoaxe.entrypoints.workflow_market_ingress_cli <run_id> --enroll --refresh-scope yahoo-treasury`로 명시 등록. Ingress와 Clock 명령은 기존대로; event worker에 `--evaluate --refresh-scope yahoo-treasury` 및 AUTOAXE_MARKET_RUNTIME_DSN 설정. 기존 scope 없는 등록은 변경할 수 없고 새 run이 필요하다.
