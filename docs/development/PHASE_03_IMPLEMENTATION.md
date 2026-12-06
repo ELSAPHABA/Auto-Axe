@@ -1,6 +1,6 @@
 # Phase 3 — 그룹 및 Workflow Core 구현 현황
 
-상태: **IN_PROGRESS** (2026-11-30). [실행 계획 §6](PHASE_PLAN.md), [그룹 명세](../function/stock-groups.md), [Workflow 명세](../function/trading-workflow.md), [엔진 계약](../tech-stack/workflow-engine.md)을 종료 기준으로 유지한다. 이 문서는 현재 구현 단면의 검증 범위이며 완료 선언이 아니다.
+상태: **IN_PROGRESS** (2026-12-06). [실행 계획 §6](PHASE_PLAN.md), [그룹 명세](../function/stock-groups.md), [Workflow 명세](../function/trading-workflow.md), [엔진 계약](../tech-stack/workflow-engine.md)을 종료 기준으로 유지한다. 이 문서는 현재 구현 단면의 검증 범위이며 완료 선언이 아니다.
 
 ## 구현 및 검증 경계
 
@@ -16,6 +16,8 @@
 | P3.8 | 별도 DRY_RUN DB, 합성 event/intent ledger, mixed reference-only action journal 및 positive hypothetical/actual denied gate 시험, 재시도·동시성·Stop, API 권한/CSRF, 실제 Chromium→HTTPS BFF→PG17 기본 UI roundtrip, clock/inbox lease/복구 및 populated upgrade | 실제 승인된 가격 권한·transport, wider action/Interrupt, 전체 property/경계 및 UI round-trip 시험, Phase 3 exit |
 
 ## 현재 구조
+
+Session 68 (2026-12-06): single ready scalar committed market outbox *next current head* event → independent Interrupt Receipt FIFO. Optional event-origin ScalarRef inside existing 0063 receipt JSON, opt-in --capture-next-market-event. Contiguous version/exact current outbox ID/ref, permission/quality and run-lock checks; duplicate idle, missed event fails closed; existing first-Stop FIFO replay unchanged. No migration, historical lossless claim, multi-source order, provider or real trading permission. [Session68](../../.ai-context/phases/phase-03/2026-12-06-68.md). Phase3 IN_PROGRESS.
 
 Session 67: 0063 dry-run append-only independently witnessed Interrupt receipt/outcome FIFO, explicit --capture-interrupt, ordered drain before current/ordinary evaluation under the same run lock; first proven Stop commits at original observed time and leaves later suffix unconsumed. Receipt-bound path frame and terminal/outcome audit, exact same-time retry/conflict guards, max32 pending/65536 total. No unobserved original reconstruction or provider event-order guarantee. [Session67](../../.ai-context/phases/phase-03/2026-11-30-67.md). Phase3 IN_PROGRESS.
 

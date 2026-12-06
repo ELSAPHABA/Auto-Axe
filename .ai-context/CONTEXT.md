@@ -4,6 +4,8 @@
 
 ## METADATA (메타데이터)
 
+- **최신 Phase 3 Session 68 (2026-12-06):** [single committed market event → independent receipt FIFO](phases/phase-03/2026-12-06-68.md). Based on fc3b650 clean; opt-in --capture-next-market-event reuses enrolled action Mixed/0063 receipt with exactly one ready scalar baseline + next current version; event-origin reference/hash, duplicate idle and gap fail-closed. No reconstruction of missed historical vectors, multi-source global order, actual provider calls or trades. No migration/public API change. Phase3 IN_PROGRESS. **Session68 NEXT 우선**.
+
 - **최신 Phase 3 Session 67 (2026-11-30):** [durable independent Interrupt receipt FIFO](phases/phase-03/2026-11-30-67.md). Base 5487d6e local/remote matched; Session66 Actions 46443618927 success. Migration 0063 append-only receipt/outcome FIFO, explicit --capture-interrupt, pending receipt drain before all managed independent/current/ordinary evaluation, first terminal prefix stops and leaves suffix unconsumed, receipt-bound path ledger and terminal evidence. PG17 2 passed (196.59s), nonintegration 527 passed (18.15s), static pass. Phase3 IN_PROGRESS. **Session67 NEXT 우선**.
 
 - **최신 Phase 3 Session 66 (2026-11-30):** [independent observer and deferred dispatch connection](phases/phase-03/2026-11-30-66.md). Base 92e8f5f local/remote matched; independent enrolled observer CLI --interrupt-only, no ordinary evaluation/readiness/dispatch/action creation. Normal managed event worker opens writer only after independent Stop, inside ordinary savepoint; connection failure retains verified observation and terminal avoids writer entirely. PG17 2 passed (245.61s), nonintegration 527 passed (19.78s), static pass. Phase3 IN_PROGRESS. **Session66 NEXT 우선**.

@@ -2192,6 +2192,125 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
                 assert enrollment["terminal_hash"] == canonical_sha256(proof)
                 assert enrollment["paths"] == {}
             assert mixed_clock_once(*initial_stop_args) == "stopped"
+            # Session68: one committed scalar outbox advance is captured
+            # through the same independent receipt FIFO, not a second
+            # condition-only ingress run or a reconstructed historical quote.
+            next_scalar("event-bridge-seed", "4.4")
+            bridge_run = "mixed-event-bridge-stop"
+            assert (
+                owner.post(
+                    ROOT + "/dry-runs",
+                    json={
+                        "run_id": bridge_run,
+                        "workflow_id": level_graph.workflow_id,
+                        "workflow_version": 1,
+                        "approval_hash": level_graph.approval_hash(),
+                    },
+                ).status_code
+                == 200
+            )
+            response = owner.post(
+                ROOT + f"/dry-runs/{bridge_run}/mixed-sequence/seed", json=refresh_body
+            )
+            assert response.status_code == 200, response.text
+            bridge_args = (app, dry, reader, OWNER, bridge_run)
+            assert (
+                mixed_clock_once(
+                    *bridge_args,
+                    enroll=True,
+                    poll_scope="yahoo-treasury",
+                    intent_enabled=True,
+                )
+                == "active"
+            )
+            assert mixed_clock_once(*bridge_args, capture_market_event=True) == "idle"
+            next_scalar("event-bridge-low", "4.41")
+            assert mixed_clock_once(*bridge_args, capture_market_event=True) == "received_interrupt"
+            assert mixed_clock_once(*bridge_args, capture_market_event=True) == "idle"
+            with psycopg.connect(dry) as c:
+                event_receipts = c.execute(
+                    "SELECT receipt,receipt_hash FROM workflow.committed_interrupt_receipts "
+                    "WHERE run_id=%s ORDER BY ordinal",
+                    (bridge_run,),
+                ).fetchall()
+                assert len(event_receipts) == 1
+                assert canonical_sha256(event_receipts[0][0]) == event_receipts[0][1]
+                assert (
+                    event_receipts[0][0]["event_origin"]
+                    == event_receipts[0][0]["scalars"]["UST_10Y"]
+                )
+                assert c.execute(
+                    "SELECT count(*) FROM workflow.committed_interrupt_receipt_outcomes "
+                    "WHERE run_id=%s",
+                    (bridge_run,),
+                ).fetchone() == (0,)
+            next_scalar("event-bridge-high", "5.1")
+            bridge_stop_at = simulated
+            assert mixed_clock_once(*bridge_args, capture_market_event=True) == "received_interrupt"
+            next_scalar("event-bridge-after", "4.4")
+            assert mixed_clock_once(*bridge_args, capture_market_event=True) == "received_interrupt"
+            assert mixed_clock_once(*bridge_args, interrupt_only=True) == "stopped"
+            with psycopg.connect(dry) as c:
+                stop_at, evidence = c.execute(
+                    "SELECT as_of,evidence FROM workflow.committed_mixed_interrupts "
+                    "WHERE run_id=%s",
+                    (bridge_run,),
+                ).fetchone()
+                assert stop_at == bridge_stop_at
+                assert evidence["stops"]["interrupt"]["effective"] == "TRUE"
+                assert c.execute(
+                    "SELECT ordinal,outcome->>'result' "
+                    "FROM workflow.committed_interrupt_receipt_outcomes "
+                    "WHERE run_id=%s ORDER BY ordinal",
+                    (bridge_run,),
+                ).fetchall() == [(1, "clear"), (2, "stopped")]
+                assert c.execute(
+                    "SELECT count(*) FROM workflow.committed_interrupt_receipts WHERE run_id=%s",
+                    (bridge_run,),
+                ).fetchone() == (3,)
+                assert c.execute(
+                    "SELECT count(*) FROM workflow.committed_mixed_action_attempts WHERE run_id=%s",
+                    (bridge_run,),
+                ).fetchone() == (0,)
+            # Missing the immediately following event cannot be repaired by
+            # labeling a newer current quote as the old event.
+            next_scalar("event-bridge-gap-seed", "4.4")
+            gap_bridge_run = "mixed-event-bridge-gap"
+            assert (
+                owner.post(
+                    ROOT + "/dry-runs",
+                    json={
+                        "run_id": gap_bridge_run,
+                        "workflow_id": level_graph.workflow_id,
+                        "workflow_version": 1,
+                        "approval_hash": level_graph.approval_hash(),
+                    },
+                ).status_code
+                == 200
+            )
+            response = owner.post(
+                ROOT + f"/dry-runs/{gap_bridge_run}/mixed-sequence/seed", json=refresh_body
+            )
+            assert response.status_code == 200, response.text
+            gap_args = (app, dry, reader, OWNER, gap_bridge_run)
+            assert (
+                mixed_clock_once(
+                    *gap_args,
+                    enroll=True,
+                    poll_scope="yahoo-treasury",
+                    intent_enabled=True,
+                )
+                == "active"
+            )
+            next_scalar("event-bridge-gap-first", "4.45")
+            next_scalar("event-bridge-gap-second", "4.46")
+            with pytest.raises(store.Conflict, match="skipped source event"):
+                mixed_clock_once(*gap_args, capture_market_event=True)
+            with psycopg.connect(dry) as c:
+                assert c.execute(
+                    "SELECT count(*) FROM workflow.committed_interrupt_receipts WHERE run_id=%s",
+                    (gap_bridge_run,),
+                ).fetchone() == (0,)
             # A first nonterminal independent observation is retained even
             # when the ordinary clock gate prevents evaluation. The next
             # observed TRUE stops immediately, before any normal frame.

@@ -246,6 +246,15 @@ apps/backend/.venv/Scripts/python.exe -m pytest apps/backend/tests/test_workflow
 - `--interrupt-only --once` 또는 기존 Clock/Event worker가 대기열을 먼저 소비한다. 첫 검증된 TRUE에서 즉시 종료하고 이후 수신 원본은 미처리로 보존한다. 수신 전용 명령은 반드시 평가 소비 Worker와 함께 사용해야 하며 소비를 대체하지 않는다.
 - 최대 미처리 32개/실행별 누적 65536개; 용량 초과/시각 충돌/원본 검증 실패는 차단한다. 동일 시각의 동일 원본 재시도는 중복 수신하지 않는다. 실제 관측하지 않은 중간 원본 및 모든 시장 이벤트의 전역 순서를 보장하지 않는다. 자동 배포 또는 실거래 권한 변경 없음.
 
+## 단일 검증 Market Outbox 이벤트 → Interrupt FIFO (Session 68)
+
+- 기존 0063 기반 신규 action-enabled Mixed Run에 단 하나의 scalar 의존성이 있고 등록 seed가 ready/원본 참조 고정된 경우에만 `python -m autoaxe.entrypoints.workflow_mixed_clock_cli <run_id> --capture-next-market-event --once`로 현재 market DB에 커밋된 *바로 다음* outbox 원본을 명시 수신한다. `--capture-next-market-event --interval 5`는 같은 작업을 반복 확인하는 선택 옵션이며 외부 공급자 수집 주기가 아니다. 자동 Compose 서비스 추가 없음.
+- 등록 시각 전의 이벤트를 소급 수신하지 않는다. Seed의 scalar series_version에서 시작해 직전 event-origin Receipt 대비 현재 head가 정확히 +1인 경우에만 immutable outbox event ID와 현재 검증된 ScalarRef가 일치하는지 확인한다. 동일 버전 재실행은 `idle`로 중복 수신하지 않는다. 현재 head가 2개 이상 앞섰거나 원본 불명/비준비/permission·mapping·hash·health 문제가 있으면 Conflict로 실패한다. 최신 값을 누락된 중간 과거 데이터인 것처럼 저장하지 않는다.
+- Receipt JSON에 선택적 `event_origin`(원본 ID/버전/승인/시간/해시를 포함한 ScalarRef)만 덧붙이며 숫자 시장 원본은 저장하지 않는다. 기존 Session67 수동 receipt는 필드가 없고 원래 해시가 유지된다. 수동 receipt와 event-origin receipt는 같은 자동 이벤트 스트림으로 혼용할 수 없다.
+- 이 명령은 원본을 Capture만 하고 Stop을 평가하지 않는다. `--interrupt-only --once` 또는 기존 Action Mixed worker가 FIFO 순서대로 소비하고 첫 proven Stop에서 종료한다. 후속 suffix는 미소비로 보존한다. 동일 run lock, 현재 source storage/trading gate, immutable enrollment proof, read-only repeatable-read market snapshot을 재사용한다. 실제 주문/신규 수집 Job/원격 공급자 접속 없음.
+- **범위 한계:** 단일 scalar 현재-head 이벤트만 입증한다. `as_of`는 DB 관측 시각이며 원래 event 발생 시각이 아니다. DB 간 원자 커밋·전역 이벤트 순서·과거 health 복원·중간 이벤트의 완전한 lossless 수신을 주장하지 않는다. Group 변화, 여러 scalar/provider, 동시에 들어오는 이벤트는 후속 범위다. Gap 후 기준점을 임의 변경하거나 backfill하지 않는다.
+- 단위 테스트 `test_workflow_interrupt_market_event.py`, 격리 PG17 `test_workflow_group_sequence.py`의 Session68 시나리오가 검증 근거다. 운영 배포·권한 활성화는 별도 승인 사항이다.
+
 ## 독립 Market Ingress 즉시 갱신 (Session 39)
 
 - 0054 이후 신규 run에 `python -m autoaxe.entrypoints.workflow_market_ingress_cli <run_id> --enroll --refresh-scope yahoo-treasury`로 명시 등록. Ingress와 Clock 명령은 기존대로; event worker에 `--evaluate --refresh-scope yahoo-treasury` 및 AUTOAXE_MARKET_RUNTIME_DSN 설정. 기존 scope 없는 등록은 변경할 수 없고 새 run이 필요하다.

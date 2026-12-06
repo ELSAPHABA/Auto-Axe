@@ -31,6 +31,9 @@ class Receipt(Model):
     active: bool
     scalars: dict[Id, sequence.ScalarRef]
     groups: Annotated[tuple[groups.Frame, ...], Field(max_length=8)]
+    # Only an opt-in single-series committed-event capture carries this pin.
+    # Omit for Session67 receipts to preserve their original canonical hashes.
+    event_origin: sequence.ScalarRef | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 class Outcome(Model):
@@ -63,6 +66,10 @@ def checked(row: tuple[Any, ...], proof: interrupt.Enrollment) -> Receipt:
         or item.model_dump(mode="json") != row[2]
         or digest(item) != row[3]
         or (not item.active and (item.scalars or item.groups))
+        or (
+            item.event_origin is not None
+            and item.scalars.get(item.event_origin.series_id) != item.event_origin
+        )
     ):
         raise store.Conflict("interrupt receipt integrity")
     return item
@@ -172,9 +179,13 @@ def append(
     proof: interrupt.Enrollment,
     captured: mixed.Capture | None,
     now: datetime,
+    *,
+    event_origin: sequence.ScalarRef | None = None,
 ) -> None:
     end, cursor, last, _ = bounds(mode, proof)
     refs, pairs = vector(captured)
+    if event_origin is not None and refs.get(event_origin.series_id) != event_origin:
+        raise store.Conflict("interrupt market event not in witnessed snapshot")
     latest = mode.execute(
         "SELECT max(as_of) FROM workflow.committed_scalar_interrupt_history WHERE run_id=%s",
         (proof.run_id,),
@@ -200,12 +211,62 @@ def append(
         active=captured is not None,
         scalars=refs,
         groups=pairs,
+        event_origin=event_origin,
     )
     mode.execute(
         "INSERT INTO workflow.committed_interrupt_receipts "
         "(run_id,ordinal,as_of,receipt,receipt_hash) VALUES (%s,%s,%s,%s,%s)",
         (item.run_id, item.ordinal, item.as_of, Jsonb(item.model_dump(mode="json")), digest(item)),
     )
+
+
+def next_market_event(
+    mode: Connection[Any],
+    market: Connection[Any],
+    proof: interrupt.Enrollment,
+    seed: sequence.Frame,
+    deps: dict[str, tuple[str, int]],
+) -> tuple[str, int, str] | None:
+    """Admit only the next visible *current* committed scalar outbox event.
+
+    An outbox backlog is not a historical ready snapshot. Never substitute
+    the newest quote for an intermediate event or invent its observation time.
+    """
+    if len(deps) != 1 or seed.reason != "ready" or len(seed.scalars) != 1:
+        raise store.Conflict("interrupt market ingress requires one ready seed scalar")
+    sid = next(iter(deps))
+    baseline = seed.scalars.get(sid)
+    if baseline is None:
+        raise store.Conflict("interrupt market ingress seed dependency mismatch")
+    end, _, last, _ = bounds(mode, proof)
+    if last is not None and (
+        last.event_origin is None
+        or set(last.scalars) != {sid}
+        or last.event_origin.series_id != sid
+    ):
+        raise store.Conflict("interrupt market ingress mixed receipt lanes")
+    if end and last is None:
+        raise store.Conflict("interrupt market ingress receipt missing")
+    prior_version = (
+        last.event_origin.series_version if last and last.event_origin else baseline.series_version
+    )
+    row = market.execute(
+        "SELECT version FROM market.series_versions WHERE series_id=%s", (sid,)
+    ).fetchone()
+    if row is None or row[0] < prior_version:
+        raise store.Conflict("interrupt market ingress source version regressed")
+    if row[0] == prior_version:
+        return None
+    if row[0] != prior_version + 1:
+        raise store.Conflict("interrupt market ingress skipped source event")
+    outbox = market.execute(
+        "SELECT event_id::text FROM market.workflow_observation_events "
+        "WHERE series_id=%s AND series_version=%s",
+        (sid, row[0]),
+    ).fetchone()
+    if outbox is None:
+        raise store.Conflict("interrupt market ingress original event missing")
+    return sid, row[0], outbox[0]
 
 
 def pending(

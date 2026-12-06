@@ -33,8 +33,9 @@ def run_once(
     intent_enabled: bool = False,
     interrupt_only: bool = False,
     capture_interrupt: bool = False,
+    capture_market_event: bool = False,
 ) -> str:
-    if sum((enroll, evaluate, interrupt_only, capture_interrupt)) > 1:
+    if sum((enroll, evaluate, interrupt_only, capture_interrupt, capture_market_event)) > 1:
         raise ValueError("enrollment, evaluation and interrupt observation are separate operations")
     if (
         (poll_scope is not None and poll_scope not in SCOPES)
@@ -114,7 +115,16 @@ def run_once(
                     raise store.Conflict("mixed worker not enrolled")
                 if managed and managed[0] != row[0]:
                     raise PermissionDenied("mixed worker authority changed")
-                if interrupt_only or capture_interrupt:
+                if interrupt_only or capture_interrupt or capture_market_event:
+                    before = None
+                    if capture_market_event:
+                        before_row = mode.execute(
+                            "SELECT count(*) FROM workflow.committed_interrupt_receipts "
+                            "WHERE run_id=%s",
+                            (run_id,),
+                        ).fetchone()
+                        assert before_row is not None
+                        before = before_row[0]
                     sequence.replay(
                         mode,
                         market,
@@ -125,12 +135,26 @@ def run_once(
                         "mixed-interrupt-" + str(uuid4()),
                         interrupt_only=interrupt_only,
                         capture_interrupt=capture_interrupt,
+                        capture_market_event=capture_market_event,
                     )
+                    if capture_market_event:
+                        after_row = mode.execute(
+                            "SELECT count(*) FROM workflow.committed_interrupt_receipts "
+                            "WHERE run_id=%s",
+                            (run_id,),
+                        ).fetchone()
+                        assert after_row is not None
+                        after = after_row[0]
+                        if (
+                            after == before
+                            and not store._run(mode, owner, run_id, digest)[1].stopped
+                        ):
+                            return "idle"
                     return (
                         "stopped"
                         if store._run(mode, owner, run_id, digest)[1].stopped
                         else "received_interrupt"
-                        if capture_interrupt
+                        if capture_interrupt or capture_market_event
                         else "observed"
                     )
                 admitted_at = store.db_now(mode)
@@ -218,6 +242,11 @@ def main() -> None:
     lane.add_argument("--evaluate", action="store_true")
     lane.add_argument("--interrupt-only", action="store_true")
     lane.add_argument("--capture-interrupt", action="store_true")
+    lane.add_argument(
+        "--capture-next-market-event",
+        action="store_true",
+        help="capture only the next current, contiguous committed scalar event",
+    )
     parser.add_argument("--once", action="store_true")
     parser.add_argument("--interval", type=int, default=5, choices=range(1, 61))
     parser.add_argument("--refresh-scope", choices=sorted(SCOPES))
@@ -241,6 +270,7 @@ def main() -> None:
                 evaluate=args.evaluate,
                 interrupt_only=args.interrupt_only,
                 capture_interrupt=args.capture_interrupt,
+                capture_market_event=args.capture_next_market_event,
                 poll_scope=args.refresh_scope,
                 intent_enabled=args.dry_run_intents,
                 dispatch_dsn=os.getenv("AUTOAXE_MARKET_RUNTIME_DSN")

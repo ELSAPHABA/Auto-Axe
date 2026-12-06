@@ -1,5 +1,13 @@
 # Phase 3 트러블슈팅
 
+## TS-03-63 — 독립 Interrupt 수신과 조건 전용 Market Ingress 실행의 분리
+
+- 증상/계약: 기존 `workflow_market_ingress` run은 scalar condition-only graph만 지원하지만 Session67 Receipt FIFO는 immutable enrollment proof가 있는 Action Mixed Run 전용. 두 run의 cursor/ref를 교차 사용하면 권한/시간/원본 의미가 바뀐다.
+- 조사: `workflow_market_ingress.dependencies()`, `workflow_mixed_sequence.replay()`의 lane conflict, `workflow_interrupt_receipts.append()/resolve()` 검토. 조건 전용 ingress 원장을 Action Run에 복제하거나 과거 outbox 버전에 현재 latest quote를 대입하는 접근은 기각.
+- 조치: 현재 head가 seed/직전 event-origin 기준 정확히 다음 버전일 때만 실제 outbox event ID와 ready ScalarRef를 확인해 기존 0063 FIFO에 opt-in 수신. 누락된 중간 버전, 미준비 seed, 혼합 수신 경로는 fail-closed. Legacy Receipt JSON/hash 및 기존 Stop 소비 원장 불변. [Session68](../../.ai-context/phases/phase-03/2026-12-06-68.md).
+- 오류/재검증: 최초 Ruff E501/format 교정 및 mypy CLI `fetchone()` nullable 2건을 명시 assertion으로 수정. 최종 Ruff/mypy 170 source files 성공, 신규 pure 3 passed, 전체 backend 비통합 598 passed/40 deselected/2 warnings, 폐기 PG17 Group/Mixed 1 passed/1 deselected/2 warnings (364.42s). 실제 outbox/event reference의 Stop 및 미소비 suffix 확인. 운영 수용 성공으로 간주하지 않음.
+- 남은 위험: 하나의 시장 스칼라가 연속 업데이트되면 head snapshot에서 중간 사건을 재생할 수 없어 수신 차단. 현재 시점 관측과 공급자 사건 시간 구분. 다중 source/Group/Action 일반화, 운영 병렬 부하, 실제 provider 수용 시험은 별도 진행. 테스트 결과는 Session68 기록을 참조.
+
 ## TS-03-62 — 독립 Interrupt 영속 수신 FIFO 및 최초 Stop 경계
 
 - 0063 append-only receipt/outcome, --capture-interrupt captures verified original references without evaluation/dispatch; all enrolled evaluation lanes drain pending receipts in observed order before current capture. First proven TRUE terminates and leaves suffix unconsumed. Receipt and terminal hashes, path origin binding, same-time conflicts, gap/capacity guards; no historical health inference for unseen events.
