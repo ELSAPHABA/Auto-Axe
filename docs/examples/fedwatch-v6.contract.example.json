@@ -8,24 +8,15 @@
   "frame_url": "",
   "render_mode": "dynamic",
   "futures_price_header": null,
-  "meeting_date_format": "numeric_dmy",
+  "meeting_date_format": "auto",
   "session_path": "/User/QuikStrikeView.aspx",
   "current_probability_header": "NOW *",
   "selectors": {
     "iframe": "iframe[src*=\"/User/QuikStrikeTools.aspx\"]",
-    "root": ".inner-tab-panel",
-    "table": "table.grid-thm.grid-thm-v2.w-lg:not(.no-shadow)",
-    "meeting_tabs": "ul.qs-htabs.inner-tabs > li > a",
-    "meeting_date": "table.no-shadow:has(> tbody > tr:first-child > th[colspan=\"6\"]) > tbody > tr:nth-child(3) > td:first-child"
+    "root": "body",
+    "table": "table",
+    "meeting_tabs": "a[id*='lbMeeting']",
+    "meeting_date": "table"
   },
-  "meeting_targets": [
-    "ctl00$MainContent$ucViewControl_IntegratedFedWatchTool$uccv$lvMeetings$ctrl0$lbMeeting",
-    "ctl00$MainContent$ucViewControl_IntegratedFedWatchTool$uccv$lvMeetings$ctrl1$lbMeeting",
-    "ctl00$MainContent$ucViewControl_IntegratedFedWatchTool$uccv$lvMeetings$ctrl2$lbMeeting",
-    "ctl00$MainContent$ucViewControl_IntegratedFedWatchTool$uccv$lvMeetings$ctrl3$lbMeeting",
-    "ctl00$MainContent$ucViewControl_IntegratedFedWatchTool$uccv$lvMeetings$ctrl4$lbMeeting",
-    "ctl00$MainContent$ucViewControl_IntegratedFedWatchTool$uccv$lvMeetings$ctrl5$lbMeeting",
-    "ctl00$MainContent$ucViewControl_IntegratedFedWatchTool$uccv$lvMeetings$ctrl6$lbMeeting",
-    "ctl00$MainContent$ucViewControl_IntegratedFedWatchTool$uccv$lvMeetings$ctrl7$lbMeeting"
-  ]
+  "meeting_targets": []
 }

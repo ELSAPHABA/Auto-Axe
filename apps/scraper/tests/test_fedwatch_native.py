@@ -14,6 +14,7 @@ from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import import_module
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 from urllib.parse import parse_qs, quote, urlsplit
 
@@ -26,7 +27,6 @@ from autoaxe_scraper.parsers import SchemaChanged
 from autoaxe_scraper.reviewed_dom import DOMContract
 from autoaxe_scraper.transport import SourceBlocked
 
-pytest.importorskip("websockets", exc_type=ImportError)
 native = import_module("autoaxe_scraper.fedwatch_native")
 
 ENTRY = "https://cmegroup-tools.quikstrike.net" + native.TOOLS + "?fixture=1"
@@ -64,25 +64,44 @@ def contract():
     )
 
 
-@pytest.mark.parametrize(
-    "bad",
-    [
-        LOGIN.replace("ReturnUrl=", "Other="),
-        LOGIN + "&ReturnUrl=duplicate",
-        LOGIN.replace("fixture%3D1", "fixture%3D2"),
-        LOGIN.replace("cmegroup-tools.quikstrike.net", "example.test"),
-        LOGIN.replace("%2FUser", "%2F%2Fevil.test%2FUser"),
-    ],
-)
-def test_login_destination_rejects_changed_scope(bad):
-    assert native.login_matches(TOOLS, LOGIN)
-    assert not native.login_matches(TOOLS, bad)
+def test_rendered_view_identity_and_scope():
+    monitor = native.BrowserDiagnostics(browser.URL, MagicMock())
+    assert native.view_url(VIEW)
+    assert native.view_url(POST_VIEW)
+    assert not native.view_url(TOOLS)
+    assert not native.view_url(VIEW.replace("quikstrike.net", "example.test"))
+    assert monitor.scope(ENTRY)
+    assert not monitor.scope("https://example.test/escape")
+    assert not monitor.scope("http://cmegroup-tools.quikstrike.net/")
+    assert not monitor.scope("https://cmegroup-tools.quikstrike.net:444/")
 
 
-def test_session_query_comparison():
-    assert native.same_url(VIEW, POST_VIEW)
-    assert not native.same_url(VIEW, POST_VIEW + "&fixture=1")
-    assert not native.same_url(VIEW, POST_VIEW.replace("insid=123", "insid=124"))
+def test_frame_discovery_traverses_all_origins_and_ignores_non_widgets():
+    seen: list[str] = []
+
+    def frame(url: str, *, has_meetings: bool, body: str):
+        fake = SimpleNamespace(url=url)
+
+        def locator(selector):
+            if selector == "body":
+
+                def inner_text(*, timeout):
+                    assert timeout == 1000
+                    seen.append(url)
+                    return body
+
+                return SimpleNamespace(inner_text=inner_text)
+            assert "lbMeeting" in selector
+            return SimpleNamespace(count=lambda: int(has_meetings))
+
+        fake.locator = locator
+        return fake
+
+    parent = frame(browser.URL, has_meetings=False, body="EASE " * 150)
+    foreign = frame("https://example.test/advertisement", has_meetings=False, body="EASE " * 150)
+    widget = frame(VIEW, has_meetings=True, body="EASE " * 150)
+    assert native.rendered_widget_frame([parent, foreign, widget]) is widget
+    assert seen == [browser.URL, "https://example.test/advertisement", VIEW]
 
 
 def test_manifest_v6_requires_explicit_version(monkeypatch, tmp_path):
@@ -109,11 +128,14 @@ def test_manifest_v6_requires_explicit_version(monkeypatch, tmp_path):
     monkeypatch.setenv("AUTOAXE_SCRAPE_DOM_CONTRACT", str(path))
     for version in (5, 6):
         data["version"] = version
+        data["meeting_date_format"] = "auto" if version == 6 else "numeric_dmy"
+        data["meeting_targets"] = [] if version == 6 else list(c.meeting_targets)
         raw = json.dumps(data).encode()
         path.write_bytes(raw)
         monkeypatch.setenv("AUTOAXE_SCRAPE_DOM_CONTRACT_SHA256", hashlib.sha256(raw).hexdigest())
         loaded = load_contract(c.source_id)
         assert loaded.native_redirect_flow == (version == 6)
+        assert len(loaded.meeting_targets) == (0 if version == 6 else len(TARGETS))
 
 
 def test_reviewed_cme_china_parent_needs_separate_egress(monkeypatch, tmp_path):
@@ -155,18 +177,9 @@ def test_reviewed_cme_china_parent_needs_separate_egress(monkeypatch, tmp_path):
         browser.fetch_rendered(reviewed, permit=permit)
     permit.assert_not_called()
 
-    fence = native.NativeFence(reviewed, permit)
-    assert (
-        fence.request(
-            {
-                "request": {"url": FEDWATCH_CN_URL, "method": "GET"},
-                "resourceType": "Document",
-                "frameId": "parent-fixture",
-            }
-        )
-        == "parent"
-    )
-    assert fence.parent_id == "parent-fixture"
+    monitor = native.BrowserDiagnostics(FEDWATCH_CN_URL, permit)
+    assert monitor.scope(FEDWATCH_CN_URL)
+    assert not monitor.scope(browser.URL)
 
     data["source_url"] = "https://example.org/fed-watch/"
     raw = json.dumps(data).encode()
@@ -180,6 +193,7 @@ def test_reviewed_cme_china_parent_needs_separate_egress(monkeypatch, tmp_path):
     "mode",
     [
         "ok",
+        "optional_denied",
         "foreign_redirect",
         "unexpected_login",
         "stale",
@@ -198,6 +212,76 @@ def test_v6_cme_china_real_browser_tls_fixture(monkeypatch, tmp_path):
     exercise_v6_fixture(monkeypatch, tmp_path, "ok", parent_url=FEDWATCH_CN_URL)
 
 
+def test_v6_dynamic_meeting_count_not_fixed_to_eight(monkeypatch, tmp_path):
+    """Reference scraper enumerates tabs from the DOM, not its manifest."""
+    exercise_v6_fixture(monkeypatch, tmp_path, "ok", meeting_count=3)
+
+
+def test_v6_retry_failed_meeting_via_preceding_meeting(monkeypatch, tmp_path):
+    """An unsuccessful third meeting loads the second then retries the third once."""
+
+    def capture(c):
+        meetings = []
+        result = native.fetch_native(c, permit=MagicMock(), observed_meetings=meetings)
+        assert result["value"] == "7"
+        assert len(result["details"]["meetings"]) == len(meetings) == 3
+        dates = [meeting["meeting_date"] for meeting in meetings]
+        assert len(set(dates)) == 3
+        assert dates == sorted(dates)
+        return "quarantined"
+
+    exercise_v6_fixture(monkeypatch, tmp_path, "retry_once", capture=capture, meeting_count=3)
+
+
+def test_v6_retry_exhaustion_is_bounded(monkeypatch, tmp_path):
+    """A second failed attempt does not loop forever or emit partial results."""
+    exercise_v6_fixture(monkeypatch, tmp_path, "retry_exhausted", meeting_count=3)
+
+
+def test_v6_retry_target_even_if_previous_meeting_stays_stale(monkeypatch, tmp_path):
+    """Best-effort N-1 reset must still be followed by the single N retry."""
+
+    def capture(c):
+        meetings = []
+        result = native.fetch_native(c, permit=MagicMock(), observed_meetings=meetings)
+        assert result["value"] == "7"
+        assert len(meetings) == 3
+        return "quarantined"
+
+    exercise_v6_fixture(
+        monkeypatch, tmp_path, "retry_prev_timeout", capture=capture, meeting_count=3
+    )
+
+
+def test_v6_missing_displayed_date_is_not_filled_from_tab(monkeypatch, tmp_path):
+    """The tab title cannot turn an undated probability table into a success."""
+    exercise_v6_fixture(monkeypatch, tmp_path, "missing_date", meeting_count=3)
+
+
+def test_v6_browser_to_reference_json_csv_export(monkeypatch, tmp_path):
+    """Actual Chromium DOM -> validated candidate -> reference-shaped files."""
+    from autoaxe_scraper import fedwatch_archive as archive
+    from autoaxe_scraper.fedwatch_reference import write_snapshots
+
+    def capture(c):
+        meetings = []
+        parsed = native.fetch_native(c, permit=MagicMock(), observed_meetings=meetings)
+        assert parsed["value"] == "7"
+        assert len(meetings) == 8
+        assert meetings[0]["rate_probabilities"][0]["now"] == "93"
+        assert meetings[0]["rate_probabilities"][0]["day1"] == "0"
+        daily, csv_path, count = write_snapshots(
+            meetings, tmp_path / "exports", source_url=archive.ORIGIN
+        )
+        assert count == 16
+        today = datetime.now(UTC).date()
+        assert archive.parse_daily(daily.read_bytes(), snapshot=today, today=today)["value"] == "7"
+        assert archive.parse_history(csv_path.read_bytes(), today=today)["value"] == "7"
+        return "quarantined"
+
+    exercise_v6_fixture(monkeypatch, tmp_path, "ok", capture=capture)
+
+
 def test_v6_native_safe_diagnostic_checkpoint(monkeypatch, tmp_path):
     """Local-only progress reports a phase/count, never a generated session URL."""
     diagnostics = {}
@@ -205,80 +289,37 @@ def test_v6_native_safe_diagnostic_checkpoint(monkeypatch, tmp_path):
     assert diagnostics["checkpoint"] == "complete"
     assert diagnostics["flow_phase"] == "ready"
     assert diagnostics["request_count"] >= 10
-    assert diagnostics["completed_meetings"] == 7
+    assert diagnostics["completed_meetings"] == 8
     assert diagnostics["ease_visible"] == 1
     assert diagnostics["probability_table_visible"] == 1
     assert not any("https" in str(value) for value in diagnostics.values())
+    assert "navigation" in diagnostics and "console" in diagnostics
+    assert diagnostics["interception_enabled"] == 0
+    assert "example.test" in diagnostics["resource_hosts"]
+    assert "status" not in diagnostics
 
 
 def test_native_render_budget_and_provider_resource_policy():
     assert native.STEP_TIMEOUT_MS == 30_000
     assert native.IFRAME_RENDER_TIMEOUT_MS == 180_000
-    assert native.MAX_BROWSER_REQUESTS == 500
+    assert native.MEETING_WAIT_SECONDS == 30
+    assert native.FRAME_POLL_SECONDS == 5
+    assert not hasattr(native, "MAX_BROWSER_REQUESTS")
     deadline = time.monotonic() + 180
     assert 0 < native.iframe_remaining_ms(deadline) <= 30_000
     assert 170_000 < native.iframe_wait_ms(deadline) <= 180_000
     with pytest.raises(SourceBlocked, match="180-second"):
         native.iframe_remaining_ms(time.monotonic() - 1)
 
-    fence = native.NativeFence(contract(), MagicMock())
-    fence.parent_id = "parent"
-    fence.entry_id = "iframe"
-    document = "https://cmegroup-tools.quikstrike.net/User/render.js"
-    xhr = "https://cmegroup-tools.quikstrike.net/optional"
-    for url, kind in ((document, "Script"), (xhr, "XHR")):
-        assert (
-            fence.request(
-                {
-                    "request": {"url": url, "method": "GET"},
-                    "resourceType": kind,
-                    "frameId": "iframe",
-                }
-            )
-            == "resource"
-        )
-    assert fence.response("resource", xhr, 404, []) is False
-    assert (
-        fence.request(
-            {
-                "request": {"url": "https://example.test/escape", "method": "GET"},
-                "resourceType": "XHR",
-                "frameId": "iframe",
-            }
-        )
-        is None
-    )
-    assert (
-        fence.request(
-            {
-                "request": {"url": xhr, "method": "POST", "postData": "{}"},
-                "resourceType": "Fetch",
-                "frameId": "iframe",
-            }
-        )
-        is None
-    )
-
-
-def test_native_optional_resource_transport_failure_is_nonfatal(monkeypatch):
-    fence = native.NativeFence(contract(), MagicMock())
-    guard = native.CDPGuard("ws://127.0.0.1:1", "unused", fence)
-    emitted = []
-    monkeypatch.setattr(guard, "command", lambda *args, **kwargs: emitted.append(args))
-    key = ("session", "request")
-    fence.pending[key] = ("resource", "https://cmegroup-tools.quikstrike.net/optional")
-    guard.paused(
-        key[0],
-        {
-            "requestId": key[1],
-            "request": {"url": fence.pending[key][1], "method": "GET"},
-            "resourceType": "Fetch",
-            "responseErrorReason": "Failed",
-        },
-    )
-    assert fence.error is None and key not in fence.pending
-    assert fence.optional_resource_failures == 1
-    assert emitted[0][0] == "Fetch.failRequest"
+    monitor = native.BrowserDiagnostics(browser.URL, MagicMock())
+    monitor.classify("Refused to load script because of Content Security Policy")
+    monitor.classify("TypeError: sample diagnostic")
+    assert monitor.console["csp"] == 1
+    assert monitor.console["javascript"] == 1
+    # Resource count is observational, not an upper bound on Chromium requests.
+    for _ in range(600):
+        monitor.request(SimpleNamespace(url="https://example.test/script.js"))
+    assert monitor.requests == 600 and monitor.error is None
 
 
 def exercise_v6_fixture(
@@ -290,6 +331,7 @@ def exercise_v6_fixture(
     permission_version=1,
     parent_url=None,
     diagnostics=None,
+    meeting_count=None,
 ):
     """Shared offline upstream for parser tests and the actual worker smoke."""
     with sync_playwright() as pw:
@@ -327,25 +369,43 @@ def exercise_v6_fixture(
     )
     pub = subprocess.check_output([openssl, "pkey", "-in", str(key), "-pubout", "-outform", "DER"])
     pin = base64.b64encode(hashlib.sha256(pub).digest()).decode()
-    c = replace(contract(), permission_version=permission_version, parent_url=parent_url)
+    c = replace(
+        contract(),
+        permission_version=permission_version,
+        parent_url=parent_url,
+        meeting_targets=(),
+    )
     reviewed_parent = parent_url or browser.URL
-    dates = [datetime.now(UTC).date() + timedelta(days=10 + i * 42) for i in range(len(TARGETS))]
+    targets = TARGETS[:meeting_count] if meeting_count is not None else TARGETS
+    dates = [datetime.now(UTC).date() + timedelta(days=10 + i * 42) for i in range(len(targets))]
     links = "".join(
-        f"""<a class="meeting" href="javascript:__doPostBack('{target}','')">"""
+        f'<a class="meeting" id="{target}_lbMeeting" '
+        f"href=\"javascript:__doPostBack('{target}','')\">"
         f"{d.day} {d.month}{d.year % 100:02}</a>"
-        for target, d in zip(TARGETS, dates, strict=True)
+        for target, d in zip(targets, dates, strict=True)
     )
 
     def html(index):
         d = dates[index]
+        displayed_date = (
+            "" if mode == "missing_date" else f'<p id="date">{d.day} {d.month} {d.year}</p>'
+        )
         return (
             f'<form method="post" action="{escape(POST_VIEW)}">'
             '<input type="hidden" name="__EVENTTARGET" id="target">'
             '<input type="hidden" name="__EVENTARGUMENT" value="">' + links + "</form>"
             '<script src="https://example.test/unreviewed.js"></script>'
             '<script>fetch("/unreviewed-api").catch(()=>{})</script>'
-            '<script src="/fixture.js"></script>'
-            f'<div id="rates"><p>EASE</p><p id="date">{d.day} {d.month} {d.year}</p><table>'
+            + (
+                '<img src="/optional-denied.png">'
+                '<script>fetch("/optional-auth").catch(()=>{})</script>'
+                if mode == "optional_denied"
+                else ""
+            )
+            + '<script src="/fixture.js"></script>'
+            f'<div id="rates"><p>EASE</p>{displayed_date}'
+            "<p>" + ("Visible official-format fixture description. " * 17) + "</p>"
+            "<table>"
             '<tr><th rowspan="2">TARGET RATE (BPS)</th><th colspan="4">PROBABILITY(%)</th></tr>'
             "<tr><th>NOW *</th><th>1 DAY<br>1 1 2026</th><th>1 WEEK<br>1 1 2026</th>"
             "<th>1 MONTH<br>1 1 2026</th></tr>"
@@ -356,6 +416,7 @@ def exercise_v6_fixture(
         )
 
     calls = []
+    agents = []
     post_targets = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -378,6 +439,7 @@ def exercise_v6_fixture(
             url = "https://" + self.headers["Host"] + self.path
             calls.append(("GET", url))
             if url == reviewed_parent:
+                agents.append(self.headers.get("User-Agent", ""))
                 self.send(200, f'<iframe id="frame" src="{ENTRY}"></iframe>')
             elif url == ENTRY:
                 if mode == "rate_limit":
@@ -393,7 +455,13 @@ def exercise_v6_fixture(
             elif url == TOOLS:
                 # Cookies are set and returned by the ordinary browser, not by the adapter.
                 if "fixture_session=1" in self.headers.get("Cookie", ""):
-                    self.send(200, "<script>location.assign(" + json.dumps(VIEW) + ")</script>")
+                    self.send(
+                        200,
+                        '<script src="https://example.test/unreviewed.js"></script>'
+                        "<script>if (window.fixtureExternalLoaded) location.assign("
+                        + json.dumps(VIEW)
+                        + ")</script>",
+                    )
                 else:
                     self.send(302, location=LOGIN)
             elif url == LOGIN:
@@ -409,6 +477,14 @@ def exercise_v6_fixture(
                     self.end_headers()
             elif url == VIEW:
                 self.send(200, html(0))
+            elif url == "https://example.test/unreviewed.js":
+                self.send(
+                    200, "window.fixtureExternalLoaded = true;", media="application/javascript"
+                )
+            elif self.path == "/optional-denied.png":
+                self.send(403)
+            elif self.path == "/optional-auth":
+                self.send(401)
             elif self.path == "/fixture.js":
                 target = "'fixture$other'" if mode == "wrong_postback" else "t"
                 self.send(
@@ -426,11 +502,30 @@ def exercise_v6_fixture(
             raw = self.rfile.read(int(self.headers["Content-Length"])).decode()
             calls.append(("POST", url))
             selected = parse_qs(raw).get("__EVENTTARGET", [])
-            if url != POST_VIEW or len(selected) != 1 or selected[0] not in TARGETS[1:]:
+            if (
+                url != POST_VIEW
+                or len(selected) != 1
+                or selected[0]
+                not in (targets if mode in {"stale", "missing_date"} else targets[1:])
+            ):
                 self.send(400)
             else:
                 post_targets.append(selected[0])
-                self.send(200, html(0 if mode == "stale" else TARGETS.index(selected[0])))
+                index = targets.index(selected[0])
+                if mode == "stale":
+                    index = 0
+                elif mode in {"retry_once", "retry_exhausted", "retry_prev_timeout"} and index == 2:
+                    # The first attempt at meeting 3 remains on meeting 2.
+                    # A rollback to meeting 2 must be followed by one retry.
+                    if mode == "retry_exhausted" or post_targets.count(targets[2]) == 1:
+                        index = 1
+                elif (
+                    mode == "retry_prev_timeout"
+                    and index == 1
+                    and post_targets.count(targets[1]) == 2
+                ):
+                    index = 0
+                self.send(200, html(index))
 
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     tls.load_cert_chain(cert, key)
@@ -450,10 +545,13 @@ def exercise_v6_fixture(
     server = TLSServer(("127.0.0.1", 0), Handler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
-    original = BrowserType.launch_persistent_context
+    original = BrowserType.launch
 
     def launch(self, *args, **kwargs):
         port = server.server_port
+        assert not kwargs.get("args"), "Production browser must not filter resources"
+        assert "chromium_sandbox" not in kwargs, "Reference uses browser sandbox default"
+        kwargs["args"] = []
         kwargs["args"] += [
             f"--host-resolver-rules=MAP www.cmegroup.com 127.0.0.1:{port},"
             f"MAP www.cmegroup.cn 127.0.0.1:{port},"
@@ -464,28 +562,23 @@ def exercise_v6_fixture(
         ]
         return original(self, *args, **kwargs)
 
-    monkeypatch.setattr(BrowserType, "launch_persistent_context", launch)
-    observed = []
-    original_pause = native.CDPGuard.paused
-
-    def record(self, sid, event):
-        observed.append(
-            (
-                sid,
-                event["request"]["method"],
-                event["request"]["url"],
-                event.get("responseStatusCode"),
-            )
-        )
-        return original_pause(self, sid, event)
-
-    monkeypatch.setattr(native.CDPGuard, "paused", record)
+    monkeypatch.setattr(BrowserType, "launch", launch)
     monkeypatch.setattr(browser, "public_addresses", lambda host: ["203.0.113.1"])
     monkeypatch.setenv("AUTOAXE_FEDWATCH_EGRESS_VERIFIED", "1")
     if parent_url is not None:
         monkeypatch.setenv("AUTOAXE_FEDWATCH_CN_EGRESS_VERIFIED", "1")
+    if mode in ("unexpected_login", "foreign_redirect"):
+        monkeypatch.setattr(native, "IFRAME_RENDER_TIMEOUT_MS", 3000)
+    if mode in {"stale", "missing_date"}:
+        monkeypatch.setattr(native, "MEETING_WAIT_SECONDS", 1)
+    elif mode in {"retry_once", "retry_exhausted", "retry_prev_timeout"}:
+        # Browser form POST and DOM reload use a genuine local TLS server.
+        # One second is vulnerable to scheduling jitter under full-suite load.
+        monkeypatch.setattr(native, "MEETING_WAIT_SECONDS", 3)
+    monkeypatch.setattr(native, "FRAME_POLL_SECONDS", 0.05)
+    monkeypatch.setattr(native, "IFRAME_RENDER_TIMEOUT_MS", 3500)
     try:
-        if mode == "ok":
+        if mode in ("ok", "optional_denied", "retry_once", "retry_prev_timeout"):
             if capture is None:
                 result = (
                     native.fetch_native(c, permit=MagicMock(), diagnostics=diagnostics)
@@ -493,29 +586,20 @@ def exercise_v6_fixture(
                     else fedwatch.fetch_fedwatch(c, permit=MagicMock())
                 )
                 assert result["value"] == "7"
-                assert len(result["details"]["meetings"]) == len(TARGETS)
+                assert len(result["details"]["meetings"]) == len(targets)
             else:
                 assert capture(c) == "quarantined"
-            assert post_targets == list(TARGETS[1:])
+            expected_posts = (
+                [targets[1], targets[2], targets[1], targets[2]]
+                if mode in {"retry_once", "retry_prev_timeout"}
+                else list(targets[1:])
+            )
+            assert post_targets == expected_posts
             assert ("GET", "https://cmegroup-tools.quikstrike.net/fixture.js") in calls
             assert ("POST", POST_VIEW) in calls
-            parent = next(
-                sid
-                for sid, method, url, code in observed
-                if method == "GET" and url == reviewed_parent and code == 200
-            )
-            child = next(
-                sid
-                for sid, method, url, code in observed
-                if method == "POST" and url == POST_VIEW and code == 200
-            )
-            assert child != parent
-            assert (
-                child,
-                "GET",
-                "https://cmegroup-tools.quikstrike.net/fixture.js",
-                200,
-            ) in observed
+            from autoaxe_scraper.fedwatch_reference import USER_AGENT
+
+            assert agents == [USER_AGENT]
         elif capture is not None:
             assert mode == "rate_limit"
             assert capture(c) == "failed"
@@ -523,24 +607,34 @@ def exercise_v6_fixture(
             assert ("GET", TOOLS) not in calls
             assert not post_targets
         else:
-            with pytest.raises(SourceBlocked) as failure:
+            with pytest.raises((SourceBlocked, SchemaChanged)) as failure:
                 fedwatch.fetch_fedwatch(c, permit=MagicMock())
             if mode == "unexpected_login":
-                assert "redirect chain changed" in str(failure.value)
+                assert "render deadline" in str(failure.value)
             elif mode == "foreign_redirect":
-                assert "redirect outside reviewed chain" in str(failure.value)
+                assert "render deadline" in str(failure.value)
             elif mode == "wrong_postback":
-                assert "postback target changed" in str(failure.value)
-                assert not any(method == "POST" for method, _ in calls)
+                assert getattr(failure.value, "status", None) == 400
+                assert ("POST", POST_VIEW) in calls
             elif mode == "rate_limit":
                 assert getattr(failure.value, "status", None) == 429
                 assert getattr(failure.value, "retry_header", None) == "1800"
             else:
-                assert ("POST", POST_VIEW) in calls, str(failure.value)
-        assert ("GET", "https://example.test/escape") not in calls
-        assert ("GET", "https://example.test/unreviewed.js") not in calls
-        # A browser-originated same-provider GET is now allowed to complete
-        # (its fixture 404 remains non-fatal); no external origin is allowed.
+                assert isinstance(failure.value, SchemaChanged)
+                assert "selected meeting did not update" in str(failure.value)
+                assert ("POST", POST_VIEW) in calls
+            if mode == "retry_exhausted":
+                assert post_targets == [targets[1], targets[2], targets[1], targets[2]]
+            if mode == "stale":
+                assert post_targets == [targets[1], targets[0], targets[1]]
+            if mode == "missing_date":
+                assert post_targets == [targets[0]]
+        if mode in ("ok", "optional_denied"):
+            assert ("GET", "https://example.test/unreviewed.js") in calls
+        if mode == "optional_denied":
+            assert ("GET", "https://cmegroup-tools.quikstrike.net/optional-denied.png") in calls
+            assert ("GET", "https://cmegroup-tools.quikstrike.net/optional-auth") in calls
+        # Ordinary resources may load, including the separately mapped fixture CDN.
         if mode in ("ok", "stale", "wrong_postback"):
             assert ("GET", "https://cmegroup-tools.quikstrike.net/unreviewed-api") in calls
         if mode == "unexpected_login":

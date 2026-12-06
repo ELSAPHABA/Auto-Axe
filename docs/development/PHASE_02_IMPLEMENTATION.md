@@ -1,6 +1,12 @@
 # Phase 2 — 지표·격리 스크래퍼·대시보드 개발 결과
 
-2026-11-27 KST. 원본 [Phase 계획](PHASE_PLAN.md) §5의 P2.1~P2.8을 변경하지 않는다. [상세 세션 기록](../../.ai-context/phases/phase-02/2026-11-27-01.md) · [별도 트러블슈팅](../troubleshooting/phase-02.md) · [전체 운영 맥락](../../.ai-context/CONTEXT.md).
+**2026-12-06 현재 기준 문서:** [Phase 2 전체 진행 현황·실측/E2E 근거·잔여 게이트](PHASE_02_STATUS_20261206.md)를 먼저 참조한다. 이 문서의 **아래 날짜별 기록과 초기 상태표는 당시의 역사적 기준**이므로 최신 구현/운영 판정으로 읽지 않는다. Phase 2 전체 종료는 `VALIDATION_PENDING`, 공급자별 실제 운영 허가는 별도다. 원본 [Phase 계획](PHASE_PLAN.md) §5의 P2.1~P2.8을 변경하지 않는다. [상세 세션 기록](../../.ai-context/phases/phase-02/2026-11-27-01.md) · [별도 트러블슈팅](../troubleshooting/phase-02.md) · [전체 운영 맥락](../../.ai-context/CONTEXT.md).
+
+## 2026-12-06 통합 진행 기록 — Phase 2 우선 문서
+
+- [**현행 P2.1~P2.8 상태표, 공급자별 실제 수신/격리 DB/API, 증거와 차단 요건**](PHASE_02_STATUS_20261206.md): 12월 3~6일 Binance Spot/Metals/Oil/Ratios/QQQ, MEXC REST/Protobuf, Treasury, Toss, VIX/Yahoo, SEIBro, CNN, PizzINT, DRAM, CME 공식/Archive를 각각 구별한다.
+- [**CME 직접 v6 Chromium 변경 및 12월 6일 부분 실측**](../indicator-collection/CME_NATIVE_BROWSER_20261206.md): 163개 브라우저 요청, 렌더링 성공, 3개 회의 처리 후 4번째 갱신 판정 실패. **전체 확률 스냅샷 저장 없음.** 후속 화면 날짜 필수·30초 대기·N−1→N 단일 재시도는 오프라인만 검증했다.
+- 테스트 근거와 한계는 새 통합 기록 §4~§5에 구분하여 보존한다. 이력적 fixture 및 일회용 인프라 시험을 실제 운영·라이선스/장기 수집 완료로 바꾸지 않는다. Phase 3은 병행 `IN_PROGRESS`이며 미완료 Phase 2 gate를 면제하지 않는다.
 
 ## 최신 사용자 변경 — Session 51
 

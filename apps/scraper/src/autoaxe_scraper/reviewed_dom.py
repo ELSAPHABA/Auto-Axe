@@ -156,7 +156,11 @@ def load_contract(source: str) -> DOMContract:
         ):
             raise SchemaChanged("reviewed futures price header required")
         if data["meeting_date_format"] not in (
-            ("numeric_dmy",) if grouped_flow else ("iso", "day_month_year")
+            ("numeric_dmy", "auto")
+            if native_flow
+            else ("numeric_dmy",)
+            if grouped_flow
+            else ("iso", "day_month_year")
         ):
             raise SchemaChanged("reviewed meeting date format required")
         if session_flow and (
@@ -172,7 +176,7 @@ def load_contract(source: str) -> DOMContract:
             now_header = data["current_probability_header"]
             if (
                 not isinstance(targets, list)
-                or not 1 <= len(targets) <= 24
+                or not (0 if native_flow else 1) <= len(targets) <= 24
                 or any(
                     not isinstance(t, str)
                     or len(t) > 256

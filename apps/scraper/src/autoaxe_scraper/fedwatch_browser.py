@@ -496,6 +496,12 @@ def fetch_rendered(contract: DOMContract, *, permit: Callable[[], None]) -> dict
         raise SourceBlocked("independent CME China egress not verified")
     if os.getenv("AUTOAXE_FEDWATCH_EGRESS_VERIFIED") != "1" or not contract.frame_url:
         raise SourceBlocked("restricted FedWatch egress and reviewed frame required")
+    if contract.native_redirect_flow:
+        # v6 uses a normal Chromium browser: no request fence or pre-resolving
+        # provider hosts. Operational egress and the verified manifest remain.
+        from autoaxe_scraper.fedwatch_native import fetch_native
+
+        return fetch_native(contract, permit=permit)
     fence = Fence(
         contract.frame_url,
         contract.postback_target,
@@ -508,10 +514,6 @@ def fetch_rendered(contract: DOMContract, *, permit: Callable[[], None]) -> dict
     for host in sorted(fence.hosts):
         public_addresses(host)
     permit()
-    if contract.native_redirect_flow:
-        from autoaxe_scraper.fedwatch_native import fetch_native
-
-        return fetch_native(contract, permit=permit)
     results: list[dict[str, Any]] = []
     errors: list[Exception] = []
     try:

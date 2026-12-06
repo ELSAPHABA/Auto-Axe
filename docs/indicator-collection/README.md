@@ -1,6 +1,6 @@
 # Auto-Axe — 무료 시장 데이터 수집 설계
 
-> 무료 데이터만 수집한다. 원자산·계약 종류·시각·권한을 구분한다. 저장소의 코드는 수집 PoC이며 운영 수집기 및 주문 기능은 미구현이다.
+> 무료 데이터만 수집한다. 원자산·계약 종류·시각·권한을 구분한다. 일부 수집기는 실제 공개 원본→일회용 PostgreSQL·인증 API까지 기술 검증했지만 **운영 상시 수집, 공급자별 사용 허가, 실주문 연결까지 승인·검증된 것은 아니다**. [2026-12-06 전체 Phase 2 현황과 증거/미완료 게이트](../development/PHASE_02_STATUS_20261206.md)를 우선 참조한다.
 
 ## 수집 정책
 
@@ -84,10 +84,10 @@ python docs/examples/realtime_collector.py treasury-five
 
 ## 나스닥 100 선물·연동상품 실시간 수집 후보
 
-- **MEXC `NAS100_USDT`**: 공개 Futures WebSocket 저지연 시장 시세 후보. **CME NQ가 아닌 지수 연동 영구선물**이며 Protobuf 기반 WebSocket 전환 및 실측 지연 검증 필요.
-- **Binance `QQQUSDT`**: QQQ ETF 연동 영구선물로 별도 참고 시계열.
+- **MEXC `NAS100_USDT`**: **CME NQ가 아닌 지수 연동 영구선물**. 2026-12-06 REST·Protobuf WS 실수신 및 일회용 DB/API/재시작 검증, 실시간성·운영 권한은 미확인. [실측](./MEXC_NAS100_LIVE_20261206.md).
+- **Binance `QQQUSDT`**: QQQ ETF 연동 영구선물로 별도 참고 시계열. 2026-12-06 REST 수집기/일회용 DB/API 및 WS 14건 *진단* 검증, WS 운영 적재는 미구현. [실측](./BINANCE_QQQ_LIVE_20261206.md).
 - **Yahoo Finance `NQ=F`**: 실제 CME NQ 선물의 무료 **지연** 1분봉 비교값. 유료 CME 직접 실시간 피드는 기본 범위에서 제외.
-- **문서 조사만 완료**, 실제 NAS100/QQQ WS 연결 및 Auto-Axe 수집기 구현은 아직 수행하지 않음. [데이터 소스·API·상세 검증 계획](./Nasdaq100_Futures_Data_Sources.md).
+- 위 검증은 각 연동 영구선물의 기술적 수신과 독립 시계열 동작에 한정한다. CME NQ 실제 지수의 무지연 직접 취득 또는 운영 데이터 라이선스 검증으로 보지 않는다. [초기 데이터 소스 비교 문서](./Nasdaq100_Futures_Data_Sources.md).
 
 ## 미국 주식·ETF 누적 거래량 1초 수집
 

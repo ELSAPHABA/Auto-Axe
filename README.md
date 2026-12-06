@@ -11,6 +11,7 @@ NH나무 OpenAPI 알고리즘 &amp; 패턴 매매 퀀트 시스템
 - [Phase 0 개발 환경 및 검증](docs/development/PHASE_00_ENVIRONMENT.md)
 - [Phase 1 데이터 수집·저장 구현](docs/development/PHASE_01_IMPLEMENTATION.md)
 - [Phase 2 지표·격리 스크래퍼·대시보드 구현](docs/development/PHASE_02_IMPLEMENTATION.md)
+- [Phase 2 최신 진행 현황·실측·남은 검증 (2026-12-06)](docs/development/PHASE_02_STATUS_20261206.md)
 - [개발 트러블슈팅](docs/troubleshooting/README.md)
 
 ## 개발 환경 (Phase 2)
