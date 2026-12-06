@@ -1,5 +1,14 @@
 # Phase 3 트러블슈팅
 
+## TS-03-69 — 전역 시각 정렬의 대안: 시장 DB 참여 트랜잭션성 Publisher Journal
+
+- 배경: Session73까지 `ops.outbox.created_at`, `envelope.committed_at`, UUID 및 per-series version은 서로 다른 producer 트랜잭션의 확정된 커밋 순서를 제공하지 않는다. PostgreSQL `nextval()`은 트랜잭션 롤백에 되돌아가지 않으며, 별도 시리즈의 `INSERT` 시점 번호만으로는 커밋 순서를 증명할 수 없다.
+- 설계/조치: migration 0068, `ops.outbox AFTER INSERT` 트리거가 `market.observation.recorded` 원본만 처리한다. security-definer 함수는 이벤트 ID/source/version 필드를 NULL-safe `IS DISTINCT FROM`으로 비교하고 **시장 DB의 한 행** `market.publisher_commit_counter`를 UPDATE한 후 같은 트랜잭션의 `market.publisher_journal`에 ordinal·원본 ID·저장 당시 JSONB 텍스트 SHA-256을 삽입한다. 카운터 행 잠금은 커밋/롤백까지 유지돼 참여 트랜잭션의 발행 순번이 커밋 순서를 역전하지 못한다. DB reader는 별도 뷰만 읽고 batch ordinal/해시/원본 identity 검증을 한다.
+- 최초 폐기 PG17 검증에서 테스트용 `UST_10Y`가 `yfinance` source storage gate에서 거부돼 소스별 기존 fixture 권한을 명시 설정했다. 다음 실행에서 빈 오브젝트 Outbox 삽입이 허용되는 결함을 발견했으며, 원인은 SQL의 NULL 비교가 UNKNOWN을 만들어 `IF`를 통과하는 점으로 확인됐다. `IS DISTINCT FROM`으로 수정해 **필수 필드 누락도 거부**하고 재검증했다. 저장/거래 권한은 전용 폐기 fixture에서만 사용함.
+- 기존 회귀의 원본 결손 주입 테스트에서 관리자 권한으로 `ops.outbox`를 삭제한다. 새 Journal에 Outbox 외래키를 두면 삭제 자체가 거부돼 결손 전파 계약이 검증되지 않는다. Journal에는 기존 event ID만 독립적으로 보존하고, 읽기 전용 view JOIN의 누락/ordinal gap 및 counter head의 불일치를 검사하도록 변경했다. 삭제됐다고 Journal 이력을 함께 cascade하는 방법도 기각했다. 전용 PG17 테스트에 **마지막 Outbox 원본 삭제→tail gap 거부**를 추가했다.
+- 잔여: Journal은 migration 전 원본을 소급 포함하지 않으며, 서로 다른 DB·외부 provider 자체의 발생순서나 동일 트랜잭션 내 단계별 시장 상태를 제공하지 않는다. **소비자 측 durable inbox/ack/checkpoint 및 DRY_RUN 트랜잭션 연결 미구현**. 이 기능만으로 Session68~73의 원본 gap/multi-head 차단을 풀면 안 된다. 다른 역할로의 DDL/권한 변경 및 실서비스 활성화·실거래를 실시하지 않았다. [Session74](../../.ai-context/phases/phase-03/2026-12-06-74.md) 참조.
+- 최종 검증: 전용 PG17 Journal **1 passed (21.93s)**, 기존 복수 Group PG17 **1 passed (29.03s)**, 원본 Group/Clock PG17 **1 passed/1 deselected (300.00s)**, Ingress Anchor 원본 삭제 PG17 **1 passed (95.44s)**, Market Ingress checkpoint 원본 삭제 PG17 **1 passed/2 deselected (38.13s)**, 전체 비통합 **639 passed/43 deselected (24.92s)**, Ruff/포맷/mypy 171파일 통과. 각 시험의 deprecation 경고 2건 및 상세 명령은 Session74 기록 참조.
+
 ## TS-03-68 — Outbox 전역 커밋 순서 부재 및 재시작 Receipt 복구 증거
 
 - 조사: `market.ops.outbox`는 `(origin_db,aggregate_type,aggregate_id,aggregate_version)` 유일 제약과 per-series 버전 정보를 제공한다. `market.workflow_observation_events`는 해당 원본에 대한 읽기 전용 뷰이며, `ops.consumer_inbox`/`ops.checkpoints`도 aggregate 단위 버전 증분을 검증한다. `created_at` 및 envelope `committed_at`은 커밋 전 트랜잭션 안에서 취득한 시각으로, 여러 독립 producer의 확정된 전역 사건 선후 순번이 아니다.

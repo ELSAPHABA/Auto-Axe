@@ -299,6 +299,14 @@ apps/backend/.venv/Scripts/python.exe -m pytest apps/backend/tests/test_workflow
 - **증명 범위:** 원본 시장 Outbox의 `aggregate_version`은 **시리즈별 버전**이다. `ops.outbox.created_at`, envelope `committed_at` 등은 서로 다른 DB 트랜잭션의 확정된 **전역 커밋 순번을 제공하지 않는다**. 따라서 감사 성공은 *관측한 Receipt 체인의 내부 일관성 및 현재 head와의 버전 경계* 확인일 뿐, 중단 중 발생한 미관측 상태·잠재적 중간 Stop의 무손실 복구, 공급자 간 전역 순서, cross-DB atomicity 또는 실시간 운영 보장을 뜻하지 않는다. Head gap 발견 시 기준점을 임의 갱신하지 말고 중단 원인을 조사한 후 **새 승인/등록 Run** 여부를 별도로 판단한다.
 - 검증·제한 사항은 [Session73 원장](../../.ai-context/phases/phase-03/2026-12-06-73.md), `test_workflow_interrupt_recovery.py`, 폐기 PostgreSQL17 `test_workflow_interrupt_multi_group_db.py`를 참조한다. 이미 중지된 Run의 CLI는 기존대로 `stopped`를 반환하며 사후 감사를 성공으로 표시하지 않는다. 새 서비스 자동 배포·시장 transport 활성화·실주문 없음.
 
+## 신규 Market Publisher Journal — DB 트랜잭션 발행 순번 (Session 74)
+
+- 신규 마이그레이션 **0068**은 Market DB 내부의 `market.observation.recorded` Outbox INSERT에 트리거를 추가한다. 동일 Market DB의 별도 시리즈라도 트리거가 트랜잭션성 단일 카운터 행을 UPDATE하여 잠근 후 `market.publisher_journal`에 연속된 `ordinal`, 원본 `event_id`/series/version, 저장 당시 Outbox envelope의 SHA-256을 기록한다. **롤백 시 카운터와 Journal도 함께 롤백**되어 번호 구멍을 남기지 않는다. 후행 발행 트랜잭션은 선행 커밋/롤백 전에 후속 순번을 확정하지 못한다.
+- Journal은 **마이그레이션 이후 참여한 동일 DB의 커밋된 Outbox 이벤트에 한정**한다. 0068 이전 Outbox는 소급 배정하지 않는다. 서로 다른 공급자 자체의 실제 발생 시각/도착 순서, 서로 다른 DB의 커밋 순서, 관측하지 못한 역사적 건강/시장 상태가 증명되는 것이 아니다. 하나의 트랜잭션에 이벤트를 여러 개 기록하면 순번은 구분되지만 두 이벤트는 동시에 보이므로 중간에 별도 커밋된 시장 상태가 존재하지 않는다.
+- 원본 전용 Market READ 계정은 `market.publisher_journal_events` 읽기 전용 뷰와 `market.publisher_commit_counter`만 조회할 수 있다. 내부 `market_publisher_journal.read_committed(market, after=N, limit=100)`는 최대 256개 단위로 **연속 순번·event ID·원본 series/version·현재 envelope 해시**를 검증한다. 원본 시장 가격/value나 운영 계정 비밀을 복제하지 않으며 저널 INSERT/UPDATE/DELETE 권한은 제공하지 않는다.
+- **중요한 미지원 범위:** Session74는 발행측 순번과 읽기 전용 증거만 구축한다. 실제 DRY_RUN Receipt/Inbox의 중간 상태를 복원·배달하거나 별도 DB와 원자 커밋하는 소비자/ack/checkpoint 경로는 아직 연결하지 않았다. 따라서 기존 Session68~73의 `--capture-next-...`·`--audit-multi-group-recovery`는 Journal 순번을 근거로 동시 변경을 성공 처리하지 않으며 **기존 Fail-Closed를 유지**한다. 전송·확인·복구 계약은 후속 단계에서 별도 승인/검증 필요. 운영 DB migration 실행, 실데이터 공급자 호출, Compose 배포, 실주문 없음.
+- [Session74 세션 원장](../../.ai-context/phases/phase-03/2026-12-06-74.md), [Publisher Journal PG17](../../apps/backend/tests/test_market_publisher_journal.py) 테스트 참조.
+
 ## 독립 Market Ingress 즉시 갱신 (Session 39)
 
 - 0054 이후 신규 run에 `python -m autoaxe.entrypoints.workflow_market_ingress_cli <run_id> --enroll --refresh-scope yahoo-treasury`로 명시 등록. Ingress와 Clock 명령은 기존대로; event worker에 `--evaluate --refresh-scope yahoo-treasury` 및 AUTOAXE_MARKET_RUNTIME_DSN 설정. 기존 scope 없는 등록은 변경할 수 없고 새 run이 필요하다.
