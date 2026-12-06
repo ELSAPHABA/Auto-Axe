@@ -1404,6 +1404,7 @@ def enrolled_interrupt_snapshot(
     *,
     capture_only: bool = False,
     market_event_only: bool = False,
+    market_vector_only: bool = False,
 ) -> tuple[bool, bool, mixed.Capture | None, str] | None:
     """Evaluate Stop using its immutable enrollment, not ordinary replay state."""
     from autoaxe.infrastructure import workflow_interrupt_receipts as receipts
@@ -1419,11 +1420,15 @@ def enrolled_interrupt_snapshot(
         raise PermissionDenied("interrupt enrollment authority changed")
     policies, _, deps = mixed.contracts(payload, body)
     next_origin = None
-    if market_event_only:
+    next_vector = None
+    if market_event_only or market_vector_only:
         if not capture_only:
             raise ValueError("committed event capture is receipt-only")
-        next_origin = receipts.next_market_event(mode, market, proof, seed, deps)
-        if next_origin is None:
+        if market_vector_only:
+            next_vector = receipts.next_market_vector(mode, market, proof, seed, deps)
+        else:
+            next_origin = receipts.next_market_event(mode, market, proof, seed, deps)
+        if next_origin is None and next_vector is None:
             return False, False, None, pin
     latest_receipt = None
     latest_clear = False
@@ -1465,6 +1470,8 @@ def enrolled_interrupt_snapshot(
                 or (event_ref.series_version, event_ref.event_id) != (version, event_id)
             ):
                 raise store.Conflict("interrupt market ingress event not currently ready")
+        if next_vector is not None:
+            event_ref = receipts.verify_market_vector(captured, next_vector[1], next_vector[0])
         receipts.append(mode, proof, captured, now, event_origin=event_ref)
         return False, False, captured, pin
     if latest_receipt is not None and latest_receipt.as_of == now:
@@ -1518,16 +1525,34 @@ def replay(
     interrupt_only: bool = False,
     capture_interrupt: bool = False,
     capture_market_event: bool = False,
+    capture_market_vector: bool = False,
 ) -> MixedSequenceResult | None:
     if (
-        sum((clock_only, automatic, interrupt_only, capture_interrupt, capture_market_event)) > 1
+        sum(
+            (
+                clock_only,
+                automatic,
+                interrupt_only,
+                capture_interrupt,
+                capture_market_event,
+                capture_market_vector,
+            )
+        )
+        > 1
         or (
-            (clock_only or automatic or interrupt_only or capture_interrupt or capture_market_event)
+            (
+                clock_only
+                or automatic
+                or interrupt_only
+                or capture_interrupt
+                or capture_market_event
+                or capture_market_vector
+            )
             and body is not None
         )
         or (dispatch_writer is not None and dispatch_context is not None)
         or (
-            (interrupt_only or capture_interrupt or capture_market_event)
+            (interrupt_only or capture_interrupt or capture_market_event or capture_market_vector)
             and (dispatch_writer is not None or dispatch_context is not None)
         )
     ):
@@ -1540,6 +1565,7 @@ def replay(
         or interrupt_only
         or capture_interrupt
         or capture_market_event
+        or capture_market_vector
     )
     if append and (fixture.stopped or fixture.evaluation_seq):
         raise store.Conflict("mixed sequence requires fresh active run")
@@ -1580,13 +1606,20 @@ def replay(
         (run_id, request_id),
     ).fetchone()
     independent = None
-    if (interrupt_only or capture_interrupt or capture_market_event) and (
+    if (interrupt_only or capture_interrupt or capture_market_event or capture_market_vector) and (
         not action_mode or target is not None
     ):
         raise store.Conflict("independent interrupt requires enrolled action run")
     if (
         action_mode
-        and (automatic or clock_only or interrupt_only or capture_interrupt or capture_market_event)
+        and (
+            automatic
+            or clock_only
+            or interrupt_only
+            or capture_interrupt
+            or capture_market_event
+            or capture_market_vector
+        )
         and target is None
     ):
         # Terminal safety precedes even ordinary history integrity and clock
@@ -1600,12 +1633,13 @@ def replay(
             digest,
             auth_version,
             now,
-            capture_only=capture_interrupt or capture_market_event,
+            capture_only=capture_interrupt or capture_market_event or capture_market_vector,
             market_event_only=capture_market_event,
+            market_vector_only=capture_market_vector,
         )
         if independent is not None and independent[1]:
             return None
-    if interrupt_only or capture_interrupt or capture_market_event:
+    if interrupt_only or capture_interrupt or capture_market_event or capture_market_vector:
         if independent is None:
             raise store.Conflict("independent interrupt requires enrollment proof")
         return None

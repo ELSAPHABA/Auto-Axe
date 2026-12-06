@@ -269,6 +269,90 @@ def next_market_event(
     return sid, row[0], outbox[0]
 
 
+def next_market_vector(
+    mode: Connection[Any],
+    market: Connection[Any],
+    proof: interrupt.Enrollment,
+    seed: sequence.Frame,
+    deps: dict[str, tuple[str, int]],
+) -> tuple[tuple[str, int, str], sequence.Frame | Receipt] | None:
+    """Witness one serial source advance across a fully pinned scalar vector.
+
+    Different source commits in the same snapshot have no proven global
+    ordering. Never turn them into a synthetic sequential Stop evaluation.
+    """
+    if not 2 <= len(deps) <= 32 or seed.reason != "ready" or seed.scalars.keys() != deps.keys():
+        raise store.Conflict("interrupt market vector requires complete ready scalar seed")
+    _, _, last, _ = bounds(mode, proof)
+    if last is not None and (
+        last.event_origin is None or last.scalars.keys() != deps.keys() or not last.active
+    ):
+        raise store.Conflict("interrupt market vector mixed receipt lanes")
+    baseline: sequence.Frame | Receipt = last if last is not None else seed
+    changed: list[tuple[str, int, str]] = []
+    # Read *every* source head from the same repeatable-read market snapshot,
+    # even when an earlier source has not advanced.
+    for sid in sorted(deps):
+        row = market.execute(
+            "SELECT version FROM market.series_versions WHERE series_id=%s", (sid,)
+        ).fetchone()
+        version = baseline.scalars[sid].series_version
+        if row is None or row[0] < version:
+            raise store.Conflict("interrupt market vector source version regressed")
+        if row[0] > version + 1:
+            raise store.Conflict("interrupt market vector skipped source event")
+        if row[0] == version + 1:
+            outbox = market.execute(
+                "SELECT event_id::text FROM market.workflow_observation_events "
+                "WHERE series_id=%s AND series_version=%s",
+                (sid, row[0]),
+            ).fetchone()
+            if outbox is None:
+                raise store.Conflict("interrupt market vector original event missing")
+            changed.append((sid, row[0], outbox[0]))
+    if len(changed) > 1:
+        raise store.Conflict("interrupt market vector unordered simultaneous source events")
+    return (changed[0], baseline) if changed else None
+
+
+def group_origins(frames: tuple[groups.Frame, ...]) -> tuple[Any, ...]:
+    """Ignore time-dependent policy.as_of; compare only immutable group inputs."""
+    return tuple(
+        sorted(
+            (
+                frame.group_checksum,
+                tuple(sorted(frame.permissions.items())),
+                tuple(sorted(frame.pairs.items())),
+            )
+            for frame in frames
+        )
+    )
+
+
+def verify_market_vector(
+    captured: mixed.Capture | None,
+    baseline: sequence.Frame | Receipt,
+    origin: tuple[str, int, str],
+) -> sequence.ScalarRef:
+    """Reject non-event changes or missing group/series proof in one snapshot."""
+    refs, frames = vector(captured)
+    sid, version, event_id = origin
+    if (
+        captured is None
+        or refs.keys() != baseline.scalars.keys()
+        or group_origins(frames) != group_origins(baseline.groups)
+    ):
+        raise store.Conflict("interrupt market vector incomplete or unobserved group advance")
+    for key, ref in refs.items():
+        previous = baseline.scalars[key]
+        if key == sid:
+            if (ref.series_version, ref.event_id) != (version, event_id):
+                raise store.Conflict("interrupt market vector advanced event not ready")
+        elif ref != previous:
+            raise store.Conflict("interrupt market vector unchanged source modified")
+    return refs[sid]
+
+
 def pending(
     mode: Connection[Any],
     proof: interrupt.Enrollment,

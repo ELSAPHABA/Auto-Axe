@@ -255,6 +255,15 @@ apps/backend/.venv/Scripts/python.exe -m pytest apps/backend/tests/test_workflow
 - **범위 한계:** 단일 scalar 현재-head 이벤트만 입증한다. `as_of`는 DB 관측 시각이며 원래 event 발생 시각이 아니다. DB 간 원자 커밋·전역 이벤트 순서·과거 health 복원·중간 이벤트의 완전한 lossless 수신을 주장하지 않는다. Group 변화, 여러 scalar/provider, 동시에 들어오는 이벤트는 후속 범위다. Gap 후 기준점을 임의 변경하거나 backfill하지 않는다.
 - 단위 테스트 `test_workflow_interrupt_market_event.py`, 격리 PG17 `test_workflow_group_sequence.py`의 Session68 시나리오가 검증 근거다. 운영 배포·권한 활성화는 별도 승인 사항이다.
 
+## 다중 스칼라의 순차 검증 Market 이벤트 → Interrupt FIFO (Session 69)
+
+- **명시적 선택 명령:** immutable enrollment proof를 갖는 신규 Action Mixed Run에 서로 다른 scalar 의존성이 2~32개이고 모든 seed scalar 원본이 ready일 때만 `python -m autoaxe.entrypoints.workflow_mixed_clock_cli <run_id> --capture-next-market-vector --once` 사용. 선택적 반복 `--capture-next-market-vector --interval 5`는 기존 DB outbox를 검사하는 주기이지 provider의 실제 수집 주기가 아니다. `--capture-next-market-event`(Session68 단일 scalar)와 `--capture-interrupt`(명시 스냅샷)는 변경되지 않는다.
+- 같은 read-only repeatable-read market snapshot에서 모든 의존성의 현재 source head를 **전수 확인**한다. 등록 seed 또는 직전 event-origin Receipt와 비교하여 **정확히 한 source만 +1**, 나머지는 이전과 동일하고 해당 source의 실제 outbox event ID 및 현재 ready observation ID/revision/권한/매핑/해시를 일치 검증한 경우에만 append한다. 그룹이 있는 Mixed 그래프에서는 group pair 원본·권한이 앞선 원본과 같아야 한다. 이 Receipt는 변경 source의 선택적 `event_origin`과 전체 verified scalar/group 참조 스냅샷을 보존한다. 별도 migration·시장 숫자 값 복사 없음.
+- 모든 scalar head가 그대로면 `idle`(새 scalar 사건이 없다는 뜻만 있으며 Group/원본 품질 전체의 정상 증거는 아님), 재시도는 중복 Receipt 없음. 어느 한 시리즈에서 2개 이상 버전이 진행됐거나 원본 결손/권한 불명, 동일 snapshot에 둘 이상 소스가 함께 전진, 이전 수동/단일 source Receipt와 혼용, 신규 scalar 이벤트 수신 시 그룹 원본 변화 또는 다른 시리즈의 예상 밖 변경이면 오류로 **실패한 수신 전체를 rollback**한다. 서로 다른 공급원의 event time이나 전역 commit order를 자의로 정렬하지 않는다.
+- 수신은 Stop 평가가 아니다. 기존 `--interrupt-only` 또는 등록된 Mixed worker가 관측 Receipt의 FIFO 순서로 평가하며 첫 번째 증명된 Stop에서 종료하고 이후 suffix는 미소비로 남긴다. DB 관측 `as_of`는 원래 공급자 사건 시각과 다르다. 한 스냅샷 안에서 여러 source가 동시에 전진한 경우, 그 사이의 가능한 Stop을 알 수 없으므로 두 값을 하나의 성공 이벤트로 합성하지 않는다.
+- Session69 범위는 **직렬 관측된 다중 scalar 원본**까지다. Group 자체의 새 원본 이벤트, 동시 다중 source의 올바른 도착 순서, 놓친 중간 관측의 무손실 복원, outbox와 DRY_RUN 간 원자 분산 트랜잭션, 실제 source transport·운영 부하·실거래는 여전히 미지원이다. 출처별 승인/건강/저장·trading gate가 없는 경우 임의로 허가하거나 사용하지 않는다. 새 자동 서비스/권한은 설치·배포하지 않았다.
+- 테스트: `apps/backend/tests/test_workflow_interrupt_market_event.py`(출처 버전·동시성·혼합 lane·그룹 불변성) 및 폐기 PostgreSQL17 `apps/backend/tests/test_workflow_group_sequence.py`(두 스칼라 교대 event, 중복, Stop 및 미소비 suffix, 동시 전진/결손 rollback). [Session69 기록](../../.ai-context/phases/phase-03/2026-12-06-69.md)에서 실제 검증 결과를 확인한다.
+
 ## 독립 Market Ingress 즉시 갱신 (Session 39)
 
 - 0054 이후 신규 run에 `python -m autoaxe.entrypoints.workflow_market_ingress_cli <run_id> --enroll --refresh-scope yahoo-treasury`로 명시 등록. Ingress와 Clock 명령은 기존대로; event worker에 `--evaluate --refresh-scope yahoo-treasury` 및 AUTOAXE_MARKET_RUNTIME_DSN 설정. 기존 scope 없는 등록은 변경할 수 없고 새 run이 필요하다.

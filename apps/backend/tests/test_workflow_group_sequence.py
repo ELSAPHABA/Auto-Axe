@@ -2311,6 +2311,181 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
                     "SELECT count(*) FROM workflow.committed_interrupt_receipts WHERE run_id=%s",
                     (gap_bridge_run,),
                 ).fetchone() == (0,)
+            # Session69: several approved scalar dependencies, but only one
+            # advanced source per *witnessed* market snapshot. Order is the
+            # explicit receipt observation order, not a claimed provider
+            # cross-source commit order.
+            multi_child = Graph.model_validate(
+                {
+                    **graph_data(),
+                    "workflow_id": "mixed-serial-sources-child",
+                    "reset_policy": {"calendar_version": XNYS_VERSION},
+                    "nodes": [
+                        node(
+                            "ten",
+                            "indicator",
+                            series_id="UST_10Y",
+                            unit="percent",
+                            threshold="5",
+                        ),
+                        node(
+                            "three",
+                            "indicator",
+                            series_id="UST_3M",
+                            unit="percent",
+                            threshold="3",
+                        ),
+                        node("both", "logic", operator="AND"),
+                        node("out", "condition_result"),
+                    ],
+                    "edges": [edge("ten", "both"), edge("three", "both"), edge("both", "out")],
+                }
+            )
+            multi_raw = level_graph.model_dump(mode="json")
+            multi_raw["workflow_id"] = "mixed-serial-sources"
+            multi_raw["nodes"] = [
+                node(
+                    "halt",
+                    "workflow_condition",
+                    workflow_id=multi_child.workflow_id,
+                    workflow_version=1,
+                    approval_hash=multi_child.approval_hash(),
+                )
+                if n["node_id"] == "halt"
+                else n
+                for n in multi_raw["nodes"]
+            ]
+            multi_graph = Graph.model_validate(multi_raw)
+            with psycopg.connect(app) as c:
+                store.save_definition(c, OWNER, multi_child, 0)
+                store.save_definition(c, OWNER, multi_graph, 0)
+
+            def next_three_month(key, value):
+                nonlocal simulated
+                simulated += timedelta(milliseconds=20)
+                stamp = simulated - timedelta(milliseconds=5)
+                write(Candidate("UST_3M", key, value, stamp, stamp, stamp))
+                with psycopg.connect(admin, dbname="autoaxe_market") as c:
+                    c.execute(
+                        "UPDATE ops.outbox SET envelope=jsonb_set(envelope,"
+                        "'{committed_at}',to_jsonb(%s::text)) "
+                        "WHERE aggregate_id='UST_3M' AND aggregate_version=("
+                        "SELECT version FROM market.series_versions WHERE series_id='UST_3M')",
+                        (simulated.isoformat(),),
+                    )
+
+            def create_multi(run_id):
+                next_scalar(run_id + "-seed-ten", "4.4")
+                next_three_month(run_id + "-seed-three", "3.1")
+                response = owner.post(
+                    ROOT + "/dry-runs",
+                    json={
+                        "run_id": run_id,
+                        "workflow_id": multi_graph.workflow_id,
+                        "workflow_version": 1,
+                        "approval_hash": multi_graph.approval_hash(),
+                    },
+                )
+                assert response.status_code == 200, response.text
+                response = owner.post(
+                    ROOT + f"/dry-runs/{run_id}/mixed-sequence/seed",
+                    json=refresh_body,
+                )
+                assert response.status_code == 200, response.text
+                assert response.json()["source_quality_ok"]
+                arguments = (app, dry, reader, OWNER, run_id)
+                assert (
+                    mixed_clock_once(
+                        *arguments,
+                        enroll=True,
+                        poll_scope="yahoo-treasury",
+                        intent_enabled=True,
+                    )
+                    == "active"
+                )
+                return arguments
+
+            serial_run = "mixed-serial-source-stop"
+            serial_args = create_multi(serial_run)
+            assert mixed_clock_once(*serial_args, capture_market_vector=True) == "idle"
+            next_scalar("serial-10-low", "4.41")
+            assert (
+                mixed_clock_once(*serial_args, capture_market_vector=True) == "received_interrupt"
+            )
+            assert mixed_clock_once(*serial_args, capture_market_vector=True) == "idle"
+            next_three_month("serial-3-advance", "3.2")
+            assert (
+                mixed_clock_once(*serial_args, capture_market_vector=True) == "received_interrupt"
+            )
+            next_scalar("serial-10-true", "5.1")
+            serial_stop_at = simulated
+            assert (
+                mixed_clock_once(*serial_args, capture_market_vector=True) == "received_interrupt"
+            )
+            next_scalar("serial-10-suffix", "4.4")
+            assert (
+                mixed_clock_once(*serial_args, capture_market_vector=True) == "received_interrupt"
+            )
+            with psycopg.connect(dry) as c:
+                receipt_rows = c.execute(
+                    "SELECT ordinal,receipt,receipt_hash "
+                    "FROM workflow.committed_interrupt_receipts "
+                    "WHERE run_id=%s ORDER BY ordinal",
+                    (serial_run,),
+                ).fetchall()
+                assert len(receipt_rows) == 4
+                assert [row[1]["event_origin"]["series_id"] for row in receipt_rows] == [
+                    "UST_10Y",
+                    "UST_3M",
+                    "UST_10Y",
+                    "UST_10Y",
+                ]
+                assert all(
+                    set(row[1]["scalars"]) == {"UST_10Y", "UST_3M"}
+                    and canonical_sha256(row[1]) == row[2]
+                    for row in receipt_rows
+                )
+            assert mixed_clock_once(*serial_args, interrupt_only=True) == "stopped"
+            with psycopg.connect(dry) as c:
+                terminal_at, terminal = c.execute(
+                    "SELECT as_of,evidence FROM workflow.committed_mixed_interrupts "
+                    "WHERE run_id=%s",
+                    (serial_run,),
+                ).fetchone()
+                assert terminal_at == serial_stop_at
+                assert terminal["interrupt_receipt_hash"] == receipt_rows[2][2]
+                assert c.execute(
+                    "SELECT ordinal,outcome->>'result' "
+                    "FROM workflow.committed_interrupt_receipt_outcomes "
+                    "WHERE run_id=%s ORDER BY ordinal",
+                    (serial_run,),
+                ).fetchall() == [(1, "clear"), (2, "clear"), (3, "stopped")]
+                assert c.execute(
+                    "SELECT count(*) FROM workflow.committed_mixed_action_attempts WHERE run_id=%s",
+                    (serial_run,),
+                ).fetchone() == (0,)
+            concurrent_run = "mixed-serial-source-unordered"
+            concurrent_args = create_multi(concurrent_run)
+            next_scalar("simultaneous-ten", "4.45")
+            next_three_month("simultaneous-three", "3.15")
+            with pytest.raises(store.Conflict, match="unordered simultaneous"):
+                mixed_clock_once(*concurrent_args, capture_market_vector=True)
+            with psycopg.connect(dry) as c:
+                assert c.execute(
+                    "SELECT count(*) FROM workflow.committed_interrupt_receipts WHERE run_id=%s",
+                    (concurrent_run,),
+                ).fetchone() == (0,)
+            skipped_run = "mixed-serial-source-gap"
+            skipped_args = create_multi(skipped_run)
+            next_scalar("serial-missed-1", "4.45")
+            next_scalar("serial-missed-2", "4.46")
+            with pytest.raises(store.Conflict, match="skipped source event"):
+                mixed_clock_once(*skipped_args, capture_market_vector=True)
+            with psycopg.connect(dry) as c:
+                assert c.execute(
+                    "SELECT count(*) FROM workflow.committed_interrupt_receipts WHERE run_id=%s",
+                    (skipped_run,),
+                ).fetchone() == (0,)
             # A first nonterminal independent observation is retained even
             # when the ordinary clock gate prevents evaluation. The next
             # observed TRUE stops immediately, before any normal frame.

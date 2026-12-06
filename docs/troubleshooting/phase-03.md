@@ -1,5 +1,13 @@
 # Phase 3 트러블슈팅
 
+## TS-03-64 — 다중 원본 관측의 전역 순서 부재와 중간 Stop 증거
+
+- 현상: 두 개 이상의 scalar의 현재 series head가 동일 read-only snapshot에서 전진할 수 있다. 단순한 series_id 정렬 또는 event timestamp 정렬은 서로 다른 공급자 사이의 실제 순서와 중간 Stop 평가를 입증하지 못한다. Session68 단일 scalar 수신기를 무검증 다중 루프로 확장하면 Stop 우선 처리 보장이 훼손된다.
+- 조사/기각한 대안: `workflow_interrupt_receipts.next_market_event`·`pending`, `workflow_mixed_sequence.enrolled_interrupt_snapshot`, Session67 FIFO 및 기존 Mixed graph admission 검토. 출처별 event timestamp 가정, 단일 snapshot의 복수 source 갱신을 가짜 순차 Receipt로 분해, condition-only ingress cursor를 Action Run에 결합, 미관측 중간 READY 복원 모두 기각.
+- 수정: `next_market_vector`가 2~32 scalar source head를 모두 검사하며 **하나만 연속 +1**이면 outbox ID를 선택한다. `verify_market_vector`가 바뀌지 않은 다른 scalar reference 및 Group pair 원본/권한의 동일성과 변경 source의 현재 검증 원본을 검사. 새 `--capture-next-market-vector`는 수신만 하고 기존 0063 FIFO/Stop/lease·run lock 재사용; 변경 없음 `idle`; 동시에 둘 이상, 버전 결손, 원본/그룹 불일치, 이전 다른 lane는 Conflict→rollback. [Session69](../../.ai-context/phases/phase-03/2026-12-06-69.md).
+- 검증: 신규/이전 pure 10 passed (0.97s, 추가 재검 10 passed), backend nonintegration 605 passed/40 deselected/2 warnings (42.26s), disposable PG17 Group/Mixed 1 passed/1 deselected/2 warnings (335.87s), Ruff/mypy 170 sources/CLI help 및 변경 whitespace 검사 통과. 실제 외부 공급자, 운영 DB, 실거래 검증은 미수행.
+- 미해결: 실제 공급원에서 이미 지나간 이벤트의 발생 시각·품질·그룹 전체 중간 상태를 별도 신뢰 가능한 원본으로 재구성할 수 없다. 다중 source가 한 번에 전진한 경우 자동 재정렬 불가능; Group 이벤트·원자 cross-DB handoff·전역 ordering·운영 부하·전체 Action semantics는 다음 단계. 실행 명령, 실패 증거와 회귀 결과는 Session69 원장을 따른다.
+
 ## TS-03-63 — 독립 Interrupt 수신과 조건 전용 Market Ingress 실행의 분리
 
 - 증상/계약: 기존 `workflow_market_ingress` run은 scalar condition-only graph만 지원하지만 Session67 Receipt FIFO는 immutable enrollment proof가 있는 Action Mixed Run 전용. 두 run의 cursor/ref를 교차 사용하면 권한/시간/원본 의미가 바뀐다.
