@@ -8,6 +8,8 @@ import asyncio
 import json
 import os
 import secrets
+import subprocess
+import time
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -136,6 +138,7 @@ def test_mexc_disposable(monkeypatch):
         assert asyncio.run(mexc_poll.poll_once(market, rest, enabled=True)) == "not_due"
         assert asyncio.run(mexc_ws_worker.run_session(market, ws, enabled=True)) == "not_due"
         assert counts == {sid: len(items) for sid, items in captured.items()}
+
         with psycopg.connect(market) as conn:
             for sid, items in captured.items():
                 rows = conn.execute(
@@ -192,3 +195,188 @@ def test_mexc_disposable(monkeypatch):
         assert asyncio.run(mexc_poll.poll_once(market, limited, enabled=True)) == "http_error"
         assert asyncio.run(mexc_ws_worker.run_session(market, ws, enabled=True)) == "cooldown"
         assert counts == {sid: len(items) for sid, items in captured.items()}
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(not os.getenv("AUTOAXE_TEST_MEXC_LINUX_IMAGE"), reason="explicit live opt-in")
+def test_mexc_linux_live_restart(monkeypatch):
+    """Run the operational CLI processes, including the real persisted 300s cadence."""
+    monkeypatch.setenv("AUTOAXE_DISPOSABLE_DB", "true")
+    image = os.environ["AUTOAXE_TEST_MEXC_LINUX_IMAGE"]
+    secret = secrets.token_urlsafe(24)
+    rest_sid, ws_sid = mexc_rest.SERIES_ID, mexc_ws.SERIES_ID
+    ids = (rest_sid, ws_sid)
+    with PostgresContainer(
+        IMAGE, username="fixture_admin", password=secret, dbname="postgres"
+    ) as pg:
+        opts = dict(host=pg.get_container_host_ip(), port=pg.get_exposed_port(5432))
+        admin = psycopg.conninfo.make_conninfo(
+            **opts, dbname="postgres", user="fixture_admin", password=secret
+        )
+        passwords = provision(admin, ROOT / "apps/backend/alembic.ini")
+
+        def dsn(db, role, **address):
+            return psycopg.conninfo.make_conninfo(
+                **(address or opts), dbname=db, user=role, password=passwords[role]
+            )
+
+        market = dsn("autoaxe_market", "autoaxe_market_runtime")
+        with psycopg.connect(admin, dbname="autoaxe_market") as conn:
+            set_permission(
+                conn,
+                "mexc",
+                approved=True,
+                fetch=True,
+                storage=True,
+                trading=False,
+                redistribution=False,
+                evidence="disposable MEXC Linux test only",
+            )
+        app = dsn("autoaxe_app", "autoaxe_app_runtime")
+        reader = dsn("autoaxe_market", "autoaxe_market_read")
+        issuer = "https://idp.example.test/realms/fixture"
+        owner = issuer + "|mexc-linux-live"
+        with psycopg.connect(admin, dbname="autoaxe_app") as conn:
+            conn.execute(
+                "INSERT INTO identity.user_grants(subject_ref,role,scopes) "
+                "VALUES (%s,'viewer','[\"indicators:read\"]'::jsonb)",
+                (owner,),
+            )
+        with psycopg.connect(app) as conn:
+            session, _ = create_session(conn, owner, issuer, datetime.now(UTC) + timedelta(hours=1))
+        monkeypatch.setenv("AUTOAXE_OWNER_SUBJECT_REF", owner)
+        monkeypatch.setenv("AUTOAXE_APP_RUNTIME_DSN", app)
+        monkeypatch.setenv("AUTOAXE_MARKET_READ_DSN", reader)
+        env = dict(os.environ)
+        env["AUTOAXE_MARKET_RUNTIME_DSN"] = dsn(
+            "autoaxe_market", "autoaxe_market_runtime", host="127.0.0.1", port=5432
+        )
+        suffix = secrets.token_hex(4)
+        names = {rest_sid: "autoaxe-mexc-rest-" + suffix, ws_sid: "autoaxe-mexc-ws-" + suffix}
+
+        def docker(*args):
+            return subprocess.run(
+                ["docker", *args], env=env, check=True, capture_output=True, text=True, timeout=40
+            ).stdout.strip()
+
+        def state():
+            with psycopg.connect(market) as conn:
+                rows = conn.execute(
+                    "SELECT series_id,count(*),min(source_event_at),max(source_event_at),"
+                    "count(*) FILTER (WHERE source_event_at>received_at),"
+                    "count(DISTINCT source_event_key) FROM market.observations GROUP BY series_id"
+                ).fetchall()
+                slots = dict(
+                    conn.execute(
+                        "SELECT series_id,last_enqueued_at FROM ops.poll_slots "
+                        "WHERE series_id=ANY(%s)",
+                        (list(ids),),
+                    ).fetchall()
+                )
+                for _, _, _, _, invalid, _ in rows:
+                    assert invalid == 0
+                return {r[0]: r[1:] for r in rows}, slots
+
+        def progress(minima, timeout):
+            deadline = time.monotonic() + timeout
+            while time.monotonic() < deadline:
+                rows, slots = state()
+                if all(rows.get(sid, (0,))[0] >= minima[sid] for sid in ids):
+                    return rows, slots
+                for name in names.values():
+                    assert docker("inspect", "-f", "{{.State.Running}}", name) == "true"
+                time.sleep(1)
+            pytest.fail("MEXC live progress timeout: " + str(state()))
+
+        def stop():
+            for name in names.values():
+                docker("stop", "-t", "25", name)
+                assert docker("inspect", "-f", "{{.State.ExitCode}}", name) == "0"
+            return state()
+
+        def check_api(api):
+            result = api.get("/api/v1/dashboard/authorized/snapshot")
+            assert result.status_code == 200
+            for sid in ids:
+                point = next(p for p in result.json()["data"] if p["series_id"] == sid)
+                assert point["value"] is not None and point["unit"] == "USDT/contract"
+                assert point["quality"] == "unknown"
+                detail = api.get("/api/v1/dashboard/authorized/market/" + sid)
+                assert detail.status_code == 200 and detail.json()["data"]
+                with psycopg.connect(market) as conn:
+                    assert (
+                        conn.execute(
+                            "SELECT count(*) FROM market.observations "
+                            "WHERE series_id=%s AND value=%s "
+                            "AND source_event_at=%s",
+                            (sid, Decimal(point["value"]), point["source_event_at"]),
+                        ).fetchone()[0]
+                        >= 1
+                    )
+                    with pytest.raises(PermissionDenied):
+                        gate(conn, sid, "trading")
+
+        try:
+            for sid, module, flag in (
+                (rest_sid, "mexc_cli", "--allow-mexc"),
+                (ws_sid, "mexc_ws_cli", "--allow-mexc-ws"),
+            ):
+                docker(
+                    "run",
+                    "-d",
+                    "--name",
+                    names[sid],
+                    "--network",
+                    "container:" + pg.get_wrapped_container().id,
+                    "--init",
+                    "--read-only",
+                    "--tmpfs",
+                    "/tmp",
+                    "--cap-drop",
+                    "ALL",
+                    "--security-opt",
+                    "no-new-privileges:true",
+                    "--pids-limit",
+                    "128",
+                    "--memory",
+                    "768m",
+                    "--cpus",
+                    "1",
+                    "-e",
+                    "AUTOAXE_MARKET_RUNTIME_DSN",
+                    image,
+                    "/app/.venv/bin/python",
+                    "-m",
+                    "autoaxe.entrypoints." + module,
+                    flag,
+                    "--daemon",
+                )
+            progress({rest_sid: 1, ws_sid: 3}, 65)
+            with TestClient(create_app(), base_url="https://testserver") as api:
+                assert api.get("/api/v1/dashboard/authorized/snapshot").status_code == 401
+                api.cookies.set("__Host-autoaxe-sid", session)
+                check_api(api)
+                first, first_slots = stop()
+                print("MEXC_LINUX_FIRST", first, first_slots, flush=True)
+                for name in names.values():
+                    docker("start", name)
+                time.sleep(12)
+                assert state() == (first, first_slots), "restart replayed a reserved slot"
+                print("MEXC_LINUX_RESTART_RESERVATION_PASS", flush=True)
+                progress({sid: first[sid][0] + 1 for sid in ids}, 355)
+                check_api(api)
+                second, second_slots = stop()
+                for sid in ids:
+                    assert second[sid][1] == first[sid][1] and second[sid][2] > first[sid][2]
+                    assert (second_slots[sid] - first_slots[sid]).total_seconds() >= 300
+                print("MEXC_LINUX_RESTART", second, second_slots, flush=True)
+                print("MEXC_LINUX_LIVE_DB_API_PASS", flush=True)
+        finally:
+            for name in names.values():
+                subprocess.run(
+                    ["docker", "rm", "-f", name],
+                    env=env,
+                    capture_output=True,
+                    timeout=40,
+                    check=False,
+                )
