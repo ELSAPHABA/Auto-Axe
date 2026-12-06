@@ -24,6 +24,7 @@ from autoaxe.infrastructure import workflow_store as store
 
 MAX_PENDING = 32
 MAX_RECEIPTS = 65536
+MAX_RECOVERY_AUDIT = 256
 
 
 class GroupEventOrigin(Model):
@@ -917,6 +918,188 @@ def verify_multi_group_event(
     if origin.current != new_ref:
         raise store.Conflict("interrupt multi-group origin current mismatch")
     return None, origin
+
+
+def audit_multi_group_transition(
+    previous: sequence.Frame | Receipt,
+    current: Receipt,
+    enrollment: sequence.Frame,
+) -> tuple[str, str]:
+    """Confirm exactly one original advance across the entire pinned vector."""
+    older = multi_group_frames(previous.groups, enrollment.groups)
+    newer = multi_group_frames(current.groups, enrollment.groups)
+    if current.scalars.keys() != previous.scalars.keys():
+        raise store.Conflict("interrupt recovery scalar dependency drift")
+    changes: set[tuple[str, str]] = set()
+    for sid, before in previous.scalars.items():
+        after = current.scalars[sid]
+        if after != before:
+            if after.series_id != sid or after.series_version != before.series_version + 1:
+                raise store.Conflict("interrupt recovery scalar noncontiguous")
+            changes.add(("scalar", sid))
+    prices: dict[str, price.PriceRef] = {}
+    for checksum, later in newer.items():
+        prior = older[checksum]
+        for member, pair in later.pairs.items():
+            old = prior.pairs[member]
+            sid = pair.current.series_id
+            if (
+                sid in current.scalars
+                or old.current.series_id != sid
+                or pair.baseline != old.baseline
+            ):
+                raise store.Conflict("interrupt recovery Group baseline/source drift")
+            shared = prices.setdefault(sid, pair.current)
+            if shared != pair.current:
+                raise store.Conflict("interrupt recovery shared price diverged")
+            if pair.current != old.current:
+                if (
+                    pair.current.series_version != old.current.series_version + 1
+                    or pair.current.source_event_at <= old.current.source_event_at
+                    or pair.current.permission_version != old.current.permission_version
+                    or pair.current.mapping_version != old.current.mapping_version
+                    or pair.current.calendar_version != old.current.calendar_version
+                ):
+                    raise store.Conflict("interrupt recovery Group price noncontiguous")
+                changes.add(("group", sid))
+    if len(prices) + len(current.scalars) > 32 or len(changes) != 1:
+        raise store.Conflict("interrupt recovery ambiguous or missing source event")
+    kind, sid = next(iter(changes))
+    if kind == "scalar":
+        if current.event_origin != current.scalars[sid] or current.group_event_origin is not None:
+            raise store.Conflict("interrupt recovery scalar origin mismatch")
+    elif (
+        current.event_origin is not None
+        or current.group_event_origin is None
+        or current.group_event_origin.current.series_id != sid
+        or not group_origin_bound(current.groups, current.group_event_origin)
+    ):
+        raise store.Conflict("interrupt recovery Group origin mismatch")
+    return kind, sid
+
+
+def audit_multi_group_recovery(
+    mode: Connection[Any],
+    market: Connection[Any],
+    proof: interrupt.Enrollment,
+    seed: sequence.Frame,
+    deps: dict[str, tuple[str, int]],
+    now: datetime,
+) -> tuple[int, int]:
+    """Read-only restart preflight, not an assertion of lossless global delivery.
+
+    The caller holds the DRY_RUN run row lock and an immutable repeatable-read
+    market snapshot. No cursor is advanced or missed state reconstructed.
+    """
+    if seed.reason != "ready" or seed.scalars.keys() != deps.keys():
+        raise store.Conflict("interrupt recovery invalid enrolled seed")
+    multi_group_frames(seed.groups, seed.groups)
+    end, cursor, _, _ = bounds(mode, proof)
+    if end > MAX_RECOVERY_AUDIT:
+        raise store.Conflict("interrupt recovery audit capacity exceeded")
+    rows = mode.execute(
+        "SELECT r.ordinal,r.as_of,r.receipt,r.receipt_hash,o.outcome,o.outcome_hash "
+        "FROM workflow.committed_interrupt_receipts r "
+        "LEFT JOIN workflow.committed_interrupt_receipt_outcomes o "
+        "ON (r.run_id,r.ordinal)=(o.run_id,o.ordinal) "
+        "WHERE r.run_id=%s ORDER BY r.ordinal",
+        (proof.run_id,),
+    ).fetchall()
+    if len(rows) != end:
+        raise store.Conflict("interrupt recovery missing receipt")
+    preceding: sequence.Frame | Receipt = seed
+    previous_receipt: Receipt | None = None
+    seen_events: set[str] = set()
+    terminal = False
+    for ordinal, row in enumerate(rows, 1):
+        item = checked(row[:4], proof)
+        if (
+            item.ordinal != ordinal
+            or item.multi_group_event_witness is not True
+            or not item.active
+            or item.as_of > now
+            or item.as_of <= preceding.as_of
+            or item.previous_hash != (digest(previous_receipt) if previous_receipt else None)
+        ):
+            raise store.Conflict("interrupt recovery receipt chain or producer drift")
+        kind, sid = audit_multi_group_transition(preceding, item, seed)
+        origin_id = (
+            item.event_origin.event_id
+            if kind == "scalar" and item.event_origin is not None
+            else item.group_event_origin.event_id
+            if item.group_event_origin is not None
+            else None
+        )
+        if origin_id is None or origin_id in seen_events:
+            raise store.Conflict("interrupt recovery duplicate or absent original")
+        seen_events.add(origin_id)
+        if kind == "group":
+            assert item.group_event_origin is not None
+            verified_group_outbox(market, item.group_event_origin, item.as_of)
+        else:
+            assert item.event_origin is not None
+            ref = item.event_origin
+            original = market.execute(
+                "SELECT envelope FROM market.workflow_observation_events "
+                "WHERE series_id=%s AND series_version=%s AND event_id::text=%s",
+                (sid, ref.series_version, ref.event_id),
+            ).fetchone()
+            if original is None:
+                raise store.Conflict("interrupt recovery scalar outbox missing")
+            event = ObservationEvent.model_validate(original[0])
+            if (
+                event.origin_db != "autoaxe_market"
+                or canonical_sha256(event.model_dump(mode="json")) != ref.envelope_hash
+                or event.event_id != ref.event_id
+                or event.series_id != sid
+                or event.aggregate_id != sid
+                or event.aggregate_version != ref.series_version
+                or (event.payload.observation_id, event.payload.revision)
+                != (ref.observation_id, ref.revision)
+                or (event.source_event_at, event.available_at)
+                != (ref.source_event_at, ref.available_at)
+                or event.committed_at > item.as_of
+            ):
+                raise store.Conflict("interrupt recovery scalar original mismatch")
+        outcome, outcome_hash = row[4:]
+        if ordinal <= cursor:
+            if outcome is None:
+                raise store.Conflict("interrupt recovery consumed receipt missing outcome")
+            checked_outcome = Outcome.model_validate(outcome)
+            stopped = checked_outcome.result == "stopped"
+            if (
+                checked_outcome.model_dump(mode="json") != outcome
+                or digest(checked_outcome) != outcome_hash
+                or (checked_outcome.run_id, checked_outcome.ordinal, checked_outcome.receipt_hash)
+                != (proof.run_id, ordinal, digest(item))
+                or (stopped and checked_outcome.terminal_hash is None)
+                or (not stopped and checked_outcome.terminal_hash is not None)
+                or terminal
+            ):
+                raise store.Conflict("interrupt recovery outcome chain mismatch")
+            terminal = stopped
+            if stopped:
+                saved = mode.execute(
+                    "SELECT as_of,evidence,evidence_hash FROM workflow.committed_mixed_interrupts "
+                    "WHERE run_id=%s",
+                    (proof.run_id,),
+                ).fetchone()
+                if (
+                    saved is None
+                    or saved[0] != item.as_of
+                    or saved[2] != checked_outcome.terminal_hash
+                    or canonical_sha256(saved[1]) != saved[2]
+                    or saved[1].get("interrupt_receipt_hash") != digest(item)
+                ):
+                    raise store.Conflict("interrupt recovery terminal proof mismatch")
+        elif outcome is not None or outcome_hash is not None:
+            raise store.Conflict("interrupt recovery unexpected future outcome")
+        preceding, previous_receipt = item, item
+    # Audit the current market head against the last proven receipt/seed.
+    # A missed two-version advance remains blocked, not backfilled.
+    if not terminal:
+        next_multi_group_event(mode, market, proof, seed, deps)
+    return end, cursor
 
 
 def pending(

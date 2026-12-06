@@ -8,6 +8,7 @@ from pathlib import Path
 import psycopg
 import pytest
 from fastapi.testclient import TestClient
+from psycopg.types.json import Jsonb
 from test_workflow_core import edge, graph_data, node
 from test_workflow_db import IMAGE, ISSUER, ORIGIN, OWNER, ROOT, SCOPES
 from test_workflow_intraday_market import NOW, REFERENCE, group, price
@@ -232,6 +233,9 @@ def test_multi_group_shared_source_and_serial_workers_pg17(monkeypatch):
 
         serial_id = "multi-group-original-serial-stop"
         serial = make_run(serial_id)
+        assert (
+            mixed_clock_once(*serial, audit_multi_group_recovery=True) == "receipt_chain_verified"
+        )
         assert mixed_clock_once(*serial, capture_multi_group_event=True) == "idle"
         next_scalar("serial-scalar-one", "4.41")
         # Same run row FOR UPDATE lock: one receipt, the second worker idles
@@ -281,6 +285,57 @@ def test_multi_group_shared_source_and_serial_workers_pg17(monkeypatch):
                 bool(row[1].get("event_origin")) != bool(row[1].get("group_event_origin"))
                 for row in rows
             )
+        # Session73 restart preflight reopens independent connections; it
+        # never consumes or modifies an unprocessed receipt.
+        assert (
+            mixed_clock_once(*serial, audit_multi_group_recovery=True) == "receipt_chain_verified"
+        )
+        with psycopg.connect(dry) as c:
+            assert c.execute(
+                "SELECT count(*) FROM workflow.committed_interrupt_receipt_outcomes "
+                "WHERE run_id=%s",
+                (serial_id,),
+            ).fetchone() == (0,)
+        assert mixed_clock_once(*serial, capture_multi_group_event=True) == "idle"
+        # Tamper an early, no-longer-latest immutable original. The latest
+        # source head remains unchanged, but historical audit must fail.
+        first_origin = rows[0][1]["event_origin"]["event_id"]
+        with psycopg.connect(admin, dbname="autoaxe_market") as c:
+            original_envelope = c.execute(
+                "SELECT envelope FROM ops.outbox WHERE event_id=%s",
+                (first_origin,),
+            ).fetchone()[0]
+            c.execute(
+                "UPDATE ops.outbox SET envelope=jsonb_set(envelope,'{payload,revision}',"
+                "to_jsonb(999::integer)) WHERE event_id=%s",
+                (first_origin,),
+            )
+        with pytest.raises(store.Conflict, match="scalar original mismatch"):
+            mixed_clock_once(*serial, audit_multi_group_recovery=True)
+        with psycopg.connect(admin, dbname="autoaxe_market") as c:
+            c.execute(
+                "UPDATE ops.outbox SET envelope=%s WHERE event_id=%s",
+                (Jsonb(original_envelope), first_origin),
+            )
+        # Also reject altered DRY_RUN history even if it retains its ordinal.
+        with psycopg.connect(admin, dbname="autoaxe_dry_run") as c:
+            c.execute(
+                "UPDATE workflow.committed_interrupt_receipts "
+                "SET receipt=jsonb_set(receipt,'{ordinal}',to_jsonb(99::integer)) "
+                "WHERE run_id=%s AND ordinal=2",
+                (serial_id,),
+            )
+        with pytest.raises(store.Conflict, match="receipt integrity"):
+            mixed_clock_once(*serial, audit_multi_group_recovery=True)
+        with psycopg.connect(admin, dbname="autoaxe_dry_run") as c:
+            c.execute(
+                "UPDATE workflow.committed_interrupt_receipts SET receipt=%s "
+                "WHERE run_id=%s AND ordinal=2",
+                (Jsonb(rows[1][1]), serial_id),
+            )
+        assert (
+            mixed_clock_once(*serial, audit_multi_group_recovery=True) == "receipt_chain_verified"
+        )
         assert mixed_clock_once(*serial, interrupt_only=True) == "stopped"
         with psycopg.connect(dry) as c:
             stop_at, evidence = c.execute(
@@ -300,12 +355,43 @@ def test_multi_group_shared_source_and_serial_workers_pg17(monkeypatch):
                 (serial_id,),
             ).fetchone() == (0,)
 
+        # A different run with one consumed clear receipt is still auditable
+        # after process restart, including its immutable outcome hash.
+        clear_id = "multi-group-recovery-consumed-clear"
+        clear = make_run(clear_id)
+        next_scalar("recovery-clear-scalar-one", "4.41")
+        assert mixed_clock_once(*clear, capture_multi_group_event=True) == "received_interrupt"
+        assert mixed_clock_once(*clear, interrupt_only=True) == "observed"
+        assert mixed_clock_once(*clear, audit_multi_group_recovery=True) == "receipt_chain_verified"
+        with psycopg.connect(admin, dbname="autoaxe_dry_run") as c:
+            old_outcome_hash = c.execute(
+                "SELECT outcome_hash FROM workflow.committed_interrupt_receipt_outcomes "
+                "WHERE run_id=%s AND ordinal=1",
+                (clear_id,),
+            ).fetchone()[0]
+            c.execute(
+                "UPDATE workflow.committed_interrupt_receipt_outcomes "
+                "SET outcome_hash=%s WHERE run_id=%s AND ordinal=1",
+                ("0" * 64, clear_id),
+            )
+        with pytest.raises(store.Conflict, match="outcome"):
+            mixed_clock_once(*clear, audit_multi_group_recovery=True)
+        with psycopg.connect(admin, dbname="autoaxe_dry_run") as c:
+            c.execute(
+                "UPDATE workflow.committed_interrupt_receipt_outcomes "
+                "SET outcome_hash=%s WHERE run_id=%s AND ordinal=1",
+                (old_outcome_hash, clear_id),
+            )
+        assert mixed_clock_once(*clear, audit_multi_group_recovery=True) == "receipt_chain_verified"
+
         collision_id = "multi-group-original-unordered"
         collision = make_run(collision_id)
         next_scalar("mixed-collision-scalar", "4.45")
         next_group_price("NVDA", "103")
         with pytest.raises(store.Conflict, match="unordered simultaneous"):
             mixed_clock_once(*collision, capture_multi_group_event=True)
+        with pytest.raises(store.Conflict, match="unordered simultaneous"):
+            mixed_clock_once(*collision, audit_multi_group_recovery=True)
         with psycopg.connect(dry) as c:
             assert c.execute(
                 "SELECT count(*) FROM workflow.committed_interrupt_receipts WHERE run_id=%s",
@@ -318,6 +404,8 @@ def test_multi_group_shared_source_and_serial_workers_pg17(monkeypatch):
         next_scalar("mixed-gap-scalar-2", "4.46")
         with pytest.raises(store.Conflict, match="skipped source event"):
             mixed_clock_once(*gap, capture_multi_group_event=True)
+        with pytest.raises(store.Conflict, match="skipped source event"):
+            mixed_clock_once(*gap, audit_multi_group_recovery=True)
         with psycopg.connect(dry) as c:
             assert c.execute(
                 "SELECT count(*) FROM workflow.committed_interrupt_receipts WHERE run_id=%s",

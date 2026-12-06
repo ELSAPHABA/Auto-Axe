@@ -38,6 +38,7 @@ def run_once(
     capture_group_event: bool = False,
     capture_mixed_event: bool = False,
     capture_multi_group_event: bool = False,
+    audit_multi_group_recovery: bool = False,
 ) -> str:
     if (
         sum(
@@ -51,6 +52,7 @@ def run_once(
                 capture_group_event,
                 capture_mixed_event,
                 capture_multi_group_event,
+                audit_multi_group_recovery,
             )
         )
         > 1
@@ -134,6 +136,11 @@ def run_once(
                     raise store.Conflict("mixed worker not enrolled")
                 if managed and managed[0] != row[0]:
                     raise PermissionDenied("mixed worker authority changed")
+                if audit_multi_group_recovery:
+                    if managed is None or not managed[3]:
+                        raise store.Conflict("recovery audit requires enrolled action run")
+                    sequence.audit_multi_group_recovery(mode, market, payload, run_id, row[0])
+                    return "receipt_chain_verified"
                 if (
                     interrupt_only
                     or capture_interrupt
@@ -317,11 +324,18 @@ def main() -> None:
         action="store_true",
         help="capture one witnessed source advance across multiple pinned groups and scalars",
     )
+    lane.add_argument(
+        "--audit-multi-group-recovery",
+        action="store_true",
+        help="read-only bounded audit of committed multi-group receipt and market originals",
+    )
     parser.add_argument("--once", action="store_true")
     parser.add_argument("--interval", type=int, default=5, choices=range(1, 61))
     parser.add_argument("--refresh-scope", choices=sorted(SCOPES))
     parser.add_argument("--dry-run-intents", action="store_true")
     args = parser.parse_args()
+    if args.audit_multi_group_recovery and not args.once:
+        parser.error("recovery audit requires --once")
     app = os.getenv("AUTOAXE_APP_RUNTIME_DSN")
     dry = os.getenv("AUTOAXE_DRY_RUN_RUNTIME_DSN")
     market = os.getenv("AUTOAXE_MARKET_READ_DSN")
@@ -345,6 +359,7 @@ def main() -> None:
                 capture_group_event=args.capture_next_group_event,
                 capture_mixed_event=args.capture_next_mixed_event,
                 capture_multi_group_event=args.capture_next_multi_group_event,
+                audit_multi_group_recovery=args.audit_multi_group_recovery,
                 poll_scope=args.refresh_scope,
                 intent_enabled=args.dry_run_intents,
                 dispatch_dsn=os.getenv("AUTOAXE_MARKET_RUNTIME_DSN")

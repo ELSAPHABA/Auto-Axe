@@ -1392,6 +1392,31 @@ def check_interrupts(
     return all(v.effective == Truth.FALSE for v in stops.values()), False
 
 
+def audit_multi_group_recovery(
+    mode: Connection[Any],
+    market: Connection[Any],
+    payload: store.Imported,
+    run_id: str,
+    auth_version: int,
+) -> tuple[int, int]:
+    """Read-only historic receipt/outbox preflight; caller holds run row lock."""
+    from autoaxe.infrastructure import workflow_interrupt_receipts as receipts
+    from autoaxe.infrastructure import workflow_scalar_interrupt
+
+    now = ingress.market_snapshot(market)
+    enrolled = workflow_scalar_interrupt.read_enrollment_seed(
+        mode, payload, run_id, auth_version, now
+    )
+    if enrolled is None:
+        raise store.Conflict("interrupt recovery requires immutable enrollment")
+    proof, seed = enrolled
+    body = normalized(seed.policies, now)
+    if authority(market, payload, body) != proof.authority_hash:
+        raise PermissionDenied("interrupt recovery authority changed")
+    _, _, deps = mixed.contracts(payload, body)
+    return receipts.audit_multi_group_recovery(mode, market, proof, seed, deps, now)
+
+
 def enrolled_interrupt_snapshot(
     mode: Connection[Any],
     market: Connection[Any],

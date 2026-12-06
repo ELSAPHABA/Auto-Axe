@@ -1,5 +1,14 @@
 # Phase 3 트러블슈팅
 
+## TS-03-68 — Outbox 전역 커밋 순서 부재 및 재시작 Receipt 복구 증거
+
+- 조사: `market.ops.outbox`는 `(origin_db,aggregate_type,aggregate_id,aggregate_version)` 유일 제약과 per-series 버전 정보를 제공한다. `market.workflow_observation_events`는 해당 원본에 대한 읽기 전용 뷰이며, `ops.consumer_inbox`/`ops.checkpoints`도 aggregate 단위 버전 증분을 검증한다. `created_at` 및 envelope `committed_at`은 커밋 전 트랜잭션 안에서 취득한 시각으로, 여러 독립 producer의 확정된 전역 사건 선후 순번이 아니다.
+- 기각: Outbox created_at/UUID/원본 `source_event_at` 정렬을 global commit sequence처럼 쓰기, 외부 multi-series 이벤트가 누락됐는데 역사적 Group+Scalar snapshot을 임의 복원하기, 재시작 시 head를 현재값으로 조용히 리베이스하기, 기존 manual/Session68~71 Receipt를 Session72 producer 체인으로 간주하기.
+- 조치: Session73 `--audit-multi-group-recovery --once`는 기존 `workflow.runs FOR UPDATE` 및 market REPEATABLE READ READ ONLY에서 활성 0063+ Session72 Run의 최대 256개 Receipt/Outcome를 **처음 enrollment seed부터** 일관성 감사한다. ordinal/시간/previous_hash/원본 중복, pinned Groups shared ref 및 baseline·정책·권한, 한 Receipt의 단일 +1 출처, 실제 scalar/group outbox hash, 소비한 Outcome와 종료 증거, 현재 head의 연속성·동시 변경을 검사한다. 감사 자체는 저장/소비/실거래를 하지 않는다.
+- 검사 실패 시 기존 추론 실패를 우회하거나 자동 replay하지 않는다. 256개 초과·이벤트 중간 누락·다른 producer 혼합·실제 DB의 outbox 변조·Outcome/Receipt 해시 변경은 Fail-Closed. Run이 이미 `stopped`면 CLI는 감사 성공이라고 주장하지 않는다. 검증 명령 및 합성/폐기 PG17 결과는 [Session73](../../.ai-context/phases/phase-03/2026-12-06-73.md) 참조.
+- 잔여: 관측하지 않은 전역 이벤트의 무손실 복원, 역사적 공급자 건강, cross-DB 원자 커밋, >256 영속 history의 streaming audit, 실데이터 provider transport/운영 고가용성 및 실주문은 구현·검증 대상이 아니다.
+- 회귀 시험 중 발생: 기존 `test_workflow_group_sequence.py` 전체 PG17에서 Session71 독립 통합 시험과 함께 실행한 첫 시도는 기존 DRY_RUN 생성 API가 HTTP **503**을 반환해 실패(193.92s)했다. Session73 신규 감사 함수가 호출되는 위치가 아니며 실패 원인은 미확정이다. **동일 테스트를 단독 재실행**해 1 passed/1 deselected/2 warnings (289.22s) 확인; 코드/수용 assertion은 변경하지 않았다. 동시 DB 부하는 가능성일 뿐 확정 원인으로 기록하지 않으며 운영 병렬 환경의 안정성 검증으로 간주하지 않는다.
+
 ## TS-03-67 — 복수 Group에서 중복된 구성 가격 시리즈의 원본 동일성 및 Worker 경합
 
 - 배경: 현재 지원되는 확정 정규장 가격 원본 매핑은 NVDA·QLD 두 시리즈뿐이다. Group이 여러 개라도 구성 시리즈가 겹칠 수 있다. 동일 NVDA price update를 Group마다 별개의 원본 event로 잘못 세거나 Group마다 다른 version으로 받아들이면 가짜 중간 Stop 또는 같은 이벤트의 중복 Receipt를 기록할 위험이 있다.

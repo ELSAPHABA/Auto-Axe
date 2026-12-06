@@ -291,6 +291,14 @@ apps/backend/.venv/Scripts/python.exe -m pytest apps/backend/tests/test_workflow
 - 병렬 수신 Worker는 기존 DRY_RUN `workflow.runs ... FOR UPDATE` row lock을 사용한다. 재시도 Worker가 같은 원본을 다시 본 경우 이미 저장된 Receipt 뒤에서는 `idle`로 끝난다. 수신과 Stop 소비를 분리하며 `--interrupt-only` 또는 기존 Mixed worker가 첫 proven Stop을 처리하고 뒤의 Receipt는 남겨 둔다.
 - **검증 한계:** 폐기 PostgreSQL17의 합성 원본과 Worker 경합으로 검증한다. 다른 공급자의 사건 전역 순서, 외부 공급자 실시간 전달·영구 구독, lossless history backfill, 장애 중 완전 무손실·분산 DB atomicity, 운영 부하/실거래/실제 배포는 별도로 검증해야 한다. [Session72 원장](../../.ai-context/phases/phase-03/2026-12-06-72.md), `test_workflow_interrupt_multi_group_event.py`, `test_workflow_interrupt_multi_group_db.py` 참조.
 
+## 재시작 시 복수 Group Receipt·Outbox 복구 감사 (Session 73)
+
+- **명시적 감사:** 활성 상태의 신규 Session72 전용 producer Run(2~8 ready Group, optional scalar, immutable enrollment proof)에 한하여 `python -m autoaxe.entrypoints.workflow_mixed_clock_cli <run_id> --audit-multi-group-recovery --once`를 사용한다. 기존 설정된 owner, app/dry-run runtime DSN, market read DSN 및 Action Mixed 권한이 필요하다. 성공 시 `receipt_chain_verified`가 표시된다. 이 명령은 **읽기 전용 원본 검사**로, Receipt/Outcome 추가·커서 소비·Stop 평가·Intent 생성·공급자 호출을 하지 않는다.
+- 복구 감사는 0063 Receipt 원장 전체(한 번에 최대 **256개**, 초과 시 Fail-Closed)를 immutable enrollment seed와 비교해 ordinal·시간·previous_hash 연결, 생산자 lane, full scalar/Group 가격 참조, 공유 PriceRef 일치성, 한 Receipt마다 하나의 원본 +1 전진, event ID 중복, 실제 시장 `market.observation.recorded` outbox 원본·envelope hash를 검증한다. 소비된 prefix의 Outcome 체인과 종료 증거를 검증하며 미소비 suffix의 Outcome이 없음을 확인한다. 기존 DRY_RUN run-row `FOR UPDATE` 단일 writer와 시장 `REPEATABLE READ READ ONLY` 스냅샷을 유지한다.
+- 감사 마지막에는 **현재 head**가 마지막 Receipt/seed보다 같은 버전 또는 한 소스에서만 +1인지를 확인한다. 둘 이상 서로 다른 원본이 전진하거나 한 소스가 +2 이상, outbox 미존재, 체인/Outcome/원본 해시 불일치, Group·권한 drift, 256개 초과, 다른 producer Receipt 혼입은 실패한다. 성공 후에도 원본 이벤트가 자동 수신되지는 않으며 기존 `--capture-next-multi-group-event --once`를 별도로 실행해야 한다.
+- **증명 범위:** 원본 시장 Outbox의 `aggregate_version`은 **시리즈별 버전**이다. `ops.outbox.created_at`, envelope `committed_at` 등은 서로 다른 DB 트랜잭션의 확정된 **전역 커밋 순번을 제공하지 않는다**. 따라서 감사 성공은 *관측한 Receipt 체인의 내부 일관성 및 현재 head와의 버전 경계* 확인일 뿐, 중단 중 발생한 미관측 상태·잠재적 중간 Stop의 무손실 복구, 공급자 간 전역 순서, cross-DB atomicity 또는 실시간 운영 보장을 뜻하지 않는다. Head gap 발견 시 기준점을 임의 갱신하지 말고 중단 원인을 조사한 후 **새 승인/등록 Run** 여부를 별도로 판단한다.
+- 검증·제한 사항은 [Session73 원장](../../.ai-context/phases/phase-03/2026-12-06-73.md), `test_workflow_interrupt_recovery.py`, 폐기 PostgreSQL17 `test_workflow_interrupt_multi_group_db.py`를 참조한다. 이미 중지된 Run의 CLI는 기존대로 `stopped`를 반환하며 사후 감사를 성공으로 표시하지 않는다. 새 서비스 자동 배포·시장 transport 활성화·실주문 없음.
+
 ## 독립 Market Ingress 즉시 갱신 (Session 39)
 
 - 0054 이후 신규 run에 `python -m autoaxe.entrypoints.workflow_market_ingress_cli <run_id> --enroll --refresh-scope yahoo-treasury`로 명시 등록. Ingress와 Clock 명령은 기존대로; event worker에 `--evaluate --refresh-scope yahoo-treasury` 및 AUTOAXE_MARKET_RUNTIME_DSN 설정. 기존 scope 없는 등록은 변경할 수 없고 새 run이 필요하다.
