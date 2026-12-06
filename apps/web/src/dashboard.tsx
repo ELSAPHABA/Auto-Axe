@@ -876,6 +876,7 @@ export function DashboardHome() {
             "UST_2Y_TOSS",
             "NASDAQ100_MEXC_PERP_USDT",
             "NASDAQ100_MEXC_PERP_USDT_WS",
+            "NASDAQ100_BINANCE_QQQ_PERP_USDT",
           ].map((id) => {
             const row = data.find((item) => item.indicator_id === id);
             return row ? <IndicatorCard key={id} row={row} /> : null;

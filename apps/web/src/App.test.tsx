@@ -80,7 +80,20 @@ function setup(
   seibroTrading?: boolean,
   oilHistory = false,
   mexc = false,
+  qqq = false,
 ) {
+  const qqqRows = qqq
+    ? [
+        {
+          ...fake[2],
+          indicator_id: "NASDAQ100_BINANCE_QQQ_PERP_USDT",
+          label: "Binance QQQ ETF 연동 영구선물 (REST)",
+          source_id: "binance_futures",
+          unit: "USDT/QQQ",
+          cadence: "5m",
+        },
+      ]
+    : [];
   const mexcRows = mexc
     ? [
         {
@@ -163,6 +176,18 @@ function setup(
                         received_at: "2026-12-05T18:52:50Z",
                         collector_status: "unknown",
                         collector_checked_at: "2026-12-05T18:52:50Z",
+                      })),
+                      ...qqqRows.map((row) => ({
+                        series_id: row.indicator_id,
+                        source_id: row.source_id,
+                        unit: row.unit,
+                        value: "651.97",
+                        quality: "unknown",
+                        version: 1,
+                        source_event_at: "2026-12-06T05:12:32.795Z",
+                        received_at: "2026-12-06T05:12:40.356Z",
+                        collector_status: "unknown",
+                        collector_checked_at: "2026-12-06T05:12:40.356Z",
                       })),
                     ],
                     meta: {
@@ -315,6 +340,7 @@ function setup(
                                     ? [
                                         ...fake,
                                         ...mexcRows,
+                                        ...qqqRows,
                                         {
                                           ...fake[2],
                                           indicator_id: "WTI_BINANCE_PERP",
@@ -323,7 +349,7 @@ function setup(
                                           unit: "USDT/bbl",
                                         },
                                       ]
-                                    : [...fake, ...mexcRows],
+                                    : [...fake, ...mexcRows, ...qqqRows],
                                   meta: {
                                     next_cursor: null,
                                     environment: "fixture",
@@ -434,6 +460,25 @@ test("MEXC REST and Protobuf are separate authorized watchlist quotes", async ()
       within(card).getByRole("link", { name: "원본·시계열 상세" }),
     ).toHaveAttribute("href", `/market/${id}`);
   }
+});
+
+test("Binance QQQ REST remains distinct from MEXC Nasdaq contracts", async () => {
+  setup(false, true, undefined, false, true, true);
+  const card = await screen.findByRole("article", {
+    name: "Binance QQQ ETF 연동 영구선물 (REST)",
+  });
+  expect(await within(card).findByText("651.97")).toBeVisible();
+  expect(within(card).getByText("USDT/QQQ")).toBeVisible();
+  expect(within(card).getByText("unknown")).toBeVisible();
+  expect(within(card).getByText(/2026-12-06T05:12:32.795Z/)).toBeVisible();
+  expect(
+    within(card).getByRole("link", { name: "원본·시계열 상세" }),
+  ).toHaveAttribute("href", "/market/NASDAQ100_BINANCE_QQQ_PERP_USDT");
+  const mexc = await screen.findByRole("article", {
+    name: "MEXC Nasdaq 연동 영구선물 (REST)",
+  });
+  expect(await within(mexc).findByText("26859")).toBeVisible();
+  expect(within(mexc).getByText("USDT/contract")).toBeVisible();
 });
 
 test("only authorized, permission-gated official events appear separately", async () => {
