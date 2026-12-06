@@ -851,7 +851,13 @@ def test_ingress_refresh_journal_and_barrier(monkeypatch):
             assert run_once(*prefix_args, enroll=True, refresh_scope=scope) == "active"
 
             def candidate(sid, key, value):
-                at = datetime.now(UTC)
+                # Ingest compares candidate availability against the host
+                # Python clock; readers compare with the market DB clock.
+                # Bound to the earlier clock with a small safety margin to
+                # prevent host/container skew from creating a future event.
+                with psycopg.connect(writer) as source_clock:
+                    market_now = source_clock.execute("SELECT clock_timestamp()").fetchone()[0]
+                at = min(market_now, datetime.now(UTC)) - timedelta(seconds=1)
                 return Candidate(sid, key, value, at, at, at)
 
             def write_real(sid, key, value):
@@ -970,9 +976,18 @@ def test_ingress_refresh_journal_and_barrier(monkeypatch):
                     storage=True,
                 )
 
+            quote_batches = 0
+
             def quotes():
+                nonlocal quote_batches
                 with psycopg.connect(writer) as c:
-                    at = datetime.now(UTC)
+                    market_now = c.execute("SELECT clock_timestamp()").fetchone()[0]
+                    # The initial batch must precede the pinned reference;
+                    # subsequent batches must follow it. All timestamps
+                    # remain no later than both clocks for ingest validation.
+                    at = min(market_now, datetime.now(UTC)) - timedelta(
+                        seconds=3 if quote_batches == 0 else 1
+                    )
                     for symbol, value in (("NVDA", "100"), ("QLD", "50")):
                         item = price(symbol, value, at)
                         ingest(
@@ -988,10 +1003,27 @@ def test_ingress_refresh_journal_and_barrier(monkeypatch):
                             ),
                         )
                         record_health(c, item.series_id, "healthy", "disposable-mixed")
+                if quote_batches == 0:
+                    # This disposable fixture constructs a historical
+                    # baseline that must have been committed by reference_at.
+                    # Real ingest writes DB ingested_at=clock_timestamp(),
+                    # which can be after the host-aligned synthetic baseline
+                    # even when available_at is correctly in the past.
+                    with psycopg.connect(admin, dbname="autoaxe_market") as history:
+                        history.execute(
+                            "UPDATE market.observations "
+                            "SET ingested_at=%s WHERE series_id IN "
+                            "('NVDA_REGULAR_PRICE','QLD_REGULAR_PRICE') "
+                            "AND source_event_at=%s",
+                            (at + timedelta(milliseconds=1), at),
+                        )
+                quote_batches += 1
 
             quotes()
             with psycopg.connect(reader) as c:
-                reference = ingress.market_snapshot(c)
+                reference = min(ingress.market_snapshot(c), datetime.now(UTC)) - timedelta(
+                    seconds=2
+                )
             definition = group()
             policy = GroupPolicy(
                 as_of=reference + timedelta(milliseconds=1),
@@ -1052,7 +1084,10 @@ def test_ingress_refresh_journal_and_barrier(monkeypatch):
                         )
                     ),
                 )
-                assert seed and seed.source_quality_ok
+                assert seed and seed.source_quality_ok, (
+                    seed.reason if seed else None,
+                    {key: value.reason for key, value in seed.nodes.items()} if seed else {},
+                )
             mixed_args = (app, dry, reader, OWNER, mixed_run)
             mixed_opts = dict(evaluate=True, poll_scope=scope, dispatch_dsn=writer)
             assert mixed_once(*mixed_args, enroll=True, poll_scope=scope) == "active"

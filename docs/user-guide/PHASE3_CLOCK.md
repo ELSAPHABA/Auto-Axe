@@ -307,6 +307,14 @@ apps/backend/.venv/Scripts/python.exe -m pytest apps/backend/tests/test_workflow
 - **중요한 미지원 범위:** Session74는 발행측 순번과 읽기 전용 증거만 구축한다. 실제 DRY_RUN Receipt/Inbox의 중간 상태를 복원·배달하거나 별도 DB와 원자 커밋하는 소비자/ack/checkpoint 경로는 아직 연결하지 않았다. 따라서 기존 Session68~73의 `--capture-next-...`·`--audit-multi-group-recovery`는 Journal 순번을 근거로 동시 변경을 성공 처리하지 않으며 **기존 Fail-Closed를 유지**한다. 전송·확인·복구 계약은 후속 단계에서 별도 승인/검증 필요. 운영 DB migration 실행, 실데이터 공급자 호출, Compose 배포, 실주문 없음.
 - [Session74 세션 원장](../../.ai-context/phases/phase-03/2026-12-06-74.md), [Publisher Journal PG17](../../apps/backend/tests/test_market_publisher_journal.py) 테스트 참조.
 
+## Publisher Journal 참조 전달·Durable Inbox·Ack (Session 75)
+
+- **명시적 일회성 개발/운영자 명령:** `python -m autoaxe.entrypoints.workflow_publisher_delivery_cli --once --limit 32`. 비공개 `AUTOAXE_OWNER_SUBJECT_REF`, `AUTOAXE_MARKET_READ_DSN`, `AUTOAXE_DRY_RUN_RUNTIME_DSN`, `AUTOAXE_MARKET_RUNTIME_DSN` 필요. limit 1~128, 기존 시장 DB·DRY_RUN DB의 Session74/75 마이그레이션이 모두 선행돼야 한다. 자동 크론·웹 API·Compose 서비스는 등록하지 않음.
+- **1단계 — 영속 수신:** Market 읽기 전용 `REPEATABLE READ` snapshot에서 0068 Publisher Journal의 연속된 ordinal과 Outbox 원본 해시를 확인한다. 별도 DRY_RUN 트랜잭션에서 고정 소비자 `phase3-market-observation-reference`의 `workflow.publisher_reference_inbox`에 **원본 event ID/시리즈/버전/해시만** 기록하고 `workflow.publisher_reference_checkpoint`를 같은 COMMIT으로 전진시킨다. 원본 가격·숫자 payload/거래 권한을 DRY_RUN으로 복사하지 않는다. 소비자 checkpoint 행을 `FOR UPDATE` 잠가 병렬 호출의 중복 수신을 방지하며, 롤백하면 Inbox/checkpoint가 함께 되돌아간다.
+- **2단계 — 사후 Ack:** 첫 트랜잭션이 정상 COMMIT된 **뒤 새 DRY_RUN 연결**에서 영속 Inbox 원장을 읽는다. 별도 Market 쓰기 트랜잭션이 실제 원본 Journal ID/hash와 소비자 `receipt_hash`를 대조해 `market.publisher_reference_acks`와 `market.publisher_reference_ack_checkpoint`를 같은 COMMIT으로 전진시킨다. Ack는 **DRY_RUN Inbox에 원본 참조를 영속 수신했다는 의미만** 있으며, 전략 평가·조건 충족·Stop 소비·DRY_RUN Intent 생성이나 실주문이 완료됐다는 뜻이 아니다.
+- 소비자 COMMIT 뒤 Market Ack 전 장애가 나면 다음 명시 실행에서 기존 Inbox cursor의 미확인 prefix만 Ack한다. Ack COMMIT 후 호출자 응답 실패는 재실행 시 중복 기록 없이 넘어간다. 원본 Outbox 결손·비연속 Journal, 소비자 Inbox 누락/변조, Ack 원장 불일치·앞선 cursor·중복 event ID는 **Fail-Closed**한다. 별도 DB 사이의 원자성은 보장하지 않으며 실패/불확실한 구간은 자동 건너뛰지 않는다.
+- **미지원 범위:** 현재 이 파이프라인은 reference-only 복제용 내구성 경계다. Session68~73 실제 Action Mixed Run/Interrupt FIFO의 평가·Stop/Refresh와 **연결하지 않았다**. 공급자 발생 전역 순서·과거 미관측 상태의 복원, DB 간 단일 atomic commit, 0068 이전 Outbox의 소급 전달, 장기 운영 HA·실제 공급자 검증, 실거래·운영 배포는 포함하지 않는다. [Session75](../../.ai-context/phases/phase-03/2026-12-07-75.md) 및 `test_workflow_publisher_delivery_db.py` 참조.
+
 ## 독립 Market Ingress 즉시 갱신 (Session 39)
 
 - 0054 이후 신규 run에 `python -m autoaxe.entrypoints.workflow_market_ingress_cli <run_id> --enroll --refresh-scope yahoo-treasury`로 명시 등록. Ingress와 Clock 명령은 기존대로; event worker에 `--evaluate --refresh-scope yahoo-treasury` 및 AUTOAXE_MARKET_RUNTIME_DSN 설정. 기존 scope 없는 등록은 변경할 수 없고 새 run이 필요하다.

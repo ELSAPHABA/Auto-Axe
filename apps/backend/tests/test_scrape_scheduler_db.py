@@ -61,6 +61,15 @@ def test_generic_scheduler_and_review_fences(monkeypatch, cnn_details):
         )
         try:
             with engine.begin() as migration:
+                # provision() already migrated this disposable DB through
+                # HEAD. This fixture rewinds only the DRAM catalog rows to
+                # exercise the real 0065 incremental upgrade; newer schema
+                # objects (e.g. 0068 publisher journal) remain installed.
+                # Save the true head and replay ONLY 0065 before restoring
+                # its Alembic marker, never re-run later CREATE TABLE DDL.
+                installed_head = migration.exec_driver_sql(
+                    "SELECT version_num FROM ops.alembic_version"
+                ).scalar_one()
                 migration.exec_driver_sql("""
                     INSERT INTO catalog.instrument_mappings
                     SELECT series_id,1,definition || jsonb_build_object(
@@ -78,7 +87,14 @@ def test_generic_scheduler_and_review_fences(monkeypatch, cnn_details):
                 """)
                 config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
                 config.attributes["connection"] = migration
-                command.upgrade(config, "head")
+                command.upgrade(config, "0065_dram_usd_module")
+                command.stamp(config, installed_head)
+                assert (
+                    migration.exec_driver_sql(
+                        "SELECT version_num FROM ops.alembic_version"
+                    ).scalar_one()
+                    == installed_head
+                )
                 assert (
                     migration.exec_driver_sql(
                         "SELECT count(*) FROM catalog.instrument_mappings "

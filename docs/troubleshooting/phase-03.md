@@ -1,5 +1,13 @@
 # Phase 3 트러블슈팅
 
+## TS-03-70 — Session 75 CI 마이그레이션 재실행 및 Publisher Reference Ack 복구
+
+- **GitHub Actions 실측:** `ELSAPHABA/Auto-Axe` main commit `019e3403f680c95b0df72a2abc34b57de0ecbb91`, workflow `Auto-Axe fixture checks` run #146 (run ID 47665996920), `contracts-backend`의 `uv run --project apps/backend --locked pytest apps/backend/tests`에서 **1 failed, 665 passed, 16 skipped**, 나머지 스캐너/프런트/Compose jobs 성공. 실패는 `test_scrape_scheduler_db.py::test_generic_scheduler_and_review_fences` → `psycopg.errors.DuplicateTable: publisher_commit_counter already exists`.
+- **검증된 원인:** disposable `provision()`이 이미 HEAD(0068)까지 마이그레이션한 뒤, 기존 스케줄러 테스트가 DRAM mapping만 구버전으로 되돌리고 `ops.alembic_version=0064`를 설정하여 `command.upgrade(..., 'head')`로 0065~0068 DDL을 다시 실행. 0068은 원래 `CREATE TABLE`이 중복되면 실패하도록 돼 있고 실제 최신 스키마 충돌을 숨길 필요가 없다.
+- **수정:** 테스트는 처음 설치된 HEAD revision을 저장하고 DRAM의 `0065_dram_usd_module` **실제 마이그레이션만** 실행한 뒤 `command.stamp(config,installed_head)`로 원래 HEAD 마커를 복원. 후속 마이그레이션 객체를 삭제하거나 0068 DDL에 `IF NOT EXISTS`를 남발하지 않음. 새로운 0069를 포함한 disposable PostgreSQL17 재검에서 같은 테스트 통과; 다만 GitHub Actions의 **수정 커밋에 대한 hosted CI 재실행/성공은 remote Push 이전까지 확인되지 않았다.**
+- **소비자 격리:** migration0069와 `workflow_publisher_delivery`는 별도의 참고용 Durable Inbox/Checkpoint와 Market Ack ledger를 생성. DRY_RUN COMMIT **전** Ack 금지; 이후 Ack 실패는 DRY_RUN의 영속 기록으로 재시도. 출처 결손·이전 Receipt 해시 오류·Checkpoint 격차·Market 원본 불일치는 rollback/Fail-Closed. Ack는 원본 참조 수신 증거이지 실제 평가/Stop 완료 신호가 아니며 소비자 서비스·실거래 자동 전환 권한도 아님. [Session75](../../.ai-context/phases/phase-03/2026-12-07-75.md)에 테스트·사고 이력과 잔여 사항 기록.
+- **Windows 전체 회귀 추가 관측:** 첫 전수 PG17 실행은 `665 passed, 16 skipped, 2 failed (892.04s)`. CI에서 실패했던 DuplicateTable은 재현되지 않았다. 신규 실패 하나는 기존 Group 동시 replay의 market `transaction_timeout=10s` 초과(장시간 Windows 동시 테스트의 리소스/스케줄링 관련성은 아직 가설). 다른 하나는 Ingress Refresh 합성 실시간 원본의 Market DB/host clock 차이 및 기준시각보다 늦은 초기 `ingested_at` 때문에 Group pair가 `mixed_snapshot_incomplete`로 평가된 현상. 후자의 최초 합성 기준가격 수집시각과 현재 가격 사이를 명시 분리하고, 두 clock보다 미래가 되지 않게 고친 뒤 **단독 PG17 1 passed (101.15s)** 확인. 기존 Group 전체 PG17도 별도 단독 재실행에서 **1 passed/1 deselected (299.25s)**, 원래 실패 재현되지 않음. 전수 Windows 실행에서의 부하/스케줄링 원인은 확인되지 않았으므로 CI 전체 성공으로 과장하지 않는다.
+
 ## TS-03-69 — 전역 시각 정렬의 대안: 시장 DB 참여 트랜잭션성 Publisher Journal
 
 - 배경: Session73까지 `ops.outbox.created_at`, `envelope.committed_at`, UUID 및 per-series version은 서로 다른 producer 트랜잭션의 확정된 커밋 순서를 제공하지 않는다. PostgreSQL `nextval()`은 트랜잭션 롤백에 되돌아가지 않으며, 별도 시리즈의 `INSERT` 시점 번호만으로는 커밋 순서를 증명할 수 없다.
