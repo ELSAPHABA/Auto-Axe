@@ -81,7 +81,11 @@ def test_legacy_receipt_hash_shape_has_no_added_origin():
         groups=(),
     )
     assert "event_origin" not in value.model_dump(mode="json")
+    assert "group_event_origin" not in value.model_dump(mode="json")
     assert "event_origin" not in receipts.Receipt.model_validate(
+        value.model_dump(mode="json")
+    ).model_dump(mode="json")
+    assert "group_event_origin" not in receipts.Receipt.model_validate(
         value.model_dump(mode="json")
     ).model_dump(mode="json")
 

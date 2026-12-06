@@ -2486,6 +2486,163 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
                     "SELECT count(*) FROM workflow.committed_interrupt_receipts WHERE run_id=%s",
                     (skipped_run,),
                 ).fetchone() == (0,)
+            # Session70: each group member's committed market outbox event
+            # is witnessed individually; no independent Group event or
+            # inferred ordering of two changed member prices is invented.
+            group_raw = level_graph.model_dump(mode="json")
+            group_raw["workflow_id"] = "mixed-group-price-event"
+            group_pin = dict(
+                group_id=definition.group_id,
+                group_version=definition.version,
+                group_checksum=definition.checksum(),
+                policy_checksum=policy.checksum(),
+                metric="GROUP_AVG_RETURN",
+            )
+            group_raw["nodes"] = [
+                node(
+                    "c",
+                    "group_condition",
+                    **group_pin,
+                    threshold="999",
+                )
+                if n["node_id"] == "c"
+                else node(
+                    "halt",
+                    "group_condition",
+                    **group_pin,
+                    threshold="15",
+                )
+                if n["node_id"] == "halt"
+                else n
+                for n in group_raw["nodes"]
+            ]
+            group_action_graph = Graph.model_validate(group_raw)
+            with psycopg.connect(app) as c:
+                store.save_definition(c, OWNER, group_action_graph, 0)
+
+            def next_group_price(symbol, value):
+                nonlocal simulated
+                simulated += timedelta(milliseconds=20)
+                stamp = simulated - timedelta(milliseconds=5)
+                write(price(symbol, value, stamp))
+                with psycopg.connect(admin, dbname="autoaxe_market") as c:
+                    c.execute(
+                        "UPDATE ops.outbox SET envelope=jsonb_set(envelope,"
+                        "'{committed_at}',to_jsonb(%s::text)) "
+                        "WHERE aggregate_id=%s AND aggregate_version=("
+                        "SELECT version FROM market.series_versions WHERE series_id=%s)",
+                        (
+                            simulated.isoformat(),
+                            f"{symbol}_REGULAR_PRICE",
+                            f"{symbol}_REGULAR_PRICE",
+                        ),
+                    )
+
+            def create_group_event_run(run_id):
+                next_group_price("NVDA", "102")
+                next_group_price("QLD", "51")
+                response = owner.post(
+                    ROOT + "/dry-runs",
+                    json={
+                        "run_id": run_id,
+                        "workflow_id": group_action_graph.workflow_id,
+                        "workflow_version": 1,
+                        "approval_hash": group_action_graph.approval_hash(),
+                    },
+                )
+                assert response.status_code == 200, response.text
+                response = owner.post(
+                    ROOT + f"/dry-runs/{run_id}/mixed-sequence/seed",
+                    json=refresh_body,
+                )
+                assert response.status_code == 200, response.text
+                assert response.json()["source_quality_ok"]
+                args = (app, dry, reader, OWNER, run_id)
+                assert (
+                    mixed_clock_once(
+                        *args, enroll=True, poll_scope="yahoo-treasury", intent_enabled=True
+                    )
+                    == "active"
+                )
+                return args
+
+            price_run = "mixed-group-price-witness"
+            price_args = create_group_event_run(price_run)
+            assert mixed_clock_once(*price_args, capture_group_event=True) == "idle"
+            next_group_price("NVDA", "103")
+            assert mixed_clock_once(*price_args, capture_group_event=True) == "received_interrupt"
+            assert mixed_clock_once(*price_args, capture_group_event=True) == "idle"
+            next_group_price("QLD", "52")
+            assert mixed_clock_once(*price_args, capture_group_event=True) == "received_interrupt"
+            next_group_price("NVDA", "145")
+            group_terminal_at = simulated
+            assert mixed_clock_once(*price_args, capture_group_event=True) == "received_interrupt"
+            next_group_price("NVDA", "105")
+            assert mixed_clock_once(*price_args, capture_group_event=True) == "received_interrupt"
+            with psycopg.connect(dry) as c:
+                group_receipts = c.execute(
+                    "SELECT ordinal,receipt,receipt_hash "
+                    "FROM workflow.committed_interrupt_receipts "
+                    "WHERE run_id=%s ORDER BY ordinal",
+                    (price_run,),
+                ).fetchall()
+                assert len(group_receipts) == 4
+                assert [
+                    entry[1]["group_event_origin"]["current"]["series_id"]
+                    for entry in group_receipts
+                ] == [
+                    "NVDA_REGULAR_PRICE",
+                    "QLD_REGULAR_PRICE",
+                    "NVDA_REGULAR_PRICE",
+                    "NVDA_REGULAR_PRICE",
+                ]
+                assert all(
+                    entry[1]["scalars"] == {}
+                    and len(entry[1]["groups"]) == 1
+                    and canonical_sha256(entry[1]) == entry[2]
+                    for entry in group_receipts
+                )
+            assert mixed_clock_once(*price_args, interrupt_only=True) == "stopped"
+            with psycopg.connect(dry) as c:
+                stop_at, evidence = c.execute(
+                    "SELECT as_of,evidence FROM workflow.committed_mixed_interrupts "
+                    "WHERE run_id=%s",
+                    (price_run,),
+                ).fetchone()
+                assert stop_at == group_terminal_at
+                assert evidence["interrupt_receipt_hash"] == group_receipts[2][2]
+                assert c.execute(
+                    "SELECT ordinal,outcome->>'result' "
+                    "FROM workflow.committed_interrupt_receipt_outcomes "
+                    "WHERE run_id=%s ORDER BY ordinal",
+                    (price_run,),
+                ).fetchall() == [(1, "clear"), (2, "clear"), (3, "stopped")]
+                assert c.execute(
+                    "SELECT count(*) FROM workflow.committed_mixed_action_attempts WHERE run_id=%s",
+                    (price_run,),
+                ).fetchone() == (0,)
+            group_collision = "mixed-group-price-collision"
+            collision_args = create_group_event_run(group_collision)
+            next_group_price("NVDA", "104")
+            next_group_price("QLD", "52")
+            with pytest.raises(store.Conflict, match="unordered simultaneous"):
+                mixed_clock_once(*collision_args, capture_group_event=True)
+            with psycopg.connect(dry) as c:
+                assert c.execute(
+                    "SELECT count(*) FROM workflow.committed_interrupt_receipts WHERE run_id=%s",
+                    (group_collision,),
+                ).fetchone() == (0,)
+            group_gap = "mixed-group-price-gap"
+            gap_group_args = create_group_event_run(group_gap)
+            next_group_price("NVDA", "103")
+            next_group_price("NVDA", "104")
+            with pytest.raises(store.Conflict, match="skipped source event"):
+                mixed_clock_once(*gap_group_args, capture_group_event=True)
+            with psycopg.connect(dry) as c:
+                assert c.execute(
+                    "SELECT count(*) FROM workflow.committed_interrupt_receipts WHERE run_id=%s",
+                    (group_gap,),
+                ).fetchone() == (0,)
             # A first nonterminal independent observation is retained even
             # when the ordinary clock gate prevents evaluation. The next
             # observed TRUE stops immediately, before any normal frame.

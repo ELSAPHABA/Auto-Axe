@@ -1405,6 +1405,7 @@ def enrolled_interrupt_snapshot(
     capture_only: bool = False,
     market_event_only: bool = False,
     market_vector_only: bool = False,
+    group_event_only: bool = False,
 ) -> tuple[bool, bool, mixed.Capture | None, str] | None:
     """Evaluate Stop using its immutable enrollment, not ordinary replay state."""
     from autoaxe.infrastructure import workflow_interrupt_receipts as receipts
@@ -1421,14 +1422,19 @@ def enrolled_interrupt_snapshot(
     policies, _, deps = mixed.contracts(payload, body)
     next_origin = None
     next_vector = None
-    if market_event_only or market_vector_only:
+    next_group = None
+    if market_event_only or market_vector_only or group_event_only:
         if not capture_only:
             raise ValueError("committed event capture is receipt-only")
-        if market_vector_only:
+        if group_event_only:
+            if deps or len(seed.groups) != 1:
+                raise store.Conflict("interrupt group event requires no scalar dependencies")
+            next_group = receipts.next_group_event(mode, market, proof, seed)
+        elif market_vector_only:
             next_vector = receipts.next_market_vector(mode, market, proof, seed, deps)
         else:
             next_origin = receipts.next_market_event(mode, market, proof, seed, deps)
-        if next_origin is None and next_vector is None:
+        if next_origin is None and next_vector is None and next_group is None:
             return False, False, None, pin
     latest_receipt = None
     latest_clear = False
@@ -1460,6 +1466,7 @@ def enrolled_interrupt_snapshot(
     captured = mixed.capture(market, payload, run_id, body, now) if active else None
     if capture_only:
         event_ref = None
+        group_origin = None
         if next_origin is not None:
             sid, version, event_id = next_origin
             refs, _ = receipts.vector(captured)
@@ -1472,7 +1479,16 @@ def enrolled_interrupt_snapshot(
                 raise store.Conflict("interrupt market ingress event not currently ready")
         if next_vector is not None:
             event_ref = receipts.verify_market_vector(captured, next_vector[1], next_vector[0])
-        receipts.append(mode, proof, captured, now, event_origin=event_ref)
+        if next_group is not None:
+            group_origin = receipts.verify_group_capture(market, captured, next_group, now)
+        receipts.append(
+            mode,
+            proof,
+            captured,
+            now,
+            event_origin=event_ref,
+            group_event_origin=group_origin,
+        )
         return False, False, captured, pin
     if latest_receipt is not None and latest_receipt.as_of == now:
         receipts.verify_same_time(latest_receipt, captured)
@@ -1526,6 +1542,7 @@ def replay(
     capture_interrupt: bool = False,
     capture_market_event: bool = False,
     capture_market_vector: bool = False,
+    capture_group_event: bool = False,
 ) -> MixedSequenceResult | None:
     if (
         sum(
@@ -1536,6 +1553,7 @@ def replay(
                 capture_interrupt,
                 capture_market_event,
                 capture_market_vector,
+                capture_group_event,
             )
         )
         > 1
@@ -1547,12 +1565,19 @@ def replay(
                 or capture_interrupt
                 or capture_market_event
                 or capture_market_vector
+                or capture_group_event
             )
             and body is not None
         )
         or (dispatch_writer is not None and dispatch_context is not None)
         or (
-            (interrupt_only or capture_interrupt or capture_market_event or capture_market_vector)
+            (
+                interrupt_only
+                or capture_interrupt
+                or capture_market_event
+                or capture_market_vector
+                or capture_group_event
+            )
             and (dispatch_writer is not None or dispatch_context is not None)
         )
     ):
@@ -1566,6 +1591,7 @@ def replay(
         or capture_interrupt
         or capture_market_event
         or capture_market_vector
+        or capture_group_event
     )
     if append and (fixture.stopped or fixture.evaluation_seq):
         raise store.Conflict("mixed sequence requires fresh active run")
@@ -1606,9 +1632,13 @@ def replay(
         (run_id, request_id),
     ).fetchone()
     independent = None
-    if (interrupt_only or capture_interrupt or capture_market_event or capture_market_vector) and (
-        not action_mode or target is not None
-    ):
+    if (
+        interrupt_only
+        or capture_interrupt
+        or capture_market_event
+        or capture_market_vector
+        or capture_group_event
+    ) and (not action_mode or target is not None):
         raise store.Conflict("independent interrupt requires enrolled action run")
     if (
         action_mode
@@ -1619,6 +1649,7 @@ def replay(
             or capture_interrupt
             or capture_market_event
             or capture_market_vector
+            or capture_group_event
         )
         and target is None
     ):
@@ -1633,13 +1664,25 @@ def replay(
             digest,
             auth_version,
             now,
-            capture_only=capture_interrupt or capture_market_event or capture_market_vector,
+            capture_only=(
+                capture_interrupt
+                or capture_market_event
+                or capture_market_vector
+                or capture_group_event
+            ),
             market_event_only=capture_market_event,
             market_vector_only=capture_market_vector,
+            group_event_only=capture_group_event,
         )
         if independent is not None and independent[1]:
             return None
-    if interrupt_only or capture_interrupt or capture_market_event or capture_market_vector:
+    if (
+        interrupt_only
+        or capture_interrupt
+        or capture_market_event
+        or capture_market_vector
+        or capture_group_event
+    ):
         if independent is None:
             raise store.Conflict("independent interrupt requires enrollment proof")
         return None

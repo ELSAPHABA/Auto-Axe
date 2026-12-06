@@ -35,6 +35,7 @@ def run_once(
     capture_interrupt: bool = False,
     capture_market_event: bool = False,
     capture_market_vector: bool = False,
+    capture_group_event: bool = False,
 ) -> str:
     if (
         sum(
@@ -45,6 +46,7 @@ def run_once(
                 capture_interrupt,
                 capture_market_event,
                 capture_market_vector,
+                capture_group_event,
             )
         )
         > 1
@@ -133,9 +135,10 @@ def run_once(
                     or capture_interrupt
                     or capture_market_event
                     or capture_market_vector
+                    or capture_group_event
                 ):
                     before = None
-                    if capture_market_event or capture_market_vector:
+                    if capture_market_event or capture_market_vector or capture_group_event:
                         before_row = mode.execute(
                             "SELECT count(*) FROM workflow.committed_interrupt_receipts "
                             "WHERE run_id=%s",
@@ -155,8 +158,9 @@ def run_once(
                         capture_interrupt=capture_interrupt,
                         capture_market_event=capture_market_event,
                         capture_market_vector=capture_market_vector,
+                        capture_group_event=capture_group_event,
                     )
-                    if capture_market_event or capture_market_vector:
+                    if capture_market_event or capture_market_vector or capture_group_event:
                         after_row = mode.execute(
                             "SELECT count(*) FROM workflow.committed_interrupt_receipts "
                             "WHERE run_id=%s",
@@ -173,7 +177,12 @@ def run_once(
                         "stopped"
                         if store._run(mode, owner, run_id, digest)[1].stopped
                         else "received_interrupt"
-                        if capture_interrupt or capture_market_event or capture_market_vector
+                        if (
+                            capture_interrupt
+                            or capture_market_event
+                            or capture_market_vector
+                            or capture_group_event
+                        )
                         else "observed"
                     )
                 admitted_at = store.db_now(mode)
@@ -271,6 +280,11 @@ def main() -> None:
         action="store_true",
         help="capture only one serial advance across a fully verified multi-scalar vector",
     )
+    lane.add_argument(
+        "--capture-next-group-event",
+        action="store_true",
+        help="capture one verified pinned group's single advancing member-price event",
+    )
     parser.add_argument("--once", action="store_true")
     parser.add_argument("--interval", type=int, default=5, choices=range(1, 61))
     parser.add_argument("--refresh-scope", choices=sorted(SCOPES))
@@ -296,6 +310,7 @@ def main() -> None:
                 capture_interrupt=args.capture_interrupt,
                 capture_market_event=args.capture_next_market_event,
                 capture_market_vector=args.capture_next_market_vector,
+                capture_group_event=args.capture_next_group_event,
                 poll_scope=args.refresh_scope,
                 intent_enabled=args.dry_run_intents,
                 dispatch_dsn=os.getenv("AUTOAXE_MARKET_RUNTIME_DSN")

@@ -1,5 +1,13 @@
 # Phase 3 트러블슈팅
 
+## TS-03-65 — Group 가격 구성 원본과 가상의 Group 이벤트 구분
+
+- 문제: Group 자체의 독립 outbox/event는 없다. Group 원본은 가격 구성원의 현재/기준가 PriceRef와 정책·권한으로 합성된다. 다중 구성원이 동시에 전진한 한 스냅샷을 이벤트 여러 개로 쪼개면 실제로 관측되지 않은 중간 Group/Stop을 만들어내게 된다.
+- 조사·기각: Group Frame/price.read_price, market.workflow_observation_events, 기존 Session67~69 Receipt 계약을 확인했다. 단순한 구성원 정렬·source timestamp 기반 순서 생성, 불확실한 과거 가격 재구성, baseline 변경을 최신값으로 덮어쓰기, scalar run과 Action run 교차 연결을 기각했다.
+- 수정: 신규 `--capture-next-group-event`는 1개 pinned Group과 0개 scalar 참조로만 동작한다. 각 구성 가격의 series head와 outbox를 검증해 단일 +1 이벤트만 수신하고, current PriceRef와 outbox envelope SHA-256을 선택적 group_event_origin에 저장한다. 과거 Receipt replay에서도 원본 event와 관측 증거를 재검증한다. 구성원 동시 변경/결손/기준가·권한 변경은 전체 rollback. 기존 FIFO/Stop 우선 유지. [Session70](../../.ai-context/phases/phase-03/2026-12-06-70.md).
+- 테스트 문제: 최초 pure fixture의 모형 enrollment 객체에서 model_dump가 없어 AttributeError 발생. 올바른 hash 계약을 제공하도록 test fixture를 수정했으며 신규·기존 pure 17 passed (최종 1.36s). 백엔드 비통합 612 passed/40 deselected/2 warnings (35.40s), 폐기 PostgreSQL17 Group/Mixed 1 passed/1 deselected/2 warnings (311.07s), Ruff/mypy 170 source files/CLI/포맷 및 git diff 검사 통과. 실제 운영 원본/거래 검증은 아님.
+- 잔여: 복수 Group·Group+Scalar 동시 원본, 과거 놓친 중간 값, 공급자 간 전역 commit 순서, DB 간 atomic handoff, 실제 Group transport/운영 부하 검증 미완료.
+
 ## TS-03-64 — 다중 원본 관측의 전역 순서 부재와 중간 Stop 증거
 
 - 현상: 두 개 이상의 scalar의 현재 series head가 동일 read-only snapshot에서 전진할 수 있다. 단순한 series_id 정렬 또는 event timestamp 정렬은 서로 다른 공급자 사이의 실제 순서와 중간 Stop 평가를 입증하지 못한다. Session68 단일 scalar 수신기를 무검증 다중 루프로 확장하면 Stop 우선 처리 보장이 훼손된다.

@@ -264,6 +264,15 @@ apps/backend/.venv/Scripts/python.exe -m pytest apps/backend/tests/test_workflow
 - Session69 범위는 **직렬 관측된 다중 scalar 원본**까지다. Group 자체의 새 원본 이벤트, 동시 다중 source의 올바른 도착 순서, 놓친 중간 관측의 무손실 복원, outbox와 DRY_RUN 간 원자 분산 트랜잭션, 실제 source transport·운영 부하·실거래는 여전히 미지원이다. 출처별 승인/건강/저장·trading gate가 없는 경우 임의로 허가하거나 사용하지 않는다. 새 자동 서비스/권한은 설치·배포하지 않았다.
 - 테스트: `apps/backend/tests/test_workflow_interrupt_market_event.py`(출처 버전·동시성·혼합 lane·그룹 불변성) 및 폐기 PostgreSQL17 `apps/backend/tests/test_workflow_group_sequence.py`(두 스칼라 교대 event, 중복, Stop 및 미소비 suffix, 동시 전진/결손 rollback). [Session69 기록](../../.ai-context/phases/phase-03/2026-12-06-69.md)에서 실제 검증 결과를 확인한다.
 
+## 단일 Group 구성 가격 원본 이벤트 → Interrupt FIFO (Session 70)
+
+- **명시적 수신:** 0063+ immutable enrollment proof가 있는 Action Mixed Run 중 scalar 의존성이 없고 Group 참조가 정확히 1개이며 등록 seed Group의 정규장 가격 pair가 전부 ready일 때만 `python -m autoaxe.entrypoints.workflow_mixed_clock_cli <run_id> --capture-next-group-event --once`를 사용한다. `--capture-next-group-event --interval 5`는 내부 outbox 관측 주기이지 외부 수집 주기가 아니다.
+- 같은 read-only repeatable-read market snapshot에서 고정 Group의 모든 구성 종목 정규장 가격 시리즈 head를 전수 확인한다. 직전 Receipt 또는 enrollment seed 대비 오직 1개 구성 가격의 version만 +1, 나머지 구성 가격·기준가·Group checksum·정책 checksum·source permission 및 mapping은 변경 없어야 한다. 실제 outbox event ID와 관측 원본, 건강·품질·가격 payload를 검증한 뒤 immutable 참조만 기록한다.
+- Receipt JSON의 선택적 `group_event_origin`에는 group checksum, 멤버 ID, 해당 price PriceRef, 원본 outbox event ID 및 envelope SHA-256만 저장한다. 숫자 가격은 DRY_RUN DB에 복제하지 않는다. 기존 0063 receipt/outcome 테이블을 재사용하고 67~69 Receipt JSON/hash는 변하지 않는다. 과거 Receipt 복원에서도 실제 원본 outbox event 및 그 해시·동일 원본 ID/revision/version을 재검증한다.
+- 구성 종목 둘 이상이 동일 관측 스냅샷에서 전진하거나, 한 종목이 +2 이상, stale·invalid·결손, 기준가·그룹/권한 변경, 수동·scalar Receipt와 producer 혼용 시 Fail-Closed 및 실패한 capture 전체 rollback. 원본 Group에 별도 이벤트 스트림이 있다고 가정하거나 관측하지 않은 과거 Group 값을 합성하지 않는다. 변경 가격 시리즈가 없으면 `idle`을 반환하되 이는 Group/공급자 건강의 전체 정상 증거가 아니다.
+- 수신 명령은 Stop 평가/Intent/Refresh를 실행하지 않는다. `--interrupt-only --once` 또는 기존 Mixed worker가 실제 수신된 FIFO 순서대로 Stop을 평가해 최초 proven Stop에서 종료하고 이후 Receipt를 미소비 상태로 남긴다. 실주문·외부 provider 접속·미승인 Group transport·새 Compose 자동 서비스 및 운영 DB 배포 없음.
+- **남은 범위:** 여러 Group 또는 Group+Scalar Mixed 동시 이벤트, 동일 snapshot 내 복수 구성 가격 이벤트의 실제 선후 순서, 과거 lossless backfill, DB 간 원자 커밋, 운영 부하·장기 안정성은 미완료. 단위 검증 `test_workflow_interrupt_group_event.py`, 폐기 PG17 `test_workflow_group_sequence.py`, [Session70 기록](../../.ai-context/phases/phase-03/2026-12-06-70.md)을 참조한다.
+
 ## 독립 Market Ingress 즉시 갱신 (Session 39)
 
 - 0054 이후 신규 run에 `python -m autoaxe.entrypoints.workflow_market_ingress_cli <run_id> --enroll --refresh-scope yahoo-treasury`로 명시 등록. Ingress와 Clock 명령은 기존대로; event worker에 `--evaluate --refresh-scope yahoo-treasury` 및 AUTOAXE_MARKET_RUNTIME_DSN 설정. 기존 scope 없는 등록은 변경할 수 없고 새 run이 필요하다.

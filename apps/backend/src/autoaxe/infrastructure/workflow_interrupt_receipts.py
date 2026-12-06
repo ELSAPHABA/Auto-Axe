@@ -8,11 +8,15 @@ from psycopg import Connection
 from psycopg.types.json import Jsonb
 from pydantic import Field
 
+from autoaxe.adapters.contracts import ObservationEvent
 from autoaxe.domain import workflow_calendar
 from autoaxe.domain.canonical import canonical_sha256
+from autoaxe.domain.equity_price import SOURCE as PRICE_SOURCE
 from autoaxe.domain.stock_groups import Id, Model, Time
 from autoaxe.domain.workflow_core import Hash
 from autoaxe.infrastructure import workflow_group_sequence as groups
+from autoaxe.infrastructure import workflow_intraday_market as price
+from autoaxe.infrastructure import workflow_market_ingress as ingress
 from autoaxe.infrastructure import workflow_mixed_preview as mixed
 from autoaxe.infrastructure import workflow_mixed_sequence as sequence
 from autoaxe.infrastructure import workflow_scalar_interrupt as interrupt
@@ -20,6 +24,14 @@ from autoaxe.infrastructure import workflow_store as store
 
 MAX_PENDING = 32
 MAX_RECEIPTS = 65536
+
+
+class GroupEventOrigin(Model):
+    group_checksum: Hash
+    member_id: Id
+    event_id: Id
+    envelope_hash: Hash
+    current: price.PriceRef
 
 
 class Receipt(Model):
@@ -34,6 +46,9 @@ class Receipt(Model):
     # Only an opt-in single-series committed-event capture carries this pin.
     # Omit for Session67 receipts to preserve their original canonical hashes.
     event_origin: sequence.ScalarRef | None = Field(default=None, exclude_if=lambda v: v is None)
+    group_event_origin: GroupEventOrigin | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
 
 
 class Outcome(Model):
@@ -69,6 +84,21 @@ def checked(row: tuple[Any, ...], proof: interrupt.Enrollment) -> Receipt:
         or (
             item.event_origin is not None
             and item.scalars.get(item.event_origin.series_id) != item.event_origin
+        )
+        or (
+            item.group_event_origin is not None
+            and (
+                item.event_origin is not None
+                or not item.active
+                or item.scalars
+                or len(item.groups) != 1
+                or item.groups[0].group_checksum != item.group_event_origin.group_checksum
+                or (
+                    item.groups[0].pairs.get(item.group_event_origin.member_id) is None
+                    or item.groups[0].pairs[item.group_event_origin.member_id].current
+                    != item.group_event_origin.current
+                )
+            )
         )
     ):
         raise store.Conflict("interrupt receipt integrity")
@@ -181,11 +211,23 @@ def append(
     now: datetime,
     *,
     event_origin: sequence.ScalarRef | None = None,
+    group_event_origin: GroupEventOrigin | None = None,
 ) -> None:
     end, cursor, last, _ = bounds(mode, proof)
     refs, pairs = vector(captured)
     if event_origin is not None and refs.get(event_origin.series_id) != event_origin:
         raise store.Conflict("interrupt market event not in witnessed snapshot")
+    if group_event_origin is not None and (
+        event_origin is not None
+        or refs
+        or len(pairs) != 1
+        or pairs[0].group_checksum != group_event_origin.group_checksum
+        or (
+            pairs[0].pairs.get(group_event_origin.member_id) is None
+            or pairs[0].pairs[group_event_origin.member_id].current != group_event_origin.current
+        )
+    ):
+        raise store.Conflict("interrupt group event not in witnessed snapshot")
     latest = mode.execute(
         "SELECT max(as_of) FROM workflow.committed_scalar_interrupt_history WHERE run_id=%s",
         (proof.run_id,),
@@ -212,6 +254,7 @@ def append(
         scalars=refs,
         groups=pairs,
         event_origin=event_origin,
+        group_event_origin=group_event_origin,
     )
     mode.execute(
         "INSERT INTO workflow.committed_interrupt_receipts "
@@ -353,6 +396,160 @@ def verify_market_vector(
     return refs[sid]
 
 
+def next_group_event(
+    mode: Connection[Any],
+    market: Connection[Any],
+    proof: interrupt.Enrollment,
+    seed: sequence.Frame,
+) -> tuple[str, int, str, Any, groups.Frame] | None:
+    """Read a pinned group's price heads; one source advance at most.
+
+    A Group has no independent market event stream. Its constituent prices
+    have individual immutable observation outbox events; multiple changed
+    members in one snapshot have no proven ordering.
+    """
+    if (
+        seed.reason != "ready"
+        or seed.scalars
+        or len(seed.groups) != 1
+        or seed.groups[0].reason != "ready"
+        or not 1 <= len(seed.groups[0].pairs) <= 32
+    ):
+        raise store.Conflict("interrupt group event requires one ready pinned group")
+    _, _, last, _ = bounds(mode, proof)
+    if last is not None and (
+        last.group_event_origin is None or not last.active or last.scalars or len(last.groups) != 1
+    ):
+        raise store.Conflict("interrupt group event mixed receipt lanes")
+    previous = last.groups[0] if last is not None else seed.groups[0]
+    if (
+        previous.group_checksum != seed.groups[0].group_checksum
+        or previous.permissions != seed.groups[0].permissions
+        or previous.pairs.keys() != seed.groups[0].pairs.keys()
+    ):
+        raise store.Conflict("interrupt group event pinned definition changed")
+    changed: list[tuple[str, int, str, Any, groups.Frame]] = []
+    seen: set[str] = set()
+    for member, pair in sorted(previous.pairs.items()):
+        sid = pair.current.series_id
+        if sid in seen:
+            raise store.Conflict("interrupt group event duplicate source")
+        seen.add(sid)
+        row = market.execute(
+            "SELECT version FROM market.series_versions WHERE series_id=%s", (sid,)
+        ).fetchone()
+        old_version = pair.current.series_version
+        if row is None or row[0] < old_version:
+            raise store.Conflict("interrupt group event source version regressed")
+        if row[0] > old_version + 1:
+            raise store.Conflict("interrupt group event skipped source event")
+        if row[0] == old_version + 1:
+            outbox = market.execute(
+                "SELECT event_id::text,envelope FROM market.workflow_observation_events "
+                "WHERE series_id=%s AND series_version=%s",
+                (sid, row[0]),
+            ).fetchone()
+            if outbox is None:
+                raise store.Conflict("interrupt group event original outbox missing")
+            changed.append((member, row[0], outbox[0], outbox[1], previous))
+    if len(changed) > 1:
+        raise store.Conflict("interrupt group event unordered simultaneous member events")
+    return changed[0] if changed else None
+
+
+def verified_group_outbox(market: Connection[Any], origin: GroupEventOrigin, now: datetime) -> None:
+    """Recheck immutable original identity even when it is no longer latest."""
+    row = market.execute(
+        "SELECT envelope FROM market.workflow_observation_events "
+        "WHERE series_id=%s AND series_version=%s AND event_id::text=%s",
+        (origin.current.series_id, origin.current.series_version, origin.event_id),
+    ).fetchone()
+    if row is None:
+        raise store.Conflict("interrupt group event original outbox missing")
+    event = ObservationEvent.model_validate(row[0])
+    ref = origin.current
+    if (
+        canonical_sha256(event.model_dump(mode="json")) != origin.envelope_hash
+        or event.event_type != "market.observation.recorded"
+        or event.origin_db != "autoaxe_market"
+        or event.source != PRICE_SOURCE
+        or (event.event_id, event.series_id, event.aggregate_id)
+        != (origin.event_id, ref.series_id, ref.series_id)
+        or event.aggregate_version != ref.series_version
+        or (event.payload.observation_id, event.payload.revision)
+        != (ref.observation_id, ref.revision)
+        or (event.source_event_at, event.available_at) != (ref.source_event_at, ref.available_at)
+        or event.committed_at > now
+    ):
+        raise store.Conflict("interrupt group event original outbox binding")
+
+
+def verify_group_capture(
+    market: Connection[Any],
+    captured: mixed.Capture | None,
+    advance: tuple[str, int, str, Any, groups.Frame],
+    now: datetime,
+) -> GroupEventOrigin:
+    member, version, event_id, envelope, previous = advance
+    refs, frames = vector(captured)
+    if captured is None or refs or len(frames) != 1:
+        raise store.Conflict("interrupt group event incomplete current snapshot")
+    current = frames[0]
+    if (
+        current.group_checksum != previous.group_checksum
+        or current.permissions != previous.permissions
+        or current.pairs.keys() != previous.pairs.keys()
+        or current.policy.reference_at != previous.policy.reference_at
+        or current.policy.checksum() != previous.policy.checksum()
+    ):
+        raise store.Conflict("interrupt group event original policy changed")
+    for key, pair in current.pairs.items():
+        old = previous.pairs[key]
+        if pair.baseline != old.baseline:
+            raise store.Conflict("interrupt group event original baseline changed")
+        if key == member:
+            if (
+                pair.current.series_id != old.current.series_id
+                or pair.current.series_version != old.current.series_version + 1
+                or pair.current.series_version != version
+                or pair.current.source_event_at <= old.current.source_event_at
+            ):
+                raise store.Conflict("interrupt group event current price mismatch")
+        elif pair.current != old.current:
+            raise store.Conflict("interrupt group event unchanged member modified")
+    ref = current.pairs[member].current
+    origin = GroupEventOrigin(
+        group_checksum=current.group_checksum,
+        member_id=member,
+        event_id=event_id,
+        envelope_hash=canonical_sha256(
+            ObservationEvent.model_validate(envelope).model_dump(mode="json")
+        ),
+        current=ref,
+    )
+    verified_group_outbox(market, origin, now)
+    # Current-source health/latest and price payload are already checked by
+    # mixed.capture/group.resolve; repeat the outbox's live ready admission.
+    result = ingress.read_reference(
+        market,
+        event_id,
+        ref.series_id,
+        version,
+        envelope,
+        (PRICE_SOURCE, ref.permission_version, ref.mapping_version),
+        price.TTL,
+        now,
+    )
+    if (
+        result[11] != "ready"
+        or (result[3], result[4]) != (ref.observation_id, ref.revision)
+        or (result[7], result[8], result[9])
+        != (ref.source_event_at, ref.available_at, ref.ingested_at)
+    ):
+        raise store.Conflict("interrupt group event not currently verified")
+    return origin
+
+
 def pending(
     mode: Connection[Any],
     proof: interrupt.Enrollment,
@@ -437,6 +634,8 @@ def resolve(
         raise store.Conflict("interrupt receipt snapshot binding")
     if not receipt.active:
         return None
+    if receipt.group_event_origin is not None:
+        verified_group_outbox(market, receipt.group_event_origin, receipt.as_of)
     observations = []
     evidence: list[dict[str, Any]] = []
     for sid, ref in sorted(receipt.scalars.items()):
