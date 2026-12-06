@@ -13,7 +13,7 @@
 | 이동평균선 SMA·EMA | **yfinance `Ticker.history` OHLCV 조회 → 로컬 계산** | 일봉 SMA 5·20·60·120·200 및 EMA, 분봉도 자체 계산. Yahoo `fiftyDayAverage`/`twoHundredDayAverage`는 참고. [상세](./YFinance_Valuation_and_Moving_Averages.md) |
 | 최근 5·10·20거래일 최고가·최저가 | **yfinance `Ticker.history(interval='1d')`의 `High`/`Low` → `rolling().max()`/`min()` 로컬 계산** | 5·10·20개 **실제 거래세션**의 `HIGH_5D/10D/20D`, `LOW_5D/10D/20D` 6개 지표. 마감 후 당일 확정봉 포함; 장중 돌파 기준은 직전 N개 완성봉만 사용. [산출 명세](./YFinance_Valuation_and_Moving_Averages.md) |
 | 미국 주식·ETF 당일 누적 거래량 (1초 스냅샷) | **yfinance WebSocket `day_volume`**; NVDA·QLD 등 | WebSocket 신규 메시지마다 누적 거래량 갱신, **로컬 1초 스케줄러가 최신값 기록**. Yahoo 메시지의 1초 주기 도착·무지연·통합시장 거래량 보장 없음. 구현 전 실측 필요. [상세 명세](./YFinance_1s_Stock_Cumulative_Volume.md) |
-| 나스닥 100 선물·연동 가격 | **MEXC Futures `NAS100_USDT` WebSocket 후보(지수 연동 영구선물)**; Binance Futures `QQQUSDT`(QQQ ETF 연동 영구선물) 참고; yfinance `NQ=F`(CME 실제 선물 지연 1분봉) 비교 | **MEXC 직접 실시간 수신 미검증**, WebSocket Protobuf 전환 2026-12-01 예정. 서로 다른 계약 가격이며 NQ=F 무지연 아님. [수집 방안](./Nasdaq100_Futures_Data_Sources.md) |
+| 나스닥 100 선물·연동 가격 | **MEXC Futures `NAS100_USDT` REST/Protobuf WS(지수 연동 영구선물)**; Binance Futures `QQQUSDT`(QQQ ETF 연동 영구선물) 5분 REST; yfinance `NQ=F`(CME 실제 선물 지연 1분봉) 비교 | 실제 MEXC REST/WS 및 QQQ REST/WS 진단 수신 확인. QQQ WS는 운영 미통합. 서로 다른 계약 가격이며 NQ=F 무지연 아님. [MEXC 검증](./MEXC_NAS100_LIVE_20261206.md) · [QQQ 검증](./BINANCE_QQQ_LIVE_20261206.md) |
 | VIX | yfinance `^VIX` | 원본 TTL 10초, 지연 가능; `UVXYUSDT` 대체 불가 |
 | 미국 국채 3개월 | yfinance `^IRX` | 13-week Bill 지표, 지연 가능 |
 | 미국 국채 2년 | Toss `ROB.US2YT-RR` 최우선 | [원본 페이지](https://www.tossinvest.com/indices/ROB.US2YT-RR). 실패/실행 불가 시에만 Treasury `BC_2YEAR` 임시 일별 fallback; 원본 분리 |

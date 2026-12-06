@@ -1,6 +1,6 @@
 # 나스닥 100 선물·연동상품 무료 실시간 수집 방안
 
-> 최초 조사 기준: **2026-11-23** · 역사적 제안서 · MEXC의 최신 구현 및 2026-12-06 실제 수신 결과는 [검증 기록](./MEXC_NAS100_LIVE_20261206.md) 참조. 아래 초기 조사 내용은 최신 운영 상태와 다를 수 있음.
+> 최초 조사 기준: **2026-11-23** · 역사적 제안서 · 2026-12-06 실제 검증: [MEXC](./MEXC_NAS100_LIVE_20261206.md), [Binance QQQ](./BINANCE_QQQ_LIVE_20261206.md). 아래 초기 조사 내용은 최신 운영 상태와 다를 수 있음.
 
 ## 목적과 상품 식별
 
@@ -37,8 +37,8 @@ GET https://api.mexc.com/api/v1/contract/ticker?symbol=NAS100_USDT
 
 - **2026-04-06 QQQUSDT 영구선물 상장:** [Binance 공식 공지](https://www.binance.com/en-IN/support/announcement/detail/4cde981dc32d4268b7645e9d16e8d63a).
 - **원자산 정의:** Binance [ETF 관련 계약 설명](https://www.binance.com/en/academy/articles/etf-contracts-you-can-trade-on-binance-futures)은 QQQUSDT가 Invesco QQQ Trust Series 1 ETF를 추종함을 설명한다. **Nasdaq-100 지수 포인트, CME NQ, MEXC NAS100 영구선물과 같지 않음**.
-- **기술 후보:** 기존 Auto-Axe Binance USDⓈ-M 선물 `/fapi/v1/exchangeInfo`, `/fapi/v1/ticker/price?symbol=QQQUSDT`, `wss://fstream.binance.com/market/stream?streams=qqqusdt@aggTrade`. **예시 경로는 기존 수집기에서 사용하는 2026년 시장 데이터 라우팅 규칙을 적용한 것이며 QQQUSDT의 실제 실시간 WS 수신은 미검증**이다.
-- 기존 BTC/원자재와 다른 `instrument_type=qqq_etf_linked_perpetual`, `quote_currency=USDT`를 반드시 저장한다.
+- **현재 구현:** Binance USDⓈ-M 선물 `/fapi/v1/exchangeInfo`, `/fapi/v2/ticker/price?symbol=QQQUSDT` 300초 REST snapshot. 2026-12-06 실제 응답 확인. `wss://fstream.binance.com/market/stream?streams=qqqusdt@aggTrade` 35초 실제 14건 수신 확인; 별도 WS worker는 아직 미구현. 상장 공지상 거래 24/7.
+- 기존 BTC/원자재와 다른 `instrument_type=etf_linked_perpetual`, `quote_currency=USDT`, `USDT/QQQ`를 보존한다.
 
 ## Yahoo Finance / CME NQ: 지연된 실제 선물 비교값
 
