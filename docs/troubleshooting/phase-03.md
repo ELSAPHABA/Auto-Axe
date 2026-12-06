@@ -1,5 +1,14 @@
 # Phase 3 트러블슈팅
 
+## TS-03-66 — Group+Scalar 이벤트의 혼합 수신과 입증되지 않은 선후 순서
+
+- 원인/재현: Session69 Scalar outbox, Session70 Group 구성 종목 price outbox는 각각 검증 가능하지만, 서로 다른 두 원본이 한 market snapshot 전에 모두 전진하면 실제 순서 및 두 사건 사이의 잠재적인 Stop을 재구성할 수 없다. 기존 분리 producer를 순차 호출해 성공으로 표시하는 방식은 안전하지 않다.
+- 조사/기각: Session67 Receipt FIFO·immutable enrollment, Session69 scalar-vector, Session70 pinned price member 원본과 기존 Mixed 평가를 확인했다. 서로 다른 source timestamp를 공통 commit ordering으로 간주하거나, 두 개의 동시 최신값에서 과거 Group+Scalar 상태를 역추론하거나, 기존 producer lane을 묵시적으로 전환하는 방식을 기각했다.
+- 조치: `--capture-next-mixed-event`는 scalar 1개 이상 + pinned Group 1개(전체 unique series <=32)에서 모든 source head를 같은 검증 snapshot으로 전수 검사하고 **정확히 한 source의 +1**만 받는다. 해당 source의 현재 원본 증거와 다른 scalar/group price의 불변성을 확인한 뒤 기존 0063 FIFO에 `mixed_event_witness` 및 Scalar 또는 Group 이벤트 origin 하나만 기록한다. producer lane 혼합, 동시에 둘 이상 전진, skipped/regressed version, source/Group 정책·기준가·권한의 변동은 Fail-Closed. 기존 Receipt JSON/hash 및 Stop-first terminal/suffix 불변.
+- 검증/잔여: [Session71](../../.ai-context/phases/phase-03/2026-12-06-71.md) 로그에 각 시험 명령 및 최초 실패·교정 내역 기재. 운영 공급자 실제 글로벌 이벤트 순서, 원본 누락 소급 복구, 여러 Group 및 장기 경합은 여전히 미지원. DRY_RUN만 수행하며 거래 권한을 확대하지 않는다.
+- 격리 PG17 첫 시도: 신규 Session71 검증 블록 이후 기존 Group anchor의 `all(link["ordinal"] != 1)` 확인에서 **실패(263.25s)**. 가설은 같은 긴 PG fixture 내 synthetic NVDA 최종 값(원래 Session70 104→Session71 테스트 종료 102)의 잔류로 후속 상태가 달라진 것. 원래 값을 새 유효 관측으로 다시 기록하도록 조정했으나 아직 재검 결과가 없으므로 해결된 것으로 간주하지 않는다.
+- 후속 검증: Group fixture에 원래 값을 다시 기록한 재시도도 **같은 체크포인트 검증에서 실패(255.66s)**. 단순한 최종 가격 복구가 실제 해결책은 아님을 확인. 공유된 합성 시계·append-only market 원본의 시험 격리를 우선하여 Session71 테스트 블록을 기존 장시간 Group 테스트에서 제거하고, 새로운 `test_workflow_interrupt_mixed_db.py`가 별도 폐기 PG17 DB/원본/owner를 사용하게 했다. 테스트 전용 권한 설정 오류(정보용 가격 source에 trading 요청, 존재하지 않는 yahoo-treasury source permission)를 순서대로 고쳤으며 최종 **독립 PG17 1 passed/2 warnings (22.81s)** 및 **기존 Group PG17 1 passed/1 deselected/2 warnings (279.98s)**. 전체 비통합 **622 passed/41 deselected/2 warnings (19.59s)**, Ruff/mypy/format/CLI/Git 변경 검사 통과. 수용 조건이나 기존 anchor assertion은 완화하지 않음.
+
 ## TS-03-65 — Group 가격 구성 원본과 가상의 Group 이벤트 구분
 
 - 문제: Group 자체의 독립 outbox/event는 없다. Group 원본은 가격 구성원의 현재/기준가 PriceRef와 정책·권한으로 합성된다. 다중 구성원이 동시에 전진한 한 스냅샷을 이벤트 여러 개로 쪼개면 실제로 관측되지 않은 중간 Group/Stop을 만들어내게 된다.

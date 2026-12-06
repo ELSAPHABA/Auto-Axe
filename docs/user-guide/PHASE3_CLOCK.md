@@ -273,6 +273,15 @@ apps/backend/.venv/Scripts/python.exe -m pytest apps/backend/tests/test_workflow
 - 수신 명령은 Stop 평가/Intent/Refresh를 실행하지 않는다. `--interrupt-only --once` 또는 기존 Mixed worker가 실제 수신된 FIFO 순서대로 Stop을 평가해 최초 proven Stop에서 종료하고 이후 Receipt를 미소비 상태로 남긴다. 실주문·외부 provider 접속·미승인 Group transport·새 Compose 자동 서비스 및 운영 DB 배포 없음.
 - **남은 범위:** 여러 Group 또는 Group+Scalar Mixed 동시 이벤트, 동일 snapshot 내 복수 구성 가격 이벤트의 실제 선후 순서, 과거 lossless backfill, DB 간 원자 커밋, 운영 부하·장기 안정성은 미완료. 단위 검증 `test_workflow_interrupt_group_event.py`, 폐기 PG17 `test_workflow_group_sequence.py`, [Session70 기록](../../.ai-context/phases/phase-03/2026-12-06-70.md)을 참조한다.
 
+## Scalar + Group 혼합 원본 이벤트 → 독립 Interrupt FIFO (Session 71)
+
+- **명시적 명령:** 검증된 Action-enabled Mixed Run에 ready scalar 의존성이 1개 이상 있고, 승인·정책·원본이 고정된 ready Group이 정확히 1개일 때만 `python -m autoaxe.entrypoints.workflow_mixed_clock_cli <run_id> --capture-next-mixed-event --once` 실행. Group 구성원과 scalar를 합쳐 원본 시리즈 수 최대 32개, 동일 series ID 중복 금지. `--interval 5`는 기존 내부 outbox 검사 주기이며 외부 공급자 수집/실행 승인 의미가 아니다.
+- 고정된 하나의 market read-only repeatable-read snapshot에서 **모든 scalar 및 Group 구성원 가격 series head를 검사**한다. 등록 seed 또는 이전 혼합 Receipt에 비해 정확히 **한 원본만 +1**이고 다른 원본·Group 기준가·권한·매핑·policy reference가 동일하면 기존 수집 원본 참조 및 현재 ready proof를 확인한다. Scalar 이벤트는 기존 ScalarRef/immutable outbox ID, Group 가격 이벤트는 기존 PriceRef/immutable outbox event ID/envelope SHA-256과 Group 원본 pair 검증을 그대로 재사용한다.
+- 선택적 `mixed_event_witness: true` 및 **한 이벤트에 하나만** 존재하는 `event_origin` 또는 `group_event_origin`을 기존 0063 Receipt JSON에 기록한다. 스칼라와 Group의 **전체 검증된 참조 스냅샷**을 같은 Receipt에 고정하되 시장 숫자/원본 가격을 DRY_RUN DB로 복제하지 않는다. 새 생산자와 Session67~70 수신 lane을 혼용할 수 없고 구 Receipt JSON/hash는 변경되지 않는다. 신규 migration·API endpoint 없음.
+- 새 원본이 전혀 없으면 `idle`이며 이벤트 중복 기록은 하지 않는다. 두 개 이상 scalar/group-member 원본이 한 snapshot에서 전진하면 **원본 간 선후 관계를 입증할 수 없어 전체 수신을 차단**한다. 한 시리즈의 +2 이상·원본 누락·권한/quality/Group baseline/정책 변경·다른 소스 참조 drift·다른 producer receipt 혼용은 실패한 capture를 rollback한다. 공급자의 이벤트 시각을 임의로 섞어 global order나 중간 Stop을 생성하지 않는다.
+- 수신은 Stop을 평가하지 않는다. 기존 `--interrupt-only --once` 또는 등록된 Mixed worker가 Receipt의 **증명된 관측 FIFO 순서**로 소비하고 최초 proven Stop에서 종료하며 이후 receipt suffix는 미소비로 보존한다. 실제 provider 연락·실주문·새 수집 transport/자동 서비스·운영 DB 배포를 하지 않는다.
+- **범위 한계:** 한 개의 pinned Group과 scalar 혼합의 직렬 단일 이벤트 관측에 한정한다. 여러 Group 동시 업데이트, 동일 snapshot의 복수 시장 이벤트에 대한 전역 발생 순서, 잃어버린 중간 이벤트의 lossless 복원, provider/global clock 또는 DB 간 원자 커밋, 운영 장기 경합 검증은 별도 과제. 단위 `test_workflow_interrupt_mixed_event.py`, 별도 폐기 PostgreSQL 17 `test_workflow_interrupt_mixed_db.py`, 기존 Group 회귀 `test_workflow_group_sequence.py`, [Session71](../../.ai-context/phases/phase-03/2026-12-06-71.md) 기록 참조.
+
 ## 독립 Market Ingress 즉시 갱신 (Session 39)
 
 - 0054 이후 신규 run에 `python -m autoaxe.entrypoints.workflow_market_ingress_cli <run_id> --enroll --refresh-scope yahoo-treasury`로 명시 등록. Ingress와 Clock 명령은 기존대로; event worker에 `--evaluate --refresh-scope yahoo-treasury` 및 AUTOAXE_MARKET_RUNTIME_DSN 설정. 기존 scope 없는 등록은 변경할 수 없고 새 run이 필요하다.

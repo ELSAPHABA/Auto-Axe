@@ -49,6 +49,9 @@ class Receipt(Model):
     group_event_origin: GroupEventOrigin | None = Field(
         default=None, exclude_if=lambda v: v is None
     )
+    # Session71 receipts are exclusively mixed-lane events; legacy digests
+    # omit this field entirely.
+    mixed_event_witness: Literal[True] | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 class Outcome(Model):
@@ -90,7 +93,7 @@ def checked(row: tuple[Any, ...], proof: interrupt.Enrollment) -> Receipt:
             and (
                 item.event_origin is not None
                 or not item.active
-                or item.scalars
+                or (item.scalars and item.mixed_event_witness is None)
                 or len(item.groups) != 1
                 or item.groups[0].group_checksum != item.group_event_origin.group_checksum
                 or (
@@ -98,6 +101,15 @@ def checked(row: tuple[Any, ...], proof: interrupt.Enrollment) -> Receipt:
                     or item.groups[0].pairs[item.group_event_origin.member_id].current
                     != item.group_event_origin.current
                 )
+            )
+        )
+        or (
+            item.mixed_event_witness is not None
+            and (
+                not item.active
+                or not item.scalars
+                or len(item.groups) != 1
+                or ((item.event_origin is None) == (item.group_event_origin is None))
             )
         )
     ):
@@ -212,6 +224,7 @@ def append(
     *,
     event_origin: sequence.ScalarRef | None = None,
     group_event_origin: GroupEventOrigin | None = None,
+    mixed_event_witness: Literal[True] | None = None,
 ) -> None:
     end, cursor, last, _ = bounds(mode, proof)
     refs, pairs = vector(captured)
@@ -219,7 +232,7 @@ def append(
         raise store.Conflict("interrupt market event not in witnessed snapshot")
     if group_event_origin is not None and (
         event_origin is not None
-        or refs
+        or (refs and mixed_event_witness is None)
         or len(pairs) != 1
         or pairs[0].group_checksum != group_event_origin.group_checksum
         or (
@@ -228,6 +241,13 @@ def append(
         )
     ):
         raise store.Conflict("interrupt group event not in witnessed snapshot")
+    if mixed_event_witness is not None and (
+        captured is None
+        or not refs
+        or len(pairs) != 1
+        or ((event_origin is None) == (group_event_origin is None))
+    ):
+        raise store.Conflict("interrupt mixed event origin missing or ambiguous")
     latest = mode.execute(
         "SELECT max(as_of) FROM workflow.committed_scalar_interrupt_history WHERE run_id=%s",
         (proof.run_id,),
@@ -255,6 +275,7 @@ def append(
         groups=pairs,
         event_origin=event_origin,
         group_event_origin=group_event_origin,
+        mixed_event_witness=mixed_event_witness,
     )
     mode.execute(
         "INSERT INTO workflow.committed_interrupt_receipts "
@@ -284,6 +305,7 @@ def next_market_event(
     end, _, last, _ = bounds(mode, proof)
     if last is not None and (
         last.event_origin is None
+        or getattr(last, "mixed_event_witness", None) is not None
         or set(last.scalars) != {sid}
         or last.event_origin.series_id != sid
     ):
@@ -328,7 +350,10 @@ def next_market_vector(
         raise store.Conflict("interrupt market vector requires complete ready scalar seed")
     _, _, last, _ = bounds(mode, proof)
     if last is not None and (
-        last.event_origin is None or last.scalars.keys() != deps.keys() or not last.active
+        last.event_origin is None
+        or getattr(last, "mixed_event_witness", None) is not None
+        or last.scalars.keys() != deps.keys()
+        or not last.active
     ):
         raise store.Conflict("interrupt market vector mixed receipt lanes")
     baseline: sequence.Frame | Receipt = last if last is not None else seed
@@ -418,7 +443,11 @@ def next_group_event(
         raise store.Conflict("interrupt group event requires one ready pinned group")
     _, _, last, _ = bounds(mode, proof)
     if last is not None and (
-        last.group_event_origin is None or not last.active or last.scalars or len(last.groups) != 1
+        last.group_event_origin is None
+        or getattr(last, "mixed_event_witness", None) is not None
+        or not last.active
+        or last.scalars
+        or len(last.groups) != 1
     ):
         raise store.Conflict("interrupt group event mixed receipt lanes")
     previous = last.groups[0] if last is not None else seed.groups[0]
@@ -489,10 +518,12 @@ def verify_group_capture(
     captured: mixed.Capture | None,
     advance: tuple[str, int, str, Any, groups.Frame],
     now: datetime,
+    *,
+    allow_scalars: bool = False,
 ) -> GroupEventOrigin:
     member, version, event_id, envelope, previous = advance
     refs, frames = vector(captured)
-    if captured is None or refs or len(frames) != 1:
+    if captured is None or (refs and not allow_scalars) or len(frames) != 1:
         raise store.Conflict("interrupt group event incomplete current snapshot")
     current = frames[0]
     if (
@@ -548,6 +579,130 @@ def verify_group_capture(
     ):
         raise store.Conflict("interrupt group event not currently verified")
     return origin
+
+
+def next_mixed_event(
+    mode: Connection[Any],
+    market: Connection[Any],
+    proof: interrupt.Enrollment,
+    seed: sequence.Frame,
+    deps: dict[str, tuple[str, int]],
+) -> tuple[tuple[str, tuple[Any, ...]], sequence.Frame | Receipt] | None:
+    """Admit one witnessed scalar OR member-price advance, never both.
+
+    All heads are read from the same market snapshot. A synthetic order across
+    independent sources would hide a possible intermediate terminal Stop.
+    """
+    if (
+        seed.reason != "ready"
+        or not deps
+        or seed.scalars.keys() != deps.keys()
+        or len(seed.groups) != 1
+        or seed.groups[0].reason != "ready"
+        or not 1 <= len(seed.groups[0].pairs)
+        or len(deps) + len(seed.groups[0].pairs) > 32
+    ):
+        raise store.Conflict("interrupt mixed event requires ready scalar and pinned group")
+    _, _, last, _ = bounds(mode, proof)
+    if last is not None and (
+        last.mixed_event_witness is not True
+        or not last.active
+        or last.scalars.keys() != deps.keys()
+        or len(last.groups) != 1
+    ):
+        raise store.Conflict("interrupt mixed event producer lane mismatch")
+    baseline: sequence.Frame | Receipt = last if last is not None else seed
+    previous_group = baseline.groups[0]
+    enrolled_group = seed.groups[0]
+    if (
+        previous_group.group_checksum != enrolled_group.group_checksum
+        or previous_group.permissions != enrolled_group.permissions
+        or previous_group.pairs.keys() != enrolled_group.pairs.keys()
+        or previous_group.policy.checksum() != enrolled_group.policy.checksum()
+        or previous_group.policy.reference_at != enrolled_group.policy.reference_at
+    ):
+        raise store.Conflict("interrupt mixed event pinned group changed")
+    seen: set[str] = set()
+    candidate: list[tuple[str, tuple[Any, ...]]] = []
+    # Re-read every source head even after finding a changed series. One
+    # snapshot with two advances must reject the entire receipt transaction.
+    for sid in sorted(deps):
+        seen.add(sid)
+        row = market.execute(
+            "SELECT version FROM market.series_versions WHERE series_id=%s", (sid,)
+        ).fetchone()
+        version = baseline.scalars[sid].series_version
+        if row is None or row[0] < version:
+            raise store.Conflict("interrupt mixed event scalar version regressed")
+        if row[0] > version + 1:
+            raise store.Conflict("interrupt mixed event skipped scalar event")
+        if row[0] == version + 1:
+            event = market.execute(
+                "SELECT event_id::text FROM market.workflow_observation_events "
+                "WHERE series_id=%s AND series_version=%s",
+                (sid, row[0]),
+            ).fetchone()
+            if event is None:
+                raise store.Conflict("interrupt mixed event scalar original missing")
+            candidate.append(("scalar", (sid, row[0], event[0])))
+    for member, pair in sorted(previous_group.pairs.items()):
+        sid = pair.current.series_id
+        if sid in seen:
+            raise store.Conflict("interrupt mixed event duplicate source across inputs")
+        seen.add(sid)
+        row = market.execute(
+            "SELECT version FROM market.series_versions WHERE series_id=%s", (sid,)
+        ).fetchone()
+        version = pair.current.series_version
+        if row is None or row[0] < version:
+            raise store.Conflict("interrupt mixed event member version regressed")
+        if row[0] > version + 1:
+            raise store.Conflict("interrupt mixed event skipped member event")
+        if row[0] == version + 1:
+            event = market.execute(
+                "SELECT event_id::text,envelope FROM market.workflow_observation_events "
+                "WHERE series_id=%s AND series_version=%s",
+                (sid, row[0]),
+            ).fetchone()
+            if event is None:
+                raise store.Conflict("interrupt mixed event member original missing")
+            candidate.append(("group", (member, row[0], event[0], event[1], previous_group)))
+    if len(candidate) > 1:
+        raise store.Conflict("interrupt mixed event unordered simultaneous inputs")
+    return (candidate[0], baseline) if candidate else None
+
+
+def verify_mixed_event(
+    market: Connection[Any],
+    captured: mixed.Capture | None,
+    admitted: tuple[tuple[str, tuple[Any, ...]], sequence.Frame | Receipt],
+    now: datetime,
+) -> tuple[sequence.ScalarRef | None, GroupEventOrigin | None]:
+    (kind, event), baseline = admitted
+    refs, frames = vector(captured)
+    if (
+        captured is None
+        or refs.keys() != baseline.scalars.keys()
+        or len(frames) != 1
+        or frames[0].policy.checksum() != baseline.groups[0].policy.checksum()
+        or frames[0].policy.reference_at != baseline.groups[0].policy.reference_at
+    ):
+        raise store.Conflict("interrupt mixed event incomplete verified snapshot")
+    if kind == "scalar":
+        origin = verify_market_vector(captured, baseline, (event[0], event[1], event[2]))
+        return origin, None
+    if kind == "group":
+        if refs != baseline.scalars:
+            raise store.Conflict("interrupt mixed event unchanged scalar modified")
+        group_origin = verify_group_capture(
+            market,
+            captured,
+            (event[0], event[1], event[2], event[3], event[4]),
+            now,
+            allow_scalars=True,
+        )
+        return None, group_origin
+    raise store.Conflict("interrupt mixed event origin type")
 
 
 def pending(
