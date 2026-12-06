@@ -79,7 +79,28 @@ function setup(
   authorized = false,
   seibroTrading?: boolean,
   oilHistory = false,
+  mexc = false,
 ) {
+  const mexcRows = mexc
+    ? [
+        {
+          ...fake[2],
+          indicator_id: "NASDAQ100_MEXC_PERP_USDT",
+          label: "MEXC Nasdaq 연동 영구선물 (REST)",
+          source_id: "mexc",
+          unit: "USDT/contract",
+          cadence: "5m",
+        },
+        {
+          ...fake[2],
+          indicator_id: "NASDAQ100_MEXC_PERP_USDT_WS",
+          label: "MEXC Nasdaq 연동 영구선물 (Protobuf)",
+          source_id: "mexc",
+          unit: "USDT/contract",
+          cadence: "ticker",
+        },
+      ]
+    : [];
   vi.stubGlobal(
     "fetch",
     vi.fn((url: string) =>
@@ -131,6 +152,18 @@ function setup(
                             },
                           ]
                         : []),
+                      ...mexcRows.map((row, index) => ({
+                        series_id: row.indicator_id,
+                        source_id: row.source_id,
+                        unit: row.unit,
+                        value: index === 0 ? "26859" : "26862",
+                        quality: "unknown",
+                        version: 1,
+                        source_event_at: "2026-12-05T18:52:49Z",
+                        received_at: "2026-12-05T18:52:50Z",
+                        collector_status: "unknown",
+                        collector_checked_at: "2026-12-05T18:52:50Z",
+                      })),
                     ],
                     meta: {
                       mode: "market_read",
@@ -281,6 +314,7 @@ function setup(
                                   data: oilHistory
                                     ? [
                                         ...fake,
+                                        ...mexcRows,
                                         {
                                           ...fake[2],
                                           indicator_id: "WTI_BINANCE_PERP",
@@ -289,7 +323,7 @@ function setup(
                                           unit: "USDT/bbl",
                                         },
                                       ]
-                                    : fake,
+                                    : [...fake, ...mexcRows],
                                   meta: {
                                     next_cursor: null,
                                     environment: "fixture",
@@ -381,6 +415,25 @@ test("oil History fallback is visibly separate from the Binance perpetual", asyn
     within(card).getByText(/시장 휴장.*정산가\/계약월 미검증/),
   ).toBeVisible();
   expect(within(card).getByText(/2026-12-04T21:59:58Z/)).toBeVisible();
+});
+
+test("MEXC REST and Protobuf are separate authorized watchlist quotes", async () => {
+  setup(false, true, undefined, false, true);
+  for (const [label, price, id] of [
+    ["REST", "26859", "NASDAQ100_MEXC_PERP_USDT"],
+    ["Protobuf", "26862", "NASDAQ100_MEXC_PERP_USDT_WS"],
+  ] as const) {
+    const card = await screen.findByRole("article", {
+      name: `MEXC Nasdaq 연동 영구선물 (${label})`,
+    });
+    expect(await within(card).findByText(price)).toBeVisible();
+    expect(within(card).getByText("USDT/contract")).toBeVisible();
+    expect(within(card).getByText("unknown")).toBeVisible();
+    expect(within(card).getByText(/2026-12-05T18:52:49Z/)).toBeVisible();
+    expect(
+      within(card).getByRole("link", { name: "원본·시계열 상세" }),
+    ).toHaveAttribute("href", `/market/${id}`);
+  }
 });
 
 test("only authorized, permission-gated official events appear separately", async () => {

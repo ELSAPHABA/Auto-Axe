@@ -12,7 +12,7 @@
 | Brent 연동 가격 | `wss://fstream.binance.com/market/stream?streams=bzusdt@aggTrade` | Binance `BZUSDT` 영구선물 체결; 연결 실패 시 별도 Yahoo BZ=F WS/History [보조 경로](./YAHOO_OIL_HYBRID_20261206.md) |
 | 비트코인 | `wss://data-stream.binance.vision/stream?streams=btcusdt@trade` | Binance Spot BTC/USDT 체결 |
 | Binance 선물 롱숏 4종 | 공개 REST 최소 5분 집계 | 계정·포지션·Taker 거래량 지표, WS 틱 아님. [상세](./Binance_Metals_LongShort_20261123.md) |
-| 나스닥 100 지수 연동 영구선물(후보) | MEXC Futures `NAS100_USDT` WebSocket (Protobuf 사양 확인 필요) | 무료 저지연 후보, 실시간 메시지 직접 검증 전. 실제 CME NQ와 별개 |
+| 나스닥 100 지수 연동 영구선물 | MEXC Futures `NAS100_USDT` WebSocket (Protobuf), 별도 5분 REST | 주말 실제 REST/WS 수신·파싱 및 PostgreSQL·인증 API 확인. Linux 재기동 검증 기록 별도, 운영 승인 미수행. 실제 CME NQ와 별개. [검증 기록](./MEXC_NAS100_LIVE_20261206.md) |
 | 나스닥 100 관련 QQQ 연동 선물(보조) | Binance Futures `QQQUSDT` WebSocket (구독 동작 검증 전) | QQQ ETF 연동 영구선물; NQ·NDX 수준과 별개 |
 | 실제 CME 나스닥 100 선물(지연) | yfinance `NQ=F` 1분봉 | Yahoo의 CME 지연 시세; 라이선스된 실시간 피드가 아님 |
 | VIX 원지수 | Yahoo `^VIX` WS → History Chart fallback | 원본 TTL 10초 유지. Cboe 거래일 기반 연결·휴장 종가 캐시, 실제 휴장 HTTP/DB 검증 완료. 장중 WS 가격·지연 미검증. [상세](./VIX_HYBRID_20261206.md) |
