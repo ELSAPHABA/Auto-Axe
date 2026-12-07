@@ -2,6 +2,12 @@
 
 이 기능은 **합성 DRY_RUN의 거래일 리셋 및 갱신 만료만** 수행한다. 외부 시장 데이터 조회, 공급자 갱신, 조건 달성 횟수 증가, 주문 Intent 생성 및 실제 주문 제출은 하지 않는다. 독립 worker 없이 수동 합성 재생을 계속 사용할 수 있다.
 
+## Session 84 — Owner 승인부터 Publisher Stop-first까지 연결 검증
+
+격리 PostgreSQL17에서는 기존 Owner 세션·CSRF 검증과 `/api/v1/strategy/dry-runs` 등록, `/mixed-sequence/seed`, `--publisher-fenced-enroll`, `--capture-next-publisher-event`, `--interrupt-only`를 **실제 지원되는 코드 경로로 연결**했습니다. DRY_RUN에 생성된 Receipt는 `event_origin`과 원본 Journal/Inbox/Ack에 바인딩되고, Stop-only는 저장된 첫 Receipt만 순서대로 평가합니다. 저장된 Inbox 해시가 변조되면 별도 감사가 먼저 거부하여 Stop/Outcome/Intent가 추가되지 않습니다. 정상 복구 후 Stop은 한 번만 기록되며 Session76의 처리 완료 대사가 `stopped`를 증명합니다. **Action attempt 0**, 실제 거래 0입니다.
+
+이 검증은 **폐기 DB에만 사용한 합성 NY 장중 시계·가격 데이터와 서버가 발급한 테스트 세션**으로 실행되었습니다. 실제 OIDC/Keycloak 로그인 절차, HTTPS 브라우저, 외부 가격 데이터 공급자 및 운영 스케줄러 배포는 해당 테스트에 포함되지 않았습니다. 새 운영 기능을 켜는 절차가 아닌 로컬 회귀 검증이며, 별도 승인 없는 LIVE/주문 실행은 불가능합니다. [Session84 검증 기록](../../.ai-context/phases/phase-03/2026-12-07-84.md).
+
 ## Session 83 — Publisher 복구 전체 검증 최대 1,024개
 
 Session83부터 **등록된 Run의 전체 Publisher Receipt를 128개 단위로 다시 검증하는 최대 수가 512개에서 1,024개로 확대**됩니다. `--audit-publisher-recovery --once` 및 기존 Publisher 캡처·Stop-only 검증 명령은 그대로 사용합니다. 실제 저장된 Market Journal 원본, Inbox/Ack, 모든 과거 Receipt 해시/시간/이벤트 순번/원본 typed+DB 해시, 평가된 Outcome 및 Stop-first를 초기 Genesis부터 **하나도 건너뛰지 않고** 확인합니다.

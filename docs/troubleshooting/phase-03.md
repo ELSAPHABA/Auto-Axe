@@ -1,5 +1,11 @@
 # Phase 3 트러블슈팅
 
+## TS-03-79 — Session 84 Publisher Owner→Stop End-to-End 합성 장중 시계 불일치
+
+- **증상/재현:** 장외 시간에 합성 XNYS 거래 시각을 이용해 실제 APP owner HTTP→DRY_RUN Run→Publisher Genesis 등록까지 연결하려면, `ingress.market_snapshot`의 합성 `as_of`와 `arm_new_enrollment`이 `workflow_store.db_now`로 읽는 DB 현재시각이 달라 `interrupt enrollment proof binding`이 발생한다. 소스 수집 Fixture의 `Candidate`는 Python dataclass라 `model_copy`가 없고, 타 Owner에게 없는 Workflow는 의도적으로 HTTP **404**로 존재를 숨긴다. 이는 Test fixture 가정 오류이며 현재 개발 경로의 운영 버그로 판정하지 않았다.
+- **해결:** **폐기 PostgreSQL17 테스트 내부만** 동일 2026-12-07 20:15 UTC (유효한 NY 거래 시간) 합성 Market/Enrollment snapshot을 사용한다. `market_store.datetime.now`는 테스트 데이터의 미래 availability를 허용하는 고립된 mock이고, 가격 `ingested_at`은 폐기 DB에만 합성 시각으로 재설정한다. 기존 실제 market permission, source Event Journal, runtime DB role, BFF session/CSRF, Run lock, DRY_RUN Stop-first 및 canonical hashes **운영 코드를 변경하지 않는다**. Dataclass `replace` 사용, 잘못된 403-only 테스트 대신 타 Owner에 대한 안전한 404 거부를 인정.
+- **검증:** 신규 `test_workflow_publisher_owner_stop_e2e_db.py`는 실제 Owner API 등록/seed→Publisher 전용 Genesis→Source Journal→Inbound post-commit Ack→진짜 scalar event Receipt capture→Stop-only evaluation 및 processed completion을 연결한다. Ack 전 capture, owner 변경, legacy lane, CSRF 누락, 변조한 Inbox receipt의 Stop 평가는 모두 거부하며, 정상 복구 시 terminal Stop/Outcome canonical 해시 및 **Action attempt 0**을 증명한다. 단순 Unit Mock 대신 isolated Testcontainers PG17과 실제 역할을 사용한다. 관련 결과 [Session84](../../.ai-context/phases/phase-03/2026-12-07-84.md). OIDC handshake·TLS 브라우저·실시간 시세·실거래는 이 테스트에서 검증하지 않았다.
+
 ## TS-03-78 — Session 83 512개 초과 원본 감사, 불완전한 Checkpoint 신뢰와 상한 +1
 
 - **증상/계약:** Session82의 Publisher 전체 감사는 `MAX_AUDIT=512`를 엄격히 적용했다. 단순히 마지막 `publisher_workflow_checkpoint` 또는 같은 DRY_RUN DB에 새로 적은 `prefix_hash`만 확인한 뒤 과거 1..N을 생략하는 방식은, 같은 관리자 권한이 원본 Receipt/Outcome과 증명 해시를 동시에 변경하면 변조를 발견할 독립적 근거가 없다. 또한 `audit(512)`가 통과한 직후 **513번째 Receipt를 append할 수 있던 경계**는 다음 감사 시 Run을 영구히 capacity Conflict로 만들 수 있는 위험이 있었다.
