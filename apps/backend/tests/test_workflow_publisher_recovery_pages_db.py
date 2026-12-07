@@ -33,7 +33,7 @@ from autoaxe.infrastructure.market_store import ingest, set_permission
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize("receipt_count", [129, 512])
+@pytest.mark.parametrize("receipt_count", [129, 513, 1024])
 def test_full_publisher_recovery_two_real_pages_and_cross_page_tamper(
     monkeypatch, receipt_count: int
 ):
@@ -242,6 +242,30 @@ def test_full_publisher_recovery_two_real_pages_and_cross_page_tamper(
                 now = ingress.market_snapshot(market)
                 return recovery.audit(mode, market, run_id=run_id, now=now)
 
+        assert audit() == recovery.Audited(receipt_count, receipt_count, receipt_count + 1, False)
+        # Session83: batched Inbox/Ack checks must still prove each original
+        # receipt hash. Privileged hash forgery inside a middle page is not
+        # hidden by correct total counts, endpoints, or published envelopes.
+        with psycopg.connect(admin, dbname="autoaxe_dry_run") as mode:
+            saved_ref = mode.execute(
+                "SELECT receipt_hash FROM workflow.publisher_reference_inbox "
+                "WHERE consumer=%s AND ordinal=129",
+                (delivery.CONSUMER,),
+            ).fetchone()
+            assert saved_ref is not None
+            mode.execute(
+                "UPDATE workflow.publisher_reference_inbox SET receipt_hash=%s "
+                "WHERE consumer=%s AND ordinal=129",
+                ("0" * 64, delivery.CONSUMER),
+            )
+        with pytest.raises(store.Conflict, match="durable Inbox/Ack binding"):
+            audit()
+        with psycopg.connect(admin, dbname="autoaxe_dry_run") as mode:
+            mode.execute(
+                "UPDATE workflow.publisher_reference_inbox SET receipt_hash=%s "
+                "WHERE consumer=%s AND ordinal=129",
+                (saved_ref[0], delivery.CONSUMER),
+            )
         assert audit() == recovery.Audited(receipt_count, receipt_count, receipt_count + 1, False)
         baseline = perf_counter()
         assert audit(cli_limits=True) == recovery.Audited(

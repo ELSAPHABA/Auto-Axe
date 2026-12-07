@@ -83,6 +83,15 @@ def test_replay_gates_each_unfenced_path_before_market_snapshot(monkeypatch):
             replay(**flags)
     assert preflight.call_count == 2
     receipt_append.assert_not_called()
+    # A valid full audit at the hard bound must not allow a new 1,025th
+    # Receipt which would then make future full audits impossible.
+    preflight.side_effect = None
+    preflight.return_value = recovery.Audited(
+        recovery.MAX_AUDIT, recovery.MAX_AUDIT, recovery.MAX_AUDIT + 1, False
+    )
+    with pytest.raises(store.Conflict, match="capacity prohibits new receipt"):
+        replay(capture_publisher_event=True)
+    receipt_append.assert_not_called()
 
 
 def test_only_saved_fifo_is_consumed_without_new_current_snapshot(monkeypatch):

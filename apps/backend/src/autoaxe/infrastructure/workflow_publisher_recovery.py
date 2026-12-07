@@ -24,8 +24,9 @@ from autoaxe.infrastructure import workflow_store as store
 
 # Each page is small enough for an independent contiguous publisher read.
 # The total remains bounded: no trusted historical prefix can be skipped.
+# A durable prior checkpoint is not independent proof of an unmodified prefix.
 PAGE_SIZE = 128
-MAX_AUDIT = 512
+MAX_AUDIT = 1024
 
 
 @dataclass(frozen=True)
@@ -47,7 +48,7 @@ def audit(
 
     Failure is a Conflict: no partial prefix is treated as a complete audit.
     Pages are verified from Genesis without skipping any historical prefix.
-    Beyond 512 receipts we fail closed until a separate scalable persisted
+    Beyond 1024 receipts we fail closed until an independently attested
     checkpoint contract is approved. Pending Outcome is allowed only at the
     FIFO suffix.
     """
@@ -160,6 +161,32 @@ def audit(
         if publisher_head is not None and journal_batch.head_ordinal != publisher_head:
             raise store.Conflict("publisher recovery inconsistent Market snapshot")
         publisher_head = journal_batch.head_ordinal
+        # Read *all* original per-event Inbox/Ack proofs for this exact page,
+        # then verify each row's ordinal, ID, source and hash against the
+        # separately authenticated Journal entry. This replaces two DB
+        # roundtrips per Receipt without trusting a checkpoint or a prefix.
+        inbox_rows = mode.execute(
+            "SELECT ordinal,event_id::text,series_id,series_version,"
+            "envelope_hash,receipt_hash FROM workflow.publisher_reference_inbox "
+            "WHERE consumer=%s AND ordinal>%s AND ordinal<=%s ORDER BY ordinal",
+            (
+                delivery.CONSUMER,
+                genesis.start_ordinal + offset,
+                genesis.start_ordinal + offset + width,
+            ),
+        ).fetchall()
+        ack_rows = market.execute(
+            "SELECT ordinal,event_id::text,receipt_hash "
+            "FROM market.publisher_reference_acks "
+            "WHERE consumer=%s AND ordinal>%s AND ordinal<=%s ORDER BY ordinal",
+            (
+                delivery.CONSUMER,
+                genesis.start_ordinal + offset,
+                genesis.start_ordinal + offset + width,
+            ),
+        ).fetchall()
+        if len(inbox_rows) != width or len(ack_rows) != width:
+            raise store.Conflict("publisher recovery missing Inbox/Ack page")
         for local, row in enumerate(rows):
             number = offset + local + 1
             published = journal_batch.entries[local]
@@ -177,6 +204,8 @@ def audit(
                 received=received,
                 ack_head=ack_head,
                 published=published,
+                inbox=inbox_rows[local],
+                ack=ack_rows[local],
                 previous_hash=previous_hash,
                 previous_time=previous_time,
                 terminal=terminal,
@@ -205,6 +234,8 @@ def _verify_receipt(
     received: int,
     ack_head: int,
     published: journal.PublisherEntry,
+    inbox: tuple[Any, ...],
+    ack: tuple[Any, ...],
     previous_hash: str | None,
     previous_time: datetime,
     terminal: bool,
@@ -243,12 +274,6 @@ def _verify_receipt(
         ref.series_version,
     ):
         raise store.Conflict("publisher recovery publisher origin discontinuity")
-    inbox = mode.execute(
-        "SELECT series_id,series_version,envelope_hash,receipt_hash "
-        "FROM workflow.publisher_reference_inbox "
-        "WHERE consumer=%s AND ordinal=%s AND event_id=%s",
-        (delivery.CONSUMER, publisher_ordinal, ref.event_id),
-    ).fetchone()
     expected_hash = delivery.receipt_hash(
         publisher_ordinal,
         ref.event_id,
@@ -256,15 +281,18 @@ def _verify_receipt(
         ref.series_version,
         published.envelope_hash,
     )
-    ack = market.execute(
-        "SELECT receipt_hash FROM market.publisher_reference_acks "
-        "WHERE consumer=%s AND ordinal=%s AND event_id=%s",
-        (delivery.CONSUMER, publisher_ordinal, ref.event_id),
-    ).fetchone()
     if (
         publisher_ordinal > min(received, ack_head)
-        or inbox != (ref.series_id, ref.series_version, published.envelope_hash, expected_hash)
-        or ack != (expected_hash,)
+        or inbox
+        != (
+            publisher_ordinal,
+            ref.event_id,
+            ref.series_id,
+            ref.series_version,
+            published.envelope_hash,
+            expected_hash,
+        )
+        or ack != (publisher_ordinal, ref.event_id, expected_hash)
     ):
         raise store.Conflict("publisher recovery durable Inbox/Ack binding")
     # read_committed() already fetched, type-checked and hash-checked this

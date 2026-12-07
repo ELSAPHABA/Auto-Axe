@@ -133,6 +133,14 @@ def test_recovery_paginates_complete_prefix_without_resetting_chain(monkeypatch)
                 return SimpleNamespace(
                     fetchall=lambda: [(k,) for k in range(offset + 1, upper + 1)]
                 )
+            if "FROM workflow.publisher_reference_inbox" in sql:
+                _, low, high = params
+                return SimpleNamespace(
+                    fetchall=lambda: [
+                        (ordinal, f"event-{ordinal}", "UST_10Y", ordinal - 3, "a" * 64, "b" * 64)
+                        for ordinal in range(low + 1, high + 1)
+                    ]
+                )
             if "FROM workflow.committed_mixed_interrupts" in sql:
                 return SimpleNamespace(fetchone=lambda: None)
             raise AssertionError("unexpected write or read: " + sql)
@@ -145,6 +153,14 @@ def test_recovery_paginates_complete_prefix_without_resetting_chain(monkeypatch)
                 return SimpleNamespace(fetchone=lambda: (133,))
             if "count(*),coalesce(max(ordinal),0)" in sql:
                 return SimpleNamespace(fetchone=lambda: (133, 133))
+            if "FROM market.publisher_reference_acks" in sql:
+                _, low, high = params
+                return SimpleNamespace(
+                    fetchall=lambda: [
+                        (ordinal, f"event-{ordinal}", "b" * 64)
+                        for ordinal in range(low + 1, high + 1)
+                    ]
+                )
             raise AssertionError(sql)
 
     read = Mock(
@@ -217,22 +233,14 @@ def test_recovery_rejects_journal_entry_without_prevalidated_original(monkeypatc
     db_hash = "a" * 64
     reference_hash = recovery.delivery.receipt_hash(5, "event", "UST_10Y", 2, db_hash)
 
-    class Mode:
+    class NoDB:
         def execute(self, sql, params):
-            if "publisher_reference_inbox" in sql:
-                return SimpleNamespace(fetchone=lambda: ("UST_10Y", 2, db_hash, reference_hash))
-            raise AssertionError(sql)
-
-    class Market:
-        def execute(self, sql, params):
-            if "publisher_reference_acks" in sql:
-                return SimpleNamespace(fetchone=lambda: (reference_hash,))
-            raise AssertionError("unexpected second Market original read: " + sql)
+            raise AssertionError("unexpected DB round-trip to already verified original: " + sql)
 
     with pytest.raises(store.Conflict, match="missing validated original envelope"):
         recovery._verify_receipt(
-            Mode(),
-            Market(),
+            NoDB(),
+            NoDB(),
             run_id="run-fixture",
             now=now,
             genesis=capture.Genesis(4, "UST_10Y", 1, "seed", "s" * 64, "e" * 64),
@@ -251,6 +259,8 @@ def test_recovery_rejects_journal_entry_without_prevalidated_original(monkeypatc
                 envelope_hash=db_hash,
                 # No validated Pydantic observation payload on this entry.
             ),
+            inbox=(5, "event", "UST_10Y", 2, db_hash, reference_hash),
+            ack=(5, "event", reference_hash),
             previous_hash=None,
             previous_time=now - timedelta(seconds=1),
             terminal=False,

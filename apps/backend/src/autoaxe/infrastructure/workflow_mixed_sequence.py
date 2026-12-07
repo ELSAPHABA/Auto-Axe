@@ -1728,7 +1728,9 @@ def replay(
     if publisher_armed and (capture_publisher_event or interrupt_only):
         from autoaxe.infrastructure import workflow_publisher_recovery as publisher_recovery
 
-        publisher_recovery.audit(mode, market, run_id=run_id, now=now)
+        verified = publisher_recovery.audit(mode, market, run_id=run_id, now=now)
+        if capture_publisher_event and verified.receipts >= publisher_recovery.MAX_AUDIT:
+            raise store.Conflict("publisher recovery capacity prohibits new receipt")
     target = mode.execute(
         "SELECT ordinal FROM workflow.committed_mixed_history WHERE run_id=%s AND request_id=%s",
         (run_id, request_id),

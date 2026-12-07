@@ -1,5 +1,12 @@
 # Phase 3 트러블슈팅
 
+## TS-03-78 — Session 83 512개 초과 원본 감사, 불완전한 Checkpoint 신뢰와 상한 +1
+
+- **증상/계약:** Session82의 Publisher 전체 감사는 `MAX_AUDIT=512`를 엄격히 적용했다. 단순히 마지막 `publisher_workflow_checkpoint` 또는 같은 DRY_RUN DB에 새로 적은 `prefix_hash`만 확인한 뒤 과거 1..N을 생략하는 방식은, 같은 관리자 권한이 원본 Receipt/Outcome과 증명 해시를 동시에 변경하면 변조를 발견할 독립적 근거가 없다. 또한 `audit(512)`가 통과한 직후 **513번째 Receipt를 append할 수 있던 경계**는 다음 감사 시 Run을 영구히 capacity Conflict로 만들 수 있는 위험이 있었다.
+- **수정:** `workflow_publisher_recovery.audit`는 **MAX_AUDIT=1024** 안에서 128개씩 *Genesis부터 전수* 확인하고, 매 페이지의 DRY_RUN Inbox와 Market Ack를 범위 조회한 뒤 모든 레코드의 ordinal/event ID/series version/JSONB 원본 SHA·receipt SHA를 검증한다. Journal typed 원본/Market Observation payload, Receipt 이전 해시·시간, Outcome 및 terminal Stop-first, Run owner/lock과 Market RR snapshot은 그대로 사용한다. 마지막 cap에서 Publisher 캡처는 `Conflict`로 1025th append를 미리 거부한다. 1025개 이상 이미 저장된 Run도 우회하지 않고 Conflict.
+- **검증/미완료:** 실제 격리 PG17로 129/513/1024개 합성 Run 과거 증거(실제 Market Publisher 원본과 Inbox/Ack)를 검증하고, 초기 Outcome/128→129 링크/페이지 내부 Inbox hash 변조를 모두 거부하며 실패 시 처리완료 Checkpoint 변경 없음을 확인한다. 이들은 전략/Stop 엔진의 실제 동작을 새로 실행한 결과가 아닌 synthetic saved Outcome 증거다. 기본 CLI의 5s statement, 10s Market, 15s DRY_RUN transaction 제한을 유지하고, 별도 운영 성능 SLA는 없다.
+- **거부한 대안 및 후속:** 동일 DB만 신뢰한 영속 checkpoint·historical ready 역산·누락 페이지 자동 건너뛰기·이전 원본 없이 Last Outcome만 신뢰하기는 금지. 독립 서명자·별도 WORM 증거 보관·키 회전/폐기·fork/rollback 방어를 갖춘 [신뢰 가능한 Prefix Attestation 별도 설계](../development/PHASE3_PUBLISHER_PREFIX_ATTESTATION.md)를 구현하기 전 과거 검증을 생략하지 않는다. 기록/테스트/환경은 [Session83](../../.ai-context/phases/phase-03/2026-12-07-83.md) 참조.
+
 ## TS-03-77 — Session 82 Publisher 복구 감사의 CLI DB timeout과 중복 원본 조회
 
 - **증상 / 측정:** Session81에서 최대 512 Receipt 분할 감사 로직을 구현했으나 실제 129개 통합 테스트는 `statement_timeout=60s`, `transaction_timeout=120s` 테스트 전용 설정을 사용했다. 실사용 CLI의 **5s statement, 15s DRY_RUN, 10s Market** 제한을 만족한다는 증거가 없었다. 같은 disposable PG17 129개 Fixture에서 CLI 제한을 설정한 첫 감사 **1.451s** 정상 통과.

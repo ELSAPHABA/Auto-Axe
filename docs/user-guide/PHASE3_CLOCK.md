@@ -2,6 +2,12 @@
 
 이 기능은 **합성 DRY_RUN의 거래일 리셋 및 갱신 만료만** 수행한다. 외부 시장 데이터 조회, 공급자 갱신, 조건 달성 횟수 증가, 주문 Intent 생성 및 실제 주문 제출은 하지 않는다. 독립 worker 없이 수동 합성 재생을 계속 사용할 수 있다.
 
+## Session 83 — Publisher 복구 전체 검증 최대 1,024개
+
+Session83부터 **등록된 Run의 전체 Publisher Receipt를 128개 단위로 다시 검증하는 최대 수가 512개에서 1,024개로 확대**됩니다. `--audit-publisher-recovery --once` 및 기존 Publisher 캡처·Stop-only 검증 명령은 그대로 사용합니다. 실제 저장된 Market Journal 원본, Inbox/Ack, 모든 과거 Receipt 해시/시간/이벤트 순번/원본 typed+DB 해시, 평가된 Outcome 및 Stop-first를 초기 Genesis부터 **하나도 건너뛰지 않고** 확인합니다.
+
+1,024개가 이미 저장된 Run에서 **1,025번째 Receipt 신규 수집은 사전 거부**합니다. 이후에도 저장된 1,024개를 읽기 전용 감사하거나 Stop-only로 처리할 수 있습니다. 1,025개 이상 기록·원본 변조·타임아웃 시 Fail-Closed입니다. 로컬 폐기 PG17에서 합성 513개, 1,024개 범위도 기본 DB timeout 이내에 통과했지만 운영 서비스 성능을 보장하지는 않습니다. 기존 `publisher_workflow_checkpoint`는 **저장된 Outcome 처리 위치**이지 변조 방지 독립 서명이 아닙니다. 따라서 이전 기록을 생략하는 영속 Checkpoint는 **미구현**이며, [독립 서명·외부 불변 증거 보관 설계](../development/PHASE3_PUBLISHER_PREFIX_ATTESTATION.md)만 검토 중입니다. [Session83 세부 결과](../../.ai-context/phases/phase-03/2026-12-07-83.md).
+
 ## Session 82 — Publisher 전체 복구 감사 성능·기본 DB 제한
 
 Publisher Genesis Anchor가 있는 Run의 `--audit-publisher-recovery --once`, `--capture-next-publisher-event --once`, `--interrupt-only --once`는 **최대 512 Receipt, 128개 페이지 전체 검증**을 그대로 수행합니다. Journal이 이미 읽고 검증한 원본 Event를 다시 조회하지 않도록 변경했지만, 원본 typed/DB 해시·Inbox/Ack·Stop-first·과거 Outcome 무결성 검증은 생략하지 않습니다. 기존 CLI의 statement **5초**, DRY_RUN 트랜잭션 **15초**, Market 트랜잭션 **10초** 제한은 유지됩니다. 로컬 disposable PostgreSQL17의 합성 129 Receipt 감사에서는 변경 전 1.451초, 변경 후 0.941초를 각각 측정했고, 512 Receipt 전체 감사는 **5.742초**에 통과했습니다. 이는 실사용 성능 보장이나 클라우드 SLA가 아닙니다. [Session82 측정·검증 기록](../../.ai-context/phases/phase-03/2026-12-07-82.md).
