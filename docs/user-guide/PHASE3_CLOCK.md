@@ -2,6 +2,21 @@
 
 이 기능은 **합성 DRY_RUN의 거래일 리셋 및 갱신 만료만** 수행한다. 외부 시장 데이터 조회, 공급자 갱신, 조건 달성 횟수 증가, 주문 Intent 생성 및 실제 주문 제출은 하지 않는다. 독립 worker 없이 수동 합성 재생을 계속 사용할 수 있다.
 
+## Session 92 — 32건을 초과한 Publisher 참조 적체의 제한적 재개
+
+Session91의 수동 DRY_RUN Publisher 복구 절차는 글로벌 Inbox와 Market Ack를 각각 최대 32건씩 처리했습니다. Session92부터는 **명시적으로 허용한 경우에만** Inbox/Ack의 **한 번의 시도당** 32건짜리 페이지를 최대 4개(시도당 최대 128개 참조)까지 처리할 수 있습니다. 기본값은 기존과 동일하게 1페이지입니다. `--max-attempts 2`를 함께 지정하면 PostgreSQL 일시 오류 시 동일 단계 전체가 한 번 더 시도될 수 있으므로, **한 번의 수동 호출에서 단계별 누적 처리량 상한은 `32 × 페이지 수 × 시도 횟수`**입니다. **개별 Inbox 페이지는 DRY_RUN에서**, 해당 원본의 **Ack 페이지는 별도 MARKET DB에서** 독립적으로 커밋합니다.
+
+```powershell
+# 이미 생성된 폐기 Testcontainers DB에 대한 DRY_RUN 개발 테스트 전용.
+# APP/DRY_RUN/MARKET_READ/MARKET_RUNTIME DSN 및 Owner env가 있어야 함.
+$env:AUTOAXE_DISPOSABLE_DB = "true"
+apps/backend/.venv/Scripts/python.exe -m autoaxe.entrypoints.workflow_publisher_recovery_once --once --run-id <synthetic-authorized-run-id> --max-attempts 2 --max-reference-pages 2
+```
+
+페이지 한도에 도달했는데 원본이 남아 있으면 **Run별 Receipt·Stop·Completion을 실행하지 않고 종료합니다.** 이미 성공한 Inbox/Ack 페이지는 DB에 남아 있고, 다음 **별도 수동 호출**에서 중복 없이 이어받습니다. 실제 폐기 PostgreSQL17 시험에서는 Journal 40건 가운데 첫 호출에 Inbox32/Ack0에서 중단됐고, 다음 2페이지 호출에서 Inbox 32→40, Ack 0→32→40을 검증했습니다. Run의 고유 Stop/Completion 및 원장 해시는 각각 한 번만 저장됐습니다.
+
+**주의:** 원본 참조를 40건 받았다고 해서 해당 Run이 과거 40개 시점의 주식·경제지표 상태를 실제로 관측했다는 뜻이 아닙니다. Run의 Publisher-fenced Genesis 이후 관측되지 않은 이벤트를 건너뛰거나 이를 근거로 역사적 Stop을 생성하지 않습니다. 이 시험은 Genesis **전** 참조 적체와 **후** 하나의 현재 crossing만 사용했습니다. 이 제한을 충족하지 않으면 원장 검증이 중지됩니다. 자동 Supervisor, 운영 DB용 반복 수집, 실제 Provider WebSocket, 브로커 호출과 실거래를 활성화하지 않습니다. [Session92 구현·증거](../../.ai-context/phases/phase-03/2026-12-07-92.md).
+
 ## Session 91 — 제한된 수동 Publisher DRY_RUN 복구 호출자
 
 Session91은 앞서 개별적으로 검증한 Inbox·Market Ack·Run별 Receipt·Stop·Completion 경계를 **한 번만 명시적으로 실행**하는 로컬 개발용 복구 절차로 묶었습니다. 실제 외부 수집이나 시장 데이터 폴링이 아니라 **이미 커밋된 Journal 원본**만 사용합니다. 입력된 Owner의 Publisher-fenced Run이 read-only 감사에 실패하면 글로벌 Inbox나 Ack를 건드리기 전에 중단합니다.

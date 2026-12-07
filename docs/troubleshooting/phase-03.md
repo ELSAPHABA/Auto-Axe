@@ -1,5 +1,12 @@
 # Phase 3 트러블슈팅
 
+## TS-03-87 — Session 92 Publisher 32건 초과 적체의 페이지 제한·수동 재개
+
+- **문제/원인:** Session91 수동 `--once` Publisher 복구에서 글로벌 Inbox·Market Ack는 각각 `delivery.receive/acknowledge` 기본 limit32로 한 번만 실행됐다. Journal 원본이 40건이면 첫 Inbox32를 영속화했어도 Ack/Run capture까지 갈 수 없고, 별도 재호출에서도 Ack의 32건 경계를 처리할 페이지 수를 선택할 수 없었다. 이는 원본 데이터 분실이나 Stop 실패를 뜻하지 않으며 **유한한 수동 처리량 설정의 공백**이다.
+- **수정:** `--max-reference-pages`를 정수 **1~4**, 기본값1로 추가했다. 각 Inbox 및 Market Ack의 **32건 단위**는 각자 별도 PostgreSQL 연결·트랜잭션에서 처리 후 커밋한다. 페이지 제한 소진, 커서 역행/진행 없음, Inbox/Ack/원본 head 불일치는 즉시 `Conflict` 처리하며, 남아 있는 원본을 아무런 증거 없이 Receipt·Stop으로 재구성하지 않는다. 페이지 제한은 **각 Stage 시도당**, 기존 `--max-attempts` 최대2회는 **일시 DB 오류 시 같은 Stage 전체 재시도에 별도 적용**되므로 한 번의 수동 호출에서 처리량 상한은 Stage당 `32 × 페이지 상한 × 시도 횟수`이다. 무기한 또는 백그라운드 반복은 없다.
+- **실제 재현/증거:** 폐기 Testcontainers PG17에서 전체 40개 글로벌 원본 가운데 **39개를 Run Genesis 전에**, 단 **1개의 현재 관측된 Stop crossing만 Genesis 이후에** 게시했다. 인증된 두 Owner Run은 원본 head39에 고정된다. 첫 `--max-reference-pages=1` 호출은 Inbox32/Checkpoint32를 커밋한 뒤 `backlog` Conflict로 중지하고, Market Ack0, Run Receipt/Stop/Completion 모두0이었다. **다음 명시적** `--max-reference-pages=2` 호출은 Inbox32→40, Market Ack0→32→40(독립 트랜잭션 2개)을 기록하고, Run별 고유 원본 해시/Receipt·Stop·Completion을 각각 1건으로 완성했다. 중복 재호출은 원장 변동 없이 종료, Action attempts0. 신규 PG17 **1 passed/36.94s**; 자세한 회귀 및 Docker 안전 정리는 [Session92](../../.ai-context/phases/phase-03/2026-12-07-92.md).
+- **한계:** 이미 건너뛴 **Genesis 이후 과거 시장 이벤트**가 여러 개 있는 Run은, 글로벌 참조를 전부 Ack하더라도 Strategy Stop 평가에 필요한 당시의 독립적인 현재 스냅샷이 없으므로 기존 `publisher.capture.verify_next`에서 실패폐쇄한다. 이 기능은 역사적 시세/Stop 리플레이나 장기 운영 Collector/Supervisor가 아니다. 한도 초과 시 이전 페이지의 Inbox(또는 Ack) 부분 커밋은 유지되며, 분산 원자성을 주장하지 않는다. 실제 Yahoo WebSocket·외부 수집·브로커·운영 배포는 검증하지 않았다.
+
 ## TS-03-86 — Session 91 단계별 유한 재시도, 커밋 후 Ack 응답 유실 및 미등록 Run 오류
 
 - **검증 범위:** 앞선 Sessions85–90은 PostgreSQL 각 COMMIT 경계의 롤백/원본 확인/락 해제/강제 종료를 따로 검증했지만, 여러 단계를 고정 순서로 호출하고 일부 성공 응답이 소실되어도 **해당 단계만** 재호출하는 제한된 호출자가 없었다. 폐기 PostgreSQL에만 허용된 수동 `--once` coordinator는 Owner Run publisher audit → Inbox receive(COMMIT) → Market Ack(별도 COMMIT) → Receipt capture → Stop-only → audit → Completion → 마지막 audit를 순서대로 실행한다. 한 단계의 응답이 유실되어도 이전에 성공한 단계는 다시 실행하지 않는다. 각 단계 최대 2회, transient SQLSTATE 외에는 재시도하지 않는다. `--max-attempts`는 1/2만 허용하며 기본 실행은 어디에도 스케줄링되지 않는다.

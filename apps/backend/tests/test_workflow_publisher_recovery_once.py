@@ -161,3 +161,61 @@ def test_cli_runtime_error_does_not_expose_database_credentials(monkeypatch, cap
     assert "RECOVERY_FAILED:RuntimeError" in output.err
     assert "secret-do-not-print" not in output.err
     assert "source row raw" not in output.err
+
+
+def test_reference_page_limit_validation_before_any_database_io(monkeypatch):
+    monkeypatch.setenv("AUTOAXE_DISPOSABLE_DB", "true")
+    monkeypatch.setenv("AUTOAXE_OWNER_SUBJECT_REF", "synthetic-owner")
+    monkeypatch.setattr(recovery, "is_configured_owner", lambda _: True)
+    for pages in (0, -1, 5, True, 2.5):
+        with pytest.raises(ValueError, match="reference page limit"):
+            recovery.run_once(
+                "unused_app",
+                "unused_dry",
+                "unused_market",
+                "unused_writer",
+                owner="synthetic-owner",
+                run_id="synthetic-run",
+                max_reference_pages=pages,
+            )
+
+
+def test_cli_requires_explicit_bounded_pages_and_preserves_default(monkeypatch, capsys):
+    monkeypatch.setenv("AUTOAXE_DISPOSABLE_DB", "true")
+    monkeypatch.setenv("AUTOAXE_OWNER_SUBJECT_REF", "synthetic-owner")
+    monkeypatch.setattr(recovery, "is_configured_owner", lambda _: True)
+    for key in (
+        "AUTOAXE_APP_RUNTIME_DSN",
+        "AUTOAXE_DRY_RUN_RUNTIME_DSN",
+        "AUTOAXE_MARKET_READ_DSN",
+        "AUTOAXE_MARKET_RUNTIME_DSN",
+    ):
+        monkeypatch.setenv(key, "disposable-test-dsn")
+    invoked = []
+
+    def fake_once(*args, **kwargs):
+        invoked.append(kwargs["max_reference_pages"])
+        return ()
+
+    monkeypatch.setattr(recovery, "run_once", fake_once)
+    for cli_options, expected_pages in (
+        ([], 1),
+        (["--max-reference-pages", "2"], 2),
+        (["--max-reference-pages", "4"], 4),
+    ):
+        monkeypatch.setattr(
+            sys, "argv", ["recovery", "--once", "--run-id", "synthetic-run", *cli_options]
+        )
+        recovery.main()
+        assert invoked[-1] == expected_pages
+    assert invoked == [1, 2, 4]
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["recovery", "--once", "--run-id", "synthetic-run", "--max-reference-pages", "5"],
+    )
+    with pytest.raises(SystemExit) as error:
+        recovery.main()
+    assert error.value.code == 2
+    assert invoked == [1, 2, 4]
+    assert "invalid choice" in capsys.readouterr().err

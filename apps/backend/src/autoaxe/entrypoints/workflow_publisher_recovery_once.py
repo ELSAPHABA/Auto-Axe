@@ -32,6 +32,7 @@ PHASES = (
     "verify",
 )
 MAX_ATTEMPTS = 2
+MAX_REFERENCE_PAGES = 4
 RETRYABLE_SQLSTATES = frozenset(
     {
         "40001",  # serialization_failure
@@ -106,6 +107,7 @@ def run_once(
     owner: str,
     run_id: str,
     attempts: int = 2,
+    max_reference_pages: int = 1,
     sleep: Callable[[float], Any] = time.sleep,
 ) -> tuple[Step, ...]:
     """One explicitly requested disposable Run, no automatic enrollment."""
@@ -115,6 +117,8 @@ def run_once(
         raise PermissionError("configured Owner and one Run required")
     if not all((app_dsn, dry_dsn, market_read_dsn, market_write_dsn)):
         raise ValueError("all four private database connections are required")
+    if type(max_reference_pages) is not int or not 1 <= max_reference_pages <= MAX_REFERENCE_PAGES:
+        raise ValueError("reference page limit must be 1 to 4")
 
     # The first operation is a read-only *authenticated* audit of a genuine
     # Publisher-fenced enrollment. Unauthorized Runs cannot even mutate the
@@ -138,24 +142,42 @@ def run_once(
         return audited
 
     def receive() -> str:
-        with psycopg.connect(market_read_dsn) as market:
-            with psycopg.connect(dry_dsn) as local:
-                done = delivery.receive(market, local)
-        state["received_after"] = done.after
-        state["publisher_head"] = done.head
-        return f"reference_cursor={done.after}/{done.head}"
+        # One source page per independent committed DRY_RUN transaction.
+        # No historical market observation is replayed; all pages are
+        # bounded immutable Journal references. A failure can leave a
+        # durable prefix that the next *explicit* one-shot resumes safely.
+        for _page in range(max_reference_pages):
+            with psycopg.connect(market_read_dsn) as market:
+                with psycopg.connect(dry_dsn) as local:
+                    done = delivery.receive(market, local, limit=32)
+            state["received_after"] = done.after
+            state["publisher_head"] = done.head
+            if done.after == done.head:
+                return f"reference_cursor={done.after}/{done.head}"
+            if done.after <= done.before:
+                raise store.Conflict("publisher reference page made no progress")
+        raise store.Conflict("publisher reference backlog requires another explicit one-shot")
 
     def ack() -> str:
         # Reopen DRY_RUN to read only its *committed* Inbox. This is never a
         # distributed transaction with receive(); a lost response is safe.
-        with psycopg.connect(dry_dsn) as committed:
-            with psycopg.connect(market_write_dsn) as market:
-                done = delivery.acknowledge(committed, market)
-        if done.after != done.consumer_head or done.after != state["received_after"]:
-            raise store.Conflict("publisher reference backlog requires a later one-shot")
-        if done.after != state["publisher_head"]:
-            raise store.Conflict("publisher journal backlog requires a later one-shot")
-        return f"ack_cursor={done.after}/{done.consumer_head}"
+        # Ack each bounded page in a NEW Market transaction, never before
+        # its DRY_RUN Inbox reference has been committed independently.
+        for _page in range(max_reference_pages):
+            with psycopg.connect(dry_dsn) as committed:
+                with psycopg.connect(market_write_dsn) as market:
+                    done = delivery.acknowledge(committed, market, limit=32)
+            if done.after > state["received_after"]:
+                raise store.Conflict("publisher acknowledgement ahead of received references")
+            if (
+                done.after == done.consumer_head
+                and done.after == state["received_after"]
+                and done.after == state["publisher_head"]
+            ):
+                return f"ack_cursor={done.after}/{done.consumer_head}"
+            if done.after <= done.before:
+                raise store.Conflict("publisher acknowledgement page made no progress")
+        raise store.Conflict("publisher acknowledgement backlog requires another explicit one-shot")
 
     def capture() -> str:
         value = clock.run_once(
@@ -211,6 +233,13 @@ def main() -> None:
     parser.add_argument("--once", required=True, action="store_true")
     parser.add_argument("--run-id", required=True)
     parser.add_argument("--max-attempts", type=int, default=2, choices=(1, 2))
+    parser.add_argument(
+        "--max-reference-pages",
+        type=int,
+        default=1,
+        choices=range(1, MAX_REFERENCE_PAGES + 1),
+        help="explicit maximum of 32-event Inbox/Ack pages per phase (default 1)",
+    )
     args = parser.parse_args()
     if os.getenv("AUTOAXE_DISPOSABLE_DB") != "true":
         parser.error("one-shot Publisher recovery is disposable-only; not a production supervisor")
@@ -234,6 +263,7 @@ def main() -> None:
             owner=owner,
             run_id=args.run_id,
             attempts=args.max_attempts,
+            max_reference_pages=args.max_reference_pages,
         )
     except Exception as exc:
         # The exception may contain a PostgreSQL DSN or source row. Expose
