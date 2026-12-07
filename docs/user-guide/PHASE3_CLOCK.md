@@ -2,6 +2,14 @@
 
 이 기능은 **합성 DRY_RUN의 거래일 리셋 및 갱신 만료만** 수행한다. 외부 시장 데이터 조회, 공급자 갱신, 조건 달성 횟수 증가, 주문 Intent 생성 및 실제 주문 제출은 하지 않는다. 독립 worker 없이 수동 합성 재생을 계속 사용할 수 있다.
 
+## Session 93 — 두 Owner Run의 복구 절차가 다른 OS 프로세스에서 동시에 실행될 때
+
+Session91–92는 하나의 복구 절차를 다른 Run에 순차적으로 호출했습니다. Session93에서는 이 절차 전체를 **두 개의 서로 다른 Python OS 프로세스에서 동시에 실행**해, 이미 커밋된 글로벌 Publisher 원본/Inbox/Ack가 중복 처리되거나 다른 Run의 Stop·Completion이 서로 덮이는지 실제 폐기 PostgreSQL17로 확인했습니다. 새 테스트 전용 프로세스는 실제 Owner 검증 및 여덟 단계의 원래 코드를 사용하지만, 소스 수집과 주문은 전혀 실행하지 않습니다.
+
+검증 과정에서는 별도의 테스트 프로세스가 글로벌 DRY_RUN Inbox의 미커밋 트랜잭션 잠금을 보유한 상황에서 두 복구 프로세스를 실행했습니다. PostgreSQL 서버의 **`pg_stat_activity.wait_event_type='Lock'`** 로 두 프로세스가 각각 기다리고 있음을 확인한 후 **잠금을 가진 테스트 프로세스만 종료**했습니다. 이후 둘 모두 원래 복구 계약에 따라 정상 종료했습니다. 글로벌 Journal/Inbox/Ack는 각 6건만 존재하고, Run A·B는 서로 다른 canonical Receipt 해시와 각각 1건의 Stop·Completion을 갖습니다. 주문 시도는 **0건**입니다.
+
+이 시험은 **두 개의 수동 호출을 동시에 해도 DB 불변식을 유지한다는 검증**이며, 복구 프로세스를 자동으로 부활시키는 Supervisor, 반복 Scheduler, 다중 호스트 장애 조치, 실제 Yahoo WebSocket/브로커 운영 환경이 활성화됐다는 의미가 아닙니다. 개발·테스트용 `AUTOAXE_DISPOSABLE_DB=true` 제한과 별도 Owner Run 승인 요구는 그대로입니다. 상세 재현·검증: [Session93](../../.ai-context/phases/phase-03/2026-12-07-93.md).
+
 ## Session 92 — 32건을 초과한 Publisher 참조 적체의 제한적 재개
 
 Session91의 수동 DRY_RUN Publisher 복구 절차는 글로벌 Inbox와 Market Ack를 각각 최대 32건씩 처리했습니다. Session92부터는 **명시적으로 허용한 경우에만** Inbox/Ack의 **한 번의 시도당** 32건짜리 페이지를 최대 4개(시도당 최대 128개 참조)까지 처리할 수 있습니다. 기본값은 기존과 동일하게 1페이지입니다. `--max-attempts 2`를 함께 지정하면 PostgreSQL 일시 오류 시 동일 단계 전체가 한 번 더 시도될 수 있으므로, **한 번의 수동 호출에서 단계별 누적 처리량 상한은 `32 × 페이지 수 × 시도 횟수`**입니다. **개별 Inbox 페이지는 DRY_RUN에서**, 해당 원본의 **Ack 페이지는 별도 MARKET DB에서** 독립적으로 커밋합니다.

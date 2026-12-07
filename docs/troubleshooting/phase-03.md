@@ -1,5 +1,13 @@
 # Phase 3 트러블슈팅
 
+## TS-03-88 — Session 93 독립 OS 프로세스 2개의 전체 Publisher 복구 동시 실행
+
+- **검증 공백:** 이전 Session88의 `Lock` 관측은 Inbox/Market Ack/Receipt/Stop/Completion을 **단일 단계씩** 실행한 OS 프로세스에 관한 것이었다. Session91–92의 전체 8단계 `--once` 복구는 동일한 두 Owner Run을 **순차적으로** 실행했다. 둘의 장점을 합쳐, 두 별도 OS 프로세스가 다른 Owner Run에 대하여 전체 복구를 동시에 호출할 때 글로벌 Inbox/Ack에 중복이 없는지 실제 PostgreSQL 서버에서 확인해야 한다.
+- **재현/계측:** Testcontainers PG17에서 원본 Market Journal6과 독립 Owner session/CSRF로 Publisher-fenced Run A/B를 생성한다. 기존 테스트 전용 `_publisher_restart_worker.py --kill-before-commit`가 `delivery.receive`의 진짜 미커밋 Inbox 행과 checkpoint 잠금을 유지한다. 새로운 `_publisher_recovery_once_worker.py`는 각각 별도 OS PID/DB 연결/`application_name`으로 실제 disposable-only one-shot 여덟 단계를 수행한다. Parent는 두 경쟁 DB 세션이 **같은 DRY_RUN DB의 `pg_stat_activity.wait_event_type='Lock'`** 에 동시에 나타나는 것을 확인하며, 단순 process 시작만으로 잠금 대기를 추론하지 않는다. 초기 미커밋 행은 다른 연결에서 0개인 것을 확인한 후 **테스트 잠금 보유자 트리만** 종료한다.
+- **결과:** 잠금 보유자가 종료되면 두 전체 coordinator가 정상 종료한다. 글로벌 Journal6/Inbox6/Ack6, Checkpoint6은 중복 없이 유지되고, 각 Run의 canonical Receipt·Outcome·Stop terminal·Completion cursor1은 각각 1건으로 독립한다. 하나의 원본 event_id를 사용하지만 Run-local 해시는 서로 다르다. Action attempts **0건**. 신규 폐기 PG17 단독 **1 passed/29.74s** (기존 dependency 경고2). 상세 결합 회귀/안전 Docker 정리 및 Git은 [Session93](../../.ai-context/phases/phase-03/2026-12-07-93.md)을 따른다.
+- **블루스크린 중단 후 복구:** Session93 진행 중 사용자가 Windows BSOD 발생을 알려 작업을 재개했다. 재접속 시 미커밋 상태로 남은 7개 Session93 파일과 기존 HEAD `176306a`를 보존한 채 정상 확인했으며, OS 테스트 자식 프로세스는 남아 있지 않았다. 전체 비통합시험은 **656 passed/59 deselected/52.84s**, Ruff/format373/mypy178/schema 통과, 실제 폐기 PostgreSQL17의 Session93·92·91·Owner Stop 통합 회귀는 **4 passed/102.32s**였다. 모든 Docker 컨테이너(실행/중지)를 점검한 결과 BSOD 시각에 생성된 **중지 Testcontainers PostgreSQL17 `gracious_meninsky`**가 확인됐다. `org.testcontainers=true`/Python 라벨, 생성 시각, 독점 익명 볼륨을 확인한 뒤 **이 한 개 테스트 컨테이너와 전용 볼륨만 `docker rm -v`로 제거**했다. Seibro/Dockvue/anisette 등 기존 16개 컨테이너를 유지했으며 dangling 이미지 제거는 **58→58개, 0B**였다. **잔여 테스트 컨테이너는 확인된 사실이지만 Windows BSOD의 원인이라고 판단할 근거는 없다.** 실제 충돌 원인은 미확인이다. 구체적인 명령 및 Git 결과는 [Session93 로그](../../.ai-context/phases/phase-03/2026-12-07-93.md).
+- **범위/잔여 위험:** 이 테스트는 자동 복구 서비스나 Supervisor를 배포하지 않는다. OS/Python child 종료는 정확한 disposable 테스트 PID에만 적용되며, 운영 Docker, 실 DB, 실제 source HTTP/WS, Keycloak 브라우저, 브로커/실거래는 건드리지 않는다. 분산 Market/DRY_RUN 트랜잭션의 원자성이나 multi-host 운영 환경 HA는 입증되지 않는다.
+
 ## TS-03-87 — Session 92 Publisher 32건 초과 적체의 페이지 제한·수동 재개
 
 - **문제/원인:** Session91 수동 `--once` Publisher 복구에서 글로벌 Inbox·Market Ack는 각각 `delivery.receive/acknowledge` 기본 limit32로 한 번만 실행됐다. Journal 원본이 40건이면 첫 Inbox32를 영속화했어도 Ack/Run capture까지 갈 수 없고, 별도 재호출에서도 Ack의 32건 경계를 처리할 페이지 수를 선택할 수 없었다. 이는 원본 데이터 분실이나 Stop 실패를 뜻하지 않으며 **유한한 수동 처리량 설정의 공백**이다.
