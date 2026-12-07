@@ -1,5 +1,12 @@
 # Phase 3 트러블슈팅
 
+## TS-03-82 — Session 87 COMMIT 성공 후 응답 손실과 시험용 반복문 콜백 바인딩
+
+- **배경/검증 과제:** Session86은 실제 OS 프로세스가 PostgreSQL COMMIT 직전에 사라지면 미커밋 SQL 및 커서가 롤백되는지를 검증했다. 반면 COMMIT이 실제 성공했지만 호출자가 응답을 받기 전 프로세스가 종료되면, 오류로 간주하여 같은 원본을 다시 저장할 위험이 있다. Market의 참조 Inbox와 Ack는 **별도 DB 트랜잭션**이므로 receive 커밋 후 Ack 이전 단절도 정상적인 미확인 중간 상태다.
+- **구현/검증:** 테스트 전용 _publisher_restart_worker.py에 --kill-after-commit 모드를 추가했다. 기존 실제 production receive/acknowledge, run_once receipt/stop, reconcile 호출을 사용하되, 연결 context COMMIT 또는 run_once 반환 **후에만** COMMITTED 표식을 출력한다. 부모는 자식 프로세스가 여전히 살아 있을 때 *독립 PG17 연결*에서 Inbox/Ack/Receipt/Outcome/Completion 데이터와 커밋된 checkpoint를 검증한 다음, 해당 테스트 프로세스 트리만 OS kill한다. 이후 다른 Python 프로세스로 호출해도 새 Inbox/Run Receipt/Stop/Completion은 중복 저장되지 않아야 한다. 같은 Publisher 이벤트를 두 Owner Run에서 별개의 Receipt·Stop·Completion으로 저장하고, 원본 공통 Inbox hash 변조 시 새 프로세스에서 Stop이 실패 차단되는 것도 검사한다.
+- **실제 수정이 필요했던 문제:** 첫 Ruff 호출에서 신규 테스트의 for 루프 내 클로저 3개가 loop variable run_id를 후기 바인딩하는 B023 문제를 발견했다. 콜백 인자의 default에 해당 반복의 run_id를 명시적으로 캡처해 해결. 앱의 운영 코드나 DB 원장은 변경하지 않았으며, 검사 우회/규칙 완화도 하지 않았다. 첫 묶음 검사 exit1은 **테스트 코드 정적 검사만**의 결과로, 별도 실행된 신규 PG17 테스트는 **1 passed/61.19s**였고 이후 정적 검사 재실행은 통과했다.
+- **한계:** 단일 명시적 Runner/부모 테스트와 폐기 PG17에서의 OS 강제 종료·다시 실행 증거이다. 이 테스트가 자동 복구 daemon, 실제 서비스 supervisor, 전체 시장 원본 도착 보장, 두 DB의 cross-DB atomic COMMIT, 외부 Provider WebSocket/Keycloak, 브로커 주문 EXACTLY-ONCE의 증거인 것은 아니다. [Session87 세부 기록](../../.ai-context/phases/phase-03/2026-12-07-87.md).
+
 ## TS-03-81 — Session 86 Windows venv PID 분리와 Publisher Journal 총량 혼동
 
 - **증상/재현:** 실제 OS 프로세스 종료 기반 신규 PG17 테스트가 최초에는 Python 자식이 출력한 PID와 subprocess.Popen.pid가 다르다는 단언에서 실패. Windows 가상환경 python.exe는 실제 Python 실행체를 다시 띄우는 redirector일 수 있으며, launcher만 kill하면 DB 연결을 가진 자식 프로세스가 남을 위험이 있다.

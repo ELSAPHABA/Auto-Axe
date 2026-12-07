@@ -2,6 +2,14 @@
 
 이 기능은 **합성 DRY_RUN의 거래일 리셋 및 갱신 만료만** 수행한다. 외부 시장 데이터 조회, 공급자 갱신, 조건 달성 횟수 증가, 주문 Intent 생성 및 실제 주문 제출은 하지 않는다. 독립 worker 없이 수동 합성 재생을 계속 사용할 수 있다.
 
+## Session 87 — 커밋 후 응답을 받지 못한 Publisher 작업의 재실행
+
+Session86은 OS 프로세스가 커밋 **전**에 종료되면 해당 트랜잭션이 모두 롤백되는지를 확인했습니다. Session87에서는 반대로 **커밋 성공 이후, 결과를 응답하기 직전** 프로세스를 종료했습니다. Inbox/receive checkpoint, Market Ack/ack checkpoint, 각 Run의 Receipt, Stop Outcome·terminal, Completion/cursor를 독립된 PostgreSQL 연결로 커밋 사실부터 확인한 뒤에만 시험용 프로세스를 종료합니다. 그런 다음 새로운 Python 프로세스를 실행합니다.
+
+재시작 시 가장 중요한 것은 이전 호출의 성공 여부를 반환값만으로 추측하지 않는 것입니다. **원본 Journal 및 별도 DB에 실제 커밋된 Inbox/Ack, Run-local Receipt/Outcome/Completion을 검증한 다음** 누락된 부분만 다시 처리해야 합니다. Inbox를 커밋했더라도 Ack가 없다면 참조 수신 상태까지만 성공한 것이며, Stop을 처리 완료했다고 판단해서는 안 됩니다. 반대로 Ack까지 이미 커밋했다면 재호출하여 같은 Ack를 두 번 생성해서는 안 됩니다. 위조한 공통 Inbox 증거는 재시작 이후에도 Stop 이전에 Fail-Closed됩니다. 두 DRY_RUN의 기록은 각각 독립적이고, Action attempt는 0입니다.
+
+이것은 **폐기 PostgreSQL 17의 프로세스 종료/재시작 검증**이며, 서비스 감독자·무중단 운영·시장 WebSocket 자동 수집·실제 원본 데이터의 완전성이나 외부 거래 전송을 검증한 것은 아닙니다. 사용자가 Phase2 Yahoo WebSocket 실측을 밤으로 연기했으므로 Session87에서는 실행하지 않았습니다. [Session87 상세 결과](../../.ai-context/phases/phase-03/2026-12-07-87.md).
+
 ## Session 86 — 실제 OS 자식 프로세스 종료 후 Publisher 복구 시험
 
 Session85는 새 DB 연결을 통한 롤백·재시도까지만 확인했습니다. Session86에서는 **별도 OS Python 프로세스**에서 실제 DRY_RUN/Market SQL을 기록한 뒤 COMMIT 직전에 해당 테스트 프로세스를 강제 종료하고, 새 프로세스에서 재실행했습니다. 검증 경계는 (1) 글로벌 Inbox, (2) 분리된 Market Ack, (3) Run-local Receipt, (4) Stop-first Outcome·terminal, (5) Completion·cursor입니다. 두 독립 Run은 같은 Market 원본을 참조하더라도 Run별 하나의 Receipt/Stop/완료 증거만 만들고, 주문 실행 시도는 0건입니다. 글로벌 Publisher Journal에는 seed/기준가 등 여섯 이벤트가 존재하므로 전체 Inbox/Ack 수와 Run별 Receipt 수를 혼동하지 않아야 합니다.

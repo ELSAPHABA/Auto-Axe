@@ -1,4 +1,4 @@
-"""Session86 disposable-process harness for real PostgreSQL transaction crash recovery.
+"""Session86/87 disposable-process harness for real PostgreSQL crash recovery.
 
 Spawned as a separate OS Python process. This is not a production daemon and
 never contacts any market provider or trading gateway. Simulated XNYS time and
@@ -27,15 +27,30 @@ def _uncommitted_barrier(phase: str) -> None:
         time.sleep(1)
 
 
+def _committed_barrier(phase: str) -> None:
+    """Signal ONLY after the real operation's database transactions committed.
+
+    This models an acknowledgement lost after commit, not an uncommitted
+    rollback. The controlling test process checks persisted rows *before*
+    terminating this actual OS process.
+    """
+    print(f"COMMITTED:{phase}:pid={os.getpid()}", flush=True)
+    while True:
+        time.sleep(1)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("phase", choices=("receive", "ack", "capture", "stop", "complete", "audit"))
     parser.add_argument("--run-id", required=True)
     parser.add_argument("--kill-before-commit", action="store_true")
+    parser.add_argument("--kill-after-commit", action="store_true")
     args = parser.parse_args()
 
     if os.getenv("AUTOAXE_DISPOSABLE_DB") != "true":
         parser.error("disposable-only test process")
+    if args.kill_before_commit and args.kill_after_commit:
+        parser.error("choose exactly one crash boundary")
     simulated = datetime.fromisoformat(os.environ["AUTOAXE_TEST_XNYS_AT"]).astimezone(UTC)
     app = os.environ["AUTOAXE_APP_RUNTIME_DSN"]
     dry = os.environ["AUTOAXE_DRY_RUN_RUNTIME_DSN"]
@@ -105,6 +120,10 @@ def main() -> None:
             interrupt_only=args.phase == "stop",
             audit_publisher_recovery=args.phase == "audit",
         )
+    if args.kill_after_commit:
+        if args.phase == "audit":
+            parser.error("read-only audit is not a commit boundary")
+        _committed_barrier(args.phase)
     print(f"RESULT:{args.phase}:pid={os.getpid()}:{result}", flush=True)
 
 
