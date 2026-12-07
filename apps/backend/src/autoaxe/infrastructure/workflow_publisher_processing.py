@@ -19,6 +19,7 @@ from autoaxe.domain.types import decimal_string, utc_string
 from autoaxe.infrastructure import market_publisher_journal as journal
 from autoaxe.infrastructure import workflow_interrupt_receipts as receipts
 from autoaxe.infrastructure import workflow_market_ingress as ingress
+from autoaxe.infrastructure import workflow_publisher_capture as publisher
 from autoaxe.infrastructure import workflow_publisher_delivery as delivery
 from autoaxe.infrastructure import workflow_scalar_interrupt as interrupt
 from autoaxe.infrastructure import workflow_store as store
@@ -159,6 +160,9 @@ def reconcile(
     if run != (owner,):
         raise store.Conflict("publisher workflow owner/run mismatch")
     proof, enrollment_hash = _enrollment(dry, run_id)
+    genesis = publisher.load_anchor(dry, run_id)
+    if genesis is not None and genesis.enrollment_hash != enrollment_hash:
+        raise store.Conflict("publisher workflow genesis enrollment mismatch")
     worker = dry.execute(
         "SELECT auth_version,policy_hash,refresh_scope,intent_enabled,"
         "interrupt_baseline_required FROM workflow.committed_mixed_workers WHERE run_id=%s",
@@ -226,6 +230,16 @@ def reconcile(
         if earlier is None:
             raise store.Conflict("publisher workflow prior evidence missing")
         old = receipts.checked(earlier[:4], proof)
+        if genesis is not None and (
+            earlier[7] != genesis.start_ordinal + prior
+            or old.event_origin is None
+            or old.group_event_origin is not None
+            or old.mixed_event_witness is not None
+            or old.multi_group_event_witness is not None
+            or old.event_origin.series_id != genesis.series_id
+            or old.event_origin.series_version != genesis.seed_version + prior
+        ):
+            raise store.Conflict("publisher workflow anchored prior completion lane")
         if (
             earlier[4] != receipts.digest(old)
             or earlier[6] != enrollment_hash
@@ -382,6 +396,16 @@ def reconcile(
         if inbox is None or inbox[0] > min(received_head, ack_head):
             raise store.Conflict("publisher workflow durable acknowledged reference missing")
         pub_ordinal = int(inbox[0])
+        if genesis is not None and (
+            receipt.event_origin is None
+            or receipt.group_event_origin is not None
+            or receipt.mixed_event_witness is not None
+            or receipt.multi_group_event_witness is not None
+            or pub_ordinal != genesis.start_ordinal + receipt.ordinal
+            or sid != genesis.series_id
+            or version != genesis.seed_version + receipt.ordinal
+        ):
+            raise store.Conflict("publisher workflow anchored receipt bypass or gap")
         batch = journal.read_committed(market_read, after=pub_ordinal - 1, limit=1)
         if len(batch.entries) != 1:
             raise store.Conflict("publisher workflow original journal absent")

@@ -22,6 +22,7 @@ from autoaxe.entrypoints.workflow_publisher_delivery_cli import run_once as deli
 from autoaxe.entrypoints.workflow_publisher_processing_cli import run_once as process
 from autoaxe.infrastructure import workflow_interrupt_receipts as receipts
 from autoaxe.infrastructure import workflow_mixed_sequence as sequence
+from autoaxe.infrastructure import workflow_publisher_capture as publisher
 from autoaxe.infrastructure import workflow_publisher_delivery as delivery
 from autoaxe.infrastructure import workflow_publisher_processing as processing
 from autoaxe.infrastructure import workflow_scalar_interrupt as interrupt
@@ -359,3 +360,146 @@ def test_publisher_workflow_completion_requires_saved_outcome_and_acked_original
                 (delivery.CONSUMER, stop_run),
             ).fetchone()
             assert checkpoint == (1,)
+
+        # Session79: a genuinely anchored per-run completion must correspond
+        # to the first publisher advance *after* the saved genesis. The same
+        # original may be audited by a second Run, but only with its own
+        # explicit run-local FIFO proof and already committed Outcome.
+        anchored_run = "session79-anchored-completion"
+        anchored_proof = proof.model_copy(update={"run_id": anchored_run})
+        anchored_enrollment_hash = canonical_sha256(anchored_proof.model_dump(mode="json"))
+        with psycopg.connect(mw) as conn:
+            genesis_original = conn.execute(
+                "SELECT series_id,series_version,event_id::text,envelope_hash "
+                "FROM market.publisher_journal_events WHERE ordinal=1"
+            ).fetchone()
+            assert genesis_original is not None
+        seed_sid, seed_version, seed_event_id, seed_envelope_hash = genesis_original
+        guarded = items[1].model_copy(
+            update={
+                "run_id": anchored_run,
+                "ordinal": 1,
+                "enrollment_hash": anchored_enrollment_hash,
+                "previous_hash": None,
+            }
+        )
+        guarded_outcome = receipts.Outcome(
+            run_id=anchored_run,
+            ordinal=1,
+            receipt_hash=receipts.digest(guarded),
+            result="clear",
+        )
+        genesis_hash = publisher.anchor_hash(
+            anchored_run,
+            1,
+            seed_sid,
+            seed_version,
+            seed_event_id,
+            seed_envelope_hash,
+            anchored_enrollment_hash,
+        )
+        with psycopg.connect(admin, dbname="autoaxe_dry_run") as conn:
+            conn.execute(
+                "INSERT INTO workflow.runs "
+                "(run_id,owner_ref,workflow_id,workflow_version,payload_hash,definition,state) "
+                "VALUES (%s,%s,'session79',1,%s,%s,%s)",
+                (anchored_run, owner, "0" * 64, Jsonb({}), Jsonb({})),
+            )
+            conn.execute(
+                "INSERT INTO workflow.committed_mixed_workers "
+                "(run_id,auth_version,policy_hash,refresh_scope,intent_enabled,"
+                "interrupt_baseline_required) VALUES (%s,1,%s,'ratios',true,true)",
+                (anchored_run, policy_hash),
+            )
+            conn.execute(
+                "INSERT INTO workflow.committed_interrupt_enrollments "
+                "(run_id,proof,proof_hash) VALUES (%s,%s,%s)",
+                (
+                    anchored_run,
+                    Jsonb(anchored_proof.model_dump(mode="json")),
+                    anchored_enrollment_hash,
+                ),
+            )
+            conn.execute(
+                "INSERT INTO workflow.publisher_capture_anchors "
+                "(run_id,consumer,start_publisher_ordinal,seed_series_id,"
+                "seed_series_version,seed_event_id,seed_envelope_hash,"
+                "enrollment_hash,anchor_hash) VALUES (%s,%s,1,%s,%s,%s,%s,%s,%s)",
+                (
+                    anchored_run,
+                    delivery.CONSUMER,
+                    seed_sid,
+                    seed_version,
+                    seed_event_id,
+                    seed_envelope_hash,
+                    anchored_enrollment_hash,
+                    genesis_hash,
+                ),
+            )
+            conn.execute(
+                "INSERT INTO workflow.committed_interrupt_receipts "
+                "(run_id,ordinal,as_of,receipt,receipt_hash) VALUES (%s,1,%s,%s,%s)",
+                (
+                    anchored_run,
+                    guarded.as_of,
+                    Jsonb(guarded.model_dump(mode="json")),
+                    receipts.digest(guarded),
+                ),
+            )
+            conn.execute(
+                "INSERT INTO workflow.committed_interrupt_receipt_outcomes "
+                "(run_id,ordinal,outcome,outcome_hash) VALUES (%s,1,%s,%s)",
+                (
+                    anchored_run,
+                    Jsonb(guarded_outcome.model_dump(mode="json")),
+                    receipts.digest(guarded_outcome),
+                ),
+            )
+        assert "run_receipts_verified=1" in process(mr, dry, owner, anchored_run)
+        assert "run_receipts_verified=0" in process(mr, dry, owner, anchored_run)
+        with psycopg.connect(dry) as conn:
+            verified = conn.execute(
+                "SELECT publisher_ordinal FROM workflow.publisher_workflow_completions "
+                "WHERE run_id=%s AND receipt_ordinal=1",
+                (anchored_run,),
+            ).fetchone()
+        assert verified == (2,)
+
+        # Admin-forged historical origin swapped to genesis version must NOT
+        # be laundered into a "processed" anchored receipt. Earlier legitimate
+        # completion and its run-local cursor stay unchanged on conflict.
+        with psycopg.connect(admin, dbname="autoaxe_dry_run") as conn:
+            conn.execute(
+                "UPDATE workflow.publisher_capture_anchors SET seed_series_version=2 "
+                "WHERE run_id=%s",
+                (anchored_run,),
+            )
+        with pytest.raises(store.Conflict, match="genesis anchor integrity"):
+            process(mr, dry, owner, anchored_run)
+        # Even a privileged fixture that recomputes a self-consistent anchor
+        # digest cannot change the actual receipt/source ordinal history.
+        with psycopg.connect(admin, dbname="autoaxe_dry_run") as conn:
+            conn.execute(
+                "UPDATE workflow.publisher_capture_anchors SET anchor_hash=%s WHERE run_id=%s",
+                (
+                    publisher.anchor_hash(
+                        anchored_run,
+                        1,
+                        seed_sid,
+                        2,
+                        seed_event_id,
+                        seed_envelope_hash,
+                        anchored_enrollment_hash,
+                    ),
+                    anchored_run,
+                ),
+            )
+        with pytest.raises(store.Conflict, match="anchored prior completion lane"):
+            process(mr, dry, owner, anchored_run)
+        with psycopg.connect(dry) as conn:
+            cursor = conn.execute(
+                "SELECT processed_receipt_ordinal FROM workflow.publisher_workflow_checkpoint "
+                "WHERE run_id=%s",
+                (anchored_run,),
+            ).fetchone()
+        assert cursor == (1,)

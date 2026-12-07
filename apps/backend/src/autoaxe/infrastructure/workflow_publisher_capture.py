@@ -5,6 +5,7 @@ Inbox reference nor a historical Journal entry is a reconstructed ready
 snapshot, and Publisher Ack never means that a Workflow has evaluated it.
 """
 
+from dataclasses import dataclass
 from typing import Any
 
 from psycopg import Connection
@@ -17,6 +18,72 @@ from autoaxe.infrastructure import workflow_mixed_sequence as sequence
 from autoaxe.infrastructure import workflow_publisher_delivery as delivery
 from autoaxe.infrastructure import workflow_scalar_interrupt as interrupt
 from autoaxe.infrastructure import workflow_store as store
+
+
+@dataclass(frozen=True)
+class Genesis:
+    start_ordinal: int
+    series_id: str
+    seed_version: int
+    seed_event_id: str
+    seed_envelope_hash: str
+    enrollment_hash: str
+
+
+def load_anchor(mode: Connection[Any], run_id: str) -> Genesis | None:
+    """Check the immutable DRY_RUN enrollment link for an armed run.
+
+    Unarmed older runs remain on their original lanes. An armed run can
+    never silently fall back to an unverified source after a bad anchor.
+    """
+    anchor = mode.execute(
+        "SELECT a.start_publisher_ordinal,a.seed_series_id,a.seed_series_version,"
+        "a.seed_event_id::text,a.seed_envelope_hash,a.enrollment_hash,a.anchor_hash,"
+        "e.proof,e.proof_hash "
+        "FROM workflow.publisher_capture_anchors a "
+        "JOIN workflow.committed_interrupt_enrollments e ON e.run_id=a.run_id "
+        "WHERE a.run_id=%s AND a.consumer=%s",
+        (run_id, delivery.CONSUMER),
+    ).fetchone()
+    if anchor is None:
+        return None
+    ordinal, sid, version, event_id, envelope, enrolled_hash, digest = anchor[:7]
+    if (
+        canonical_sha256(anchor[7]) != anchor[8]
+        or anchor[8] != enrolled_hash
+        or anchor_hash(run_id, ordinal, sid, version, event_id, str(envelope), enrolled_hash)
+        != digest
+    ):
+        raise store.Conflict("publisher capture genesis anchor integrity")
+    return Genesis(
+        start_ordinal=int(ordinal),
+        series_id=sid,
+        seed_version=int(version),
+        seed_event_id=event_id,
+        seed_envelope_hash=str(envelope),
+        enrollment_hash=enrolled_hash,
+    )
+
+
+def enforce_lane(
+    mode: Connection[Any],
+    run_id: str,
+    *,
+    publisher_event_only: bool,
+    interrupt_only: bool,
+) -> bool:
+    """Confine a Publisher-enrolled run to protected capture/Stop FIFO.
+
+    An independent Stop-only poll may consume committed receipts in order;
+    it must not take another unpinned *current* snapshot as Stop clearance.
+    Normal automatic/clock/action paths are not authorized for this lane.
+    """
+    armed = load_anchor(mode, run_id) is not None
+    if publisher_event_only and not armed:
+        raise store.Conflict("publisher capture genesis anchor missing")
+    if armed and not (publisher_event_only or interrupt_only):
+        raise store.Conflict("publisher capture anchored run requires fenced receipt lane")
+    return armed
 
 
 def anchor_hash(
@@ -167,35 +234,15 @@ def verify_next(
     are NOT skipped because they may conceal an intermediate Stop.
     """
     sid, version, event_id = candidate
-    anchor = mode.execute(
-        "SELECT a.start_publisher_ordinal,a.seed_series_id,a.seed_series_version,"
-        "a.seed_event_id::text,a.seed_envelope_hash,a.enrollment_hash,a.anchor_hash,"
-        "e.proof,e.proof_hash "
-        "FROM workflow.publisher_capture_anchors a "
-        "JOIN workflow.committed_interrupt_enrollments e ON e.run_id=a.run_id "
-        "WHERE a.run_id=%s AND a.consumer=%s",
-        (run_id, delivery.CONSUMER),
-    ).fetchone()
+    anchor = load_anchor(mode, run_id)
     if anchor is None:
         raise store.Conflict("publisher capture genesis anchor missing")
-    start_ordinal, seed_sid, seed_version, seed_id, seed_envelope, enrolled_hash, digest = anchor[
-        :7
-    ]
-    if (
-        canonical_sha256(anchor[7]) != anchor[8]
-        or anchor[8] != enrolled_hash
-        or anchor_hash(
-            run_id,
-            start_ordinal,
-            seed_sid,
-            seed_version,
-            seed_id,
-            str(seed_envelope),
-            enrolled_hash,
-        )
-        != digest
-        or seed_sid != sid
-    ):
+    start_ordinal, seed_sid, seed_version = (
+        anchor.start_ordinal,
+        anchor.series_id,
+        anchor.seed_version,
+    )
+    if seed_sid != sid:
         raise store.Conflict("publisher capture genesis anchor integrity")
     received = delivery._consumer_checkpoint(mode, lock=False)
     delivery._inbox_count(mode, received)

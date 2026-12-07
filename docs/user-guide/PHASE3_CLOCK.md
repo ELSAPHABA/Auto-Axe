@@ -2,6 +2,20 @@
 
 이 기능은 **합성 DRY_RUN의 거래일 리셋 및 갱신 만료만** 수행한다. 외부 시장 데이터 조회, 공급자 갱신, 조건 달성 횟수 증가, 주문 Intent 생성 및 실제 주문 제출은 하지 않는다. 독립 worker 없이 수동 합성 재생을 계속 사용할 수 있다.
 
+## Session 79 — Publisher로 등록한 Run의 수집·평가 경로 제한
+
+Session78의 `--publisher-fenced-enroll`로 등록한 **Publisher Anchor 보유 Run**은 이제 수집 경로를 변경할 수 없습니다. 원본을 기록할 때는 `--capture-next-publisher-event --once`만 허용합니다. `--capture-interrupt`, `--capture-next-market-event`, Market vector, Group/Mixed, 일반 `--evaluate` 및 시계/자동 Worker 옵션은 이 Run에서 거부됩니다. 이 차단은 현재 Market 스냅샷을 취득하기 전에 적용됩니다. 구형 *미등록 Anchor* Run은 기존 명시적 옵션을 그대로 사용하지만, Anchor 없이 Publisher-capture를 사칭할 수는 없습니다.
+
+```powershell
+# 이전 절차대로 fresh Run 등록 + 명시적 Publisher Capture / reference Ack 후
+# 저장된 Receipt의 Stop-first 순서 평가만 별도로 수행:
+apps/backend/.venv/Scripts/python.exe -m autoaxe.entrypoints.workflow_mixed_clock_cli <NEW_RUN_ID> --interrupt-only --once
+# 실제로 저장된 Outcome에 대해서만 Run-local 처리 완료 증거 대사:
+apps/backend/.venv/Scripts/python.exe -m autoaxe.entrypoints.workflow_publisher_processing_cli --once --run-id <NEW_RUN_ID>
+```
+
+이 `--interrupt-only`는 **이미 저장된** Receipt를 Run 순서대로 평가할 뿐, 별도의 현재 Market Quote를 새로운 부정(Stop FALSE) 증거로 취급하지 않습니다. 첫 TRUE Stop에서 중단하고 UNKNOWN은 주문 승인 조건이 아닙니다. 일반 Action-Mixed 자동 실행/Intent 생성 기능을 Publisher-armed Run에 적용하려면 아직 별도의 검증 및 설계가 필요합니다. Session79 구현은 DRY_RUN 증거 보강이며 운영 Poller/실주문 활성화가 아닙니다. [기술 검증](../../.ai-context/phases/phase-03/2026-12-07-79.md).
+
 ## Session 78 — Publisher Fence를 위한 최초 Run 등록 경계
 
 Session 77의 Publisher-fenced 수집은 **신규 등록 시점에 검증된 Journal 시작 순번이 없으면 첫 이벤트 이전의 누락을 증명할 수 없습니다**. 이에 따라 Session78 `0071_publisher_capture_anchor`에서 변경된 새 절차는 **기존 Run을 뒤늦게 등록하는 것이 아니라**, 아래와 같이 신규 Action-Mixed Run의 첫 등록과 동시에 Publisher 경계를 영속 저장하는 것입니다. 시리즈 1개와 고정 Group 구성, 현재 완전한 ready·권한·출처 증거가 필요합니다.

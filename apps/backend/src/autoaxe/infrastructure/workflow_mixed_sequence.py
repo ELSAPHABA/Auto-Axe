@@ -1428,6 +1428,7 @@ def enrolled_interrupt_snapshot(
     now: datetime,
     *,
     capture_only: bool = False,
+    consume_receipts_only: bool = False,
     market_event_only: bool = False,
     publisher_event_only: bool = False,
     market_vector_only: bool = False,
@@ -1509,6 +1510,11 @@ def enrolled_interrupt_snapshot(
             if stopped:
                 return False, True, earlier, pin
             latest_receipt, latest_clear = receipt, clear
+    if consume_receipts_only:
+        # A Publisher-anchored Run may process only the saved FIFO. Its
+        # current Market head is not an admitted receipt and must never be
+        # treated as additional, unpinned Stop clearance.
+        return latest_clear, False, None, pin
     active = receipts.active_at(payload, body, now)
     captured = mixed.capture(market, payload, run_id, body, now) if active else None
     if capture_only:
@@ -1708,6 +1714,16 @@ def replay(
             raise PermissionDenied("mixed worker authority changed")
         if body is not None:
             raise store.Conflict("managed mixed run requires worker evaluation")
+    publisher_armed = False
+    if managed is not None and action_mode and append:
+        from autoaxe.infrastructure import workflow_publisher_capture as publisher_capture
+
+        publisher_armed = publisher_capture.enforce_lane(
+            mode,
+            run_id,
+            publisher_event_only=capture_publisher_event,
+            interrupt_only=interrupt_only,
+        )
     now = ingress.market_snapshot(market)
     target = mode.execute(
         "SELECT ordinal FROM workflow.committed_mixed_history WHERE run_id=%s AND request_id=%s",
@@ -1752,6 +1768,7 @@ def replay(
             digest,
             auth_version,
             now,
+            consume_receipts_only=publisher_armed and interrupt_only,
             capture_only=(
                 capture_interrupt
                 or capture_market_event

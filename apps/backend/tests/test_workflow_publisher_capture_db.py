@@ -147,6 +147,12 @@ def test_next_publisher_event_requires_committed_ack_and_unbroken_origin(monkeyp
             )
         with pytest.raises(store.Conflict, match="genesis anchor missing"):
             check(seed)
+        with psycopg.connect(dry) as mode:
+            assert not fence.enforce_lane(
+                mode, run_id, publisher_event_only=False, interrupt_only=False
+            )
+            with pytest.raises(store.Conflict, match="genesis anchor missing"):
+                fence.enforce_lane(mode, run_id, publisher_event_only=True, interrupt_only=False)
 
         # A crash after writing the genesis boundary but before DRY_RUN
         # commit cannot leave a partly armed run.
@@ -195,6 +201,14 @@ def test_next_publisher_event_requires_committed_ack_and_unbroken_origin(monkeyp
                 )
                 == 1
             )
+        with psycopg.connect(dry) as mode:
+            assert fence.enforce_lane(mode, run_id, publisher_event_only=True, interrupt_only=False)
+            assert fence.enforce_lane(mode, run_id, publisher_event_only=False, interrupt_only=True)
+            # An anchored Run cannot write an alternate unpinned receipt or
+            # start a normal managed Worker which would evaluate current
+            # Market state outside the Publisher receipt FIFO.
+            with pytest.raises(store.Conflict, match="requires fenced receipt lane"):
+                fence.enforce_lane(mode, run_id, publisher_event_only=False, interrupt_only=False)
 
         first = publish(1)
         # No receipt before the independent DRY_RUN Inbox COMMIT.
@@ -213,6 +227,9 @@ def test_next_publisher_event_requires_committed_ack_and_unbroken_origin(monkeyp
             )
         with pytest.raises(store.Conflict, match="genesis anchor integrity"):
             check(first)
+        with psycopg.connect(dry) as mode:
+            with pytest.raises(store.Conflict, match="genesis anchor integrity"):
+                fence.enforce_lane(mode, run_id, publisher_event_only=False, interrupt_only=True)
         with psycopg.connect(admin, dbname="autoaxe_dry_run") as conn:
             conn.execute(
                 "UPDATE workflow.publisher_capture_anchors SET anchor_hash=%s WHERE run_id=%s",

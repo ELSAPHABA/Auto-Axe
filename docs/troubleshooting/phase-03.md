@@ -1,5 +1,12 @@
 # Phase 3 트러블슈팅
 
+## TS-03-74 — Session 79 Publisher로 등록한 Run에서 Unfenced 캡처 옵션 우회
+
+- **증상/실제 코드 경로:** Session78의 `0071 publisher_capture_anchors`를 보유한 Run이라도 기존 `--capture-interrupt`/Market/Group/Mixed 다른 이벤트 수집 옵션 또는 기존 자동 평가가 유지되어 있었다. 이후 Session77 보호 경로로 돌아오면 Receipt 순번/원본 불일치가 검출될 수 있지만, 그 전에 **원본 확인 없는 새 Receipt 또는 독립 평가**가 DRY_RUN에 기록될 가능성이 있어 Stop-first 완전성을 주장할 수 없었다.
+- **원인:** Genesis 검증은 `verify_next`의 `publisher_event_only` 분기에서만 실행됐고, Run 등록이 Publisher-fenced라는 사실이 독립 Action-Mixed `replay`의 **모든 Append/worker 모드 공통 진입점**에 반영되지 않았다. Session76의 완료 대사는 별도로 이미 저장된 Receipt에 대한 Inbox/Ack 원본만 확인하여 Anchor의 최초 global publisher 시작 순번까지 강제하지 않았다.
+- **변경:** 중앙 `load_anchor`가 DRY_RUN 앵커 및 enrollment proof/hash를 확인하고, `enforce_lane`는 동일 Run의 모든 append 호출에서 Market snapshot **이전** Publisher-only/Stop-only 정책을 적용. Unfenced receipt/일반 자동 action·clock은 무조건 Conflict. 명시적 `--interrupt-only`는 기존 `pending→resolve→check_interrupts→acknowledge`의 저장된 **현재 Run FIFO만** 처리하고 마지막에 새 Market 현재값을 다시 평가하지 않는다. 완료 원장도 Anchor+Run-local ordinal과 exact source version을 다시 검사한다.
+- **검증 경계:** 단위 테스트에서 8개 우회 경로가 Market 접근 전에 차단됨을 확인하고 첫 Stop·빈 FIFO의 추가 현재값 평가 금지를 재현. 독립 PG17에서 Ack/Anchor·처리 완료 정합/변조 및 이전 0071 경계를 재검증한다. 레거시 unarmed path는 변경하지 않으며, **anchored Run의 일반 자동 action 실행을 이번에 일부러 차단**했다. 오래된 실제 Ready/Group 상태를 소급 생성하거나 승인 없는 자동 Publisher consumer, provider/broker 호출을 시작하지 않는다. [Session79](../../.ai-context/phases/phase-03/2026-12-07-79.md).
+
 ## TS-03-73 — Session 78 첫 Publisher Receipt에 기준 Journal head가 없는 누락 위험
 
 - **증상:** Session77은 이후 두 Receipt 사이의 Market Publisher 순번 차이만 검증한다. 최초 Receipt의 선행 Run 등록 당시 Journal head를 남기지 않으면 다른 Source의 중간 발행을 놓친 상태에서 첫 Scalar +1 이벤트를 `processed` 후보로 잘못 받아들일 수 있다. Inbox Ack만으로는 해당 중간 시점의 전체 Group/Stop ready 상태를 역산할 수 없다.
