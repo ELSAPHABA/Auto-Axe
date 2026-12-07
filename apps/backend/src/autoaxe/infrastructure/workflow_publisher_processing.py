@@ -199,6 +199,18 @@ def reconcile(
     received_head = delivery._consumer_checkpoint(dry, lock=False)
     delivery._inbox_count(dry, received_head)
     ingress.market_snapshot(market_read)
+    if genesis is not None:
+        # A valid latest completion alone cannot certify an older consumed
+        # Receipt/Outcome. Audit the entire immutable anchored prefix before
+        # inserting even one more proof or advancing the local checkpoint.
+        from autoaxe.infrastructure import workflow_publisher_recovery as recovery
+
+        recovery.audit(
+            dry,
+            market_read,
+            run_id=run_id,
+            now=store.db_now(market_read),
+        )
     ack_checkpoint = market_read.execute(
         "SELECT acknowledged_ordinal FROM market.publisher_reference_ack_checkpoint "
         "WHERE consumer=%s",

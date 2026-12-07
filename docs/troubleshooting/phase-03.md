@@ -1,5 +1,11 @@
 # Phase 3 트러블슈팅
 
+## TS-03-76 — Session 81 128개 초과 Publisher Receipt 감사의 전체 Prefix 미검증 위험
+
+- **증상/근거:** Session80 `workflow_publisher_recovery.audit`는 `MAX_AUDIT=128`이며 단일 `SELECT ... ORDER BY ordinal` 및 `journal.read_committed(limit=end)` 호출에 의존했다. Run에 129개 Receipt가 저장되면 모두 정당한 원본/Inbox/Ack/Outcome 증거를 가지고 있어도 Conflict였다. 단순 상한 증가나 마지막 Checkpoint 이후만 검사하면 오래된 변조된 Stop/Outcome을 빠뜨리는 위험이 있다.
+- **변경:** Session81에서 `PAGE_SIZE=128`, 총 `MAX_AUDIT=512`로 제한. `(offset,offset+width]` 128개 이하 정확한 DB Receipt 및 `journal.read_committed(after=genesis+offset,limit=width)` 원본을 함께 검사하고, `previous_hash/previous_time/terminal`과 immutable Market head를 페이지 사이에 전달한다. 각 페이지의 개수·순번·원본·Inbox/Ack·Outcome·Stop-first 실패 시 전체 감사가 실패하고 어떤 처리 커서도 전진하지 않는다. Anchored `workflow_publisher_processing.reconcile`도 전수 감사를 먼저 수행해 오래된 Outcome 변조를 최신 Completed cursor로 덮지 못하게 한다.
+- **검증:** 실제 폐기 PostgreSQL17에서 시장 Publisher Journal **130개**, 실제 DRY_RUN Inbox/Market Ack **130개**, 합성 저장된 Run Receipt/Outcome **129개**를 만들고 두 페이지 정상 통과, 첫 페이지 구형 Outcome 변조 및 두 번째 페이지 경계 이전 해시 위조 차단, 이전 완료 커서 **16 유지**를 검증한다. 상세 결과는 [Session81](../../.ai-context/phases/phase-03/2026-12-07-81.md). 이 테스트의 129개 Workflow 기록은 전략을 실행한 결과가 아니라 *격리 fixture*이며, 60/120초 테스트 전용 DB timeout을 사용한다. 기존 실사용 짧은 timeout 및 512 초과 시 안전 거부는 유지; 성능·증거 압축 설계는 미완료.
+
 ## TS-03-75 — Session 80 오래된 Publisher Receipt 체인 감사 누락과 서로 다른 JSON 해시 기준
 
 - **증상 / 영향:** Session79까지 보호 캡처와 Session76 Outcome 대사는 주로 최신 이전 Receipt/Checkpoint만 조사했다. 오래된 소비 완료 Receipt/Outcome의 무결성은 한 번에 전수 감사하지 않았고, 복구 또는 다음 캡처에 미검증 과거 증거가 남을 수 있었다. 새로운 PG17 감사 테스트 중 `publisher recovery publisher origin discontinuity`가 실제 발생.

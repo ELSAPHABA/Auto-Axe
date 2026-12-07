@@ -758,7 +758,9 @@ def test_publisher_workflow_completion_requires_saved_outcome_and_acked_original
                     anchored_run,
                 ),
             )
-        with pytest.raises(store.Conflict, match="anchored prior completion lane"):
+        # The full-prefix preflight now rejects the forged seed *before* the
+        # older tail-only completion-lane check is reached.
+        with pytest.raises(store.Conflict, match="publisher recovery original seed missing"):
             process(mr, dry, owner, anchored_run)
         with psycopg.connect(dry) as conn:
             cursor = conn.execute(

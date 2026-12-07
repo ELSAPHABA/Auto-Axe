@@ -2,6 +2,12 @@
 
 이 기능은 **합성 DRY_RUN의 거래일 리셋 및 갱신 만료만** 수행한다. 외부 시장 데이터 조회, 공급자 갱신, 조건 달성 횟수 증가, 주문 Intent 생성 및 실제 주문 제출은 하지 않는다. 독립 worker 없이 수동 합성 재생을 계속 사용할 수 있다.
 
+## Session 81 — Publisher 복구 감사 128개 페이지 분할, 총 512개
+
+기존 `--audit-publisher-recovery --once` 명령과 `--capture-next-publisher-event --once`, `--interrupt-only --once`는 동일한 검증된 Genesis Anchor를 사용합니다. Session81부터는 등록된 Receipt가 128개를 넘더라도 **128개씩 순서대로 나누어 모두** 검증합니다. 새 최대 범위는 **Run당 512개 Receipt**입니다. 이전 페이지의 마지막 Receipt 해시와 시간, Stop 여부가 다음 페이지에서 계속 검증되며, 앞부분이 변조된 경우 뒷부분이 정상이어도 감사 전체가 거부됩니다. Session76 처리 완료 대사 명령도 **이미 저장된 이전 모든 Receipt/Outcome의 전수 감사가 성공해야만** 다음 완료 커서를 전진시킬 수 있습니다.
+
+명령과 환경변수는 Session80과 동일하며, 운영 배포/자동 실행은 추가되지 않았습니다. **512개 초과, DB timeout, 원본/Receipt 누락 시 Fail-Closed**입니다. 129개 실제 PostgreSQL 통합 테스트는 테스트 전용 긴 DB timeout을 사용했으므로, 실사용 환경에서 15초 이내의 처리 속도가 보장된 것은 아닙니다. [Session81 테스트 및 잔여 제약](../../.ai-context/phases/phase-03/2026-12-07-81.md).
+
 ## Session 80 — Publisher Run 전체 Receipt 복구 감사 (읽기 전용)
 
 Publisher Anchor를 등록한 private DRY_RUN Run은 이제 원본을 새로 수집하거나 기존 Stop Receipt를 평가하기 **전에**, 등록 이후 저장된 모든 Receipt/Outcome을 오래된 순서부터 재검사합니다. 별도 명시 명령도 제공합니다.
@@ -12,7 +18,7 @@ apps/backend/.venv/Scripts/python.exe -m autoaxe.entrypoints.workflow_mixed_cloc
 
 기존 owner OIDC/import/Run 권한 및 `AUTOAXE_APP_RUNTIME_DSN`, `AUTOAXE_DRY_RUN_RUNTIME_DSN`, `AUTOAXE_MARKET_READ_DSN`, `AUTOAXE_OWNER_SUBJECT_REF`이 필요합니다. 원본 `0071` Anchor가 존재해야 하며 terminal Stop된 Run도 **읽기 전용 감사**는 가능합니다. 결과는 저장된 `receipts`, 이미 평가된 `outcomes`, `terminal` 상태를 알려주며 커서·Receipt·Outcome·Intent를 새로 생성하지 않습니다. 빈 Run은 Inbox/Ack가 아직 초기화되지 않았더라도 `0/0` 증거로 확인할 수 있습니다. 단, 이 결과는 현재 시장/Stop 승인이나 과거 상태 재생이 아닙니다.
 
-감사는 **최대 128개 Receipt**까지이며 이후는 `Conflict`로 차단합니다. 일시적으로 수집이 오래 밀렸거나 다른 원본이 사이에 발행되면 자동 건너뛰기·재등록·역산을 하지 않습니다. 그리고 Market Publisher Journal/Inbox/Ack의 PostgreSQL JSONB 해시와 현재 ScalarRef의 typed canonical 해시는 **서로 다른 해시 기준**이므로 직접 비교하지 않고 각자 검증된 원본에 결합됩니다. [Session80의 자세한 범위와 검증](../../.ai-context/phases/phase-03/2026-12-07-80.md).
+Session80 당시에는 감사가 **최대 128개 Receipt**까지만 가능했으나, **현재는 Session81의 128개 단위 분할·총 512개 상한**이 적용됩니다. 이후 상한 초과는 `Conflict`로 차단합니다. 일시적으로 수집이 오래 밀렸거나 다른 원본이 사이에 발행되면 자동 건너뛰기·재등록·역산을 하지 않습니다. 그리고 Market Publisher Journal/Inbox/Ack의 PostgreSQL JSONB 해시와 현재 ScalarRef의 typed canonical 해시는 **서로 다른 해시 기준**이므로 직접 비교하지 않고 각자 검증된 원본에 결합됩니다. [Session80의 자세한 범위와 검증](../../.ai-context/phases/phase-03/2026-12-07-80.md).
 
 ## Session 79 — Publisher로 등록한 Run의 수집·평가 경로 제한
 
