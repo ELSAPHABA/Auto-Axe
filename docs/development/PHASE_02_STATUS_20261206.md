@@ -3,6 +3,8 @@
 > **판정: 구현·격리 통합 검증은 상당 부분 진행, 전체 Phase 2 exit는 `VALIDATION_PENDING` / 운영 활성화는 공급자별 별도 승인 필요.**
 > 본 문서는 2026-12-06의 작성 시작 기준 저장소 `main` HEAD `02adb81`과 그 뒤 작업 트리에 남아 있던 **CME v6 후속 변경(본 문서와 함께 커밋)**을 함께 검토해 작성한 통합 상태표이다. 특정 소스의 **실사이트 HTTP/WS 수신**, **로컬 격리 PostgreSQL E2E**, **운영 배포**, **데이터 사용 허가**, **실거래 권한**을 서로 다른 단계로 취급한다.
 
+**2026-12-07 Yahoo 후속 검증:** 아래의 12월 6일 표는 당시 스냅샷이다. 12월 7일 23:31 KST 이후 실제 Yahoo WS **111프레임(NVDA73, QLD36, VIX2, 원유2종0)**을 수신했다. `market_hours` 정수 protobuf 필드 처리 문제를 수정한 후 NVDA/QLD 실제 WS→폐기 PostgreSQL 17 **28 관측값 저장 성공**. VIX 원본 시각은 수신보다 약 **902초 이전**이었으며 live quote 신선도 미충족, 원유 두 종목은 프레임이 없어 아직 미검증. [실제 테스트·버그 수정·재현 로그](../../.ai-context/phases/phase-02/2026-12-07-yahoo-ws-live.md). 소스 이용권·운영 인증/배포·자동 거래와 전체 Phase2 종료는 별도다.
+
 ## 1. 해석 기준 및 근거 위치
 
 - 상위 수용 기준: [PHASE_PLAN.md §5](PHASE_PLAN.md#5-phase-2--전체-지표-및-대시보드)의 P2.1~P2.8 및 [원래 구현·이력 문서](PHASE_02_IMPLEMENTATION.md), [로컬 E2E](PHASE_02_LOCAL_E2E.md), [운영 가이드](../user-guide/PHASE2_OPERATIONS.md), [공급자 수집 정책](../indicator-collection/Indicator_Data_Sources.md).

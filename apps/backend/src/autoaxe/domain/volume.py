@@ -76,8 +76,19 @@ class VolumeSampler:
         if event_at > received_at:
             return False
         previous = self._latest.get(symbol)
-        if previous and event_at <= previous.source_event_at:
-            return False
+        if previous:
+            if event_at < previous.source_event_at:
+                return False
+            if event_at == previous.source_event_at:
+                # Yahoo may update cumulative volume more than once for one
+                # provider timestamp. Coalesce only increasing totals within
+                # the same market-hours state; never replay a correction,
+                # duplicate or ambiguous market transition at an equal time.
+                if (
+                    volume <= previous.volume
+                    or message.get("market_hours") != previous.market_hours
+                ):
+                    return False
         session = event_at.astimezone(NEW_YORK).date().isoformat()
         reset = bool(previous and (previous.session != session or volume < previous.volume))
         delta = None if previous is None or reset else volume - previous.volume

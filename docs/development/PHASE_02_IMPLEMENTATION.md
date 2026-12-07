@@ -2,6 +2,10 @@
 
 **2026-12-06 현재 기준 문서:** [Phase 2 전체 진행 현황·실측/E2E 근거·잔여 게이트](PHASE_02_STATUS_20261206.md)를 먼저 참조한다. 이 문서의 **아래 날짜별 기록과 초기 상태표는 당시의 역사적 기준**이므로 최신 구현/운영 판정으로 읽지 않는다. Phase 2 전체 종료는 `VALIDATION_PENDING`, 공급자별 실제 운영 허가는 별도다. 원본 [Phase 계획](PHASE_PLAN.md) §5의 P2.1~P2.8을 변경하지 않는다. [상세 세션 기록](../../.ai-context/phases/phase-02/2026-11-27-01.md) · [별도 트러블슈팅](../troubleshooting/phase-02.md) · [전체 운영 맥락](../../.ai-context/CONTEXT.md).
 
+## 2026-12-07 Yahoo 정규장 실수신 및 PostgreSQL 통합 (최신 기술 검증)
+
+기존 프리마켓 `BLOCKED` 사전점검 이후 사용자가 **개인·비상업적·연구용 공개 Yahoo API의 별도 서면허가 불필요**라는 입장을 명시하고 실제 시험을 재요청했다. 이용권의 법적 판정과 실제 technical live probe는 구별한다. 첫 실제 시험은 **23:31 KST 정규장 개장 이후**이며, Yahoo WS protobuf **111 frames** (NVDA73, QLD36, ^VIX2/시각 약 902초 지연, CL=F/BZ=F 0). 기존 yfinance MessageToDict의 정수 `market_hours` 코드가 문자열만 허용하는 샘플러에서 전체 거부되는 결함을 발견·수정했으며, 같은 timestamp에서 증가하는 누적 day_volume을 수용하고 역순/감소/변경된 market-hours는 계속 차단한다. 수정 후 실제 1Hz 후보 생성 **NVDA 16 valid / QLD 11 valid+5 stale**, 폐기 PG17 **실제 WS 관측 28건/1 passed**, 별도 fixture PG17 **6건/1 passed**, 최종 전체 비통합 **658 passed/60 deselected**. 실제 Yahoo 공급자 상시 접근권·지연 없는 SIP·VIX live/원유 WS·운영 OIDC/DB/소스 허가/실거래는 검증되지 않았으며 Phase2 `VALIDATION_PENDING` 유지. [상세 로그](../../.ai-context/phases/phase-02/2026-12-07-yahoo-ws-live.md).
+
 ## 2026-12-07 Yahoo WebSocket 프리마켓 시험 사전 점검
 
 사용자가 기존 Yahoo WebSocket 시험 연기를 변경하여 2026-12-07 프리마켓 시험과 이후 미국 본장 재검증·통합을 요청했다. 현재 Yahoo 자체의 자동화 접근 사전 허가 및 승인된 개발 evidence가 확인되지 않고 Windows Time Service도 미시작(`0x80070426`; 실제 NTP offset 미측정)이므로 외부 Yahoo WS 연결을 시도하지 않았다. 코드의 yfinance 1.8.0 / websockets 16.1.1 확인 및 equity/VIX/oil 오프라인 5파일 **75 passed/3.45s**는 실제 외부 실측이 아니다. 조건부 정규장 후속 23:35 KST 예약; 공급자 승인/권한 없이 운영 경계를 우회하거나 Yahoo 시세가 검증됐다고 표시하지 않는다. [상세 Phase 기록](../../.ai-context/phases/phase-02/2026-12-07-yahoo-preopen.md).

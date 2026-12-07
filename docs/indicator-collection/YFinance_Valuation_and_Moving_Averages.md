@@ -1,6 +1,6 @@
 # yfinance 기업 가치·수익성 지표 및 이동평균선 수집·산출 명세
 
-> 운영 수집기 및 NVDA·QLD 실제 응답 검증 미완료.
+> **2026-12-07 현재:** NVDA/QLD Yahoo **실제 WebSocket → `run_volume` → 폐기 PostgreSQL17 28개 관측값 저장**을 제한된 정규장 시험에서 검증했다. yfinance protobuf의 `market_hours` 정수 코드 호환성 및 동일 원본 timestamp 내 증가 거래량 누락을 수정했다. 로컬 1Hz는 공급자 1Hz 보장이 아니며 지연 없는 SIP·장기 운영·실제 daily/fundamentals HTTP·확정 일봉·PER/PBR/ROE 응답·운영 grant는 계속 미검증/차단 상태다. [실측 및 검증 로그](../../.ai-context/phases/phase-02/2026-12-07-yahoo-ws-live.md).
 
 ## 1. 기본 원칙
 

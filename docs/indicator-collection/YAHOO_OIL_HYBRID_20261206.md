@@ -1,5 +1,12 @@
 # Yahoo oil fallback — 2026-12-06 KST
 
+**2026-12-07 regular-session follow-up:** The bounded Yahoo WS five-symbol
+subscription at 23:31:55 KST returned **0 frames** for both `CL=F` and `BZ=F`.
+The socket delivered 111 frames across other symbols, so this is **no evidence
+of Yahoo oil live support**, not proof of permanent unsupported symbols.
+No live Yahoo oil DB ingest or Binance failure-based fallback was exercised.
+[Evidence](../../.ai-context/phases/phase-02/2026-12-07-yahoo-ws-live.md).
+
 ## Transport and observed data
 The Binance primary remains unchanged: CLUSDT / BZUSDT, USDT-linked
 perpetuals, distinct from Yahoo continuous futures quotes CL=F / BZ=F

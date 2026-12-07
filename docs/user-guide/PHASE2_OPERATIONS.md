@@ -2,6 +2,25 @@
 
 2026-11-28 Session 28. 운영 배포 구성과 격리 검증은 실제 서비스 활성화와 다르다. Phase 2는 읽기 전용 지표 조회 단계로 LIVE 주문 및 외부 MCP는 비활성이다. BEA, Census, FRED, SEC는 사용자 요청에 따라 테스트에서만 합성 응답을 사용하고 운영 수집 대상에서 제외한다.
 
+### Yahoo NVDA/QLD 일회용 WS→DB 시험 (2026-12-07 추가)
+
+로컬 정규장에서 Yahoo streamer protobuf 직접 수신, 수정된 `EquitySampler`와 `run_volume`을 통한 **폐기형 PostgreSQL 17** 원장 적재까지 검증. 실원본 저장은 시험용 컨테이너 수명 동안만 보존되며, 아래의 *합성 임시 DB grant*는 Yahoo 자체 사용권의 근거 또는 운영 source approval이 아니다. `.env.phase2`, 운영 DB, 영구 스케줄러, 주문/브로커 설정 변경 없음. [상세 실측 결과](../../.ai-context/phases/phase-02/2026-12-07-yahoo-ws-live.md).
+
+```powershell
+# 기본 모의 WS → 실제 폐기 PG17, 외부 Yahoo 호출 없음
+apps/backend/.venv/Scripts/python.exe -m pytest apps/backend/tests/test_yahoo_equity_disposable_db.py -q -m integration -s --tb=short
+
+# 별도 명시적 실제 WS 시험 승인과 이용 조건·정규장·원본 시각 점검 후에만
+$env:AUTOAXE_TEST_YAHOO_WS_LIVE = '1'
+try {
+  apps/backend/.venv/Scripts/python.exe -m pytest apps/backend/tests/test_yahoo_equity_disposable_db.py -q -m integration -s --tb=short
+} finally {
+  Remove-Item Env:AUTOAXE_TEST_YAHOO_WS_LIVE -ErrorAction SilentlyContinue
+}
+```
+
+해당 검증은 실제 운영 Owner API, VIX/원유 보조 시세, Yahoo 상시 접속·접근 허가, SIP 지연이나 DB 장기 보존을 확인하지 않는다. 테스트 종료 시 Docker 서비스/이미지(실행·중지 및 다른 프로젝트 포함)를 조사하고 필요한 자원은 보존한다.
+
 ## 구성 및 준비
 
 

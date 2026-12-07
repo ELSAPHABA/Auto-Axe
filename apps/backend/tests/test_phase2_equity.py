@@ -46,6 +46,40 @@ def test_volume_source_and_receive_age_distinct_and_zero_is_not_missing():
     assert sampler.sample("NVDA", NOW + timedelta(seconds=1)).status == "disconnected"
 
 
+def test_same_source_timestamp_increasing_cumulative_volume_is_not_lost():
+    sampler = EquitySampler()
+    assert sampler.observe(tick(100), NOW)
+    assert sampler.observe(tick(140), NOW + timedelta(milliseconds=100))
+    assert not sampler.observe(tick(140), NOW + timedelta(milliseconds=200))
+    assert not sampler.observe(tick(110), NOW + timedelta(milliseconds=300))
+    assert not sampler.observe(tick(150, hours="PRE"), NOW + timedelta(milliseconds=400))
+    assert not sampler.observe(
+        tick(180, stamp=NOW - timedelta(seconds=1)),
+        NOW + timedelta(milliseconds=500),
+    )
+    first = sampler.sample("NVDA", NOW + timedelta(seconds=1))
+    assert first.status == "fresh" and first.day_volume == 140
+    assert first.delta_since_new_event == 40
+    assert sampler.observe(tick(180), NOW + timedelta(seconds=1))
+    second = sampler.sample("NVDA", NOW + timedelta(seconds=1))
+    assert second.status == "fresh" and second.day_volume == 180
+    assert second.delta_since_new_event == 40
+
+
+def test_numeric_market_hours_code_from_yfinance_protobuf_is_preserved():
+    sampler = EquitySampler()
+    assert sampler.observe(tick(100, hours=1), NOW)
+    first = sampler.sample("NVDA", NOW)
+    assert first.status == "fresh"
+    assert first.market_hours == "1"
+    assert sampler.observe(tick(150, hours=1), NOW + timedelta(milliseconds=50))
+    next_sample = sampler.sample("NVDA", NOW + timedelta(milliseconds=100))
+    assert next_sample.day_volume == 150
+    assert next_sample.market_hours == "1"
+    assert not sampler.observe(tick(170, hours=True), NOW + timedelta(milliseconds=150))
+    assert not sampler.observe(tick(170, hours=-1), NOW + timedelta(milliseconds=200))
+
+
 def test_market_hours_and_decrease_reset_survives_multiple_ticks():
     sampler = EquitySampler()
     assert sampler.observe(tick(10, hours="PRE"), NOW)

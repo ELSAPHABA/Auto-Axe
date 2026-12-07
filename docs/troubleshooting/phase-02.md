@@ -8,6 +8,14 @@
 
 [현재 Phase 2 운영 기록](../../.ai-context/phases/phase-02/2026-11-27-01.md)과 함께 읽는다. 사용자 2026-11-27 별도 상세 기록 요구에 따른 문서이다.
 
+## TS-02-58 — Yahoo 실제 protobuf `market_hours` 타입 불일치·동일 시각 거래량 누락 (2026-12-07)
+
+- **증상/환경:** 미국 정규장 `2026-12-07 23:35 KST`, yfinance1.8.0/WebSocket16.1.1, `listen_volume()`에서 실제 NVDA32·QLD19 메시지 디코딩은 성공했으나 기존 `EquitySampler.observe()`가 **51개 전부 거부**, 로컬 1Hz `no_data`. 별도 direct protobuf 64 frames는 매 종목 동일 원본 timestamp에도 다른 cumulative `day_volume` 값이 빈번하게 발생. 실제 정상 연결을 샘플러/DB 성공으로 오판하지 말 것.
+- **확인된 원인:** 로컬 고정 SDK `yfinance.AsyncWebSocket._decode_message → MessageToDict(..., preserving_proto_field_name=True)`의 protobuf `market_hours`는 **정수**(`1`), `time`·`day_volume`은 **문자열**. 기존 `EquitySampler.observe()`의 `market_hours` string-only 검사가 이를 전부 거부. 별도로 `VolumeSampler.observe`의 `event_at <= previous.source_event_at`는 같은 timestamp에서 증가한 거래량마저 버림.
+- **수정:** 유효한 비음수 정수 market-hours를 문자열 코드로 정규화하되 1의 의미를 추정해 `REGULAR`로 대체하지 않음. 같은 원본 timestamp+동일 market-hours의 **엄격 증가 누적 거래량만** 수용. 역순·중복·감소/변경 상태·미래 시각·bool/음수는 기존대로 거부. 공급자 갱신 빈도를 1Hz라 주장하지 않으며 운영 grant/HTTP/fallback 설정을 완화하지 않음.
+- **실측/재검증:** 수정 후 제품 실제 `listen_volume → sample_stream` 18초, NVDA16 valid+2 no_data, QLD11 valid+5 stale+2 no_data. 합성 regression 77 passed, 최종 전체 backend 비통합 658 passed/60 deselected, Ruff/format374/mypy178/schema 성공. 별도 폐기 PG17 합성 6개 및 **실제 Yahoo WS 28개** 원장 저장, 각각 integration 1 passed. `^VIX` 원본 시각은 902초 오래된 stale, Yahoo WTI/Brent 0 frames. Windows asyncio Proactor shutdown callback `WinError 10022`는 수신 종료 뒤 비치명적으로 관찰됐으나 발생 원인 미확인; 이 결함 원인으로 단정하지 않음.
+- **잔여/제외:** Windows NTP 오프셋 미측정, VIX/원유 실제 저장 E2E·오래된 Quote 원인·Provider 권한/약관·실계정/SIP·장시간 soak 미검증. 테스트용 PG grant는 임시 fixture로 법적 공급자 승인이나 운영 자격이 아니다. [Session 로그](../../.ai-context/phases/phase-02/2026-12-07-yahoo-ws-live.md).
+
 이 문서에는 문제의 증상과 정확한 재현 절차·환경, 조사/증거, 확인된 원인과 가설, 기각한 해결책, 변경 파일·기술 계약, 실제 재검증 결과, 잔여 위험을 별도로 기록한다. 원본 로그 전체나 비밀정보는 저장하지 않는다.
 
 ## TS-02-01 — Scrapling Selector API mismatch

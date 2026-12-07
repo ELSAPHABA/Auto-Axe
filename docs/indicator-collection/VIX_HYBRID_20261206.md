@@ -1,5 +1,12 @@
 # VIX Yahoo hybrid — 2026-12-06 KST
 
+**2026-12-07 regular-session follow-up:** A bounded real Yahoo WS subscription at
+23:31:55–23:32:31 KST received **2 `^VIX` protobuf frames** with provider
+timestamps approximately **902 seconds behind host receipt**. Connection and
+decoding succeeded, but this is *not* a fresh 10-second-TTL VIX feed, an
+official Cboe final price, or production authorization. No VIX database WS
+ingest was attempted. See [live session evidence](../../.ai-context/phases/phase-02/2026-12-07-yahoo-ws-live.md).
+
 ## Scope and decisions
 
 User approved a schedule-aware VIX WebSocket primary and History fallback for

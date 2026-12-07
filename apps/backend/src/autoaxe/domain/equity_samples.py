@@ -30,12 +30,20 @@ class EquitySampler:
         if symbol not in SYMBOLS:
             return False
         hours = message.get("market_hours")
+        # yfinance 1.8.0's MessageToDict returns the protobuf numeric
+        # market_hours code as an int, unlike its stringified int64 fields.
+        # Preserve the opaque code as a string; do not invent session labels.
+        if isinstance(hours, int) and not isinstance(hours, bool):
+            if hours < 0 or len(str(hours)) > 40:
+                return False
+            hours = str(hours)
         if hours is not None and (not isinstance(hours, str) or len(hours) > 40):
             return False
         timestamp = message.get("time")
         if isinstance(timestamp, bool) or not isinstance(timestamp, (int, str)):
             return False
-        if not self.cache.observe(message, received):
+        normalized = {**message, "market_hours": hours}
+        if not self.cache.observe(normalized, received):
             return False
         if symbol in self.reconnect_pending:
             self.reconnect_pending.remove(symbol)
