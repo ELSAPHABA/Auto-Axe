@@ -1,5 +1,31 @@
 # Phase 2 운영 환경 통합
 
+### CME FedWatch 기존 실수집 8회의를 운영형 브로커로 반입 (2026-12-08)
+
+**현재 결과:** 2026-12-08 00:57 KST 직접 CN 수집한 Git 무시 JSON 8회의·48개 결과를 변경하지 않고, **폐기형 PG17에서 기존 mTLS 브로커→quarantine→독립 review→promotion→원장→Owner API까지 통과**. 운영 DB 연결 설정/운영 권한은 현재 호스트에 없으므로 **운영 DB에는 아직 미저장**. 운영 성공으로 오인하지 않는다. [세부 결과](../../.ai-context/phases/phase-02/2026-12-08-fedwatch-real-capture-db-integration.md).
+
+```powershell
+# 로컬에서 SHA256·8회의·24시간 유효성 검증만 (외부 네트워크 / DB 접근 없음)
+apps/scraper/.venv/Scripts/python.exe -m autoaxe_scraper.fedwatch_import --preflight --capture-dir .phase0-cache
+
+# SHA 고정된 실제 수집물 → 폐기 PostgreSQL17, 브로커 mTLS·독립 검수·Owner 조회
+$env:AUTOAXE_TEST_FEDWATCH_CAPTURE_IMPORT='1'
+try {
+    apps/backend/.venv/Scripts/python.exe -m pytest apps/backend/tests/test_fedwatch_real_capture_disposable.py -q -m integration -s
+} finally {
+    Remove-Item Env:AUTOAXE_TEST_FEDWATCH_CAPTURE_IMPORT -ErrorAction SilentlyContinue
+}
+```
+
+**운영 반영 시 안전한 순서:** 먼저 운영 인프라의 승인된 `.env.phase2`, 별도 restricted egress, 인증서·mTLS, 실제 source fetch/storage 허가 및 FedWatch adapter grant를 독립적으로 검증한다. `python scripts/phase2_ops.py --profile fedwatch --profile fedwatch-archive preflight`와 `fedwatch-status`를 통과해야 한다. **이미 채취한 동일 스냅샷**을 다시 CME에 요청하지 않고 반입하려면, 그 스냅샷을 인증된 worker의 읽기 전용 경로에 제공하고 아래의 단발 프로그램을 worker 사설 네트워크·mTLS 자격 범위에서 실행한다. 이 프로그램은 기존에 **정상 예약된 FedWatch scheduled job 하나만** claim/heartbeat하고, 복사·변형 없는 SHA 고정 후보를 `quarantined`로 보낸다. 예약·provider 허가·mTLS·기준 날짜가 하나라도 미충족이면 중단한다. 이 반입도 보수적으로 FedWatch 24h 시작 예산 1회를 소모하므로 중복 수집 워커와 겹치지 않게 운영한다.
+
+```powershell
+# 실제 운영 인프라/독립 권한이 준비되고 비밀키가 worker 보안 경계 안에 있을 때만
+python -m autoaxe_scraper.fedwatch_import --execute --capture-dir <읽기전용_수집파일_디렉터리> --confirm-capture-sha256 239897b68c62d121b453dec0ff1358e9172c6629fc725f94710f4e63f2d2d85a
+```
+
+출력된 `staged_job_id`는 **관측값이 아님**. 별도 권한을 가진 reviewer가 원본 audit, 8회의/48행, 원본 수집시각과 결과 hash를 독립 확인하고 `ops.scrape_reviews`에 적법한 `checked` 결정을 기록해야 하며, 그 후에만 운영 `python -m autoaxe.entrypoints.scrape_scheduler_cli promote <staged_job_id>`를 사용한다. `fedwatch-status`의 `latest_checked_receipt.integrity_verified=true`, 시장 관측 1건 및 Owner 읽기 전용 API가 확인돼야 완료로 판정한다. 불완전/기간 만료/미승인 결과는 승격하지 않는다. **`received_at`은 재반입 시각이며 원본 스크래핑 완료시각은 별도 audit에 남는다**. 일반 신규 운영 수집은 별도의 기존 `fedwatch-worker` 경로를 계속 사용한다. 사용자 목적은 개인·교육·비영리; 거래·재배포 금지.
+
 2026-11-28 Session 28. 운영 배포 구성과 격리 검증은 실제 서비스 활성화와 다르다. Phase 2는 읽기 전용 지표 조회 단계로 LIVE 주문 및 외부 MCP는 비활성이다. BEA, Census, FRED, SEC는 사용자 요청에 따라 테스트에서만 합성 응답을 사용하고 운영 수집 대상에서 제외한다.
 
 ### Yahoo NVDA/QLD 일회용 WS→DB 시험 (2026-12-07 추가)

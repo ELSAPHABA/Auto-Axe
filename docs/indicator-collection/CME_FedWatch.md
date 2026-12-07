@@ -1,5 +1,13 @@
 # CME FedWatch — 미국 금리 인상 확률
 
+## 2026-12-08 실수집 데이터 → 운영형 DB 경로 통합 검증
+
+12월 8일 00:57 KST에 공식 CN 포털에서 실수집한 정확한 `US_FED_RATE_PROBABILITY` 후보(8회의·금리구간 48개)를 **원본 SHA256 고정**한 상태로, 임시 PostgreSQL 17에서 **실제 mTLS 브로커 → 일정/리스 확인 → 격리 보관 → 별도 검수 → 관측값 원장 승격 → Owner 인증 API**로 전송했다. 저장 1건, 재승격 `duplicate`, 원본 후보 전체 확률/회의 날짜 보존 및 일반 사용자 401·비Owner 403을 확인했다. **CME 사이트를 다시 호출하지 않았으며, 임시 DB용 공급자 허가는 운영 허가가 아니다.**
+
+사용자가 요청한 **실제 운영 DB 쓰기는 아직 미완료**: 로컬에 `.env.phase2`가 없고 `AUTOAXE_SCRAPE_BROKER_MARKET_DSN`·`AUTOAXE_MARKET_READ_DSN`·`AUTOAXE_APP_RUNTIME_DSN`이 설정되지 않았다. `scripts/phase2_ops.py ... preflight`는 `operational environment file missing`으로 거부했고 운영 `fedwatch-status`도 연결 불가. 해당 상태에서 가짜 운영 허가를 만들거나 기존 중지된 서비스/다른 프로젝트 DB를 사용하지 않는다. 운영 성공은 **기존 운영 DB, 제한된 egress/mTLS, provider source/adapter 승인, 독립 검수자**가 준비된 뒤에만 주장할 수 있다.
+
+동일 실수집물의 **단발 운영 반입 준비용** `autoaxe_scraper.fedwatch_import` 모듈은 원본 결과·진단·일별 JSON 3종의 SHA-256, 원본 8회의/48행, 성공 진단, 24시간 이내 수집시각, 다가오는 회의 여부를 확인한다. `--preflight`는 외부/DB 무호출, `--execute`는 원본 SHA 수동 확인과 기존 mTLS 브로커의 **승인된 scheduled claim**이 모두 있어야 `quarantined`로 보낼 수 있다. **데이터를 자동 승격하거나 검수를 생성하지 않고, 원본 소스 시각은 null 그대로 보존**. 기존 broker 예약 모델상 단발 반입에도 FedWatch 24시간 수집 시작 예산을 1회 사용한다. 수집 원시 시각은 Git 무시 audit/JSON에 보존하며, 브로커 제출시각 `received_at`은 *재반입 시각*이므로 실제 스크래핑 시각과 동일하다고 표시하지 않는다. 이 과거 스냅샷은 24시간이 지난 뒤/회의가 과거가 된 뒤 재반입하지 않고, 그 경우 승인된 새 수집으로 갱신한다. [상세 검증/운영 미완료 항목](../../.ai-context/phases/phase-02/2026-12-08-fedwatch-real-capture-db-integration.md).
+
 ## 2026-12-08 단발 중국어 공식 포털 실사이트 재시험 성공
 
 사용자 승인에 따른 중국어 포털 `https://www.cmegroup.cn/fed-watch/` **1회 단발 실제 Chromium 추출**에서 기존 2026-12-06의 3번째 회의 후 중단과 달리 **회의 8/8개 전체 추출 성공**(`capture_ok=true`, exit0). 브라우저 요청 171건, `diagnostic_checkpoint=complete`, EASE 및 Target Rate 표 표시, 정상화된 8회의 NOW 확률 합계 각 99.9~100.0%, 48개 금리 구간 및 snapshot CSV 48행. 실제 표시한 기준 `7 Dec 2026 09:45:59 CT`, 현지 진단 2026-12-08 00:57 KST. 데이터 `source_event_at=null`, `quality=manual_review_required`, `automated_trading_allowed=false` 그대로. Git 무시 캐시에 결과를 보존하고 **운영 DB/승인·스케줄러/실거래/원격 배포 변경 없음**. 24시간 진단 예산 1/4 사용, 재시도·한국어 포털 추가 테스트 없음. 실제 브라우저 부가 리소스 외부 egress는 생산 환경에서 별도 격리 확인 필요. [실행 명령·출력 SHA256·진단·검증 범위](../../.ai-context/phases/phase-02/2026-12-08-fedwatch-cn-live-once.md). 아래 2026-12-06 이전의 **"아직 최신 수집 실패/재시험하지 않음" 문구는 당시 기록**이며 이 새 결과로 수정된 것이다.

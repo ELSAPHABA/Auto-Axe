@@ -1,5 +1,13 @@
 # Phase 2 트러블슈팅
 
+## TS-02-62 — 실제 CME 수집물의 운영 DB 연결 부재·폐기형 PG17 통합 (2026-12-08)
+
+- **사용자 목표:** 성공한 12/8 CME CN 8회의/48개 분포를 실제 운영 DB에 넣고 최신 정상 수집값으로 조회.
+- **실측 운영 차단:** 호스트 `.env.phase2` 파일과 Market broker/read, App runtime DSN이 모두 없음. `scripts/phase2_ops.py --profile fedwatch --profile fedwatch-archive preflight` → `operational environment file missing` exit1, `fedwatch-status` exit1. 기존 `autoaxe-seibro-local-postgres-1` 중지 컨테이너는 운영 DB라는 근거가 없고 현재 시장 브로커 활성 증거도 없음. **운영 권한을 임의 생성하지 않았으므로 현재 실제 운영 DB 저장 0회**.
+- **구현:** 이미 검증된 12/8 수집 JSON/audit/daily의 3 SHA256을 고정 검증하고 8회의·48bin·최근24h·미래회의를 통과해야 기존 mTLS의 승인 scheduled-job 1개만 claim→heartbeat→quarantine하는 `autoaxe_scraper.fedwatch_import` 단발 진입 제공. 자동 reviewer/auto promote/새 CME 요청 없음. `--preflight` 무쓰기·무네트워크, 잘못된 proof/만료/권한/예약 부재 fail-closed.
+- **검증:** 실제 수집 파일을 사용한 폐기 PG17 운영형 E2E에서 mTLS·Quarantine→독립 리뷰→원장 승격→Owner 200·비Owner 403·익명 401, 중복 승격 차단까지 **1 passed/22.18s**, 추가 importer unit **4 passed**. 첫 E2E 초기 2개 테스트 코드 오류(읽기 전용 SET TRANSACTION 순서, `100` vs `100.0` 문자열 비교)는 각각 수정하고 재검증. 수집 원본 시각은 null 유지, broker 제출시각과 실제 브라우저 캡처시각을 혼동하지 않음.
+- **남은 것:** 실운영 설정/권한/네트워크 검증과 독립 review, 실제 운영 시장 원장·Owner BFF 통합. 만료시 과거 스냅샷을 최신으로 위장하지 않고 신규 승인된 실수집 사용. [전체 로그 및 인계](../../.ai-context/phases/phase-02/2026-12-08-fedwatch-real-capture-db-integration.md).
+
 ## TS-02-61 — FedWatch CN 3회의 이후 탭 중단 → 신규 실사이트 8/8 성공 (2026-12-08)
 
 - **이전 현상:** 2026-12-06 CN 직접 Chromium 실측 163 브라우저 요청, QuikStrike 표가 보였으나 3개 회의까지 처리 후 `SchemaChanged("FedWatch selected meeting did not update")`로 종료. 당시 12초였던 전환 검사와 화면 날짜 확인/회의 되돌리기 로직이 뒤이어 수정되었지만 실사이트 효과는 미검증이었다.
