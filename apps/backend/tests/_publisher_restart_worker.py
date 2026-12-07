@@ -45,12 +45,19 @@ def main() -> None:
     parser.add_argument("--run-id", required=True)
     parser.add_argument("--kill-before-commit", action="store_true")
     parser.add_argument("--kill-after-commit", action="store_true")
+    parser.add_argument(
+        "--announce-lock-attempt",
+        action="store_true",
+        help="test-only signal immediately before Run-row FOR UPDATE",
+    )
     args = parser.parse_args()
 
     if os.getenv("AUTOAXE_DISPOSABLE_DB") != "true":
         parser.error("disposable-only test process")
     if args.kill_before_commit and args.kill_after_commit:
         parser.error("choose exactly one crash boundary")
+    if args.announce_lock_attempt and args.phase not in {"capture", "stop", "complete"}:
+        parser.error("Run lock attempt signal requires capture, stop or complete")
     simulated = datetime.fromisoformat(os.environ["AUTOAXE_TEST_XNYS_AT"]).astimezone(UTC)
     app = os.environ["AUTOAXE_APP_RUNTIME_DSN"]
     dry = os.environ["AUTOAXE_DRY_RUN_RUNTIME_DSN"]
@@ -66,6 +73,32 @@ def main() -> None:
 
     ingress.market_snapshot = test_snapshot
     store.db_now = lambda conn: simulated
+
+    if args.announce_lock_attempt:
+        # A child process can need several seconds to import dependencies
+        # and validate Owner authority before reaching the DRY_RUN Run lock.
+        # Signal AFTER those preparations, immediately before the concrete
+        # FOR UPDATE, so the parent does not guess from Popen scheduling.
+        if args.phase in {"capture", "stop"}:
+            real_run = store._run
+            announced = False
+
+            def announced_run(*a, **kw):
+                nonlocal announced
+                if not announced:
+                    print(f"LOCK_ATTEMPT:{args.phase}:pid={os.getpid()}", flush=True)
+                    announced = True
+                return real_run(*a, **kw)
+
+            store._run = announced_run
+        else:
+            real_reconcile = processing.reconcile
+
+            def announced_reconcile(*a, **kw):
+                print(f"LOCK_ATTEMPT:{args.phase}:pid={os.getpid()}", flush=True)
+                return real_reconcile(*a, **kw)
+
+            processing.reconcile = announced_reconcile
 
     if args.phase == "receive":
         with psycopg.connect(market_read) as market, psycopg.connect(dry) as local:

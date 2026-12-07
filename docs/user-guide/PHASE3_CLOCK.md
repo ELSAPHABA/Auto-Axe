@@ -2,6 +2,12 @@
 
 이 기능은 **합성 DRY_RUN의 거래일 리셋 및 갱신 만료만** 수행한다. 외부 시장 데이터 조회, 공급자 갱신, 조건 달성 횟수 증가, 주문 Intent 생성 및 실제 주문 제출은 하지 않는다. 독립 worker 없이 수동 합성 재생을 계속 사용할 수 있다.
 
+## Session 88 — 여러 OS 프로세스의 잠금 경합 및 강제 종료 후 복구
+
+Session86/87이 단일 프로세스의 커밋 전후 강제 종료를 구분했다면, Session88은 **독립 Python 프로세스 2개 이상이 동일 PostgreSQL 잠금에 경합하는 순간**의 복구를 검증합니다. 실제 데이터베이스가 두 번째 프로세스를 `Lock` 대기 상태라고 보고했는지 확인한 후, 첫 미커밋 프로세스를 강제 종료합니다. 그 뒤 기다리던 경쟁자는 저장된 Publisher Journal/Inbox/Ack 및 Run별 Receipt/Outcome을 다시 검증해 전진해야 합니다. **단순 프로세스 실행 순서를 동시성 증거로 취급하지 않습니다.**
+
+글로벌 Inbox와 Market Ack는 각각 별도 DB 커밋 경계이므로, 한쪽의 성공만으로 Stop 평가/완료를 추정해서는 안 됩니다. Run별 Receipt·Stop·Completion은 같은 Run을 두 프로세스가 다루더라도 기록을 한 번만 남기고, **서로 다른 Owner Run은 별도의 Run 잠금**으로 독립 진행할 수 있어야 합니다. 실제 폐기 PostgreSQL 17 통합시험에서 다섯 경계를 검증했으며 신규 시험 1건이 통과했습니다. 단일 Run과 글로벌 Consumer의 잠금 직렬화는 운영용 자동 supervisor나 모든 시장 이벤트의 수신 보장을 뜻하지 않습니다. 이번 Session88은 Phase2 Yahoo WebSocket 수집이나 실거래를 수행하지 않았습니다. [Session88 세부 증거](../../.ai-context/phases/phase-03/2026-12-07-88.md).
+
 ## Session 87 — 커밋 후 응답을 받지 못한 Publisher 작업의 재실행
 
 Session86은 OS 프로세스가 커밋 **전**에 종료되면 해당 트랜잭션이 모두 롤백되는지를 확인했습니다. Session87에서는 반대로 **커밋 성공 이후, 결과를 응답하기 직전** 프로세스를 종료했습니다. Inbox/receive checkpoint, Market Ack/ack checkpoint, 각 Run의 Receipt, Stop Outcome·terminal, Completion/cursor를 독립된 PostgreSQL 연결로 커밋 사실부터 확인한 뒤에만 시험용 프로세스를 종료합니다. 그런 다음 새로운 Python 프로세스를 실행합니다.

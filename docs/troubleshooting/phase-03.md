@@ -1,5 +1,13 @@
 # Phase 3 트러블슈팅
 
+## TS-03-83 — Session 88 실제 PostgreSQL 잠금 경쟁과 미커밋 보유 프로세스 종료
+
+- **검증 필요성과 경계:** 스레드 완료 순서나 자식 OS 프로세스의 시작 순서만으로 **실제 DB 잠금 경합**을 입증할 수 없다. 같은 Run의 두 수신/평가·처리 호출이 경쟁하는 동안 미커밋 Lock 보유자가 강제 종료되면 PostgreSQL이 잠금을 해제하고 검증된 다음 호출만 전진시켜야 한다. 다른 Run의 독립 작업을 같은 원장/해시/커서로 결합하면 안 된다.
+- **실제 검증 방식:** 폐기 PostgreSQL17의 첫 Python 프로세스가 Inbox, Market Ack, Receipt, Stop Outcome, Completion 각 단계에서 이미 SQL을 기록했으나 COMMIT 직전에 대기한다. 두 번째 OS Python 프로세스에 독립 PostgreSQL `application_name`을 지정하고 테스트 관리자 `pg_stat_activity`에서 정확한 데이터베이스의 **wait_event_type='Lock'**를 관찰해야만 성공으로 간주한다. 첫 프로세스 트리만 실제 강제 종료하면 기다리던 두 번째 프로세스가 rollback된 원본 경계에서 이어서 1회 커밋한다. Run별 Receipt/Stop/Completion에서는 첫 Run A가 미커밋 상태일 때 Run B가 완성되며, 동일 원본 event ID여도 Run-local hash/terminal/checkpoint는 분리된다.
+- **확인 사항과 제한:** 신규 `test_workflow_publisher_process_contention_db.py` 로컬 독립 PG17 **1 passed/92.86s**; 2개 기존 dependency deprecation 경고. 앱/마이그레이션/운영 스케줄러 코드는 변경하지 않았고 원본 감사/Stop-first/Action attempt 0을 그대로 유지했다. 대기 관찰은 **테스트 관리자 전용**이며 타 프로세스 종료·실제 서비스 supervisor 전환에 쓰지 않는다. 로컬 DB 경쟁과 보수적 5초 statement timeout 안에서의 단일 사례로, 생산 환경의 고부하/HA/모든 race/시장 WebSocket/실거래 검증은 아니다. [Session88 기록](../../.ai-context/phases/phase-03/2026-12-07-88.md).
+- **묶음 회귀의 동기화 문제/후속:** 신규 단독 시험은 통과했으나 첫 전체 관련 PG17 묶음 실행은 **12 passed/1 failed/748.50s**로, 신규 테스트 Capture 단계에서 경쟁자의 실제 `Lock` 대기를 3.5초 내 관찰하지 못했다. 처음에는 Python 프로세스 시작 시점부터 대기 시간을 재어 자식의 의존성 import 및 APP 권한 검사를 포함했다. SQL에 도달했는지 별도 관측하지 않았으므로 **원인 확정 전 테스트 동기화 가설**로 분류했다. 테스트 전용 자식의 `--announce-lock-attempt`를 추가하여 실제 `store._run`의 `FOR UPDATE` 직전 신호를 받고 나서 PostgreSQL 잠금을 관찰하도록 개선했다. 테스트 검증을 삭제하거나 운영 DB timeout(5초)을 임의 연장하지 않았다. 재검증 결과는 [Session88 로그](../../.ai-context/phases/phase-03/2026-12-07-88.md)에 기록한다.
+- **후속 출력 파서 오류:** 동기화 보강 후 첫 독립 재시험에서는 Capture의 실제 잠금·저장 경로가 완료되어 `RESULT:capture:...:received_interrupt`가 출력됐지만, 선행 `LOCK_ATTEMPT` 신호 때문에 새 테스트의 `stdout.startswith('RESULT:')` 단언이 실패(**1 failed/34.50s**). 이 오류는 프로세스 시험의 출력 프로토콜 처리 결함이다. 중복 출력되는 신호를 한 번만 emit하도록 수정하고, `RESULT`로 시작하는 실제 결과 라인을 정확히 하나 파싱하도록 개선했다. DB/원본 해시·중복 없음 검사는 보존했다.
+
 ## TS-03-82 — Session 87 COMMIT 성공 후 응답 손실과 시험용 반복문 콜백 바인딩
 
 - **배경/검증 과제:** Session86은 실제 OS 프로세스가 PostgreSQL COMMIT 직전에 사라지면 미커밋 SQL 및 커서가 롤백되는지를 검증했다. 반면 COMMIT이 실제 성공했지만 호출자가 응답을 받기 전 프로세스가 종료되면, 오류로 간주하여 같은 원본을 다시 저장할 위험이 있다. Market의 참조 Inbox와 Ack는 **별도 DB 트랜잭션**이므로 receive 커밋 후 Ack 이전 단절도 정상적인 미확인 중간 상태다.
