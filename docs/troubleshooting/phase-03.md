@@ -1,5 +1,12 @@
 # Phase 3 트러블슈팅
 
+## TS-03-81 — Session 86 Windows venv PID 분리와 Publisher Journal 총량 혼동
+
+- **증상/재현:** 실제 OS 프로세스 종료 기반 신규 PG17 테스트가 최초에는 Python 자식이 출력한 PID와 subprocess.Popen.pid가 다르다는 단언에서 실패. Windows 가상환경 python.exe는 실제 Python 실행체를 다시 띄우는 redirector일 수 있으며, launcher만 kill하면 DB 연결을 가진 자식 프로세스가 남을 위험이 있다.
+- **검증·수정:** 폐기 테스트용 부모 프로세스는 자식이 실제 미커밋 SQL write 경계에 도달했다는 신호를 확인한 뒤 Windows에서는 taskkill /PID <launcher> /T /F로 **해당 테스트 프로세스 트리만** 강제 종료한다. Unix에서는 일반 kill을 사용한다. Windows에서 두 PID가 같아야 한다는 단언을 제거했고 새 Python OS 프로세스의 fresh DB connection, 롤백·재시도·중복 방지를 검사한다. 기존 운영 프로세스를 죽이거나 앱 소스/DB를 수정하지 않는다.
+- **두 번째 오류:** Market Publisher Journal에 기준가·Group·Seed·Stop crossing **총 6개** 원본 이벤트가 있는데 테스트가 DRY_RUN Inbox/Market Ack 수신 건수를 1개라고 잘못 기대했다. 해당 글로벌 prefix는 여섯 이벤트가 맞으며 등록된 각 Run의 **후속 Stop Receipt는 1개**다. Global Journal head에서 Inbox/Ack 수량을 검증하고 Run-local ordinal/hash/Outcome/Completion 수량은 따로 검증하도록 테스트만 수정했다.
+- **재검증 및 미완료:** 신규 test_workflow_publisher_process_restart_db.py, 실제 Windows + Testcontainers PG17 단독 **1 passed/46.98s**. 다섯 실제 프로세스 종료 지점, 두 독립 Run의 Stop-first, canonical 원본/Outcome, completion cursor, Action attempt 0 확인. 부모가 재시작을 제어하는 테스트일 뿐 운영용 supervisor/systemd, 24시간 daemon, 외부 Yahoo WebSocket, Keycloak 로그인 또는 브로커 테스트가 아니다. [Session86](../../.ai-context/phases/phase-03/2026-12-07-86.md).
+
 ## TS-03-80 — Session 85 다중 Run 테스트의 Genesis DB 열 이름 착오 및 재시도 검증 범위
 
 - **증상/재현:** 신규 다중 Run 회귀 테스트의 최초 PostgreSQL17 실행에서 `psycopg.errors.UndefinedColumn: column "start_ordinal" does not exist`가 발생했다. 쿼리는 `workflow.publisher_capture_anchors`의 Run별 공통 Genesis Publisher head가 동일한지 대조하려 했으나 Python `Genesis.start_ordinal`이라는 필드명만 보고 SQL 열 이름으로 사용했다.

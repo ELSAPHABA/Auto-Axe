@@ -1,0 +1,117 @@
+"""Session86 disposable-process harness for real PostgreSQL transaction crash recovery.
+
+Spawned as a separate OS Python process. This is not a production daemon and
+never contacts any market provider or trading gateway. Simulated XNYS time and
+the fault points are confined to the test subprocess.
+"""
+
+import argparse
+import os
+import sys
+import time
+from datetime import UTC, datetime
+
+import psycopg
+
+from autoaxe.entrypoints.workflow_mixed_clock_cli import run_once
+from autoaxe.infrastructure import workflow_interrupt_receipts as receipts
+from autoaxe.infrastructure import workflow_market_ingress as ingress
+from autoaxe.infrastructure import workflow_publisher_delivery as delivery
+from autoaxe.infrastructure import workflow_publisher_processing as processing
+from autoaxe.infrastructure import workflow_store as store
+
+
+def _uncommitted_barrier(phase: str) -> None:
+    print(f"UNCOMMITTED:{phase}:pid={os.getpid()}", flush=True)
+    while True:
+        time.sleep(1)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("phase", choices=("receive", "ack", "capture", "stop", "complete", "audit"))
+    parser.add_argument("--run-id", required=True)
+    parser.add_argument("--kill-before-commit", action="store_true")
+    args = parser.parse_args()
+
+    if os.getenv("AUTOAXE_DISPOSABLE_DB") != "true":
+        parser.error("disposable-only test process")
+    simulated = datetime.fromisoformat(os.environ["AUTOAXE_TEST_XNYS_AT"]).astimezone(UTC)
+    app = os.environ["AUTOAXE_APP_RUNTIME_DSN"]
+    dry = os.environ["AUTOAXE_DRY_RUN_RUNTIME_DSN"]
+    market_read = os.environ["AUTOAXE_MARKET_READ_DSN"]
+    market_write = os.environ["AUTOAXE_MARKET_RUNTIME_DSN"]
+    owner = os.environ["AUTOAXE_OWNER_SUBJECT_REF"]
+
+    real_snapshot = ingress.market_snapshot
+
+    def test_snapshot(conn):
+        real_snapshot(conn)
+        return simulated
+
+    ingress.market_snapshot = test_snapshot
+    store.db_now = lambda conn: simulated
+
+    if args.phase == "receive":
+        with psycopg.connect(market_read) as market, psycopg.connect(dry) as local:
+            done = delivery.receive(market, local)
+            assert done.after > 0 if args.kill_before_commit else done.after >= done.before
+            if args.kill_before_commit:
+                _uncommitted_barrier(args.phase)
+        result = f"received={done.after}"
+    elif args.phase == "ack":
+        with psycopg.connect(dry) as committed, psycopg.connect(market_write) as market:
+            done = delivery.acknowledge(committed, market)
+            assert done.after > 0 if args.kill_before_commit else done.after >= done.before
+            if args.kill_before_commit:
+                _uncommitted_barrier(args.phase)
+        result = f"acknowledged={done.after}"
+    elif args.phase == "complete":
+        with psycopg.connect(dry) as local, psycopg.connect(market_read) as market:
+            done = processing.reconcile(local, market, owner=owner, run_id=args.run_id)
+            if args.kill_before_commit:
+                assert done.after == 1
+                _uncommitted_barrier(args.phase)
+        result = f"completed={done.after}"
+    else:
+        if args.kill_before_commit:
+            if args.phase == "capture":
+                original = receipts.append
+
+                def interrupted_append(*a, **kw):
+                    value = original(*a, **kw)
+                    _uncommitted_barrier(args.phase)
+                    return value
+
+                receipts.append = interrupted_append
+            elif args.phase == "stop":
+                original = receipts.acknowledge
+
+                def interrupted_acknowledge(*a, **kw):
+                    value = original(*a, **kw)
+                    _uncommitted_barrier(args.phase)
+                    return value
+
+                receipts.acknowledge = interrupted_acknowledge
+            else:
+                parser.error("audit is read-only and has no commit fault point")
+        result = run_once(
+            app,
+            dry,
+            market_read,
+            owner,
+            args.run_id,
+            capture_publisher_event=args.phase == "capture",
+            interrupt_only=args.phase == "stop",
+            audit_publisher_recovery=args.phase == "audit",
+        )
+    print(f"RESULT:{args.phase}:pid={os.getpid()}:{result}", flush=True)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as exc:
+        # Keep DSNs and provider credentials out of process stderr.
+        print(f"TEST_WORKER_FAILED:{type(exc).__name__}", file=sys.stderr, flush=True)
+        raise SystemExit(1) from None

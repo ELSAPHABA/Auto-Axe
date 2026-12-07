@@ -2,6 +2,12 @@
 
 이 기능은 **합성 DRY_RUN의 거래일 리셋 및 갱신 만료만** 수행한다. 외부 시장 데이터 조회, 공급자 갱신, 조건 달성 횟수 증가, 주문 Intent 생성 및 실제 주문 제출은 하지 않는다. 독립 worker 없이 수동 합성 재생을 계속 사용할 수 있다.
 
+## Session 86 — 실제 OS 자식 프로세스 종료 후 Publisher 복구 시험
+
+Session85는 새 DB 연결을 통한 롤백·재시도까지만 확인했습니다. Session86에서는 **별도 OS Python 프로세스**에서 실제 DRY_RUN/Market SQL을 기록한 뒤 COMMIT 직전에 해당 테스트 프로세스를 강제 종료하고, 새 프로세스에서 재실행했습니다. 검증 경계는 (1) 글로벌 Inbox, (2) 분리된 Market Ack, (3) Run-local Receipt, (4) Stop-first Outcome·terminal, (5) Completion·cursor입니다. 두 독립 Run은 같은 Market 원본을 참조하더라도 Run별 하나의 Receipt/Stop/완료 증거만 만들고, 주문 실행 시도는 0건입니다. 글로벌 Publisher Journal에는 seed/기준가 등 여섯 이벤트가 존재하므로 전체 Inbox/Ack 수와 Run별 Receipt 수를 혼동하지 않아야 합니다.
+
+Windows venv Python 리다이렉터를 고려해 테스트에서 **해당 자식 프로세스 트리만 taskkill /T /F로 종료**합니다. 이것을 운영용 일반 종료 명령으로 사용하거나 Phase3 서비스 자동 복구가 구축됐다고 판단하면 안 됩니다. 테스트 부모 프로세스만 재시작 컨트롤러를 흉내 낸 것이며, 실제 systemd/Compose supervisor·장기 상시 스케줄러, 운영 OIDC/HTTPS, 실측 시장 데이터·Yahoo WebSocket 및 브로커 검증은 미완료입니다. 사용자가 Phase2 WebSocket 테스트는 밤으로 미루라고 지시하여 Session86에서는 외부 수집을 수행하지 않았습니다. [Session86 실측과 범위](../../.ai-context/phases/phase-03/2026-12-07-86.md).
+
 ## Session 85 — 복수 Run의 Publisher 수신·Stop 평가·처리 완료 재시도
 
 같은 Publisher Journal 이벤트를 **두 Run이 수신하더라도 처리 완료는 각 Run별로 따로** 기록됩니다. Market의 단일 Inbox/Ack 원장에 한 번 저장되었다는 사실만으로 두 Run의 Stop이 평가되거나 완료되었다고 보지 않습니다. 각 Run에 고정된 Genesis/Receipt→Outcome→Completion 원본 해시와 일련번호를 검증해야 합니다.
