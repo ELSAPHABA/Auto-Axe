@@ -2,6 +2,14 @@
 
 이 기능은 **합성 DRY_RUN의 거래일 리셋 및 갱신 만료만** 수행한다. 외부 시장 데이터 조회, 공급자 갱신, 조건 달성 횟수 증가, 주문 Intent 생성 및 실제 주문 제출은 하지 않는다. 독립 worker 없이 수동 합성 재생을 계속 사용할 수 있다.
 
+## Session 90 — Python 프로세스가 살아 있는 동안 PostgreSQL 쓰기 연결이 종료된 경우
+
+Session86은 작업자 OS 프로세스 자체가 사라진 경우였지만, Session90은 **PostgreSQL 서버가 해당 작업자의 미커밋 쓰기 세션만 종료하는 상황**을 구분했습니다. 기존 Python 프로세스가 여전히 실행 중이더라도 서버가 해당 트랜잭션을 롤백하고 Row Lock을 해제하면, 독립된 새 Python 작업자는 원본 Journal/Inbox/Ack/Run별 Receipt·Outcome·Completion을 처음부터 검증하고 누락된 기록을 정당하게 진행할 수 있습니다.
+
+폐기 PostgreSQL17 테스트에서는 글로벌 Inbox 수신, 별도 Market Ack, Run-local Receipt, Stop Outcome과 마지막 Completion이라는 다섯 지점에서 실제 SQL 쓰기 이후 COMMIT 전에 해당 서버 DB 백엔드를 종료했습니다. 테스트용 관리자는 **그 테스트 DB의 정확한 단일 쓰기 연결**만 선택하고, 백엔드 종료 요청 수락과 실제 연결 소멸을 **서로 구분해** 확인합니다. 원래 Python 프로세스가 살아 있는 중에도 DB의 미커밋 기록이 사라지고 새 작업자가 exactly-once 원장/커서 검증을 통과해야 합니다. 동일 Publisher 원본에 대해서도 서로 다른 Run의 Receipt/Stop/Completion은 별도이며, Action attempts는 0입니다.
+
+이는 시스템 운영자가 PostgreSQL 연결을 종료해야 한다는 절차를 권장하거나 원래 Python 작업자의 **자동 DB 재연결 기능을 구현했다는 뜻이 아닙니다**. 부모 프로세스가 폐기 DB의 테스트 연결을 선택적으로 종료하고 별도 작업자를 명시적으로 띄우는 검증에 한정됩니다. 실제 WebSocket 원본 확보, Keycloak 브라우저 로그인, 운영 Supervisor·고가용성·브로커 주문은 검증하지 않았습니다. [Session90 상세 증거](../../.ai-context/phases/phase-03/2026-12-07-90.md).
+
 ## Session 89 — DB 잠금 대기 타임아웃 이후 안전한 재시도
 
 Session88에서는 첫 미커밋 프로세스를 종료하면 기다리던 두 번째 프로세스가 계속 진행되는지 확인했습니다. Session89에서는 첫 번째 잠금 보유자를 살아 있게 유지한 채 **두 번째 프로세스의 PostgreSQL 잠금 대기 자체가 타임아웃**되는 경우를 다뤘습니다. 테스트에서 `Lock` 대기와 `LockNotAvailable` 오류를 모두 실제 데이터베이스를 통해 확인하며, 타임아웃된 시도는 Inbox/Ack/Run-local Receipt/Stop/Completion의 커서와 해시를 전진시켜서는 안 됩니다. 이때 첫 번째 보유자의 미커밋 SQL도 다른 DB 연결에서 완결된 상태로 보이지 않아야 합니다.

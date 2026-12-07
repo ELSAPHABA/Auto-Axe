@@ -1,5 +1,13 @@
 # Phase 3 트러블슈팅
 
+## TS-03-85 — Session 90 DB 백엔드 종료 요청과 실제 세션 소멸의 구분
+
+- **목적/재현:** Session86의 Python OS 종료와 다른 실패 경계다. 폐기 PostgreSQL17에서 실제 미커밋 Inbox/Market Ack/Run Receipt/Stop Outcome/Completion의 **쓰기 연결만** 관리자가 `pg_terminate_backend`로 종료한다. 원래 Python OS 자식은 계속 살아 있고 `UNCOMMITTED` 경계에서 대기한다. 사용자 세션·CSRF·소스 정책·Run-local 원장 검증은 그대로 유지한다.
+- **첫 실패(시험 계측 오류):** 테스트 관리자 `pg_terminate_backend(pid)`가 True를 반환하자마자 같은 `pg_stat_activity` 조회에서 세션 개수가 0이라고 단언했으나, 실제 첫 단독 PG17 실행은 `1 failed/25.55s`였다. 이 함수의 True는 종료 요청 성공을 뜻하며, 실제 세션이 사라진 시점과 동일하지 않다.
+- **두 번째 실패(통계 관측 스냅샷):** 서버측 대상 소멸을 최장 8초 확인하도록 고쳤지만 `pg_stat_activity`를 **하나의 장기 관리자 트랜잭션**에서 반복 조회하여 이전 통계 관측값을 계속 읽었다. 두 번째 단독 실행 `1 failed/38.27s`. PostgreSQL 통계 스냅샷의 트랜잭션 범위를 무시한 테스트 계측 문제이며, 이를 운영 DB 장애나 롤백 실패로 판단하지 않는다.
+- **수정/검증:** 서버에 정확한 `datname`+`application_name`으로 식별된 하나의 `idle in transaction` 백엔드만 종료하고, 종료 요청 뒤/통계 조회 각 회차 뒤 관리자 연결의 `commit()`으로 **새 통계 스냅샷**을 얻는다. 유한한 8초 대기 내 대상 PID가 실제로 사라진 뒤, 독립 DB 연결에서 미커밋 레코드/커서의 롤백을 확인한다. 원래 Python 자식 프로세스가 여전히 실행 중인 상태에서 새 OS Python 작업자가 같은 원본을 중복 없이 저장해야 하며, 다른 Run의 독립성, canonical hash, Stop terminal, Completion, Action attempt0을 확인한다. 수정 후 신규 단독 PostgreSQL17 **1 passed/61.35s**; 전체 관련 회귀 및 Docker/Git 검증은 [Session90 로그](../../.ai-context/phases/phase-03/2026-12-07-90.md).
+- **안전 범위/한계:** PostgreSQL 관리자 권한은 폐기 Testcontainers DB에서만 사용했으며 운영 DB, 다른 프로젝트 Docker 컨테이너, 운영 스케줄러, 웹 공급원, 주문을 건드리지 않았다. 테스트 끝의 Windows `taskkill /T /F`는 이미 DB를 잃은 **그 테스트 프로세스의 정리만** 수행한다. 이 검증으로 원래 Python 앱의 자체 연결 재시도 또는 운영 HA 자동 복구가 구현됐다고 판단해서는 안 된다.
+
 ## TS-03-84 — Session 89 잠금 보유자 미종료 상태에서 대기 프로세스 타임아웃·재시도
 
 - **증상/검증 필요성:** Session88은 PostgreSQL 잠금을 가진 자식 프로세스를 종료하면 아직 대기 중인 경쟁자가 이어받을 수 있음을 검증했다. 하지만 보유자가 **계속 살아 있는 동안 경쟁자의 DB 잠금 대기만 먼저 타임아웃**되는 경우는 별개다. 호출자가 Timeout/Failed를 받았다는 사실만으로 Inbox/Ack/Workflow Receipt·Stop·Completion의 durable 상태를 추정하거나 건너뛰면 안 된다. 특히 DRY_RUN Inbox 수신, Market Ack, 각 Run의 Stop·완료 커서는 서로 다른 승인·저장 경계이다.
