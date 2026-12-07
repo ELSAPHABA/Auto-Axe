@@ -1,4 +1,4 @@
-"""Session86/87 disposable-process harness for real PostgreSQL crash recovery.
+"""Session86-89 disposable-process harness for PostgreSQL crash/lock recovery.
 
 Spawned as a separate OS Python process. This is not a production daemon and
 never contacts any market provider or trading gateway. Simulated XNYS time and
@@ -48,7 +48,7 @@ def main() -> None:
     parser.add_argument(
         "--announce-lock-attempt",
         action="store_true",
-        help="test-only signal immediately before Run-row FOR UPDATE",
+        help="test-only signal before the phase's real database lock operation",
     )
     args = parser.parse_args()
 
@@ -56,8 +56,8 @@ def main() -> None:
         parser.error("disposable-only test process")
     if args.kill_before_commit and args.kill_after_commit:
         parser.error("choose exactly one crash boundary")
-    if args.announce_lock_attempt and args.phase not in {"capture", "stop", "complete"}:
-        parser.error("Run lock attempt signal requires capture, stop or complete")
+    if args.announce_lock_attempt and args.phase == "audit":
+        parser.error("read-only audit has no write lock attempt")
     simulated = datetime.fromisoformat(os.environ["AUTOAXE_TEST_XNYS_AT"]).astimezone(UTC)
     app = os.environ["AUTOAXE_APP_RUNTIME_DSN"]
     dry = os.environ["AUTOAXE_DRY_RUN_RUNTIME_DSN"]
@@ -102,6 +102,8 @@ def main() -> None:
 
     if args.phase == "receive":
         with psycopg.connect(market_read) as market, psycopg.connect(dry) as local:
+            if args.announce_lock_attempt:
+                print(f"LOCK_ATTEMPT:receive:pid={os.getpid()}", flush=True)
             done = delivery.receive(market, local)
             assert done.after > 0 if args.kill_before_commit else done.after >= done.before
             if args.kill_before_commit:
@@ -109,6 +111,8 @@ def main() -> None:
         result = f"received={done.after}"
     elif args.phase == "ack":
         with psycopg.connect(dry) as committed, psycopg.connect(market_write) as market:
+            if args.announce_lock_attempt:
+                print(f"LOCK_ATTEMPT:ack:pid={os.getpid()}", flush=True)
             done = delivery.acknowledge(committed, market)
             assert done.after > 0 if args.kill_before_commit else done.after >= done.before
             if args.kill_before_commit:

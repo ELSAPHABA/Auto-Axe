@@ -1,5 +1,12 @@
 # Phase 3 트러블슈팅
 
+## TS-03-84 — Session 89 잠금 보유자 미종료 상태에서 대기 프로세스 타임아웃·재시도
+
+- **증상/검증 필요성:** Session88은 PostgreSQL 잠금을 가진 자식 프로세스를 종료하면 아직 대기 중인 경쟁자가 이어받을 수 있음을 검증했다. 하지만 보유자가 **계속 살아 있는 동안 경쟁자의 DB 잠금 대기만 먼저 타임아웃**되는 경우는 별개다. 호출자가 Timeout/Failed를 받았다는 사실만으로 Inbox/Ack/Workflow Receipt·Stop·Completion의 durable 상태를 추정하거나 건너뛰면 안 된다. 특히 DRY_RUN Inbox 수신, Market Ack, 각 Run의 Stop·완료 커서는 서로 다른 승인·저장 경계이다.
+- **실험/계측:** `test_workflow_publisher_lock_timeout_db.py`는 폐기 PostgreSQL17에 두 Owner Run을 만든 후, 테스트 child A가 실제 SQL write를 한 채 COMMIT 전에 대기하고 child B가 같은 자원에 접근하도록 한다. child B에만 libpq `PGOPTIONS=-c lock_timeout=2500ms`를 적용한다(실제 CLI의 5초 statement timeout 그대로 유지). PostgreSQL 관리자 연결의 `pg_stat_activity.wait_event_type='Lock'`를 관찰한 뒤 실제 `LockNotAvailable` 예외/비정상 종료, 미커밋 DB 증거·커서 불변을 검증한다. 세 번째 새로운 자식이 A 종료 **후에만** 처리하며, 같은 작업 재호출도 정확히 한 번만 저장해야 한다. Run B는 Run A 잠금에 방해받지 않아야 하고 원본/Outcome의 canonical hash와 Action attempts0을 확인한다.
+- **테스트 신호 보강:** Session88의 Run-local `--announce-lock-attempt`에 글로벌 `receive`와 `ack`도 추가했다. 앞선 Python interpreter import/권한 검사 시간을 실제 SQL 잠금 대기 시간으로 혼동하지 않기 위해 두 DB 연결 개설 후 production delivery 함수 실행 직전에 시험용 `LOCK_ATTEMPT` 신호를 출력한다. 운영 모듈/DB migration을 수정하거나 잠금 예외를 무시하지 않았다.
+- **현재 확인 범위:** 단독 로컬 Windows Testcontainers PG17 **1 passed/111.28s**, 기존 dependency deprecation 경고 2개. 이후 전체 관련 regression·Docker cleanup/Git 결과는 [Session89](../../.ai-context/phases/phase-03/2026-12-07-89.md)에 실제 완료 결과만 기록한다. 이 테스트는 운영 supervisor/자동 재시작, 장시간 soak·데이터 공급자·Keycloak 로그인·거래/호출자 측 timeout 보장 또는 두 DB의 원자적 COMMIT을 입증하지 않는다.
+
 ## TS-03-83 — Session 88 실제 PostgreSQL 잠금 경쟁과 미커밋 보유 프로세스 종료
 
 - **검증 필요성과 경계:** 스레드 완료 순서나 자식 OS 프로세스의 시작 순서만으로 **실제 DB 잠금 경합**을 입증할 수 없다. 같은 Run의 두 수신/평가·처리 호출이 경쟁하는 동안 미커밋 Lock 보유자가 강제 종료되면 PostgreSQL이 잠금을 해제하고 검증된 다음 호출만 전진시켜야 한다. 다른 Run의 독립 작업을 같은 원장/해시/커서로 결합하면 안 된다.
