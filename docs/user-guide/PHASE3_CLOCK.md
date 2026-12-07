@@ -2,6 +2,17 @@
 
 이 기능은 **합성 DRY_RUN의 거래일 리셋 및 갱신 만료만** 수행한다. 외부 시장 데이터 조회, 공급자 갱신, 조건 달성 횟수 증가, 주문 Intent 생성 및 실제 주문 제출은 하지 않는다. 독립 worker 없이 수동 합성 재생을 계속 사용할 수 있다.
 
+## Session 78 — Publisher Fence를 위한 최초 Run 등록 경계
+
+Session 77의 Publisher-fenced 수집은 **신규 등록 시점에 검증된 Journal 시작 순번이 없으면 첫 이벤트 이전의 누락을 증명할 수 없습니다**. 이에 따라 Session78 `0071_publisher_capture_anchor`에서 변경된 새 절차는 **기존 Run을 뒤늦게 등록하는 것이 아니라**, 아래와 같이 신규 Action-Mixed Run의 첫 등록과 동시에 Publisher 경계를 영속 저장하는 것입니다. 시리즈 1개와 고정 Group 구성, 현재 완전한 ready·권한·출처 증거가 필요합니다.
+
+```powershell
+# 이미 seed를 기록했지만 아직 enrolled 되지 않은 새로운 private DRY_RUN
+apps/backend/.venv/Scripts/python.exe -m autoaxe.entrypoints.workflow_mixed_clock_cli <NEW_RUN_ID> --enroll --once --refresh-scope ratios --dry-run-intents --publisher-fenced-enroll
+```
+
+기존 Action-Mixed의 owner/Run 권한 확인 및 최초 독립 Stop 평가와 **같은 DRY_RUN 트랜잭션**, **같은 Market REPEATABLE READ snapshot**에서만 `workflow.publisher_capture_anchors`에 시작 head, source 원본 ID/버전/해시, enrollment 해시가 저장됩니다. 이미 등록된 Run, 원본 이전 단계가 누락된 Run, 다른 Source/Group이 변경된 Run은 자동 복구하거나 rebase하지 않고 거부합니다. 이후 `--capture-next-publisher-event --once`는 **첫 이벤트부터** 반드시 이 head의 바로 다음 순번이면서 seed source의 +1 버전이어야 합니다. 어떤 intervening Publisher 이벤트도 건너뛰지 않습니다. Session75의 `reference_inbox/Ack`는 별도 COMMIT 선행, Session76의 처리 완료 Checkpoint는 실제 Outcome 소비가 끝난 뒤에만 가능합니다. 임의 LIVE/실거래/운영 스케줄러 활성화는 하지 않습니다.
+
 ## Session 77 — Publisher 원본과 연결된 단일 Scalar Receipt 수집 (명시적 1회)
 
 기존 `workflow_mixed_clock_cli`에 `--capture-next-publisher-event --once`가 추가됐다. 등록된 private Action-Mixed Run 하나에서 **현재 Market 스냅샷이 완전히 ready인 단일 Scalar +1 원본**만 대상으로 한다. Session75의 DRY_RUN reference Inbox와 Market Ack가 이미 독립 COMMIT된 원본이고 Journal hash·버전·연속성까지 증명될 때에만 원래 `0063` Interrupt Receipt를 추가한다. 아직 Ack가 없거나 더 최근 Publisher 이벤트가 먼저 존재하면 호출은 Fail-Closed한다. Run의 선행 Receipt 이후 intervening Publisher 이벤트를 건너뛰지 않는다.
@@ -10,7 +21,7 @@
 apps/backend/.venv/Scripts/python.exe -m autoaxe.entrypoints.workflow_mixed_clock_cli <기존_RUN_ID> --capture-next-publisher-event --once
 ```
 
-기존 `AUTOAXE_APP_RUNTIME_DSN`, `AUTOAXE_DRY_RUN_RUNTIME_DSN`, `AUTOAXE_MARKET_READ_DSN`, `AUTOAXE_OWNER_SUBJECT_REF` 및 0069/0070 schema가 설치된 **승인된 격리 fixture** 환경이 필요하다. 이는 새 자동 스케줄러/운영 Worker가 아니며 주문이나 Stop 결과를 계산하지 않는다. 캡처된 Receipt를 **기존 Action-Mixed Run**이 따로 평가한 뒤 영속 Outcome을 만들고, Session76의 독립 reconciliation CLI가 실제 처리 완료를 검증하는 순서다. 이전 시점의 상태나 누락 이벤트를 만들어 채우지 않는다. 병렬 Run 전체가 소진됐다는 전역 처리 보장도 없다. 운영 연결은 별도 승인 필요. [Session77 세부 검증](../../.ai-context/phases/phase-03/2026-12-07-77.md).
+기존 `AUTOAXE_APP_RUNTIME_DSN`, `AUTOAXE_DRY_RUN_RUNTIME_DSN`, `AUTOAXE_MARKET_READ_DSN`, `AUTOAXE_OWNER_SUBJECT_REF` 및 최신 0071까지의 schema가 설치된 **승인된 격리 fixture** 환경이 필요하다. **Session78부터는 위의 신규 Run 원본 시작 경계 등록이 선행되지 않으면 첫 캡처를 차단한다.** 이는 새 자동 스케줄러/운영 Worker가 아니며 주문이나 Stop 결과를 계산하지 않는다. 캡처된 Receipt를 **기존 Action-Mixed Run**이 따로 평가한 뒤 영속 Outcome을 만들고, Session76의 독립 reconciliation CLI가 실제 처리 완료를 검증하는 순서다. 이전 시점의 상태나 누락 이벤트를 만들어 채우지 않는다. 병렬 Run 전체가 소진됐다는 전역 처리 보장도 없다. 운영 연결은 별도 승인 필요. [Session77 세부 검증](../../.ai-context/phases/phase-03/2026-12-07-77.md).
 
 ## 로컬 재현
 

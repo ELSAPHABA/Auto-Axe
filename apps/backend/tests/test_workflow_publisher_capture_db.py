@@ -11,13 +11,16 @@ from types import SimpleNamespace
 
 import psycopg
 import pytest
+from psycopg.types.json import Jsonb
 from test_workflow_db import IMAGE
 from testcontainers.postgres import PostgresContainer
 
+from autoaxe.domain.canonical import canonical_sha256
 from autoaxe.domain.market import Candidate
 from autoaxe.infrastructure import workflow_market_ingress as ingress
 from autoaxe.infrastructure import workflow_publisher_capture as fence
 from autoaxe.infrastructure import workflow_publisher_delivery as delivery
+from autoaxe.infrastructure import workflow_scalar_interrupt as interrupt
 from autoaxe.infrastructure import workflow_store as store
 from autoaxe.infrastructure.db_bootstrap import provision
 from autoaxe.infrastructure.market_store import ingest, set_permission
@@ -70,7 +73,7 @@ def test_next_publisher_event_requires_committed_ack_and_unbroken_origin(monkeyp
                 row = conn.execute(
                     "SELECT series_id,series_version,event_id::text "
                     "FROM market.publisher_journal_events WHERE ordinal=%s",
-                    (index,),
+                    (index + 1,),
                 ).fetchone()
                 assert row is not None
                 return row
@@ -105,6 +108,94 @@ def test_next_publisher_event_requires_committed_ack_and_unbroken_origin(monkeyp
                         previous=previous,
                     )
 
+        seed = publish(0)
+        run_id = "session77"
+        proof = interrupt.Enrollment(
+            run_id=run_id,
+            as_of=datetime.now(UTC),
+            approval_hash="a" * 64,
+            authority_hash="b" * 64,
+            auth_version=1,
+            policy_hash="c" * 64,
+            scope="ratios",
+            seed_ordinal=1,
+            seed_hash="d" * 64,
+            paths={
+                "stop-condition": interrupt.EnrollmentLink(
+                    frame_hash="e" * 64, result_hash="f" * 64
+                )
+            },
+        )
+        proof_hash = canonical_sha256(proof.model_dump(mode="json"))
+        with psycopg.connect(admin, dbname="autoaxe_dry_run") as conn:
+            conn.execute(
+                "INSERT INTO workflow.runs "
+                "(run_id,owner_ref,workflow_id,workflow_version,payload_hash,definition,state) "
+                "VALUES (%s,'fixture-owner','session78',1,%s,%s,%s)",
+                (run_id, "0" * 64, Jsonb({}), Jsonb({})),
+            )
+            conn.execute(
+                "INSERT INTO workflow.committed_mixed_workers "
+                "(run_id,auth_version,policy_hash,refresh_scope,intent_enabled,"
+                "interrupt_baseline_required) VALUES (%s,1,%s,'ratios',true,true)",
+                (run_id, proof.policy_hash),
+            )
+            conn.execute(
+                "INSERT INTO workflow.committed_interrupt_enrollments "
+                "(run_id,proof,proof_hash) VALUES (%s,%s,%s)",
+                (run_id, Jsonb(proof.model_dump(mode="json")), proof_hash),
+            )
+        with pytest.raises(store.Conflict, match="genesis anchor missing"):
+            check(seed)
+
+        # A crash after writing the genesis boundary but before DRY_RUN
+        # commit cannot leave a partly armed run.
+        with pytest.raises(RuntimeError, match="genesis-rollback"):
+            with psycopg.connect(mr) as market, psycopg.connect(dry) as mode:
+                ingress.market_snapshot(market)
+                original = market.execute(
+                    "SELECT envelope_hash FROM market.publisher_journal_events WHERE ordinal=1"
+                ).fetchone()
+                assert original is not None
+                fence._record_verified_anchor(
+                    mode,
+                    market,
+                    proof,
+                    SimpleNamespace(
+                        series_id=seed[0],
+                        series_version=seed[1],
+                        event_id=seed[2],
+                        envelope_hash=original[0],
+                    ),
+                )
+                raise RuntimeError("genesis-rollback")
+        with psycopg.connect(dry) as conn:
+            assert conn.execute(
+                "SELECT count(*) FROM workflow.publisher_capture_anchors WHERE run_id=%s",
+                (run_id,),
+            ).fetchone() == (0,)
+
+        with psycopg.connect(mr) as market, psycopg.connect(dry) as mode:
+            ingress.market_snapshot(market)
+            seed_hash = market.execute(
+                "SELECT envelope_hash FROM market.publisher_journal_events WHERE ordinal=1"
+            ).fetchone()
+            assert seed_hash is not None
+            assert (
+                fence._record_verified_anchor(
+                    mode,
+                    market,
+                    proof,
+                    SimpleNamespace(
+                        series_id=seed[0],
+                        series_version=seed[1],
+                        event_id=seed[2],
+                        envelope_hash=seed_hash[0],
+                    ),
+                )
+                == 1
+            )
+
         first = publish(1)
         # No receipt before the independent DRY_RUN Inbox COMMIT.
         with pytest.raises(store.Conflict, match="consumer checkpoint missing"):
@@ -113,24 +204,43 @@ def test_next_publisher_event_requires_committed_ack_and_unbroken_origin(monkeyp
         with pytest.raises(store.Conflict, match="acknowledgement pending"):
             check(first)
         ack()
-        assert check(first) == 1
+        assert check(first) == 2
+        # Privileged fixture tampering is detected before a new receipt.
+        with psycopg.connect(admin, dbname="autoaxe_dry_run") as conn:
+            conn.execute(
+                "UPDATE workflow.publisher_capture_anchors SET anchor_hash=%s WHERE run_id=%s",
+                ("0" * 64, run_id),
+            )
+        with pytest.raises(store.Conflict, match="genesis anchor integrity"):
+            check(first)
+        with psycopg.connect(admin, dbname="autoaxe_dry_run") as conn:
+            conn.execute(
+                "UPDATE workflow.publisher_capture_anchors SET anchor_hash=%s WHERE run_id=%s",
+                (
+                    fence.anchor_hash(
+                        run_id, 1, seed[0], seed[1], seed[2], seed_hash[0], proof_hash
+                    ),
+                    run_id,
+                ),
+            )
+        assert check(first) == 2
         # A forged receipt cannot admit a Workflow event, even though Market
         # original and its durable Ack both still exist.
         with psycopg.connect(admin, dbname="autoaxe_dry_run") as conn:
             row = conn.execute(
-                "SELECT receipt_hash FROM workflow.publisher_reference_inbox WHERE ordinal=1",
+                "SELECT receipt_hash FROM workflow.publisher_reference_inbox WHERE ordinal=2",
             ).fetchone()
             assert row is not None
             initial_hash = row[0]
             conn.execute(
-                "UPDATE workflow.publisher_reference_inbox SET receipt_hash=%s WHERE ordinal=1",
+                "UPDATE workflow.publisher_reference_inbox SET receipt_hash=%s WHERE ordinal=2",
                 ("0" * 64,),
             )
         with pytest.raises(store.Conflict, match="receipt hash mismatch"):
             check(first)
         with psycopg.connect(admin, dbname="autoaxe_dry_run") as conn:
             conn.execute(
-                "UPDATE workflow.publisher_reference_inbox SET receipt_hash=%s WHERE ordinal=1",
+                "UPDATE workflow.publisher_reference_inbox SET receipt_hash=%s WHERE ordinal=2",
                 (initial_hash,),
             )
 
@@ -143,9 +253,11 @@ def test_next_publisher_event_requires_committed_ack_and_unbroken_origin(monkeyp
         with pytest.raises(store.Conflict, match="later unwitnessed"):
             check(first)
         ack()
-        assert check(second) == 2
+        with pytest.raises(store.Conflict, match="first event missed genesis"):
+            check(second)
         prior_first = SimpleNamespace(
             run_id="session77",
+            ordinal=1,
             event_origin=SimpleNamespace(
                 event_id=first[2],
                 series_id=first[0],
@@ -158,9 +270,9 @@ def test_next_publisher_event_requires_committed_ack_and_unbroken_origin(monkeyp
         )
         with psycopg.connect(dry) as conn:
             prior_first.event_origin.envelope_hash = conn.execute(
-                "SELECT envelope_hash FROM workflow.publisher_reference_inbox WHERE ordinal=1"
+                "SELECT envelope_hash FROM workflow.publisher_reference_inbox WHERE ordinal=2"
             ).fetchone()[0]
-        assert check(second, prior_first) == 2
+        assert check(second, prior_first) == 3
 
         third = publish(3)
         receive()
@@ -173,7 +285,7 @@ def test_next_publisher_event_requires_committed_ack_and_unbroken_origin(monkeyp
             check(third, wrong_run)
         with psycopg.connect(admin, dbname="autoaxe_market") as conn:
             conn.execute(
-                "DELETE FROM market.publisher_reference_acks WHERE consumer=%s AND ordinal=2",
+                "DELETE FROM market.publisher_reference_acks WHERE consumer=%s AND ordinal=3",
                 (delivery.CONSUMER,),
             )
         with pytest.raises(store.Conflict, match="acknowledgement history gap"):

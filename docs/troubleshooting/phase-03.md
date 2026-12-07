@@ -1,5 +1,12 @@
 # Phase 3 트러블슈팅
 
+## TS-03-73 — Session 78 첫 Publisher Receipt에 기준 Journal head가 없는 누락 위험
+
+- **증상:** Session77은 이후 두 Receipt 사이의 Market Publisher 순번 차이만 검증한다. 최초 Receipt의 선행 Run 등록 당시 Journal head를 남기지 않으면 다른 Source의 중간 발행을 놓친 상태에서 첫 Scalar +1 이벤트를 `processed` 후보로 잘못 받아들일 수 있다. Inbox Ack만으로는 해당 중간 시점의 전체 Group/Stop ready 상태를 역산할 수 없다.
+- **확인된 원인:** 최초 Enrollment의 immutable seed는 per-source event ref를 저장하지만, Session77 `verify_next`는 최초에 이전 Receipt가 없으면 전역 Publisher 순번과 비교할 Run-local starting boundary가 없었다. 이 단절은 Market 현재 head 하나와 Ack 참조만 비교해서 해결되지 않는다.
+- **수정:** Session78 신규 `0071_publisher_capture_anchor` DRY_RUN-only run-local immutable genesis 테이블 및 `--enroll --publisher-fenced-enroll --once --dry-run-intents --refresh-scope ...`. 오직 신규 Action-Mixed 등록의 원본 독립 Stop 평가/authority/seed/current Scalar·Group 비교가 성공한 같은 트랜잭션과 Market RR 스냅샷의 Journal head만 원자 저장. 최초 `--capture-next-publisher-event`는 **anchor head +1, source seed version +1**이 아니면 거부하며, 선행 Receipt도 Run-local ordinal+Publisher ordinal을 함께 확인. 임의 기존 Run의 늦은 재등록, 현재값으로 silent reset, 잃어버린 이벤트의 가짜 복구, 다른 독립 Source의 순서 추측을 거부한다.
+- **검증/남은 경계:** disposable PostgreSQL17에서 원본 앞/뒤 변화·최초 skip·독립 Ack·저장 rollback·anchor 변조를 재현하고 이전 0069/0070 및 원래 Stop-first 회귀를 확인한다. 이는 매 이벤트의 자동 처리, 실제 Provider, 장시간 장애의 복구, 컨테이너 배포, LIVE나 실거래 검증이 아니다. [Session78](../../.ai-context/phases/phase-03/2026-12-07-78.md) 기록 참조.
+
 ## TS-03-72 — Session 77 Inbox만으로 과거 Stop을 재구성할 수 없는 문제
 
 - **증상/설계 위험:** 현재 `publisher_reference_inbox`의 순번·event ID/hash와 별도 Market Ack는 원본이 저장됐다는 사실만 증명한다. 이미 지나간 시점의 다른 Source ready/health, 값, Group 변화, Stop 평가를 복원하여 순번대로 안전하게 처리한다는 의미가 아니다. 그대로 Event를 재생하면 첫 번째 Stop이 사라질 수 있다.

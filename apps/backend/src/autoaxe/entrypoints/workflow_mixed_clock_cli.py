@@ -27,6 +27,7 @@ def run_once(
     run_id: str,
     *,
     enroll: bool = False,
+    publisher_fenced_enroll: bool = False,
     evaluate: bool = False,
     poll_scope: str | None = None,
     dispatch_dsn: str | None = None,
@@ -66,6 +67,7 @@ def run_once(
         or (evaluate and poll_scope is not None and dispatch_dsn is None)
         or (poll_scope is not None and not (enroll or evaluate))
         or (intent_enabled and (poll_scope is None or not (enroll or evaluate)))
+        or (publisher_fenced_enroll and (not enroll or not intent_enabled or poll_scope is None))
     ):
         raise ValueError("explicit mixed refresh scope and dispatch configuration required")
     if not is_configured_owner(owner):
@@ -96,6 +98,8 @@ def run_once(
                     (run_id,),
                 ).fetchone()
                 if enroll:
+                    if publisher_fenced_enroll and managed is not None:
+                        raise store.Conflict("publisher genesis requires fresh action enrollment")
                     if has_actions(payload.graph) != intent_enabled:
                         raise store.Conflict("explicit action enrollment required")
                     last = mode.execute(
@@ -133,6 +137,10 @@ def run_once(
                                 "VALUES (%s,%s,%s,%s,%s)",
                                 (run_id, *pin),
                             )
+                    if publisher_fenced_enroll:
+                        from autoaxe.infrastructure import workflow_publisher_capture as publisher
+
+                        publisher.arm_new_enrollment(mode, market, payload, run_id, row[0])
                     return "active"
                 if evaluate and managed is None:
                     raise store.Conflict("mixed worker not enrolled")
@@ -345,11 +353,22 @@ def main() -> None:
     parser.add_argument("--interval", type=int, default=5, choices=range(1, 61))
     parser.add_argument("--refresh-scope", choices=sorted(SCOPES))
     parser.add_argument("--dry-run-intents", action="store_true")
+    parser.add_argument(
+        "--publisher-fenced-enroll",
+        action="store_true",
+        help="arm the current Publisher journal boundary during a fresh action enrollment",
+    )
     args = parser.parse_args()
     if args.audit_multi_group_recovery and not args.once:
         parser.error("recovery audit requires --once")
     if args.capture_next_publisher_event and not args.once:
         parser.error("publisher fenced capture requires --once")
+    if args.publisher_fenced_enroll and (
+        not args.enroll or not args.once or not args.dry_run_intents or not args.refresh_scope
+    ):
+        parser.error(
+            "publisher fenced enrollment requires --enroll --once --dry-run-intents and scope"
+        )
     app = os.getenv("AUTOAXE_APP_RUNTIME_DSN")
     dry = os.getenv("AUTOAXE_DRY_RUN_RUNTIME_DSN")
     market = os.getenv("AUTOAXE_MARKET_READ_DSN")
@@ -365,6 +384,7 @@ def main() -> None:
                 owner,
                 args.run_id,
                 enroll=args.enroll,
+                publisher_fenced_enroll=args.publisher_fenced_enroll,
                 evaluate=args.evaluate,
                 interrupt_only=args.interrupt_only,
                 capture_interrupt=args.capture_interrupt,
