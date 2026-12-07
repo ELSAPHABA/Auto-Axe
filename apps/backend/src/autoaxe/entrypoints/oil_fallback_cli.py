@@ -17,8 +17,8 @@ def main() -> None:
     parser.add_argument(
         "--yahoo-provider-evidence",
         default=os.getenv("AUTOAXE_YAHOO_OIL_EVIDENCE") or None,
-        help="Exact approved source evidence reference covering automated CL=F/BZ=F WS use; "
-        "without this, Yahoo remains disabled.",
+        help="Approved source evidence reference for Chart HTTP-only CL=F/BZ=F fallback; "
+        "requires the independent digest-pinned oil Chart contract.",
     )
     parser.add_argument("--daemon", action="store_true")
     args = parser.parse_args()
@@ -51,7 +51,6 @@ def main() -> None:
                     status
                     not in (
                         "primary_received",
-                        "fallback_received",
                         "quiet",
                         "not_due",
                         "stopped",

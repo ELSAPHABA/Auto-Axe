@@ -1,5 +1,44 @@
 # Yahoo oil fallback — 2026-12-06 KST
 
+## CURRENT DECISION — 2026-12-08: Yahoo WTI/Brent HTTP-only on Binance failure
+
+The user explicitly replaced the planned Yahoo oil WebSocket stream with
+**Chart API HTTP-only** contingency for `CL=F` and `BZ=F`. The existing
+per-instrument Binance `CLUSDT`/`BZUSDT` aggTrade WebSockets remain primary.
+An actual per-symbol **Binance transport disconnect** (only `StreamFailure`)
+must occur, and the primary socket must be closed, **before** any Yahoo
+Chart HTTP request. **No Yahoo oil WebSocket connects, subscribes or retries**.
+Do not switch on quiet / ended Binance sessions, schema or timestamp errors,
+permission revocation, Binance HTTP 403/429/503, TLS/policy denial, or user
+refresh. The older WS-first details in this document are superseded history.
+
+Pinned Chart endpoint: `https://query2.finance.yahoo.com/v8/finance/chart/`
+plus percent-encoded `CL=F` / `BZ=F`, exactly
+`range=5d&interval=1d&includePrePost=false`. The existing read-only
+`AUTOAXE_YAHOO_OIL_EVIDENCE` source grant must match an independent
+digest-pinned `AUTOAXE_YAHOO_OIL_HTTP_CONTRACT` and
+`AUTOAXE_YAHOO_OIL_HTTP_CONTRACT_SHA256`. The same provider-wide Yahoo
+circuit, permission/version fence, secure no-proxy/no-redirect HTTP transport,
+bounded request and **per-symbol >=300 s durable Chart reservation** remain.
+At the next 60-second Binance session reservation, attempt the primary again;
+valid primary quotes replace the informational Yahoo selection. Reuse cached
+recent Chart observations rather than polling while the 300 s slot has not
+expired. Missing contract, invalid grant, rate-limited provider or revoked
+permission fail closed with no substitute request.
+
+Chart `regularMarketPrice`/`regularMarketTime` may supply an open-session
+`last_quote` on the same pinned daily response; otherwise preserve source
+daily bar/close and actual provider time, `STALE/UNKNOWN`, provenance,
+contract month unverified, USD/bbl and `automated_trading_allowed=false`.
+The price is not a guaranteed real-time settlement nor an interchangeable
+Binance USDT perpetual. `WTI_YAHOO_FUTURES_WS` and
+`BRENT_YAHOO_FUTURES_WS` stay in the database/catalog only for historic
+compatibility, never as new selected/ingested series. This was implemented
+and tested with off-network unit fixtures and a disposable PG17 API path;
+production Yahoo source grants, actual Binance→Yahoo failover over the
+public Internet and operational deployment are **not** established.
+See [2026-12-08 implementation log](../../.ai-context/phases/phase-02/2026-12-08-yahoo-oil-http-only.md).
+
 **2026-12-07 independent WS follow-up:** At 23:48:52–23:49:49 KST,
 `CL=F` and `BZ=F` were subscribed on **separate successful WebSockets**
 for 55 s, each receiving **0 frames**, with no handshake denial. A simultaneous
@@ -25,10 +64,10 @@ perpetuals, distinct from Yahoo continuous futures quotes CL=F / BZ=F
 (USD/bbl). No conversion, splicing, or trading eligibility for Yahoo.
 Only genuine per-symbol transport failure qualifies for fallback. Quiet
 Binance, policy denial, HTTP rejection/rate limit, schema or TLS failure
-do not authorize a provider switch. After the primary has closed, try
-Yahoo WS during ordinary scheduled trading hours, otherwise History Chart.
-A quiet or disconnected Yahoo socket may use the separately approved
-chart contract; no alternate authentication or Quote Summary endpoint.
+do not authorize a provider switch. Once the primary is closed, use **only
+the independently approved Chart HTTP endpoint**, irrespective of scheduled
+session; quote-vs-close interpretation still respects source timestamps and
+the conservative NYMEX calendar.
 
 2026-12-06 KST actual Windows host Chart API HTTP 200 for both symbols:
 range=5d, interval=1d, includePrePost=false, fixed query2.finance.yahoo.com.
@@ -45,7 +84,7 @@ Ordinary NYMEX hours use America/Chicago, Sunday 17:00 CT through
 Friday 16:00 CT with the daily 16:00–17:00 break (Monday KST 08:00
 standard / 07:00 daylight). 2026/2027 conservative holiday exclusions
 also skip shortened days; not an exact product-specific special-hours
-calendar. Unknown years do not open Yahoo WS. CME schedule reference:
+calendar. Unknown years fail the guarded market session calculation. CME reference:
 https://www.cmegroup.com/markets/energy/crude-oil/light-sweet-crude.html
 and https://www.cmegroup.com/markets/energy/crude-oil/brent-crude-oil.html
 No Binance schedule inferred from Yahoo hours.
@@ -62,7 +101,8 @@ or uncertain close can be retried subject to the reservation. Primary
 is probed again on the existing bounded cycle; the history selection
 is cleared during the primary probe and restored if fallback is needed.
 HTTP requests are bounded and synchronous in the existing shared DB
-worker; no claim of concurrent REST latency or continuous WS recovery.
+worker; no claim of concurrent REST latency. There is no Yahoo oil WS
+recovery path after 2026-12-08.
 
 The oil Compose profile needs approved matching
 AUTOAXE_YAHOO_OIL_EVIDENCE and a separate digest-pinned chart-only

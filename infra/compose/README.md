@@ -263,10 +263,16 @@ docker compose -f infra/compose/phase2-collectors.yaml --profile approved run --
 docker compose -f infra/compose/phase2-collectors.yaml --profile approved run --rm vix /app/.venv/bin/python -m autoaxe.entrypoints.vix_cli --allow-vix-ws --evidence-ref REVIEWED_REF --daemon
 ```
 
-Oil Yahoo fallback requires the additional `--yahoo-provider-evidence REVIEWED_REF`
-matching the Yahoo source grant. Independent bounded sessions (60 seconds) select
-Binance first; Yahoo opens only after genuine connection failure and closes before
-the next Binance probe. No continuous trade-ledger guarantee. VIX uses a dedicated
+Oil Yahoo fallback requires `--yahoo-provider-evidence REVIEWED_REF` matching
+the Yahoo source grant, plus a separately reviewed SHA256-pinned
+`AUTOAXE_YAHOO_OIL_HTTP_CONTRACT` Chart manifest. Independent bounded Binance
+sessions (60 seconds) select Binance first; after a **genuine per-symbol Binance
+transport failure only**, Yahoo WTI/Brent use **Chart HTTP GET only**. No Yahoo
+oil WebSocket is opened, at any market hour. Durable Chart request reservation
+is at least **300 seconds per symbol**, shared Yahoo circuit/permission fences
+still apply; a quiet Binance socket or provider denial never qualifies.
+History quotes are informational and not interchangeable with Binance USDT
+perpetuals; no continuous trade-ledger guarantee. VIX uses a dedicated
 quote stream, origin TTL 10 seconds, a separate 60-second reconnect budget,
 and internal `refresh_vix`; unverified quotes cannot satisfy fresh signals.
 

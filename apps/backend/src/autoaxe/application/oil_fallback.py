@@ -1,7 +1,8 @@
 """Per-instrument bounded primary/fallback lifecycle with durable permissions.
 
-No automatic fallback for a quiet socket, policy/permission denial, rate
-limit, bad schema or clock error. Close fallback before probing primary again.
+Yahoo WTI/Brent is only fetched via the reviewed Chart HTTP contract after
+a genuine Binance transport failure. Quiet sockets and policy errors are not
+fallback triggers; independently authorized Yahoo WS access is never attempted.
 """
 
 import asyncio
@@ -16,13 +17,7 @@ from psycopg import Connection
 
 from autoaxe.adapters.equity_http import ApprovedHTTP, DailyTransportUnavailable
 from autoaxe.adapters.oil_http import HISTORY, HISTORY_SECONDS, fetch_history, load_oil_http
-from autoaxe.adapters.oil_ws import (
-    OIL,
-    SESSION_SECONDS,
-    StreamFailure,
-    binance_quotes,
-    yahoo_quotes,
-)
+from autoaxe.adapters.oil_ws import OIL, StreamFailure, binance_quotes
 from autoaxe.application.collection import FetchError, SourceUnavailable
 from autoaxe.application.market_worker import record_health
 from autoaxe.domain.market import Candidate, Quality
@@ -148,27 +143,17 @@ def _http_failure(
         record_health(conn, sid, "blocked" if blocked else "disconnected", f"http_{exc.status}")
 
 
-def _validate(oil: str, item: Candidate, *, fallback: bool) -> None:
-    primary_symbol, primary_sid, yahoo_symbol, yahoo_sid = OIL[oil]
+def _validate(oil: str, item: Candidate) -> None:
+    primary_symbol, primary_sid, _, _ = OIL[oil]
     if (
         item.mapping_version != 1
         or item.value is None
         or item.source_event_at is None
-        or item.series_id != (yahoo_sid if fallback else primary_sid)
-        or item.metadata.get("symbol") != (yahoo_symbol if fallback else primary_symbol)
-        or item.metadata.get("quote_currency") != ("USD" if fallback else "USDT")
-        or item.metadata.get("provenance")
-        != ("yahoo_oil_ws_fallback" if fallback else "binance_oil_ws_snapshot")
-        or item.quality != (Quality.UNKNOWN if fallback else Quality.VALID)
-        or (
-            fallback
-            and (
-                item.metadata.get("session_verified") is not False
-                or item.metadata.get("live_verified") is not False
-                or item.metadata.get("contract_month_verified") is not False
-                or item.metadata.get("fallback_only") is not True
-            )
-        )
+        or item.series_id != primary_sid
+        or item.metadata.get("symbol") != primary_symbol
+        or item.metadata.get("quote_currency") != "USDT"
+        or item.metadata.get("provenance") != "binance_oil_ws_snapshot"
+        or item.quality != Quality.VALID
     ):
         raise ValueError("oil candidate mapping/quality mismatch")
 
@@ -197,35 +182,28 @@ async def _consume(
     stream: Stream,
     *,
     stopped: Callable[[], bool],
-    fallback: bool = False,
-    evidence: str | None = None,
-    primary_permit: Callable[[], None] = lambda: None,
 ) -> str:
     def permit() -> None:
         if stopped():
             raise Stopped
-        primary_permit()
-        _permit(conn, sid, source, version, evidence)
+        _permit(conn, sid, source, version)
 
     seen = 0
     permit()
     async with aclosing(stream(oil, permit)) as rows:
         async for item in rows:
-            _validate(oil, item, fallback=fallback)
+            _validate(oil, item)
             with conn.transaction():
-                # Lock order always Binance before Yahoo; revocation fence on both.
-                if fallback:
-                    _lock(conn, "binance_futures")
                 _lock(conn, source)
                 permit()
                 ingest(conn, item)
                 record_health(
                     conn,
                     sid,
-                    "unknown" if fallback else "healthy",
-                    "oil_fallback_unverified" if fallback else "oil_ws_snapshot",
+                    "healthy",
+                    "oil_ws_snapshot",
                 )
-                _select(conn, oil, sid, "fallback_received" if fallback else "primary_received")
+                _select(conn, oil, sid, "primary_received")
             seen += 1
             # Buffered frames and synchronous DB writes must not starve the
             # other oil socket or shutdown handling.
@@ -236,7 +214,7 @@ async def _consume(
             permit()
             record_health(conn, sid, "unknown", "quiet_bounded_session")
             _select(conn, oil, None, "quiet_bounded_session")
-    return "fallback_received" if fallback and seen else "primary_received" if seen else "quiet"
+    return "primary_received" if seen else "quiet"
 
 
 async def run_oil(
@@ -244,7 +222,6 @@ async def run_oil(
     oil: str,
     *,
     primary: Stream = binance_quotes,
-    fallback: Stream | None = None,
     yahoo_evidence: str | None = None,
     stopped: Callable[[], bool] = lambda: False,
     calendar_enabled: bool = False,
@@ -252,7 +229,7 @@ async def run_oil(
     history_fetch: Callable[[str, Callable[[], None], ApprovedHTTP], Candidate] = fetch_history,
 ) -> str:
     """Caller holds exclusive Binance stream leader; no overlapping feeds per oil."""
-    _, sid, _, fallback_sid = OIL[oil]
+    _, sid, _, _ = OIL[oil]
     if stopped():
         return "stopped"
     version = _reserve(conn, sid, "binance_futures")
@@ -261,8 +238,7 @@ async def run_oil(
             _select(conn, oil, None, "primary_" + version)
         return version
     try:
-        # Inactive WS fallback must not present an old tick as current.
-        record_health(conn, fallback_sid, "unknown", "primary_probe")
+        # Clear the previous informational Chart selection while Binance is probed.
         _select(conn, oil, None, "primary_probe")
         return await _consume(conn, oil, sid, "binance_futures", version, primary, stopped=stopped)
     except Stopped:
@@ -284,11 +260,11 @@ async def run_oil(
         _select(conn, oil, None, "primary_invalid_response")
         return "primary_invalid"
     except StreamFailure:
-        # The generator is fully closed by _consume before fallback opens.
+        # The Binance generator is fully closed before Chart HTTP is requested.
         record_health(conn, sid, "disconnected", "primary_transport_failure")
         _select(conn, oil, None, "primary_transport_failure")
-    if fallback is None or not yahoo_evidence:
-        record_health(conn, fallback_sid, "blocked", "fallback_provider_approval_required")
+    if not yahoo_evidence:
+        record_health(conn, HISTORY[oil], "blocked", "fallback_provider_approval_required")
         return "fallback_unavailable"
 
     def primary_permit() -> None:
@@ -396,56 +372,9 @@ async def run_oil(
             record_health(conn, history_sid, "disconnected", "oil_history_transport_failure")
             return "fallback_disconnected"
 
-    if calendar_enabled and not market_open(_clock(conn)):
-        record_health(conn, fallback_sid, "session_closed", "oil_calendar_closed")
-        return chart_fallback(closed=True)
-
-    try:
-        primary_permit()
-        yversion = _reserve(conn, fallback_sid, "yfinance", yahoo_evidence)
-    except PermissionDenied:
-        record_health(conn, fallback_sid, "blocked", "fallback_permission_changed")
-        return "permission_changed"
-    if isinstance(yversion, str):
-        return "fallback_" + yversion
-    try:
-        result = await _consume(
-            conn,
-            oil,
-            fallback_sid,
-            "yfinance",
-            yversion,
-            fallback,
-            stopped=stopped,
-            fallback=True,
-            evidence=yahoo_evidence,
-            primary_permit=primary_permit,
-        )
-        if result == "quiet" and history_contract is not None:
-            return chart_fallback(closed=calendar_enabled and not market_open(_clock(conn)))
-        return result
-    except Stopped:
-        record_health(conn, fallback_sid, "disconnected", "stopped")
-        _select(conn, oil, None, "stopped")
-        return "stopped"
-    except PermissionDenied:
-        record_health(conn, fallback_sid, "blocked", "fallback_permission_changed")
-        _select(conn, oil, None, "fallback_permission_changed")
-        return "permission_changed"
-    except FetchError as exc:
-        _http_failure(conn, fallback_sid, "yfinance", yversion, exc, yahoo_evidence)
-        _select(conn, oil, None, "fallback_http_error")
-        return "fallback_http_error"
-    except (ValueError, KeyError, TypeError, OverflowError, SourceUnavailable):
-        record_health(conn, fallback_sid, "schema_error", "fallback_invalid_response")
-        _select(conn, oil, None, "fallback_invalid_response")
-        return "fallback_invalid"
-    except StreamFailure:
-        record_health(conn, fallback_sid, "disconnected", "fallback_transport_failure")
-        _select(conn, oil, None, "fallback_transport_failure")
-        if history_contract is not None:
-            return chart_fallback(closed=calendar_enabled and not market_open(_clock(conn)))
-        return "fallback_disconnected"
+    # No Yahoo WS or speculative HTTP request: a real Binance failure above
+    # is the only way to reach this independently approved Chart-only branch.
+    return chart_fallback(closed=calendar_enabled and not market_open(_clock(conn)))
 
 
 async def run_cycle(
@@ -481,24 +410,14 @@ async def run_cycle(
             if not lock or not lock[0]:
                 return {oil: "busy" for oil in OIL}
 
-        def yahoo(oil: str, permit: Callable[[], None]) -> AsyncGenerator[Candidate, None]:
-            return yahoo_quotes(
-                oil,
-                permit,
-                authorized=True,
-                seconds=SESSION_SECONDS,
-                session_allowed=lambda: market_open(_clock(conn)),
-            )
-
-        # DB calls contain no await inside transactions; independent sockets
-        # share only the serialized synchronous connection and source circuit.
+        # Each Binance stream is independent; no Yahoo WS socket exists.
+        # Chart HTTP is bounded, contract-gated and only on real disconnection.
         tasks = [
             asyncio.create_task(
                 run_oil(
                     conn,
                     oil,
                     primary=primary,
-                    fallback=yahoo if yahoo_evidence else None,
                     yahoo_evidence=yahoo_evidence,
                     stopped=stopped,
                     calendar_enabled=True,

@@ -1,8 +1,15 @@
 # Phase 2 트러블슈팅
 
-## TS-02-59 — VIX 약 900초 source 지연·원유 Yahoo WS 프레임 0 (2026-12-07)
+## TS-02-60 — Yahoo 원유 WS 수신 0→Binance 장애 시 Chart HTTP만 사용 (2026-12-08)
 
-- **재현:** 미국 정규장 23:48:52–23:49:49 KST, 고정 `yfinance1.8.0` protobuf decoder와 프록시/우회/자동 재시도 없는 독립 WS 4개; `scripts/phase2_yahoo_ws_probe.py --allow-live-yahoo --symbols '^VIX' 'CL=F' 'BZ=F' 'NVDA' --seconds 55`. VIX 4 frames, 원본 시각 45초 진행, 원본→수신 901.234~902.360초. 원유 각각 정상 연결/구독 완료·0 frames, NVDA 대조 95 frames, 전체 오류 응답 없음.
+- **증상:** `CL=F`/`BZ=F` Yahoo WS를 앞선 동시 구독 35초, 독립 구독 55초에서 각 0 frames. 기존 `run_oil`은 Binance `StreamFailure` 후 Yahoo WS 구독/60초 대기 → 무응답 시 Chart HTTP로 분기하므로 보조 소스 전환이 불필요하게 지연될 수 있었다. 사용자가 **WS 폐지, Binance 실제 장애 시에만 Yahoo API** 명시 요청.
+- **원인/판단:** 해당 WS가 영구적으로 미지원인지는 미확정. 하지만 이 서비스에서 보조 소스에 스트리밍이 불필요하고, 이미 존재하는 승인형 Chart API가 더 단순하여 운영 정책을 변경. Yahoo 제공자 사용권은 기술적 응답과 별도. WS 0 frames가 Binance 장애는 아니며 일반 무수신을 fallback trigger로 해석하지 않는다.
+- **수정:** `oil_ws.py` Yahoo codec/stream 제거, `oil_fallback.py` Yahoo WS generator 및 `fallback` Stream 의존 제거. 엄격한 Binance `StreamFailure`에서만 Chart 진입, 기존 `source_id=yfinance` 양쪽 fetch/storage gate·evidence 일치 SHA256 contract·300초 예약/공유 회로·원본시각·`automated_trading_allowed=false` 유지. WS ID는 과거 데이터 및 스키마 호환을 위해 보존만. 진단용 원유 WS allowlist 제거.
+- **검증:** 원유 단위 회귀 31건 통과(개별 WTI/Brent, 조용한/오류 primary 무호출, 실제 장애 시 Chart, 인증/취소/재연결/429 회로), 격리 PostgreSQL17→source 권한/원장/Owner 조회 API fixture **1 passed / 24.05s**. 실 Binance/실 Yahoo 결합 라이브 전환과 운영 배포는 **미실행**. [Phase 로그](../../.ai-context/phases/phase-02/2026-12-08-yahoo-oil-http-only.md). 아래 TS-02-59는 변경 전 실제 WS 원인 조사 이력이다.
+
+## TS-02-59 — VIX 약 900초 source 지연·원유 Yahoo WS 프레임 0 (2026-12-07; 원유 WS 실행은 12-08 폐지)
+
+- **당시 재현:** 미국 정규장 23:48:52–23:49:49 KST, 고정 `yfinance1.8.0` protobuf decoder와 프록시/우회/자동 재시도 없는 독립 WS 4개; 당시 `scripts/phase2_yahoo_ws_probe.py --allow-live-yahoo --symbols '^VIX' 'CL=F' 'BZ=F' 'NVDA' --seconds 55`. **2026-12-08부터는 원유 WS가 폐지되어 이 명령은 현재 허용되지 않음.** VIX 4 frames, 원본 시각 45초 진행, 원본→수신 901.234~902.360초. 원유 각각 정상 연결/구독 완료·0 frames, NVDA 대조 95 frames, 전체 오류 응답 없음.
 - **확인된 원인:** Yahoo 공식 거래소별 데이터 안내는 **Cboe Indices = 15 min delayed, ICE Data Services**(https://help.yahoo.com/kb/finance/article-exchanges-data-delays-sln2310.html). 읽기 전용 `w32tm /stripchart`로 호스트 offset 약 +0.55초 관측; Windows Time Service 미시작이지만 900초의 원인은 아님. Yahoo WS 접속과 데이터의 실시간 제공은 별개. VIX 수신은 공급자 지연 정책에 일치하며 시각을 재기록/TTL 완화해 해결할 문제가 아니다.
 - **원유 한계:** WS 연결·서브스크립션 요청 성공만으로 `CL=F`/`BZ=F` quote 지원을 확정할 수 없음. 개별 55초 0개와 앞선 5종 합동 35초 0개가 관측된 사실이며, 제공자 명시적 unsubscribe/unsupported 응답은 없었다. 공식 Yahoo 웹 delayed quote/Chart HTTP 지원은 WebSocket 지원 증거가 아니다. 단정적 “영구 미지원”이나 대체 인증/경로 우회 금지.
 - **안전 경계:** VIX TTL10/원본 UTC timestamp/STALE/실거래 차단 유지. 유효 Yahoo oil WS 프레임 0이면 `quiet_bounded_session`, source selection 없음; 진짜 Binance primary transport fault 후에만, 독립 검수된 History 계약이 있을 때 Chart에 안전하게 분기. 해당 VIX 및 WTI/Brent 합성 회귀 3건 추가, focused **29 passed**. Windows asyncio Proactor shutdown 비치명 `WinError10022`는 별도 원인 미확인.

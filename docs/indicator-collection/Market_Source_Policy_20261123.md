@@ -6,13 +6,17 @@
 
 ## 2. 대상별 기본 데이터 소스
 
+### 2026-12-08 사용자 확정 변경 — 원유 Yahoo HTTP 전용
+
+WTI `CL=F` 및 Brent `BZ=F` Yahoo 보조 시세는 **WebSocket을 사용하지 않고** 고정 `query2.finance.yahoo.com/v8/finance/chart/`의 **Chart HTTP API로만** 조회한다. 개별 Binance `CLUSDT/BZUSDT` WebSocket의 실제 연결 장애(`StreamFailure`)가 입증된 경우에만 요청하며, 단순 무수신·정상 세션 종료·스키마 오류·권한 또는 HTTP 거부·429는 전환 사유가 아니다. Yahoo source grant와 digest-pinned Chart 계약 둘 다 필요, 반복 조회는 저장된 최소 **300초** 예약 및 source-wide circuit으로 제한. 데이터는 USD/bbl 선물 지연/UNKNOWN·STALE 및 비거래 전용; Binance USDT 영구선물과 합치지 않는다. 이전 Yahoo WS series ID는 DB 이력으로만 보존하고 신규 수신·선택에 사용하지 않는다. 아래 2026-11-27 및 11-28의 WS 설명은 당시의 역사적 구현이며 이 변경이 우선한다. [현행 명세](./YAHOO_OIL_HYBRID_20261206.md).
+
 ### 2026-11-27 사용자 확정 수집 정책 (기존과 충돌 시 우선)
 
 - SMA/EMA 및 5/10/20거래일 고저가의 OHLCV는 로컬 우선(Cache-first). 필요한 유효 확정봉·EMA 초기화 이력이 로컬에 있으면 외부 요청 0회, 없거나 불완전하면 부족한 거래세션 구간만 Yahoo HTTP 요청 후 로컬 원장과 병합하여 계산한다. [상세](./YFinance_Valuation_and_Moving_Averages.md#4-auto-axe-수집계산-주기).
 
 - VIX는 반드시 원본 이벤트 기준 TTL 10초 및 허용 범위 내 즉시 갱신. 원본 지연/미수신은 stale 또는 UNKNOWN으로 처리하고 TTL을 늘리거나 수신시각으로 대체하지 않는다. VIX는 필수 신선도 요구사항이며 공급자 제약으로 충족하지 못하면 신호 차단, 별도 검증 필요.
 - 미국 국채 3M/5Y/10Y/30Y는 yfinance 정기 조회 900초(15분). 기존 원본 TTL 300초는 조회 주기와 구분해 유지하며, 오래된 관측을 15분 동안 최신으로 간주하지 않는다. 2Y Toss 우선/Treasury 일별 임시 fallback은 그대로 유지.
-- WTI/Brent는 각각 Binance WS CLUSDT/BZUSDT를 최우선으로, 해당 스트림 실패 시에만 Yahoo WS CL=F/BZ=F fallback. Binance 정상 복구 시 우선 원본으로 복귀하고 사유·시각·원본을 기록한다. 정규 휴장과 장애를 구분한다. Yahoo USD 만기선물과 Binance USDT 연동 영구선물은 별도 series, 상품·단위·계약·지연을 표시하고 전환 경계 수익률/EDGE/rolling은 UNKNOWN 또는 재기준화. Yahoo WS 실제 심볼 수신 검증 전 fallback을 가동하지 않는다.
+- WTI/Brent는 각각 Binance WS CLUSDT/BZUSDT를 최우선으로, **실제 전송 장애 시에만 Yahoo Chart HTTP CL=F/BZ=F** fallback. Binance 정상 복구 시 우선 원본으로 복귀하고 사유·시각·원본을 기록한다. 정규 휴장과 장애를 구분한다. Yahoo USD 선물과 Binance USDT 연동 영구선물은 별도 series, 상품·단위·계약·지연을 표시하고 전환 경계 수익률/EDGE/rolling은 UNKNOWN 또는 재기준화. 승인된 Chart 요청 외 Yahoo 원유 WS는 호출하지 않는다.
 - NVDA/QLD WS day_volume 로컬 1Hz 기록, 후행/예상 PER·PBR 일별, ROE 실적 발표 후, 확정 OHLCV 기반 SMA 5/20/60/120/200 및 EMA 12/26, 최근 5/10/20 실제 거래 세션 고저가를 유지한다. ETF 기업 재무비율은 결측. NQ=F 지연 1분봉 비교도 유지.
 - yfinance HTTP 구현은 기존 명세대로 복원하는 방향으로 확정한다. 최초 과거 OHLCV 일괄 확보 후 증분 수집(일봉 확정 후 거래일 1회, 정정·분할·배당 및 워밍업 보존), 캐시·single-flight·bounded request/concurrency/timeout, 429 Retry-After/backoff 및 403 중단, UI refresh와 정기 외부 호출 분리. 내부 재시도/쿠키 요청 포함 실제 호출량 제어 검증 필요. 개인·연구·교육·비영리, 제3자 재배포 금지 및 기존 권한 게이트 유지. 개발 구현과 공급자 운영 허용 여부는 별개.
 
@@ -25,8 +29,8 @@ Phase 3 개발 추가 (2026-11-30, 운영 승인 아님): 0045에서 NVDA/QLD �
 | 금 가격 동향 | **Binance Futures WS** `XAUUSDT@aggTrade` | `GOLD_BINANCE_PERP` | Binance TradFi 금 연동 영구선물 **USDT 기준** |
 | 은 가격 동향 | **Binance Futures WS** `XAGUSDT@aggTrade` | `SILVER_BINANCE_PERP` | 은 연동 USDT 영구선물 |
 | 구리 가격 동향 | **Binance Futures WS** `COPPERUSDT@aggTrade` | `COPPER_BINANCE_PERP` | 구리 연동 USDT 영구선물 |
-| WTI 가격 동향 | **Binance Futures WS** `CLUSDT@aggTrade`; 실패 시 Yahoo WS `CL=F` | `WTI_BINANCE_PERP`; Yahoo 별도 시계열 | Binance 원유 연동 영구선물 USDT / Yahoo USD 만기선물, fallback 미검증 |
-| Brent 가격 동향 | **Binance Futures WS** `BZUSDT@aggTrade`; 실패 시 Yahoo WS `BZ=F` | `BRENT_BINANCE_PERP`; Yahoo 별도 시계열 | Binance Brent 연동 영구선물 USDT / Yahoo USD 만기선물, fallback 미검증 |
+| WTI 가격 동향 | **Binance Futures WS** `CLUSDT@aggTrade`; 실제 연결 실패 시 **Yahoo Chart HTTP** `CL=F` | `WTI_BINANCE_PERP` / `WTI_YAHOO_FUTURES_HISTORY` | Binance 연동 영구선물 USDT / Yahoo 지연 선물 USD/bbl; Yahoo 원유 WS 폐지 |
+| Brent 가격 동향 | **Binance Futures WS** `BZUSDT@aggTrade`; 실제 연결 실패 시 **Yahoo Chart HTTP** `BZ=F` | `BRENT_BINANCE_PERP` / `BRENT_YAHOO_FUTURES_HISTORY` | Binance 연동 영구선물 USDT / Yahoo 지연 선물 USD/bbl; Yahoo 원유 WS 폐지 |
 | 비트코인 | **Binance Spot WS** `BTCUSDT@trade` | `BITCOIN_BINANCE_SPOT` | Binance BTC/USDT 현물 **USDT 기준** |
 | 미국 개별주식 PER·PBR·ROE | **yfinance `Ticker.info` 후행/예상 PER·PBR·ROE 스냅샷** | `EQUITY_PER_TTM`, `EQUITY_PER_FORWARD`, `EQUITY_PBR`, `EQUITY_ROE` | 일별/실적 갱신시점 분리, ETF 결측 기본. [명세](./YFinance_Valuation_and_Moving_Averages.md) |
 | 이동평균선(SMA·EMA) | **yfinance OHLCV로 로컬 산출** | `SMA_N`, `EMA_N` + interval | 확정 일봉/분봉 기준, 조정종가·워밍업 및 백테스트 시점 보존. [명세](./YFinance_Valuation_and_Moving_Averages.md) |

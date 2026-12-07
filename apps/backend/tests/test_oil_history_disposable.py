@@ -122,13 +122,8 @@ def test_oil_history_disposable(monkeypatch):
             raise StreamFailure("injected primary disconnect; no Binance network")
             yield  # pragma: no cover
 
-        async def forbidden(oil, permit):
-            pytest.fail("Yahoo WS is deferred")
-            yield  # pragma: no cover
-
         kwargs = dict(
             primary=disconnected,
-            fallback=forbidden,
             yahoo_evidence=EVIDENCE,
             calendar_enabled=True,
             history_contract=contract,
@@ -229,15 +224,10 @@ def test_oil_history_disposable(monkeypatch):
                 permit()
                 raise FetchError(429, "600")
 
-            # Force open-session branch without ever opening a live socket.
+            # Force open-session Chart-only branch; no Yahoo WS exists.
             monkeypatch.setattr("autoaxe.application.oil_fallback.market_open", lambda now: True)
 
-            async def quiet(oil, permit):
-                permit()
-                if False:
-                    yield
-
             reset_slots(OIL["WTI"][1], OIL["BRENT"][1], *HISTORY.values())
-            assert run("WTI", fallback=quiet, history_fetch=limited) == "fallback_http_error"
-            assert run("BRENT", fallback=quiet, history_fetch=limited) == "fallback_cooldown"
+            assert run("WTI", history_fetch=limited) == "fallback_http_error"
+            assert run("BRENT", history_fetch=limited) == "permission_changed"
         print("OIL_HISTORY_DB_API_PASS", flush=True)

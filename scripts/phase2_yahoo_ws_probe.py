@@ -1,7 +1,7 @@
 """Opt-in, no-persistence Yahoo WS diagnostics; not a production data collector.
 
     apps/backend/.venv/Scripts/python.exe scripts/phase2_yahoo_ws_probe.py \
-        --allow-live-yahoo --symbols ^VIX CL=F BZ=F --seconds 50
+        --allow-live-yahoo --symbols ^VIX NVDA --seconds 50
 
 No Yahoo HTTP requests, retries, redirects, proxies, DB writes, trading,
 full provider payloads or exact quote prices in diagnostic output.
@@ -22,7 +22,8 @@ from websockets.exceptions import InvalidStatus, WebSocketException
 from yfinance.pricing_pb2 import PricingData
 
 URL = "wss://streamer.finance.yahoo.com/?version=2"
-ALLOWED = frozenset({"^VIX", "CL=F", "BZ=F", "NVDA", "QLD"})
+# Oil Yahoo WebSocket probes retired: WTI and Brent use HTTP-only contingency.
+ALLOWED = frozenset({"^VIX", "NVDA", "QLD"})
 MAX_BYTES = 64_000
 
 

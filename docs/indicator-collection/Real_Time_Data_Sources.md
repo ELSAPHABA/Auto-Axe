@@ -8,8 +8,8 @@
 | 금 연동 가격 | `wss://fstream.binance.com/market/stream?streams=xauusdt@aggTrade` | Binance `XAUUSDT` TradFi 영구선물 체결 |
 | 은 연동 가격 | `wss://fstream.binance.com/market/stream?streams=xagusdt@aggTrade` | Binance 은 연동 영구선물 체결 |
 | 구리 연동 가격 | `wss://fstream.binance.com/market/stream?streams=copperusdt@aggTrade` | Binance 구리 연동 영구선물 체결 |
-| WTI 연동 가격 | `wss://fstream.binance.com/market/stream?streams=clusdt@aggTrade` | Binance `CLUSDT` 영구선물 체결; 연결 실패 시 별도 Yahoo CL=F WS/History [보조 경로](./YAHOO_OIL_HYBRID_20261206.md) |
-| Brent 연동 가격 | `wss://fstream.binance.com/market/stream?streams=bzusdt@aggTrade` | Binance `BZUSDT` 영구선물 체결; 연결 실패 시 별도 Yahoo BZ=F WS/History [보조 경로](./YAHOO_OIL_HYBRID_20261206.md) |
+| WTI 연동 가격 | `wss://fstream.binance.com/market/stream?streams=clusdt@aggTrade` | Binance `CLUSDT` 영구선물 체결; 실제 연결 장애 시 별도 Yahoo `CL=F` Chart **HTTP 전용** [보조 경로](./YAHOO_OIL_HYBRID_20261206.md) |
+| Brent 연동 가격 | `wss://fstream.binance.com/market/stream?streams=bzusdt@aggTrade` | Binance `BZUSDT` 영구선물 체결; 실제 연결 장애 시 별도 Yahoo `BZ=F` Chart **HTTP 전용** [보조 경로](./YAHOO_OIL_HYBRID_20261206.md) |
 | 비트코인 | `wss://data-stream.binance.vision/stream?streams=btcusdt@trade` | Binance Spot BTC/USDT 체결 |
 | Binance 선물 롱숏 4종 | 공개 REST 최소 5분 집계 | 계정·포지션·Taker 거래량 지표, WS 틱 아님. [상세](./Binance_Metals_LongShort_20261123.md) |
 | 나스닥 100 지수 연동 영구선물 | MEXC Futures `NAS100_USDT` WebSocket (Protobuf), 별도 5분 REST | 주말 실제 REST/WS 수신·파싱 및 PostgreSQL·인증 API 확인. Linux 재기동 검증 기록 별도, 운영 승인 미수행. 실제 CME NQ와 별개. [검증 기록](./MEXC_NAS100_LIVE_20261206.md) |
