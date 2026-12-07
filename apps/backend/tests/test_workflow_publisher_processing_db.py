@@ -20,11 +20,14 @@ from autoaxe.domain.canonical import canonical_sha256
 from autoaxe.domain.market import Candidate
 from autoaxe.entrypoints.workflow_publisher_delivery_cli import run_once as deliver
 from autoaxe.entrypoints.workflow_publisher_processing_cli import run_once as process
+from autoaxe.infrastructure import market_publisher_journal as journal
 from autoaxe.infrastructure import workflow_interrupt_receipts as receipts
+from autoaxe.infrastructure import workflow_market_ingress as ingress
 from autoaxe.infrastructure import workflow_mixed_sequence as sequence
 from autoaxe.infrastructure import workflow_publisher_capture as publisher
 from autoaxe.infrastructure import workflow_publisher_delivery as delivery
 from autoaxe.infrastructure import workflow_publisher_processing as processing
+from autoaxe.infrastructure import workflow_publisher_recovery as recovery
 from autoaxe.infrastructure import workflow_scalar_interrupt as interrupt
 from autoaxe.infrastructure import workflow_store as store
 from autoaxe.infrastructure.db_bootstrap import provision
@@ -370,11 +373,14 @@ def test_publisher_workflow_completion_requires_saved_outcome_and_acked_original
         anchored_enrollment_hash = canonical_sha256(anchored_proof.model_dump(mode="json"))
         with psycopg.connect(mw) as conn:
             genesis_original = conn.execute(
-                "SELECT series_id,series_version,event_id::text,envelope_hash "
+                "SELECT series_id,series_version,event_id::text,envelope "
                 "FROM market.publisher_journal_events WHERE ordinal=1"
             ).fetchone()
             assert genesis_original is not None
-        seed_sid, seed_version, seed_event_id, seed_envelope_hash = genesis_original
+        seed_sid, seed_version, seed_event_id, seed_envelope = genesis_original
+        seed_envelope_hash = canonical_sha256(
+            ObservationEvent.model_validate(seed_envelope).model_dump(mode="json")
+        )
         guarded = items[1].model_copy(
             update={
                 "run_id": anchored_run,
@@ -464,6 +470,264 @@ def test_publisher_workflow_completion_requires_saved_outcome_and_acked_original
                 (anchored_run,),
             ).fetchone()
         assert verified == (2,)
+
+        def recovery_audit() -> recovery.Audited:
+            with psycopg.connect(dry) as mode:
+                mode.execute(
+                    "SELECT 1 FROM workflow.runs WHERE run_id=%s FOR UPDATE", (anchored_run,)
+                )
+                with psycopg.connect(mr) as market:
+                    ingress.market_snapshot(market)
+                    return recovery.audit(
+                        mode, market, run_id=anchored_run, now=store.db_now(market)
+                    )
+
+        with psycopg.connect(mr) as market:
+            ingress.market_snapshot(market)
+            source = journal.read_committed(market, after=1, limit=1).entries[0]
+            ref = guarded.event_origin
+            assert ref is not None
+            assert (source.ordinal, source.event_id, source.series_id, source.series_version) == (
+                2,
+                ref.event_id,
+                ref.series_id,
+                ref.series_version,
+            )
+            assert source.envelope_hash != ref.envelope_hash
+        assert recovery_audit().receipts == 1
+        assert recovery_audit().outcomes == 1
+        with psycopg.connect(admin, dbname="autoaxe_dry_run") as conn:
+            conn.execute(
+                "UPDATE workflow.committed_interrupt_receipt_outcomes "
+                "SET outcome_hash=%s WHERE run_id=%s AND ordinal=1",
+                ("0" * 64, anchored_run),
+            )
+        with pytest.raises(store.Conflict, match="recovery outcome mismatch"):
+            recovery_audit()
+        with psycopg.connect(admin, dbname="autoaxe_dry_run") as conn:
+            conn.execute(
+                "UPDATE workflow.committed_interrupt_receipt_outcomes SET outcome_hash=%s "
+                "WHERE run_id=%s AND ordinal=1",
+                (receipts.digest(guarded_outcome), anchored_run),
+            )
+            conn.execute(
+                "UPDATE workflow.committed_interrupt_receipts SET receipt_hash=%s "
+                "WHERE run_id=%s AND ordinal=1",
+                ("0" * 64, anchored_run),
+            )
+        with pytest.raises(store.Conflict, match="interrupt receipt integrity"):
+            recovery_audit()
+        with psycopg.connect(admin, dbname="autoaxe_dry_run") as conn:
+            conn.execute(
+                "UPDATE workflow.committed_interrupt_receipts SET receipt_hash=%s "
+                "WHERE run_id=%s AND ordinal=1",
+                (receipts.digest(guarded), anchored_run),
+            )
+
+        # An additional Publisher original was already received and Acked
+        # above, but remains unevaluated. Audit accepts an actual pending
+        # suffix, never manufactures its Outcome or advances the Run cursor.
+        with psycopg.connect(mw) as market:
+            raw = market.execute(
+                "SELECT envelope FROM market.publisher_journal_events WHERE ordinal=3"
+            ).fetchone()
+            assert raw is not None
+            third = ObservationEvent.model_validate(raw[0])
+            third_evidence = market.execute(
+                "SELECT e.payload_hash,o.permission_version,o.mapping_version,o.ingested_at "
+                "FROM market.source_events e JOIN market.observations o "
+                "ON (o.partition_at,o.observation_id)=(e.partition_at,e.observation_id) "
+                "WHERE e.observation_id=%s AND e.series_id=%s",
+                (third.payload.observation_id, third.series_id),
+            ).fetchone()
+            assert third_evidence is not None
+            third_as_of = market.execute("SELECT clock_timestamp()").fetchone()[0]
+        third_ref = sequence.ScalarRef(
+            series_id=third.series_id,
+            series_version=third.aggregate_version,
+            observation_id=third.payload.observation_id,
+            event_id=third.event_id,
+            revision=third.payload.revision,
+            permission_version=third_evidence[1],
+            mapping_version=third_evidence[2],
+            source_event_at=third.source_event_at,
+            available_at=third.available_at,
+            ingested_at=third_evidence[3],
+            envelope_hash=canonical_sha256(third.model_dump(mode="json")),
+            payload_hash=third_evidence[0],
+        )
+        followup = receipts.Receipt(
+            run_id=anchored_run,
+            ordinal=2,
+            as_of=third_as_of,
+            enrollment_hash=anchored_enrollment_hash,
+            previous_hash=receipts.digest(guarded),
+            active=True,
+            scalars={third_ref.series_id: third_ref},
+            groups=(),
+            event_origin=third_ref,
+        )
+        with psycopg.connect(admin, dbname="autoaxe_dry_run") as conn:
+            conn.execute(
+                "INSERT INTO workflow.committed_interrupt_receipts "
+                "(run_id,ordinal,as_of,receipt,receipt_hash) VALUES (%s,2,%s,%s,%s)",
+                (
+                    anchored_run,
+                    followup.as_of,
+                    Jsonb(followup.model_dump(mode="json")),
+                    receipts.digest(followup),
+                ),
+            )
+        assert recovery_audit() == recovery.Audited(2, 1, 3, False)
+        with psycopg.connect(admin, dbname="autoaxe_dry_run") as conn:
+            conn.execute(
+                "UPDATE workflow.committed_interrupt_receipts SET receipt_hash=%s "
+                "WHERE run_id=%s AND ordinal=1",
+                ("0" * 64, anchored_run),
+            )
+        with pytest.raises(store.Conflict, match="interrupt receipt integrity"):
+            recovery_audit()
+        with psycopg.connect(admin, dbname="autoaxe_dry_run") as conn:
+            conn.execute(
+                "UPDATE workflow.committed_interrupt_receipts SET receipt_hash=%s "
+                "WHERE run_id=%s AND ordinal=1",
+                (receipts.digest(guarded), anchored_run),
+            )
+
+        # A separate anchored Run whose first saved Stop was already
+        # evaluated passes a read-only audit, but an injected later Receipt
+        # must fail the Stop-first audit even if its own hash is valid.
+        terminal_run = "session80-anchored-stop"
+        terminal_proof = anchored_proof.model_copy(update={"run_id": terminal_run})
+        terminal_enrollment_hash = canonical_sha256(terminal_proof.model_dump(mode="json"))
+        terminal_receipt = guarded.model_copy(
+            update={
+                "run_id": terminal_run,
+                "enrollment_hash": terminal_enrollment_hash,
+            }
+        )
+        terminal_receipt_hash = receipts.digest(terminal_receipt)
+        terminal_evidence = {"interrupt_receipt_hash": terminal_receipt_hash}
+        terminal_evidence_hash = canonical_sha256(terminal_evidence)
+        terminal_outcome = receipts.Outcome(
+            run_id=terminal_run,
+            ordinal=1,
+            receipt_hash=terminal_receipt_hash,
+            result="stopped",
+            terminal_hash=terminal_evidence_hash,
+        )
+        with psycopg.connect(admin, dbname="autoaxe_dry_run") as conn:
+            conn.execute(
+                "INSERT INTO workflow.runs "
+                "(run_id,owner_ref,workflow_id,workflow_version,payload_hash,definition,state) "
+                "VALUES (%s,%s,'session80-stop',1,%s,%s,%s)",
+                (terminal_run, owner, "0" * 64, Jsonb({}), Jsonb({})),
+            )
+            conn.execute(
+                "INSERT INTO workflow.committed_mixed_workers "
+                "(run_id,auth_version,policy_hash,refresh_scope,intent_enabled,"
+                "interrupt_baseline_required) VALUES (%s,1,%s,'ratios',true,true)",
+                (terminal_run, policy_hash),
+            )
+            conn.execute(
+                "INSERT INTO workflow.committed_interrupt_enrollments "
+                "(run_id,proof,proof_hash) VALUES (%s,%s,%s)",
+                (
+                    terminal_run,
+                    Jsonb(terminal_proof.model_dump(mode="json")),
+                    terminal_enrollment_hash,
+                ),
+            )
+            conn.execute(
+                "INSERT INTO workflow.publisher_capture_anchors "
+                "(run_id,consumer,start_publisher_ordinal,seed_series_id,"
+                "seed_series_version,seed_event_id,seed_envelope_hash,"
+                "enrollment_hash,anchor_hash) VALUES (%s,%s,1,%s,%s,%s,%s,%s,%s)",
+                (
+                    terminal_run,
+                    delivery.CONSUMER,
+                    seed_sid,
+                    seed_version,
+                    seed_event_id,
+                    seed_envelope_hash,
+                    terminal_enrollment_hash,
+                    publisher.anchor_hash(
+                        terminal_run,
+                        1,
+                        seed_sid,
+                        seed_version,
+                        seed_event_id,
+                        seed_envelope_hash,
+                        terminal_enrollment_hash,
+                    ),
+                ),
+            )
+            conn.execute(
+                "INSERT INTO workflow.committed_interrupt_receipts "
+                "(run_id,ordinal,as_of,receipt,receipt_hash) VALUES (%s,1,%s,%s,%s)",
+                (
+                    terminal_run,
+                    terminal_receipt.as_of,
+                    Jsonb(terminal_receipt.model_dump(mode="json")),
+                    terminal_receipt_hash,
+                ),
+            )
+            conn.execute(
+                "INSERT INTO workflow.committed_mixed_interrupts "
+                "(run_id,as_of,approval_hash,authority_hash,evidence,evidence_hash) "
+                "VALUES (%s,%s,%s,%s,%s,%s)",
+                (
+                    terminal_run,
+                    terminal_receipt.as_of,
+                    terminal_proof.approval_hash,
+                    terminal_proof.authority_hash,
+                    Jsonb(terminal_evidence),
+                    terminal_evidence_hash,
+                ),
+            )
+            conn.execute(
+                "INSERT INTO workflow.committed_interrupt_receipt_outcomes "
+                "(run_id,ordinal,outcome,outcome_hash) VALUES (%s,1,%s,%s)",
+                (
+                    terminal_run,
+                    Jsonb(terminal_outcome.model_dump(mode="json")),
+                    receipts.digest(terminal_outcome),
+                ),
+            )
+
+        def terminal_audit() -> recovery.Audited:
+            with psycopg.connect(dry) as mode:
+                mode.execute(
+                    "SELECT 1 FROM workflow.runs WHERE run_id=%s FOR UPDATE",
+                    (terminal_run,),
+                )
+                with psycopg.connect(mr) as market:
+                    ingress.market_snapshot(market)
+                    return recovery.audit(
+                        mode, market, run_id=terminal_run, now=store.db_now(market)
+                    )
+
+        assert terminal_audit() == recovery.Audited(1, 1, 3, True)
+        terminal_suffix = followup.model_copy(
+            update={
+                "run_id": terminal_run,
+                "enrollment_hash": terminal_enrollment_hash,
+                "previous_hash": terminal_receipt_hash,
+            }
+        )
+        with psycopg.connect(admin, dbname="autoaxe_dry_run") as conn:
+            conn.execute(
+                "INSERT INTO workflow.committed_interrupt_receipts "
+                "(run_id,ordinal,as_of,receipt,receipt_hash) VALUES (%s,2,%s,%s,%s)",
+                (
+                    terminal_run,
+                    terminal_suffix.as_of,
+                    Jsonb(terminal_suffix.model_dump(mode="json")),
+                    receipts.digest(terminal_suffix),
+                ),
+            )
+        with pytest.raises(store.Conflict, match="Stop-first terminal mismatch"):
+            terminal_audit()
 
         # Admin-forged historical origin swapped to genesis version must NOT
         # be laundered into a "processed" anchored receipt. Earlier legitimate

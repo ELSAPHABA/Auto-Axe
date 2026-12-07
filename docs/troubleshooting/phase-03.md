@@ -1,5 +1,13 @@
 # Phase 3 트러블슈팅
 
+## TS-03-75 — Session 80 오래된 Publisher Receipt 체인 감사 누락과 서로 다른 JSON 해시 기준
+
+- **증상 / 영향:** Session79까지 보호 캡처와 Session76 Outcome 대사는 주로 최신 이전 Receipt/Checkpoint만 조사했다. 오래된 소비 완료 Receipt/Outcome의 무결성은 한 번에 전수 감사하지 않았고, 복구 또는 다음 캡처에 미검증 과거 증거가 남을 수 있었다. 새로운 PG17 감사 테스트 중 `publisher recovery publisher origin discontinuity`가 실제 발생.
+- **검증된 원인 1:** 마이그레이션0068의 Journal은 PostgreSQL `encode(sha256(convert_to(NEW.envelope::text,'UTF8')),'hex')`로 **DB JSONB::text byte string**을 해싱한다. 기존 `ScalarRef.envelope_hash`는 `canonical_sha256(ObservationEvent.model_dump(mode="json"))`으로 **Python typed canonical JSON**을 해싱한다. 이 둘은 순서/공백/시간 표현 등이 달라 원칙적으로 동일 해시가 아니다. 기존 Session77 `verify_next`와 이전 테스트는 잘못 동일하다고 전제했으며, 실신호를 거부할 수 있었다. Session80은 둘 중 하나를 신뢰하지 않거나 생략하는 대신 **원본 DB envelope를 각각의 기준으로 독립 검증**한다. Inbox/Ack/Journal끼리는 DB 해시, ScalarRef/Enrollment seed는 typed 해시를 사용한다.
+- **검증된 원인 2:** `receipts.bounds/pending`와 `workflow_publisher_processing.reconcile`의 기본 검증은 Run 전수 기록보다는 끝쪽 범위에 집중했다. 오래된 중간 연결/Outcome의 변조는 다음 캡처에서 검출되지 않을 수 있다.
+- **수정:** 신규 `workflow_publisher_recovery.audit`는 DRY_RUN Run 잠금 + Market RR read-only 내에서 `0071` seed부터 최대 **128개** 모든 Receipt/Outcome/원본/Inbox/Ack/terminal을 연속 재검사한다. Anchor Run의 `--capture-next-publisher-event`와 `--interrupt-only`는 이 preflight에 실패하면 새 Receipt 또는 Stop 결과를 쓰지 않는다. 독립 `--audit-publisher-recovery --once`는 audit counts만 출력하고 어디에도 cursor/Outcome/Intent를 생성하지 않는다. 제한 초과 시 전체 prefix를 생략하지 않고 Conflict로 거부. Receipt 0개인 최초 등록 Run은 Inbox/Ack 초기화 없이도 빈 체인 확인만 가능하다(주문 준비 완료가 아님).
+- **테스트/잔여:** 폐기 PostgreSQL17에서 두 해시 값이 실제 다름을 명시 확인하고 정확한 원본 비교 성공, typed 해시 위조 실패, 오래된 Receipt/Outcome 해시 변조 탐지와 pending suffix 허용을 검증한다. 전체 통합 회귀/정적 결과는 [Session80](../../.ai-context/phases/phase-03/2026-12-07-80.md) 참고. 과거 Group/collector health를 재구성하지 못하며 128개 초과 시 운영 가능한 chunk audit가 필요하다. 실제 Provider/브로커/운영 자동화는 이 수정으로 허용되지 않는다.
+
 ## TS-03-74 — Session 79 Publisher로 등록한 Run에서 Unfenced 캡처 옵션 우회
 
 - **증상/실제 코드 경로:** Session78의 `0071 publisher_capture_anchors`를 보유한 Run이라도 기존 `--capture-interrupt`/Market/Group/Mixed 다른 이벤트 수집 옵션 또는 기존 자동 평가가 유지되어 있었다. 이후 Session77 보호 경로로 돌아오면 Receipt 순번/원본 불일치가 검출될 수 있지만, 그 전에 **원본 확인 없는 새 Receipt 또는 독립 평가**가 DRY_RUN에 기록될 가능성이 있어 Stop-first 완전성을 주장할 수 없었다.

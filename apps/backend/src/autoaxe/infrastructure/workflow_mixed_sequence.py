@@ -1725,6 +1725,10 @@ def replay(
             interrupt_only=interrupt_only,
         )
     now = ingress.market_snapshot(market)
+    if publisher_armed and (capture_publisher_event or interrupt_only):
+        from autoaxe.infrastructure import workflow_publisher_recovery as publisher_recovery
+
+        publisher_recovery.audit(mode, market, run_id=run_id, now=now)
     target = mode.execute(
         "SELECT ordinal FROM workflow.committed_mixed_history WHERE run_id=%s AND request_id=%s",
         (run_id, request_id),

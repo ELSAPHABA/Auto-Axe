@@ -41,6 +41,7 @@ def run_once(
     capture_mixed_event: bool = False,
     capture_multi_group_event: bool = False,
     audit_multi_group_recovery: bool = False,
+    audit_publisher_recovery: bool = False,
 ) -> str:
     if (
         sum(
@@ -56,6 +57,7 @@ def run_once(
                 capture_mixed_event,
                 capture_multi_group_event,
                 audit_multi_group_recovery,
+                audit_publisher_recovery,
             )
         )
         > 1
@@ -88,7 +90,7 @@ def run_once(
             mode.execute("SET LOCAL statement_timeout='5s'")
             mode.execute("SET LOCAL transaction_timeout='15s'")
             payload, fixture = store._run(mode, owner, run_id, digest)
-            if fixture.stopped:
+            if fixture.stopped and not audit_publisher_recovery:
                 return "stopped"
             with psycopg.connect(market_dsn, connect_timeout=3) as market:
                 managed = mode.execute(
@@ -151,6 +153,28 @@ def run_once(
                         raise store.Conflict("recovery audit requires enrolled action run")
                     sequence.audit_multi_group_recovery(mode, market, payload, run_id, row[0])
                     return "receipt_chain_verified"
+                if audit_publisher_recovery:
+                    from autoaxe.infrastructure import workflow_market_ingress as ingress
+                    from autoaxe.infrastructure import workflow_publisher_recovery as recovery
+                    from autoaxe.infrastructure import workflow_scalar_interrupt as interrupt
+
+                    if managed is None or not managed[3]:
+                        raise store.Conflict("publisher audit requires enrolled action run")
+                    now = ingress.market_snapshot(market)
+                    saved = interrupt.read_enrollment_seed(mode, payload, run_id, row[0], now)
+                    if saved is None:
+                        raise store.Conflict("publisher audit requires immutable enrollment")
+                    proof, seed = saved
+                    if (
+                        sequence.authority(market, payload, sequence.normalized(seed.policies, now))
+                        != proof.authority_hash
+                    ):
+                        raise PermissionDenied("publisher audit authority changed")
+                    audited = recovery.audit(mode, market, run_id=run_id, now=now)
+                    return (
+                        f"publisher_chain_verified receipts={audited.receipts} "
+                        f"outcomes={audited.outcomes} terminal={audited.terminal}"
+                    )
                 if (
                     interrupt_only
                     or capture_interrupt
@@ -349,6 +373,11 @@ def main() -> None:
         action="store_true",
         help="read-only bounded audit of committed multi-group receipt and market originals",
     )
+    lane.add_argument(
+        "--audit-publisher-recovery",
+        action="store_true",
+        help="read-only audit of an anchored Publisher Run's full bounded receipt FIFO",
+    )
     parser.add_argument("--once", action="store_true")
     parser.add_argument("--interval", type=int, default=5, choices=range(1, 61))
     parser.add_argument("--refresh-scope", choices=sorted(SCOPES))
@@ -361,6 +390,8 @@ def main() -> None:
     args = parser.parse_args()
     if args.audit_multi_group_recovery and not args.once:
         parser.error("recovery audit requires --once")
+    if args.audit_publisher_recovery and not args.once:
+        parser.error("publisher recovery audit requires --once")
     if args.capture_next_publisher_event and not args.once:
         parser.error("publisher fenced capture requires --once")
     if args.publisher_fenced_enroll and (
@@ -395,6 +426,7 @@ def main() -> None:
                 capture_mixed_event=args.capture_next_mixed_event,
                 capture_multi_group_event=args.capture_next_multi_group_event,
                 audit_multi_group_recovery=args.audit_multi_group_recovery,
+                audit_publisher_recovery=args.audit_publisher_recovery,
                 poll_scope=args.refresh_scope,
                 intent_enabled=args.dry_run_intents,
                 dispatch_dsn=os.getenv("AUTOAXE_MARKET_RUNTIME_DSN")

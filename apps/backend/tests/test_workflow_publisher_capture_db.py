@@ -15,6 +15,7 @@ from psycopg.types.json import Jsonb
 from test_workflow_db import IMAGE
 from testcontainers.postgres import PostgresContainer
 
+from autoaxe.adapters.contracts import ObservationEvent
 from autoaxe.domain.canonical import canonical_sha256
 from autoaxe.domain.market import Candidate
 from autoaxe.infrastructure import workflow_market_ingress as ingress
@@ -89,16 +90,18 @@ def test_next_publisher_event_requires_committed_ack_and_unbroken_origin(monkeyp
                     delivery.acknowledge(committed, market)
 
         def check(origin: tuple[str, int, str], previous: object | None = None) -> int:
-            with psycopg.connect(dry) as committed:
-                saved = committed.execute(
-                    "SELECT envelope_hash FROM workflow.publisher_reference_inbox "
-                    "WHERE consumer=%s AND event_id=%s",
-                    (delivery.CONSUMER, origin[2]),
-                ).fetchone()
-            witnessed_hash = str(saved[0]) if saved else "0" * 64
             with psycopg.connect(dry) as mode:
                 with psycopg.connect(mr) as market:
                     ingress.market_snapshot(market)
+                    original = market.execute(
+                        "SELECT envelope FROM market.workflow_observation_events "
+                        "WHERE series_id=%s AND series_version=%s AND event_id::text=%s",
+                        origin,
+                    ).fetchone()
+                    assert original is not None
+                    witnessed_hash = canonical_sha256(
+                        ObservationEvent.model_validate(original[0]).model_dump(mode="json")
+                    )
                     return fence.verify_next(
                         mode,
                         market,
@@ -160,9 +163,12 @@ def test_next_publisher_event_requires_committed_ack_and_unbroken_origin(monkeyp
             with psycopg.connect(mr) as market, psycopg.connect(dry) as mode:
                 ingress.market_snapshot(market)
                 original = market.execute(
-                    "SELECT envelope_hash FROM market.publisher_journal_events WHERE ordinal=1"
+                    "SELECT envelope FROM market.publisher_journal_events WHERE ordinal=1"
                 ).fetchone()
                 assert original is not None
+                typed_seed_hash = canonical_sha256(
+                    ObservationEvent.model_validate(original[0]).model_dump(mode="json")
+                )
                 fence._record_verified_anchor(
                     mode,
                     market,
@@ -171,7 +177,7 @@ def test_next_publisher_event_requires_committed_ack_and_unbroken_origin(monkeyp
                         series_id=seed[0],
                         series_version=seed[1],
                         event_id=seed[2],
-                        envelope_hash=original[0],
+                        envelope_hash=typed_seed_hash,
                     ),
                 )
                 raise RuntimeError("genesis-rollback")
@@ -183,10 +189,16 @@ def test_next_publisher_event_requires_committed_ack_and_unbroken_origin(monkeyp
 
         with psycopg.connect(mr) as market, psycopg.connect(dry) as mode:
             ingress.market_snapshot(market)
-            seed_hash = market.execute(
-                "SELECT envelope_hash FROM market.publisher_journal_events WHERE ordinal=1"
+            seed_row = market.execute(
+                "SELECT envelope,envelope_hash FROM market.publisher_journal_events WHERE ordinal=1"
             ).fetchone()
-            assert seed_hash is not None
+            assert seed_row is not None
+            typed_seed_hash = canonical_sha256(
+                ObservationEvent.model_validate(seed_row[0]).model_dump(mode="json")
+            )
+            # Different serialization protocols; both hashes have their
+            # own verifiable, immutable original and are not interchangeable.
+            assert typed_seed_hash != seed_row[1]
             assert (
                 fence._record_verified_anchor(
                     mode,
@@ -196,7 +208,7 @@ def test_next_publisher_event_requires_committed_ack_and_unbroken_origin(monkeyp
                         series_id=seed[0],
                         series_version=seed[1],
                         event_id=seed[2],
-                        envelope_hash=seed_hash[0],
+                        envelope_hash=typed_seed_hash,
                     ),
                 )
                 == 1
@@ -219,6 +231,17 @@ def test_next_publisher_event_requires_committed_ack_and_unbroken_origin(monkeyp
             check(first)
         ack()
         assert check(first) == 2
+        with psycopg.connect(dry) as mode, psycopg.connect(mr) as market:
+            ingress.market_snapshot(market)
+            with pytest.raises(store.Conflict, match="typed original hash"):
+                fence.verify_next(
+                    mode,
+                    market,
+                    run_id=run_id,
+                    candidate=first,
+                    envelope_hash="0" * 64,
+                    previous=None,
+                )
         # Privileged fixture tampering is detected before a new receipt.
         with psycopg.connect(admin, dbname="autoaxe_dry_run") as conn:
             conn.execute(
@@ -235,7 +258,7 @@ def test_next_publisher_event_requires_committed_ack_and_unbroken_origin(monkeyp
                 "UPDATE workflow.publisher_capture_anchors SET anchor_hash=%s WHERE run_id=%s",
                 (
                     fence.anchor_hash(
-                        run_id, 1, seed[0], seed[1], seed[2], seed_hash[0], proof_hash
+                        run_id, 1, seed[0], seed[1], seed[2], typed_seed_hash, proof_hash
                     ),
                     run_id,
                 ),
@@ -285,10 +308,14 @@ def test_next_publisher_event_requires_committed_ack_and_unbroken_origin(monkeyp
             mixed_event_witness=None,
             multi_group_event_witness=None,
         )
-        with psycopg.connect(dry) as conn:
-            prior_first.event_origin.envelope_hash = conn.execute(
-                "SELECT envelope_hash FROM workflow.publisher_reference_inbox WHERE ordinal=2"
-            ).fetchone()[0]
+        with psycopg.connect(mr) as market:
+            original_first = market.execute(
+                "SELECT envelope FROM market.publisher_journal_events WHERE ordinal=2"
+            ).fetchone()
+            assert original_first is not None
+            prior_first.event_origin.envelope_hash = canonical_sha256(
+                ObservationEvent.model_validate(original_first[0]).model_dump(mode="json")
+            )
         assert check(second, prior_first) == 3
 
         third = publish(3)

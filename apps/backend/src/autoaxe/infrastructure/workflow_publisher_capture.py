@@ -9,7 +9,9 @@ from dataclasses import dataclass
 from typing import Any
 
 from psycopg import Connection
+from pydantic import ValidationError
 
+from autoaxe.adapters.contracts import ObservationEvent
 from autoaxe.domain.canonical import canonical_sha256
 from autoaxe.infrastructure import market_publisher_journal as journal
 from autoaxe.infrastructure import workflow_interrupt_receipts as receipts
@@ -109,6 +111,40 @@ def anchor_hash(
     )
 
 
+def verify_typed_original(
+    market: Connection[Any],
+    *,
+    ordinal: int,
+    event_id: str,
+    sid: str,
+    version: int,
+    typed_hash: str,
+) -> None:
+    """Verify typed ScalarRef in a separate domain from the JSONB publisher hash.
+
+    PostgreSQL JSONB::text and Python canonical model JSON need not have
+    identical byte serialization. Both identities must bind to one event.
+    """
+    row = market.execute(
+        "SELECT envelope FROM market.publisher_journal_events "
+        "WHERE ordinal=%s AND event_id::text=%s",
+        (ordinal, event_id),
+    ).fetchone()
+    if row is None:
+        raise store.Conflict("publisher typed original missing")
+    try:
+        event = ObservationEvent.model_validate(row[0])
+    except ValidationError as exc:
+        raise store.Conflict("publisher typed original malformed") from exc
+    if canonical_sha256(event.model_dump(mode="json")) != typed_hash or (
+        event.event_id,
+        event.series_id,
+        event.aggregate_id,
+        event.aggregate_version,
+    ) != (event_id, sid, sid, version):
+        raise store.Conflict("publisher typed original hash or source mismatch")
+
+
 def _record_verified_anchor(
     mode: Connection[Any],
     market: Connection[Any],
@@ -139,6 +175,24 @@ def _record_verified_anchor(
     checked = journal.read_committed(market, after=max(0, head - 1), limit=1)
     if checked.head_ordinal != head or len(checked.entries) != (1 if head else 0):
         raise store.Conflict("publisher capture genesis original missing")
+    original_seed = market.execute(
+        "SELECT envelope FROM market.workflow_observation_events "
+        "WHERE series_id=%s AND series_version=%s AND event_id::text=%s",
+        (source.series_id, source.series_version, source.event_id),
+    ).fetchone()
+    if original_seed is None:
+        raise store.Conflict("publisher capture genesis seed original missing")
+    try:
+        pinned_seed = ObservationEvent.model_validate(original_seed[0])
+    except ValidationError as exc:
+        raise store.Conflict("publisher capture genesis seed malformed") from exc
+    if canonical_sha256(pinned_seed.model_dump(mode="json")) != source.envelope_hash or (
+        pinned_seed.event_id,
+        pinned_seed.series_id,
+        pinned_seed.aggregate_version,
+        pinned_seed.aggregate_id,
+    ) != (source.event_id, source.series_id, source.series_version, source.series_id):
+        raise store.Conflict("publisher capture genesis typed seed mismatch")
     enrolled_hash = canonical_sha256(proof.model_dump(mode="json"))
     digest = anchor_hash(
         proof.run_id,
@@ -255,8 +309,6 @@ def verify_next(
     if row is None or (row[1], row[2]) != (sid, version):
         raise store.Conflict("publisher capture original not durably received")
     ordinal, original_hash, stored_hash = int(row[0]), str(row[3]), str(row[4])
-    if original_hash != envelope_hash:
-        raise store.Conflict("publisher capture witnessed envelope hash mismatch")
     if ordinal > received or stored_hash != delivery.receipt_hash(
         ordinal, event_id, sid, version, original_hash
     ):
@@ -295,6 +347,14 @@ def verify_next(
         original.envelope_hash,
     ) != (ordinal, event_id, sid, version, original_hash):
         raise store.Conflict("publisher capture original journal tampered")
+    verify_typed_original(
+        market,
+        ordinal=ordinal,
+        event_id=event_id,
+        sid=sid,
+        version=version,
+        typed_hash=envelope_hash,
+    )
     # A later participating publisher event is not necessarily a relevant
     # Workflow change, but cannot be safely discarded as "not relevant"
     # without separately witnessed whole-Run readiness at that time.
@@ -325,18 +385,16 @@ def verify_next(
         if before is None or (
             before[1],
             before[2],
-            str(before[3]),
             str(before[4]),
         ) != (
             origin.series_id,
             origin.series_version,
-            origin.envelope_hash,
             delivery.receipt_hash(
                 int(before[0]),
                 origin.event_id,
                 origin.series_id,
                 origin.series_version,
-                origin.envelope_hash,
+                str(before[3]),
             ),
         ):
             raise store.Conflict("publisher capture previous origin not in inbox")
@@ -358,9 +416,17 @@ def verify_next(
             origin.event_id,
             origin.series_id,
             origin.series_version,
-            origin.envelope_hash,
+            str(before[3]),
         ):
             raise store.Conflict("publisher capture previous original tampered")
+        verify_typed_original(
+            market,
+            ordinal=previous_ordinal,
+            event_id=origin.event_id,
+            sid=origin.series_id,
+            version=origin.series_version,
+            typed_hash=origin.envelope_hash,
+        )
         earlier_ack = market.execute(
             "SELECT receipt_hash FROM market.publisher_reference_acks "
             "WHERE consumer=%s AND ordinal=%s AND event_id=%s",

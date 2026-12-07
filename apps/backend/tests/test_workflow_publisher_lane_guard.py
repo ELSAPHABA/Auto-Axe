@@ -9,6 +9,7 @@ import pytest
 from autoaxe.infrastructure import workflow_interrupt_receipts as receipts
 from autoaxe.infrastructure import workflow_mixed_sequence as sequence
 from autoaxe.infrastructure import workflow_publisher_capture as publisher
+from autoaxe.infrastructure import workflow_publisher_recovery as recovery
 from autoaxe.infrastructure import workflow_scalar_interrupt as interrupt
 from autoaxe.infrastructure import workflow_store as store
 
@@ -66,6 +67,22 @@ def test_replay_gates_each_unfenced_path_before_market_snapshot(monkeypatch):
         )
     assert enforce.call_count == 8
     market_snapshot.assert_not_called()
+
+    # A verified lane does not imply its older saved receipts are intact.
+    # Recovery must run before capture or Stop FIFO can write anything.
+    enforce.side_effect = None
+    enforce.return_value = True
+    market_snapshot.side_effect = None
+    market_snapshot.return_value = datetime.now(UTC)
+    preflight = Mock(side_effect=store.Conflict("publisher recovery older receipt tampered"))
+    monkeypatch.setattr(recovery, "audit", preflight)
+    receipt_append = Mock(side_effect=AssertionError("receipt appended before audit"))
+    monkeypatch.setattr(receipts, "append", receipt_append)
+    for flags in ({"capture_publisher_event": True}, {"interrupt_only": True}):
+        with pytest.raises(store.Conflict, match="older receipt tampered"):
+            replay(**flags)
+    assert preflight.call_count == 2
+    receipt_append.assert_not_called()
 
 
 def test_only_saved_fifo_is_consumed_without_new_current_snapshot(monkeypatch):

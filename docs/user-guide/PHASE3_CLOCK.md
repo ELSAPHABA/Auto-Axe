@@ -2,6 +2,18 @@
 
 이 기능은 **합성 DRY_RUN의 거래일 리셋 및 갱신 만료만** 수행한다. 외부 시장 데이터 조회, 공급자 갱신, 조건 달성 횟수 증가, 주문 Intent 생성 및 실제 주문 제출은 하지 않는다. 독립 worker 없이 수동 합성 재생을 계속 사용할 수 있다.
 
+## Session 80 — Publisher Run 전체 Receipt 복구 감사 (읽기 전용)
+
+Publisher Anchor를 등록한 private DRY_RUN Run은 이제 원본을 새로 수집하거나 기존 Stop Receipt를 평가하기 **전에**, 등록 이후 저장된 모든 Receipt/Outcome을 오래된 순서부터 재검사합니다. 별도 명시 명령도 제공합니다.
+
+```powershell
+apps/backend/.venv/Scripts/python.exe -m autoaxe.entrypoints.workflow_mixed_clock_cli <RUN_ID> --audit-publisher-recovery --once
+```
+
+기존 owner OIDC/import/Run 권한 및 `AUTOAXE_APP_RUNTIME_DSN`, `AUTOAXE_DRY_RUN_RUNTIME_DSN`, `AUTOAXE_MARKET_READ_DSN`, `AUTOAXE_OWNER_SUBJECT_REF`이 필요합니다. 원본 `0071` Anchor가 존재해야 하며 terminal Stop된 Run도 **읽기 전용 감사**는 가능합니다. 결과는 저장된 `receipts`, 이미 평가된 `outcomes`, `terminal` 상태를 알려주며 커서·Receipt·Outcome·Intent를 새로 생성하지 않습니다. 빈 Run은 Inbox/Ack가 아직 초기화되지 않았더라도 `0/0` 증거로 확인할 수 있습니다. 단, 이 결과는 현재 시장/Stop 승인이나 과거 상태 재생이 아닙니다.
+
+감사는 **최대 128개 Receipt**까지이며 이후는 `Conflict`로 차단합니다. 일시적으로 수집이 오래 밀렸거나 다른 원본이 사이에 발행되면 자동 건너뛰기·재등록·역산을 하지 않습니다. 그리고 Market Publisher Journal/Inbox/Ack의 PostgreSQL JSONB 해시와 현재 ScalarRef의 typed canonical 해시는 **서로 다른 해시 기준**이므로 직접 비교하지 않고 각자 검증된 원본에 결합됩니다. [Session80의 자세한 범위와 검증](../../.ai-context/phases/phase-03/2026-12-07-80.md).
+
 ## Session 79 — Publisher로 등록한 Run의 수집·평가 경로 제한
 
 Session78의 `--publisher-fenced-enroll`로 등록한 **Publisher Anchor 보유 Run**은 이제 수집 경로를 변경할 수 없습니다. 원본을 기록할 때는 `--capture-next-publisher-event --once`만 허용합니다. `--capture-interrupt`, `--capture-next-market-event`, Market vector, Group/Mixed, 일반 `--evaluate` 및 시계/자동 Worker 옵션은 이 Run에서 거부됩니다. 이 차단은 현재 Market 스냅샷을 취득하기 전에 적용됩니다. 구형 *미등록 Anchor* Run은 기존 명시적 옵션을 그대로 사용하지만, Anchor 없이 Publisher-capture를 사칭할 수는 없습니다.
