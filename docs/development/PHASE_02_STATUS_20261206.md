@@ -3,6 +3,8 @@
 > **판정: 구현·격리 통합 검증은 상당 부분 진행, 전체 Phase 2 exit는 `VALIDATION_PENDING` / 운영 활성화는 공급자별 별도 승인 필요.**
 > 본 문서는 2026-12-06의 작성 시작 기준 저장소 `main` HEAD `02adb81`과 그 뒤 작업 트리에 남아 있던 **CME v6 후속 변경(본 문서와 함께 커밋)**을 함께 검토해 작성한 통합 상태표이다. 특정 소스의 **실사이트 HTTP/WS 수신**, **로컬 격리 PostgreSQL E2E**, **운영 배포**, **데이터 사용 허가**, **실거래 권한**을 서로 다른 단계로 취급한다.
 
+**2026-12-08 CME FedWatch 직접 수집 최신 검증:** 사용자 요청에 따라 CN 공식 포털 Headless Chromium **1회만** 실사이트 진단 실행, 과거 3회의 부분 실패를 넘어 **8/8 회의 전체 추출·JSON/CSV 48개 행 성공**, 171 browser requests, `complete`·exit0. 이 테스트는 `manual_review_required`·`source_event_at=null`·비거래 유지, 운영 DB/권한·자동 스케줄러·공식 egress와 합법적 운영 승인/재배포 검증은 별도. 24h 진단 예산 1/4 사용. [근거 및 출력 파일 SHA](../../.ai-context/phases/phase-02/2026-12-08-fedwatch-cn-live-once.md). 아래의 2026-12-06 이전 FedWatch 미성공 판정은 당시 기록으로만 해석한다.
+
 **2026-12-08 최신 변경:** 사용자 명시 승인으로 WTI `CL=F` 및 Brent `BZ=F`의 Yahoo **WebSocket 대체 소스를 폐지**하고 Yahoo **Chart HTTP-only**로 전환. Binance 실제 개별 연결 장애 시에만 HTTP 조회, source 승인+digest-pinned URL 검증, 300초 예약/공유 circuit/비거래 source 품질 유지. 과거 WS series는 이력만 보존. 로컬 유닛·폐기 PG17/Owner API 통합 완료, 실제 운영 자동 failover 및 소스 권한·외부 배포는 미확인. 아래 12/6·12/7의 WS 관련 표/기록은 역사적 관측이며 새 운영 설계가 우선. [검증 로그](../../.ai-context/phases/phase-02/2026-12-08-yahoo-oil-http-only.md).
 
 **2026-12-07 Yahoo 후속 검증:** 아래의 12월 6일 표는 당시 스냅샷이다. 12월 7일 23:31 KST 이후 실제 Yahoo WS **111프레임(NVDA73, QLD36, VIX2, 원유2종0)**을 수신했다. `market_hours` 정수 protobuf 필드 처리 문제를 수정한 후 NVDA/QLD 실제 WS→폐기 PostgreSQL 17 **28 관측값 저장 성공**. VIX 원본 시각은 수신보다 약 **902초 이전**이었으며 live quote 신선도 미충족, 원유 두 종목은 프레임이 없어 아직 미검증. [실제 테스트·버그 수정·재현 로그](../../.ai-context/phases/phase-02/2026-12-07-yahoo-ws-live.md). 소스 이용권·운영 인증/배포·자동 거래와 전체 Phase2 종료는 별도다.

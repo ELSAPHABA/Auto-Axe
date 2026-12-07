@@ -1,5 +1,12 @@
 # Phase 2 트러블슈팅
 
+## TS-02-61 — FedWatch CN 3회의 이후 탭 중단 → 신규 실사이트 8/8 성공 (2026-12-08)
+
+- **이전 현상:** 2026-12-06 CN 직접 Chromium 실측 163 브라우저 요청, QuikStrike 표가 보였으나 3개 회의까지 처리 후 `SchemaChanged("FedWatch selected meeting did not update")`로 종료. 당시 12초였던 전환 검사와 화면 날짜 확인/회의 되돌리기 로직이 뒤이어 수정되었지만 실사이트 효과는 미검증이었다.
+- **수정된 코드(실행 전 기존 커밋):** 화면에 실제 표시된 날짜로 선택 회의 일치를 검증, 30초 bounded wait, N−1 재선택→N 1회 재시도; 동적 회의 탭/표시 iframe, `Target Rate (bps)` 제목 검사, 수동 CDN/JS 요청 차단 없는 일반 Chromium. **이번 실행에 되돌리기 분기가 실제 사용됐는지는 관측되지 않아 단정하지 않음.**
+- **현재 결과:** 2026-12-08 00:57:05 KST 사용자 승인 CN 1회 `scripts/fedwatch_live_capture.py --portal cn --execute` → **exit0, 8회의 완료, 171 requests, checkpoint complete**, EASE/확률 표 visible. 2026-12-09~2027-11-17 unique 8 dates, NOW 확률 합계 약100%, 48 독립 금리 구간/CSV 행. Git ignored local `.phase0-cache/fedwatch-cn-live-result.json`, `fedwatch-reference/daily/2026-12-07.json`, CSV 및 audit 저장. 단발 예산 1/4 사용 후 중단, KO 추가 시험 없음.
+- **해석 제한:** optional 리소스/콘솔 오류 6개 등이 있었으나 추출은 성공. 성공 한 번으로 브라우저 공급자 접근권·실서비스 제한 egress·24h 지속성·운영 최종 검수는 입증되지 않는다. CME 원본 UI가 표시하는 *Data as of*는 별도 `source_event_at` 검증 전이므로 `null`, `manual_review_required`, auto trading false. 현재 브로커·Postgres·Owner API는 실제 CME 데이터로 재시험하지 않음. [실측/단발 예산/출력 SHA](../../.ai-context/phases/phase-02/2026-12-08-fedwatch-cn-live-once.md).
+
 ## TS-02-60 — Yahoo 원유 WS 수신 0→Binance 장애 시 Chart HTTP만 사용 (2026-12-08)
 
 - **증상:** `CL=F`/`BZ=F` Yahoo WS를 앞선 동시 구독 35초, 독립 구독 55초에서 각 0 frames. 기존 `run_oil`은 Binance `StreamFailure` 후 Yahoo WS 구독/60초 대기 → 무응답 시 Chart HTTP로 분기하므로 보조 소스 전환이 불필요하게 지연될 수 있었다. 사용자가 **WS 폐지, Binance 실제 장애 시에만 Yahoo API** 명시 요청.

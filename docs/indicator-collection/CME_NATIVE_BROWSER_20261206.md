@@ -1,5 +1,15 @@
 # CME v6 normal Chromium renderer — 2026-12-06
 
+**2026-12-08 LIVE REGRESSION UPDATE:** The latest improved CN v6 was
+explicitly run **once** and **succeeded for all 8 of 8 observed meeting
+tabs**, compared with the 2026-12-06 3-meeting partial failure described
+below. Exit0, 171 actual browser requests, complete checkpoint, 48 current
+rate bins, locally generated daily JSON and historical CSV. Source display
+time is not promoted to a verified `source_event_at`; returned quality
+is `manual_review_required`, trading false. No live KO, DB or operating
+authorization. One successful run also does not prove the N-1 reset
+branch was exercised. See [actual execution log](../../.ai-context/phases/phase-02/2026-12-08-fedwatch-cn-live-once.md).
+
 Reference: https://github.com/zuowood1234/cme-fedwatch-tracker/blob/main/scraper.py
 (blob 8f168fa2db06de4975630cb6146376a1a198cc73), fetch_data.py and
 .github/workflows/daily-update.yml. The README declares MIT, but the root

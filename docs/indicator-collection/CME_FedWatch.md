@@ -1,5 +1,9 @@
 # CME FedWatch — 미국 금리 인상 확률
 
+## 2026-12-08 단발 중국어 공식 포털 실사이트 재시험 성공
+
+사용자 승인에 따른 중국어 포털 `https://www.cmegroup.cn/fed-watch/` **1회 단발 실제 Chromium 추출**에서 기존 2026-12-06의 3번째 회의 후 중단과 달리 **회의 8/8개 전체 추출 성공**(`capture_ok=true`, exit0). 브라우저 요청 171건, `diagnostic_checkpoint=complete`, EASE 및 Target Rate 표 표시, 정상화된 8회의 NOW 확률 합계 각 99.9~100.0%, 48개 금리 구간 및 snapshot CSV 48행. 실제 표시한 기준 `7 Dec 2026 09:45:59 CT`, 현지 진단 2026-12-08 00:57 KST. 데이터 `source_event_at=null`, `quality=manual_review_required`, `automated_trading_allowed=false` 그대로. Git 무시 캐시에 결과를 보존하고 **운영 DB/승인·스케줄러/실거래/원격 배포 변경 없음**. 24시간 진단 예산 1/4 사용, 재시도·한국어 포털 추가 테스트 없음. 실제 브라우저 부가 리소스 외부 egress는 생산 환경에서 별도 격리 확인 필요. [실행 명령·출력 SHA256·진단·검증 범위](../../.ai-context/phases/phase-02/2026-12-08-fedwatch-cn-live-once.md). 아래 2026-12-06 이전의 **"아직 최신 수집 실패/재시험하지 않음" 문구는 당시 기록**이며 이 새 결과로 수정된 것이다.
+
 ## 데이터 범위
 
 원본 페이지: [CME FedWatch 한국어 화면](https://www.cmegroup.com/ko/markets/interest-rates/cme-fedwatch-tool.html) / Target Rate - Probabilities.
