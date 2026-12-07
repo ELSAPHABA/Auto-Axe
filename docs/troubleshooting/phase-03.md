@@ -1,5 +1,12 @@
 # Phase 3 트러블슈팅
 
+## TS-03-80 — Session 85 다중 Run 테스트의 Genesis DB 열 이름 착오 및 재시도 검증 범위
+
+- **증상/재현:** 신규 다중 Run 회귀 테스트의 최초 PostgreSQL17 실행에서 `psycopg.errors.UndefinedColumn: column "start_ordinal" does not exist`가 발생했다. 쿼리는 `workflow.publisher_capture_anchors`의 Run별 공통 Genesis Publisher head가 동일한지 대조하려 했으나 Python `Genesis.start_ordinal`이라는 필드명만 보고 SQL 열 이름으로 사용했다.
+- **검증된 원인/수정:** 실제 `0071_publisher_capture_anchor.py` 마이그레이션의 열 이름은 **`start_publisher_ordinal`**이다. `workflow_publisher_capture.load_anchor`는 이를 읽어 Python dataclass의 `start_ordinal`로 매핑한다. **신규 테스트 쿼리만** 원래 SQL 열에 맞춰 수정했으며, 기존 DB·애플리케이션 소스는 올바른 상태였고 변경하지 않았다.
+- **복구 계약 확인:** 두 Owner Run이 하나의 Market Journal 이벤트를 소비할 때 하나의 global reference Inbox/Ack가 저장되더라도 각 Run의 Receipt/Stop Outcome/Completion은 고유 해시와 Run-local ordinal을 가져야 한다. 별개 연결에서 예외로 종료된 **미커밋** Inbox, Market Ack, Receipt, Outcome/terminal, Completion은 해당 DB 안에서 전부 롤백하고, 다음 명시 실행은 원본을 다시 검증해야 한다. 공통 Inbox 원본 위조는 양쪽 Run을 Fail-Closed해야 한다. 독립 새 Testcontainers PG17 `test_workflow_publisher_multi_run_recovery_db.py`에서 수행하며 실제 결과는 [Session85](../../.ai-context/phases/phase-03/2026-12-07-85.md)에 기록한다.
+- **미검증/거부한 편법:** 파이썬 스레드 완료 순서로 DB publisher ordinal을 추측하지 않으며, 오류 후 Ack를 Outcome 완료로 승격하지 않는다. TestClient/OIDC 전 단계의 합성 Session 및 fresh psycopg reconnect는 **진짜 Keycloak 로그인, 프로세스 관리자 재시작, 역사적 미관측 readiness, 실제 공급자 수집이나 운영 배포**의 증거가 아니다.
+
 ## TS-03-79 — Session 84 Publisher Owner→Stop End-to-End 합성 장중 시계 불일치
 
 - **증상/재현:** 장외 시간에 합성 XNYS 거래 시각을 이용해 실제 APP owner HTTP→DRY_RUN Run→Publisher Genesis 등록까지 연결하려면, `ingress.market_snapshot`의 합성 `as_of`와 `arm_new_enrollment`이 `workflow_store.db_now`로 읽는 DB 현재시각이 달라 `interrupt enrollment proof binding`이 발생한다. 소스 수집 Fixture의 `Candidate`는 Python dataclass라 `model_copy`가 없고, 타 Owner에게 없는 Workflow는 의도적으로 HTTP **404**로 존재를 숨긴다. 이는 Test fixture 가정 오류이며 현재 개발 경로의 운영 버그로 판정하지 않았다.

@@ -2,6 +2,14 @@
 
 이 기능은 **합성 DRY_RUN의 거래일 리셋 및 갱신 만료만** 수행한다. 외부 시장 데이터 조회, 공급자 갱신, 조건 달성 횟수 증가, 주문 Intent 생성 및 실제 주문 제출은 하지 않는다. 독립 worker 없이 수동 합성 재생을 계속 사용할 수 있다.
 
+## Session 85 — 복수 Run의 Publisher 수신·Stop 평가·처리 완료 재시도
+
+같은 Publisher Journal 이벤트를 **두 Run이 수신하더라도 처리 완료는 각 Run별로 따로** 기록됩니다. Market의 단일 Inbox/Ack 원장에 한 번 저장되었다는 사실만으로 두 Run의 Stop이 평가되거나 완료되었다고 보지 않습니다. 각 Run에 고정된 Genesis/Receipt→Outcome→Completion 원본 해시와 일련번호를 검증해야 합니다.
+
+폐기 PostgreSQL17에서 명시적인 DB 수신/후속 Ack, Run별 Receipt 캡처, Stop-only 평가, Completion 대사의 **각 커밋 직전 실패**를 주입했습니다. 실패한 트랜잭션은 커서/터미널 증거를 남기지 않으며, 새 DB 연결에서 재시도할 때 저장된 원본과 Run-local 증거를 다시 검증합니다. 같은 Run에 대한 두 개의 경쟁 호출도 중복 Receipt/Outcome/완료 기록을 만들지 않는지 테스트했습니다. 공통 Inbox 원본 해시를 위조하면 양쪽 모두 Stop을 진행하지 않습니다. [Session85 테스트·결과](../../.ai-context/phases/phase-03/2026-12-07-85.md).
+
+이 내용은 **검증용 합성 DRY_RUN의 재연결 결과**이지 자동 재시작 관리, 원본 공급자 데이터의 완전성, Keycloak/OIDC 로그인, HTTPS 브라우저 실행이나 실제 거래 사용 지침이 아닙니다. 장애 시 단순 Ack만 보고 평가를 완료 처리하거나 누락된 원본을 생성·건너뛰면 안 됩니다. 새로운 자동 Worker·원격 배포는 추가되지 않았습니다.
+
 ## Session 84 — Owner 승인부터 Publisher Stop-first까지 연결 검증
 
 격리 PostgreSQL17에서는 기존 Owner 세션·CSRF 검증과 `/api/v1/strategy/dry-runs` 등록, `/mixed-sequence/seed`, `--publisher-fenced-enroll`, `--capture-next-publisher-event`, `--interrupt-only`를 **실제 지원되는 코드 경로로 연결**했습니다. DRY_RUN에 생성된 Receipt는 `event_origin`과 원본 Journal/Inbox/Ack에 바인딩되고, Stop-only는 저장된 첫 Receipt만 순서대로 평가합니다. 저장된 Inbox 해시가 변조되면 별도 감사가 먼저 거부하여 Stop/Outcome/Intent가 추가되지 않습니다. 정상 복구 후 Stop은 한 번만 기록되며 Session76의 처리 완료 대사가 `stopped`를 증명합니다. **Action attempt 0**, 실제 거래 0입니다.
