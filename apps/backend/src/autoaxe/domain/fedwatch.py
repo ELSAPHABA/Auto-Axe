@@ -10,7 +10,7 @@ SOURCE = "cme_fedwatch"
 ARCHIVE_SID = "US_FED_RATE_PROBABILITY_ARCHIVE"
 ARCHIVE_SOURCE = "cme_fedwatch_archive"
 ARCHIVE_URL = "https://github.com/zuowood1234/cme-fedwatch-tracker"
-URL = "https://www.cmegroup.com/ko/markets/interest-rates/cme-fedwatch-tool.html"
+URL = "https://www.cmegroup.cn/fed-watch/"
 
 
 def validate_details(details: Any, today: date) -> list[dict[str, Any]]:

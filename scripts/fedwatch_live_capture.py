@@ -12,7 +12,7 @@ import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from fedwatch_live_probe import CACHE, ENTRIES, reserve
+from fedwatch_live_probe import CACHE, ENTRY, reserve
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "apps" / "scraper" / "src"))
@@ -31,7 +31,6 @@ def main() -> None:
     parser.add_argument(
         "--headed", action="store_true", help="Use a visible Chromium window"
     )
-    parser.add_argument("--portal", choices=("ko", "cn"), default="ko")
     parser.add_argument(
         "--output-dir",
         type=Path,
@@ -41,13 +40,9 @@ def main() -> None:
     args = parser.parse_args()
     if not args.execute:
         parser.error("Use --execute to run exactly one browser capture")
-    if args.portal == "cn" and os.getenv("AUTOAXE_FEDWATCH_CN_EGRESS_VERIFIED") != "1":
+    if os.getenv("AUTOAXE_FEDWATCH_CN_EGRESS_VERIFIED") != "1":
         parser.error("CME China portal requires an independently verified egress grant")
-    public_path = CACHE / (
-        "fedwatch-cn-public-entry.txt"
-        if args.portal == "cn"
-        else "fedwatch-public-entry.txt"
-    )
+    public_path = CACHE / "fedwatch-cn-public-entry.txt"
     if not public_path.is_file():
         parser.error("public entry must be checked first")
     entry = frame_url(public_path.read_text(encoding="utf-8").strip())
@@ -55,7 +50,7 @@ def main() -> None:
         (ROOT / "docs/examples/fedwatch-v6.contract.example.json").read_text()
     )
     data.update(
-        source_url=ENTRIES[args.portal],
+        source_url=ENTRY,
         frame_url=entry,
         permission_version=1,
         expires_at=(datetime.now(UTC) + timedelta(hours=6)).isoformat(),
@@ -103,9 +98,9 @@ def main() -> None:
         # Preserve the reference's daily/DATE.json and historical CSV shape.
         # Never write a snapshot before all meetings pass broker normalization.
         daily, history, rows = write_snapshots(
-            observed, args.output_dir, source_url=ENTRIES[args.portal]
+            observed, args.output_dir, source_url=ENTRY
         )
-        (CACHE / f"fedwatch-{args.portal}-live-result.json").write_text(
+        (CACHE / "fedwatch-cn-live-result.json").write_text(
             json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8"
         )
         print(
@@ -133,7 +128,7 @@ def main() -> None:
     # Persist only non-sensitive status labels and counts in the ignored cache.
     # No provider response bodies, generated session URLs, or cookies are logged.
     audit = {
-        "portal": args.portal,
+        "portal": "cn",
         "headless": not args.headed,
         "attempt_utc": datetime.now(UTC).isoformat(),
         "capture_ok": success,
@@ -144,7 +139,7 @@ def main() -> None:
         "diagnostics": diagnostics,
         "local_checks_remaining": remaining,
     }
-    (CACHE / f"fedwatch-{args.portal}-live-attempt.json").write_text(
+    (CACHE / "fedwatch-cn-live-attempt.json").write_text(
         json.dumps(audit, ensure_ascii=False, indent=2), encoding="utf-8"
     )
     print(

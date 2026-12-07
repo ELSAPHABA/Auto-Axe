@@ -23,7 +23,7 @@ from autoaxe_scraper.fedwatch import (
     session_url_matches,
 )
 from autoaxe_scraper.parsers import SchemaChanged
-from autoaxe_scraper.policy import FEDWATCH_CN_URL, fixed_target
+from autoaxe_scraper.policy import fixed_target
 from autoaxe_scraper.reviewed_dom import DOMContract
 from autoaxe_scraper.transport import ProviderHTTPError, SourceBlocked, public_addresses
 
@@ -42,7 +42,7 @@ class Fence:
         parent_url: str = URL,
     ) -> None:
         self.frame = frame_url(frame)
-        if parent_url not in (URL, FEDWATCH_CN_URL):
+        if parent_url != URL:
             raise SchemaChanged("unreviewed FedWatch parent URL")
         self.parent_url = parent_url
         # Only the selected parent is allowed in a browser session.
@@ -490,9 +490,9 @@ def read_visible(page: Page, contract: DOMContract, fence: Fence | None = None) 
 def fetch_rendered(contract: DOMContract, *, permit: Callable[[], None]) -> dict[str, Any]:
     contract.check(SOURCE)
     parent = contract.parent_url or URL
-    if parent not in (URL, FEDWATCH_CN_URL):
+    if parent != URL:
         raise SourceBlocked("unreviewed FedWatch parent URL")
-    if parent == FEDWATCH_CN_URL and os.getenv("AUTOAXE_FEDWATCH_CN_EGRESS_VERIFIED") != "1":
+    if os.getenv("AUTOAXE_FEDWATCH_CN_EGRESS_VERIFIED") != "1":
         raise SourceBlocked("independent CME China egress not verified")
     if os.getenv("AUTOAXE_FEDWATCH_EGRESS_VERIFIED") != "1" or not contract.frame_url:
         raise SourceBlocked("restricted FedWatch egress and reviewed frame required")

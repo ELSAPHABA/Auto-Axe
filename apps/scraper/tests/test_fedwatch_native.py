@@ -76,6 +76,17 @@ def test_rendered_view_identity_and_scope():
     assert not monitor.scope("https://cmegroup-tools.quikstrike.net:444/")
 
 
+def test_direct_native_capture_rejects_non_china_parent_before_browser():
+    permit = MagicMock()
+    korean = replace(
+        contract(),
+        parent_url="https://www.cmegroup.com/ko/markets/interest-rates/cme-fedwatch-tool.html",
+    )
+    with pytest.raises(SourceBlocked, match="unreviewed FedWatch parent URL"):
+        native.fetch_native(korean, permit=permit)
+    permit.assert_not_called()
+
+
 def test_frame_discovery_traverses_all_origins_and_ignores_non_widgets():
     seen: list[str] = []
 
@@ -138,8 +149,8 @@ def test_manifest_v6_requires_explicit_version(monkeypatch, tmp_path):
         assert len(loaded.meeting_targets) == (0 if version == 6 else len(TARGETS))
 
 
-def test_reviewed_cme_china_parent_needs_separate_egress(monkeypatch, tmp_path):
-    """Reference repo's official CN portal is opt-in, not a 403 fallback."""
+def test_reviewed_cme_china_is_only_parent_and_requires_egress(monkeypatch, tmp_path):
+    """The only permitted parent is CN; a different locale fails closed."""
     from autoaxe_scraper.policy import FEDWATCH_CN_URL
     from autoaxe_scraper.reviewed_dom import load_contract
     from autoaxe_scraper.transport import SourceBlocked
@@ -179,7 +190,17 @@ def test_reviewed_cme_china_parent_needs_separate_egress(monkeypatch, tmp_path):
 
     monitor = native.BrowserDiagnostics(FEDWATCH_CN_URL, permit)
     assert monitor.scope(FEDWATCH_CN_URL)
-    assert not monitor.scope(browser.URL)
+    assert browser.URL == FEDWATCH_CN_URL
+    assert not monitor.scope(
+        "https://www.cmegroup.com/ko/markets/interest-rates/cme-fedwatch-tool.html"
+    )
+
+    data["source_url"] = "https://www.cmegroup.com/ko/markets/interest-rates/cme-fedwatch-tool.html"
+    raw = json.dumps(data).encode()
+    path.write_bytes(raw)
+    monkeypatch.setenv("AUTOAXE_SCRAPE_DOM_CONTRACT_SHA256", hashlib.sha256(raw).hexdigest())
+    with pytest.raises(SchemaChanged):
+        load_contract("cme_fedwatch")
 
     data["source_url"] = "https://example.org/fed-watch/"
     raw = json.dumps(data).encode()
@@ -553,8 +574,7 @@ def exercise_v6_fixture(
         assert "chromium_sandbox" not in kwargs, "Reference uses browser sandbox default"
         kwargs["args"] = []
         kwargs["args"] += [
-            f"--host-resolver-rules=MAP www.cmegroup.com 127.0.0.1:{port},"
-            f"MAP www.cmegroup.cn 127.0.0.1:{port},"
+            f"--host-resolver-rules=MAP www.cmegroup.cn 127.0.0.1:{port},"
             f"MAP cmegroup-tools.quikstrike.net 127.0.0.1:{port},"
             f"MAP example.test 127.0.0.1:{port},MAP * ~NOTFOUND",
             "--no-proxy-server",
@@ -565,8 +585,7 @@ def exercise_v6_fixture(
     monkeypatch.setattr(BrowserType, "launch", launch)
     monkeypatch.setattr(browser, "public_addresses", lambda host: ["203.0.113.1"])
     monkeypatch.setenv("AUTOAXE_FEDWATCH_EGRESS_VERIFIED", "1")
-    if parent_url is not None:
-        monkeypatch.setenv("AUTOAXE_FEDWATCH_CN_EGRESS_VERIFIED", "1")
+    monkeypatch.setenv("AUTOAXE_FEDWATCH_CN_EGRESS_VERIFIED", "1")
     if mode in ("unexpected_login", "foreign_redirect"):
         monkeypatch.setattr(native, "IFRAME_RENDER_TIMEOUT_MS", 3000)
     if mode in {"stale", "missing_date"}:

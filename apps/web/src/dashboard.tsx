@@ -438,7 +438,7 @@ export function FedWatchCard() {
         </>
       )}
       <a
-        href="https://www.cmegroup.com/ko/markets/interest-rates/cme-fedwatch-tool.html"
+        href="https://www.cmegroup.cn/fed-watch/"
         target="_blank"
         rel="noreferrer"
       >

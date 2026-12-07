@@ -17,8 +17,7 @@ from scrapling.fetchers import DynamicFetcher, Fetcher
 ROOT = Path(__file__).resolve().parents[1]
 CACHE = ROOT / ".phase0-cache"
 BUDGET = CACHE / "fedwatch-live.sqlite3"
-ENTRY = "https://www.cmegroup.com/ko/markets/interest-rates/cme-fedwatch-tool.html"
-ENTRIES = {"ko": ENTRY, "cn": FEDWATCH_CN_URL}
+ENTRY = FEDWATCH_CN_URL
 LIMIT = 4
 WINDOW_SECONDS = 24 * 60 * 60
 
@@ -43,14 +42,13 @@ def reserve() -> int:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--execute", action="store_true")
-    parser.add_argument("--portal", choices=("ko", "cn"), default="ko")
     parser.add_argument("--fetcher", choices=("static", "dynamic"), default="static")
     args = parser.parse_args()
     if not args.execute:
         parser.error("Use --execute to consume a rolling-window check")
-    if args.portal == "cn" and os.getenv("AUTOAXE_FEDWATCH_CN_EGRESS_VERIFIED") != "1":
+    if os.getenv("AUTOAXE_FEDWATCH_CN_EGRESS_VERIFIED") != "1":
         parser.error("CME China portal requires an independently verified egress grant")
-    entry = ENTRIES[args.portal]
+    entry = ENTRY
     remaining = reserve()
     success = False
     try:
@@ -161,14 +159,9 @@ def main() -> None:
         print(f"iframe_total={len(frames)}; public_entry_candidates={len(public)}")
         if len(public) == 1:
             # Only the public entry URL; never persist session-specific identifiers.
-            (
-                CACHE
-                / (
-                    "fedwatch-cn-public-entry.txt"
-                    if args.portal == "cn"
-                    else "fedwatch-public-entry.txt"
-                )
-            ).write_text(public[0], encoding="utf-8")
+            (CACHE / "fedwatch-cn-public-entry.txt").write_text(
+                public[0], encoding="utf-8"
+            )
             print("public_entry_saved_to_ignored_cache=true")
             success = True
     except Exception as exc:  # noqa: BLE001 - redact request or transport details

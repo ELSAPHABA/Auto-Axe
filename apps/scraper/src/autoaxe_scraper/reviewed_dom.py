@@ -13,7 +13,7 @@ from typing import Any
 from scrapling import Selector
 
 from autoaxe_scraper.parsers import DRAM_ITEMS, SchemaChanged, decimal, text
-from autoaxe_scraper.policy import FEDWATCH_CN_URL, fixed_target
+from autoaxe_scraper.policy import fixed_target
 
 FIELDS = {
     "cme_fedwatch": {"iframe", "root", "title", "current", "table"},
@@ -114,12 +114,7 @@ def load_contract(source: str) -> DOMContract:
         or data["source_id"] != source
         or source not in FIELDS
         or not isinstance(data["source_url"], str)
-        or data["source_url"]
-        not in (
-            {fixed_target(source).url, FEDWATCH_CN_URL}
-            if source == "cme_fedwatch"
-            else {fixed_target(source).url}
-        )
+        or data["source_url"] != fixed_target(source).url
         or type(data["permission_version"]) is not int
         or data["permission_version"] < 1
         or not isinstance(data["evidence_ref"], str)
@@ -208,9 +203,7 @@ def load_contract(source: str) -> DOMContract:
         data.get("current_probability_header"),
         grouped_flow,
         native_flow,
-        FEDWATCH_CN_URL
-        if source == "cme_fedwatch" and data["source_url"] == FEDWATCH_CN_URL
-        else None,
+        data["source_url"] if source == "cme_fedwatch" else None,
     )
     contract.check(source)
     return contract

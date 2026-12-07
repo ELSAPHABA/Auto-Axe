@@ -310,6 +310,8 @@ def fetch_native(
 ) -> dict[str, Any]:
     """No CDP Guard, no forced redirect sequence, no response interception."""
     parent = contract.parent_url or URL
+    if parent != URL:
+        raise SourceBlocked("unreviewed FedWatch parent URL")
     monitor = BrowserDiagnostics(parent, permit)
     checkpoint = "chromium_launch"
     with sync_playwright() as pw:

@@ -74,7 +74,7 @@ class OperationalConfigurationTests(unittest.TestCase):
             manifest = root / "manifest.json"
             manifest.write_text(json.dumps({
                 "version": 6, "source_id": "cme_fedwatch",
-                "source_url": "https://www.cmegroup.com/ko/markets/interest-rates/cme-fedwatch-tool.html",
+                "source_url": "https://www.cmegroup.cn/fed-watch/",
                 "permission_version": 1,
                 "expires_at": (datetime.now(UTC) + timedelta(days=1)).isoformat(),
                 "evidence_ref": "synthetic digest unit test",
@@ -97,16 +97,25 @@ class OperationalConfigurationTests(unittest.TestCase):
             subset["fedwatch-worker"]["environment"]["AUTOAXE_SCRAPE_DOM_CONTRACT_SHA256"] = (
                 hashlib.sha256(manifest.read_bytes()).hexdigest()
             )
+            with self.assertRaisesRegex(ValueError, "China requires independently verified egress"):
+                ops.validate_fedwatch_files(subset)
+            subset["fedwatch-worker"]["environment"]["AUTOAXE_FEDWATCH_CN_EGRESS_VERIFIED"] = "1"
             ops.validate_fedwatch_files(subset)
             cn_data = json.loads(manifest.read_text(encoding="utf-8"))
-            cn_data["source_url"] = "https://www.cmegroup.cn/fed-watch/"
+            rejected = dict(cn_data)
+            rejected["source_url"] = (
+                "https://www.cmegroup.com/ko/markets/interest-rates/cme-fedwatch-tool.html"
+            )
+            manifest.write_text(json.dumps(rejected), encoding="utf-8")
+            subset["fedwatch-worker"]["environment"]["AUTOAXE_SCRAPE_DOM_CONTRACT_SHA256"] = (
+                hashlib.sha256(manifest.read_bytes()).hexdigest()
+            )
+            with self.assertRaisesRegex(ValueError, "contract incomplete"):
+                ops.validate_fedwatch_files(subset)
             manifest.write_text(json.dumps(cn_data), encoding="utf-8")
             subset["fedwatch-worker"]["environment"]["AUTOAXE_SCRAPE_DOM_CONTRACT_SHA256"] = (
                 hashlib.sha256(manifest.read_bytes()).hexdigest()
             )
-            with self.assertRaisesRegex(ValueError, "China requires independently verified egress"):
-                ops.validate_fedwatch_files(subset)
-            subset["fedwatch-worker"]["environment"]["AUTOAXE_FEDWATCH_CN_EGRESS_VERIFIED"] = "1"
             ops.validate_fedwatch_files(subset)
             manifest.write_bytes(b'{"version":5}')
             with self.assertRaisesRegex(ValueError, "DOM contract digest mismatch"):

@@ -132,7 +132,9 @@ def test_manifest_requires_reviewed_tab_and_browser(monkeypatch, tmp_path, fixtu
         monkeypatch.setenv("AUTOAXE_SCRAPE_DOM_CONTRACT_SHA256", hashlib.sha256(raw).hexdigest())
 
     write(data)
-    assert load_contract(contract.source_id) == contract
+    assert load_contract(contract.source_id) == replace(
+        contract, parent_url=fixed_target(contract.source_id).url
+    )
     write({**data, "version": 2, "postback_target": "fixture$probabilities"})
     assert load_contract(contract.source_id).postback_target == "fixture$probabilities"
     v3 = {
@@ -214,6 +216,7 @@ def test_worker_requires_reviewed_egress(monkeypatch, fixture):
         worker.run_once(broker, "cme_fedwatch", contract=contract)
     broker.post.assert_not_called()
     monkeypatch.setenv("AUTOAXE_FEDWATCH_EGRESS_VERIFIED", "1")
+    monkeypatch.setenv("AUTOAXE_FEDWATCH_CN_EGRESS_VERIFIED", "1")
     with pytest.raises(worker.BrokerError, match="reviewed FedWatch browser"):
         worker.run_once(broker, "cme_fedwatch", contract=contract)
     broker.post.assert_not_called()
@@ -417,6 +420,7 @@ def test_reviewed_flow_real_browser_offline(monkeypatch, fixture, session_path):
     monkeypatch.setattr(browser, "configure", configure)
     monkeypatch.setattr(browser, "public_addresses", lambda host: ["203.0.113.1"])
     monkeypatch.setenv("AUTOAXE_FEDWATCH_EGRESS_VERIFIED", "1")
+    monkeypatch.setenv("AUTOAXE_FEDWATCH_CN_EGRESS_VERIFIED", "1")
     permit = MagicMock()
     result = fedwatch.fetch_fedwatch(contract, permit=permit)
     assert result["value"] == "7.0"
@@ -528,6 +532,7 @@ def test_scrapling_dynamic_session_offline(monkeypatch, fixture):
         "Probabilities</button>" + html.replace('id="rates"', 'id="rates" hidden')
     )
     monkeypatch.setenv("AUTOAXE_FEDWATCH_EGRESS_VERIFIED", "1")
+    monkeypatch.setenv("AUTOAXE_FEDWATCH_CN_EGRESS_VERIFIED", "1")
     monkeypatch.setattr(browser, "public_addresses", lambda host: ["203.0.113.1"])
     requests = []
 
@@ -672,6 +677,7 @@ def test_reviewed_meeting_tabs_real_browser(monkeypatch, fixture, stale, grouped
     monkeypatch.setattr(browser, "configure", configure)
     monkeypatch.setattr(browser, "public_addresses", lambda host: ["203.0.113.1"])
     monkeypatch.setenv("AUTOAXE_FEDWATCH_EGRESS_VERIFIED", "1")
+    monkeypatch.setenv("AUTOAXE_FEDWATCH_CN_EGRESS_VERIFIED", "1")
     if stale:
         with pytest.raises(SourceBlocked):
             fedwatch.fetch_fedwatch(contract, permit=MagicMock())

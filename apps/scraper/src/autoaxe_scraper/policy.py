@@ -39,10 +39,13 @@ class SourcePolicy:
             raise ValueError("literal IP destinations prohibited")
 
 
+FEDWATCH_CN_URL = "https://www.cmegroup.cn/fed-watch/"
+
+
 SOURCES = {
     "cme_fedwatch": SourcePolicy(
         "cme_fedwatch",
-        "https://www.cmegroup.com/ko/markets/interest-rates/cme-fedwatch-tool.html",
+        FEDWATCH_CN_URL,
     ),
     "cnn": SourcePolicy(
         "cnn",
@@ -66,11 +69,6 @@ SOURCES = {
     ),
     "toss": SourcePolicy("toss", "https://www.tossinvest.com/indices/ROB.US2YT-RR", "browser"),
 }
-
-# A separate official CME language portal documented by the independent
-# cme-fedwatch-tracker. This is an *explicit*, separately authorized entry,
-# never an automatic fallback after a 403/429 on the reviewed Korean page.
-FEDWATCH_CN_URL = "https://www.cmegroup.cn/fed-watch/"
 
 
 def fixed_target(source_id: str) -> SourcePolicy:

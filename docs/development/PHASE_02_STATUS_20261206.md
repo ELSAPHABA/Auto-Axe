@@ -3,6 +3,8 @@
 > **판정: 구현·격리 통합 검증은 상당 부분 진행, 전체 Phase 2 exit는 `VALIDATION_PENDING` / 운영 활성화는 공급자별 별도 승인 필요.**
 > 본 문서는 2026-12-06의 작성 시작 기준 저장소 `main` HEAD `02adb81`과 그 뒤 작업 트리에 남아 있던 **CME v6 후속 변경(본 문서와 함께 커밋)**을 함께 검토해 작성한 통합 상태표이다. 특정 소스의 **실사이트 HTTP/WS 수신**, **로컬 격리 PostgreSQL E2E**, **운영 배포**, **데이터 사용 허가**, **실거래 권한**을 서로 다른 단계로 취급한다.
 
+**2026-12-08 FedWatch 수집 경로 확정:** 사용자 요청으로 한국어 공식 포털 수집 경로를 제거하고 **CN `https://www.cmegroup.cn/fed-watch/` 단일 직접 수집**으로 구성. 현행 고정 URL, 검수 manifest, 운영 preflight, 진단 CLI 및 UI 링크 모두 CN만 사용한다. 이전 KO/CN 포털 비교·실측은 과거 조사 이력이며 운영 경로가 아니다. 중국어 별도 egress 확인과 archive 별도 fallback, 공급자 승인·운영 DB gate는 유지한다.
+
 **2026-12-08 실제 CME CN 데이터→DB 통합 업데이트:** 기존 실사이트 8/8 회의·48 확률 구간은 SHA 고정한 채 mTLS 브로커·lease/quarantine·별도 검수·PG17 관측값·Owner 인증 API에서 실제 통합 검증 성공. 독립된 `fedwatch_import` 한정 명령으로 같은 수집물을 허용된 운영 환경에 검수 대기 상태로 제출할 수 있게 했지만, **현재 운영 .env/Market DSN/mTLS·공급자 운영 권한이 연결되지 않아 실제 운영 DB INSERT는 하지 못함**. 테스트용 승인만 격리 DB에 존재, 원본 실사이트 재호출 안 함, 24h·미래회의 제한. [증빙](../../.ai-context/phases/phase-02/2026-12-08-fedwatch-real-capture-db-integration.md). `VALIDATION_PENDING` 유지.
 
 **2026-12-08 CME FedWatch 직접 수집 최신 검증:** 사용자 요청에 따라 CN 공식 포털 Headless Chromium **1회만** 실사이트 진단 실행, 과거 3회의 부분 실패를 넘어 **8/8 회의 전체 추출·JSON/CSV 48개 행 성공**, 171 browser requests, `complete`·exit0. 이 테스트는 `manual_review_required`·`source_event_at=null`·비거래 유지, 운영 DB/권한·자동 스케줄러·공식 egress와 합법적 운영 승인/재배포 검증은 별도. 24h 진단 예산 1/4 사용. [근거 및 출력 파일 SHA](../../.ai-context/phases/phase-02/2026-12-08-fedwatch-cn-live-once.md). 아래의 2026-12-06 이전 FedWatch 미성공 판정은 당시 기록으로만 해석한다.

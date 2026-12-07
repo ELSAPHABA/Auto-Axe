@@ -1,5 +1,7 @@
 # Phase 2 운영 환경 통합
 
+**FedWatch 직접 수집은 중국어 공식 포털 `https://www.cmegroup.cn/fed-watch/` 전용**이다. 한국어 포털 옵션과 자동 전환은 제거됐으며 운영 DOM 계약/egress 검증은 중국어 URL과 현재 허가된 QuikStrike iframe만 수용한다. 기존 `AUTOAXE_FEDWATCH_EGRESS_VERIFIED`와 `AUTOAXE_FEDWATCH_CN_EGRESS_VERIFIED` 두 검증 플래그는 안전을 위해 모두 유지하며, 운영 검증 없이 단순 활성화하지 않는다. 별도 `fedwatch-archive` 대체 소스는 유지한다.
+
 ### CME FedWatch 기존 실수집 8회의를 운영형 브로커로 반입 (2026-12-08)
 
 **현재 결과:** 2026-12-08 00:57 KST 직접 CN 수집한 Git 무시 JSON 8회의·48개 결과를 변경하지 않고, **폐기형 PG17에서 기존 mTLS 브로커→quarantine→독립 review→promotion→원장→Owner API까지 통과**. 운영 DB 연결 설정/운영 권한은 현재 호스트에 없으므로 **운영 DB에는 아직 미저장**. 운영 성공으로 오인하지 않는다. [세부 결과](../../.ai-context/phases/phase-02/2026-12-08-fedwatch-real-capture-db-integration.md).
