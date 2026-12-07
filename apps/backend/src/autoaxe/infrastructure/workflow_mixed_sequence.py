@@ -1429,6 +1429,7 @@ def enrolled_interrupt_snapshot(
     *,
     capture_only: bool = False,
     market_event_only: bool = False,
+    publisher_event_only: bool = False,
     market_vector_only: bool = False,
     group_event_only: bool = False,
     mixed_event_only: bool = False,
@@ -1454,6 +1455,7 @@ def enrolled_interrupt_snapshot(
     next_multi = None
     if (
         market_event_only
+        or publisher_event_only
         or market_vector_only
         or group_event_only
         or mixed_event_only
@@ -1522,6 +1524,18 @@ def enrolled_interrupt_snapshot(
                 or (event_ref.series_version, event_ref.event_id) != (version, event_id)
             ):
                 raise store.Conflict("interrupt market ingress event not currently ready")
+            if publisher_event_only:
+                from autoaxe.infrastructure import workflow_publisher_capture as publisher_capture
+
+                _, _, prior_receipt, _ = receipts.bounds(mode, proof)
+                publisher_capture.verify_next(
+                    mode,
+                    market,
+                    run_id=run_id,
+                    candidate=(sid, version, event_id),
+                    envelope_hash=event_ref.envelope_hash,
+                    previous=prior_receipt,
+                )
         if next_vector is not None:
             event_ref = receipts.verify_market_vector(captured, next_vector[1], next_vector[0])
         if next_group is not None:
@@ -1594,6 +1608,7 @@ def replay(
     interrupt_only: bool = False,
     capture_interrupt: bool = False,
     capture_market_event: bool = False,
+    capture_publisher_event: bool = False,
     capture_market_vector: bool = False,
     capture_group_event: bool = False,
     capture_mixed_event: bool = False,
@@ -1607,6 +1622,7 @@ def replay(
                 interrupt_only,
                 capture_interrupt,
                 capture_market_event,
+                capture_publisher_event,
                 capture_market_vector,
                 capture_group_event,
                 capture_mixed_event,
@@ -1621,6 +1637,7 @@ def replay(
                 or interrupt_only
                 or capture_interrupt
                 or capture_market_event
+                or capture_publisher_event
                 or capture_market_vector
                 or capture_group_event
                 or capture_mixed_event
@@ -1634,6 +1651,7 @@ def replay(
                 interrupt_only
                 or capture_interrupt
                 or capture_market_event
+                or capture_publisher_event
                 or capture_market_vector
                 or capture_group_event
                 or capture_mixed_event
@@ -1651,6 +1669,7 @@ def replay(
         or interrupt_only
         or capture_interrupt
         or capture_market_event
+        or capture_publisher_event
         or capture_market_vector
         or capture_group_event
         or capture_mixed_event
@@ -1699,6 +1718,7 @@ def replay(
         interrupt_only
         or capture_interrupt
         or capture_market_event
+        or capture_publisher_event
         or capture_market_vector
         or capture_group_event
         or capture_mixed_event
@@ -1713,6 +1733,7 @@ def replay(
             or interrupt_only
             or capture_interrupt
             or capture_market_event
+            or capture_publisher_event
             or capture_market_vector
             or capture_group_event
             or capture_mixed_event
@@ -1734,12 +1755,14 @@ def replay(
             capture_only=(
                 capture_interrupt
                 or capture_market_event
+                or capture_publisher_event
                 or capture_market_vector
                 or capture_group_event
                 or capture_mixed_event
                 or capture_multi_group_event
             ),
             market_event_only=capture_market_event,
+            publisher_event_only=capture_publisher_event,
             market_vector_only=capture_market_vector,
             group_event_only=capture_group_event,
             mixed_event_only=capture_mixed_event,
@@ -1751,6 +1774,7 @@ def replay(
         interrupt_only
         or capture_interrupt
         or capture_market_event
+        or capture_publisher_event
         or capture_market_vector
         or capture_group_event
         or capture_mixed_event

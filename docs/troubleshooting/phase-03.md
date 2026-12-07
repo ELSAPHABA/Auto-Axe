@@ -1,5 +1,12 @@
 # Phase 3 트러블슈팅
 
+## TS-03-72 — Session 77 Inbox만으로 과거 Stop을 재구성할 수 없는 문제
+
+- **증상/설계 위험:** 현재 `publisher_reference_inbox`의 순번·event ID/hash와 별도 Market Ack는 원본이 저장됐다는 사실만 증명한다. 이미 지나간 시점의 다른 Source ready/health, 값, Group 변화, Stop 평가를 복원하여 순번대로 안전하게 처리한다는 의미가 아니다. 그대로 Event를 재생하면 첫 번째 Stop이 사라질 수 있다.
+- **확인된 원인:** Session68~73 Action-Mixed의 `next_market_event`는 *현재* Market snapshot에서 한 시리즈 +1 변경과 전체 ready 진단을 증명하지만 과거 임의 Market snapshot으로 전환하지 않는다. Session74~76의 Journal/Inbox/Ack/Run-local 완료원장도 과거 ready snapshot을 자동 저장하지 않는다.
+- **선택한 수정:** Session77 `--capture-next-publisher-event --once`를 기존 단일-scalar Run의 `0063` Receipt append 전 원본 Admission Fence로 삽입. 기존 Run lock + Market repeatable-read 안에서 현재 ready `+1` 이벤트를 식별하고 DRY_RUN Inbox receipt hash 및 Market Ack/Journal 완전성·현재 head·선행 Run receipt 원본의 연속 publisher ordinal을 검증한 뒤에만 기존 Receipt를 append. 누락된 Ack/원본, 변조, unobserved 다른 원본, prior source 변화는 Conflict/rollback; 자동 다시 쓰기나 커서 rebase 금지.
+- **거절한 방법/잔여:** Reference만으로 과거의 임의 지점까지 가공된 가짜 ready 벡터 생성, 여러 Market/Provider의 전역 발생순서 추측, Ack=Stop TRUE/FALSE 판정, 별도 독립 capture worker 자동 시작, 미승인 브로커 주문 금지. 새로운 Fence도 기존 `capture_market_event`를 소급 변경하지 않고 `0070` Outcome 완료 기록을 만들지 않는다. 기존 Group/multi-scalar/과거 관측 누락 및 장기 outage에 대한 무손실 보장 불가. 실제 DB 검증과 Docker 정리는 [Session77](../../.ai-context/phases/phase-03/2026-12-07-77.md)에 기록.
+
 ## TS-03-71 — Session 76 과거 시점 누락과 Publisher 수신 Ack의 처리 완료 오인 방지
 
 - **증상/위험:** Session75의 Inbox와 Ack만 존재하면 원본 event ID/version/hash는 검증할 수 있지만, 당시 Run의 전체 `ready` 상태·Stop 평가 결과가 없을 수 있다. Ack를 전략 처리 완료로 간주하면 아직 평가하지 않은 중간 이벤트를 누락시켜 Stop-first FIFO/UNKNOWN 안전 경계를 위반한다.

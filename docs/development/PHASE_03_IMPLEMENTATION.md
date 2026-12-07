@@ -4,6 +4,8 @@
 
 ## 구현 및 검증 경계
 
+Session 77 (2026-12-07): Adds an explicit owner-authorized `--capture-next-publisher-event --once` option to the existing Action-Mixed independent Interrupt capture CLI and a read-only `workflow_publisher_capture.verify_next` fence. Only a currently ready, uniquely source-bound **single scalar +1** event from the existing verified Market REPEATABLE READ snapshot is eligible; immediately before the unchanged DRY_RUN `0063` receipt append, verify exact Publisher Journal envelope/hash, `0069` committed Inbox receipt and Market Ack, complete Ack/Inbox counts and no later unobserved publisher head. Every subsequent Run receipt must also prove its previous Inbox origin and contiguous global publisher ordinal; unrelated upstream changes may conservatively block capture. No new migration, global cursor, scheduling/consumer daemon, broker/trades or retroactive historical reconstruction. Publisher Ack **still does not mean evaluated/Stop-cleared**; `0070` Workflow completion requires separate actual Outcome. [Session77](../../.ai-context/phases/phase-03/2026-12-07-77.md); Phase3 IN_PROGRESS.
+
 | 작업 | 현재 구현 | 남은 수용 조건 |
 |---|---|---|
 | P3.1 | 버전 고정 그룹, CRUD/search/clone/import/export, 동일·고정 가중치, Decimal 수익률/평균/중앙값/breadth/분산/coverage, 합성 및 확정 장중 frame의 변화속도·상대수익률, PIT 및 결측 검사, 종목별 관측시각/비율 UI, NVDA/QLD 확정 일봉 및 엄격 정규장 가격/기준가 adapter·UI | 승인된 실제 장중 수집 transport, 다른 종목/시장/조정 mapping, 실제 시가총액 가중(권한 미확보 시 비활성), 기간/기준가 자동 정렬·집계 추이, 확정 부분 coverage |

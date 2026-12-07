@@ -34,6 +34,7 @@ def run_once(
     interrupt_only: bool = False,
     capture_interrupt: bool = False,
     capture_market_event: bool = False,
+    capture_publisher_event: bool = False,
     capture_market_vector: bool = False,
     capture_group_event: bool = False,
     capture_mixed_event: bool = False,
@@ -48,6 +49,7 @@ def run_once(
                 interrupt_only,
                 capture_interrupt,
                 capture_market_event,
+                capture_publisher_event,
                 capture_market_vector,
                 capture_group_event,
                 capture_mixed_event,
@@ -145,6 +147,7 @@ def run_once(
                     interrupt_only
                     or capture_interrupt
                     or capture_market_event
+                    or capture_publisher_event
                     or capture_market_vector
                     or capture_group_event
                     or capture_mixed_event
@@ -153,6 +156,7 @@ def run_once(
                     before = None
                     if (
                         capture_market_event
+                        or capture_publisher_event
                         or capture_market_vector
                         or capture_group_event
                         or capture_mixed_event
@@ -176,6 +180,7 @@ def run_once(
                         interrupt_only=interrupt_only,
                         capture_interrupt=capture_interrupt,
                         capture_market_event=capture_market_event,
+                        capture_publisher_event=capture_publisher_event,
                         capture_market_vector=capture_market_vector,
                         capture_group_event=capture_group_event,
                         capture_mixed_event=capture_mixed_event,
@@ -183,6 +188,7 @@ def run_once(
                     )
                     if (
                         capture_market_event
+                        or capture_publisher_event
                         or capture_market_vector
                         or capture_group_event
                         or capture_mixed_event
@@ -207,6 +213,7 @@ def run_once(
                         if (
                             capture_interrupt
                             or capture_market_event
+                            or capture_publisher_event
                             or capture_market_vector
                             or capture_group_event
                             or capture_mixed_event
@@ -305,6 +312,11 @@ def main() -> None:
         help="capture only the next current, contiguous committed scalar event",
     )
     lane.add_argument(
+        "--capture-next-publisher-event",
+        action="store_true",
+        help="one-shot: capture ready scalar with committed Publisher Inbox/Ack proof",
+    )
+    lane.add_argument(
         "--capture-next-market-vector",
         action="store_true",
         help="capture only one serial advance across a fully verified multi-scalar vector",
@@ -336,6 +348,8 @@ def main() -> None:
     args = parser.parse_args()
     if args.audit_multi_group_recovery and not args.once:
         parser.error("recovery audit requires --once")
+    if args.capture_next_publisher_event and not args.once:
+        parser.error("publisher fenced capture requires --once")
     app = os.getenv("AUTOAXE_APP_RUNTIME_DSN")
     dry = os.getenv("AUTOAXE_DRY_RUN_RUNTIME_DSN")
     market = os.getenv("AUTOAXE_MARKET_READ_DSN")
@@ -355,6 +369,7 @@ def main() -> None:
                 interrupt_only=args.interrupt_only,
                 capture_interrupt=args.capture_interrupt,
                 capture_market_event=args.capture_next_market_event,
+                capture_publisher_event=args.capture_next_publisher_event,
                 capture_market_vector=args.capture_next_market_vector,
                 capture_group_event=args.capture_next_group_event,
                 capture_mixed_event=args.capture_next_mixed_event,
