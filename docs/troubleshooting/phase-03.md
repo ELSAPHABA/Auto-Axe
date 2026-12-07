@@ -1,5 +1,12 @@
 # Phase 3 트러블슈팅
 
+## TS-03-86 — Session 91 단계별 유한 재시도, 커밋 후 Ack 응답 유실 및 미등록 Run 오류
+
+- **검증 범위:** 앞선 Sessions85–90은 PostgreSQL 각 COMMIT 경계의 롤백/원본 확인/락 해제/강제 종료를 따로 검증했지만, 여러 단계를 고정 순서로 호출하고 일부 성공 응답이 소실되어도 **해당 단계만** 재호출하는 제한된 호출자가 없었다. 폐기 PostgreSQL에만 허용된 수동 `--once` coordinator는 Owner Run publisher audit → Inbox receive(COMMIT) → Market Ack(별도 COMMIT) → Receipt capture → Stop-only → audit → Completion → 마지막 audit를 순서대로 실행한다. 한 단계의 응답이 유실되어도 이전에 성공한 단계는 다시 실행하지 않는다. 각 단계 최대 2회, transient SQLSTATE 외에는 재시도하지 않는다. `--max-attempts`는 1/2만 허용하며 기본 실행은 어디에도 스케줄링되지 않는다.
+- **실제 초기 결함:** 새 PostgreSQL17 E2E 1차 결과 `6 passed, 1 failed / 20.18s`. 존재하지 않는 Run에 대한 사전 검증에서 기존 `workflow_store.check_import()`가 `KeyError('imported run not found')`를 반환했지만, 새 coordinator의 공개 실패 계약은 `Conflict/PermissionError`였다. 이를 Owner 우회나 DB 원장 오류로 단정하지 않고, **새 coordinator의 preflight adapter 미정규화**로 확인했다. 변경은 `KeyError`만 `store.Conflict('publisher recovery requires an imported Run')`로 변환해 어떤 글로벌 Inbox/Ack 쓰기보다 먼저 실패폐쇄한다. CLI의 모든 일반 예외 출력도 원본 오류·DSN·행 내용 없이 `RECOVERY_FAILED:<type>`으로 제한했다.
+- **수정 후 검증:** 최초 신규 단위 6개와 실제 폐기 PG17 E2E 1개 **7 passed/28.28s**, 이후 CLI 안전성 단위 2개 추가로 **총 단위 8 passed/1.29s**, 기존 dependency warning 2개. CLI가 disposable-only를 강제하고 비밀번호·raw source를 오류 출력에 노출하지 않음을 검증했다. 실제 PG17 테스트는 Market Ack SQL의 최종 COMMIT이 끝난 상태에서 synthetic `psycopg.OperationalError`를 발생시키며, retry는 **Ack만 2회**, 나머지 단계는 1회이다. 다른 신규 Owner Run은 별도의 명시적 호출로 처리된다. Journal/Inbox/Ack 각 6개, Run별 canonical Receipt 1개 및 Stop Outcome/Completion 1개, 같은 원본 event ID이나 다른 Run-local hash, Action attempts 0, 전 과정 재호출 시 중복 없음. 원장 조작·권한 실패·미등록 Run은 Ack 전후 단계로 넘기지 않음. 자세한 회귀·환경 기록 [Session91](../../.ai-context/phases/phase-03/2026-12-07-91.md).
+- **미해결/운영 제한:** 두 DB의 분산 원자성은 구현하지 않았고, global reference delivery 배치가 한 번에 처리되지 않는 경우 이미 COMMIT된 Inbox/Ack prefix는 남겨둔 채 Run capture는 차단한다. 다른 명시적 `--once` 호출이 있어야 이어갈 수 있다. 본 코드는 **disposable-only 개발 검증용**이며 실제 Provider/WebSocket, 브로커, 정기 스케줄러, 운영 supervisor, OIDC 브라우저, 라이브 주문이나 자동 프로세스 부활을 구현한 것이 아니다. 모든 새로운 권한·제품 단계는 원래 Phase 계획을 따른다.
+
 ## TS-03-85 — Session 90 DB 백엔드 종료 요청과 실제 세션 소멸의 구분
 
 - **목적/재현:** Session86의 Python OS 종료와 다른 실패 경계다. 폐기 PostgreSQL17에서 실제 미커밋 Inbox/Market Ack/Run Receipt/Stop Outcome/Completion의 **쓰기 연결만** 관리자가 `pg_terminate_backend`로 종료한다. 원래 Python OS 자식은 계속 살아 있고 `UNCOMMITTED` 경계에서 대기한다. 사용자 세션·CSRF·소스 정책·Run-local 원장 검증은 그대로 유지한다.

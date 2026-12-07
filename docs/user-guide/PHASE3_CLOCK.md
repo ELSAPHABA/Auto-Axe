@@ -2,6 +2,23 @@
 
 이 기능은 **합성 DRY_RUN의 거래일 리셋 및 갱신 만료만** 수행한다. 외부 시장 데이터 조회, 공급자 갱신, 조건 달성 횟수 증가, 주문 Intent 생성 및 실제 주문 제출은 하지 않는다. 독립 worker 없이 수동 합성 재생을 계속 사용할 수 있다.
 
+## Session 91 — 제한된 수동 Publisher DRY_RUN 복구 호출자
+
+Session91은 앞서 개별적으로 검증한 Inbox·Market Ack·Run별 Receipt·Stop·Completion 경계를 **한 번만 명시적으로 실행**하는 로컬 개발용 복구 절차로 묶었습니다. 실제 외부 수집이나 시장 데이터 폴링이 아니라 **이미 커밋된 Journal 원본**만 사용합니다. 입력된 Owner의 Publisher-fenced Run이 read-only 감사에 실패하면 글로벌 Inbox나 Ack를 건드리기 전에 중단합니다.
+
+처리 순서는 `Owner 감사 → DRY_RUN Inbox 수신 → 별도 MARKET Ack → Run별 Receipt 포착 → Stop-only 평가 → Run 원장 감사 → Completion 체크포인트 → 최종 감사`입니다. DB 연결 유실/잠금 타임아웃 같은 제한된 PostgreSQL 일시 오류는 동일 단계에 대해 **최대 2회**만 재시도하며, 이전 단계의 성공 결과를 임의로 재실행하지 않습니다. 원장 위조·소스 불일치·미등록 Run·권한 오류·예상치 못한 오류는 즉시 종료합니다. Ack 응답이 COMMIT 직후 소실된 통합시험에서는 실제 Ack 기록이 중복되지 않았고 Stop/Completion도 Run별 1회만 남았습니다.
+
+실행은 테스트/개발용 **폐기 PostgreSQL DB에서만** 다음처럼 명시적으로 허용됩니다. 실제 개인 운영 DB용 명령이 아니며 `AUTOAXE_DISPOSABLE_DB=true`는 개발 테스트 환경에서만 설정해야 합니다.
+
+```powershell
+$env:AUTOAXE_DISPOSABLE_DB = "true"
+# 이 테스트에 한정된 APP/DRY_RUN/MARKET_READ/MARKET_RUNTIME DSN
+# 및 AUTOAXE_OWNER_SUBJECT_REF가 별도로 설정되어 있어야 합니다.
+apps/backend/.venv/Scripts/python.exe -m autoaxe.entrypoints.workflow_publisher_recovery_once --once --run-id <synthetic-authorized-run-id> --max-attempts 2
+```
+
+이 명령은 **연속 Worker/Supervisor가 아니며**, 리모트 Push, 운영 배포, WebSocket 시작, 주문 Intent 평가, 실제 브로커 주문 또는 신규 Run 등록을 수행하지 않습니다. Publisher 원본 backlog가 한 번의 배치를 넘으면 다음 Run capture는 진행하지 않고 종료하므로, 별도의 명시적 호출이 필요합니다. [Session91 테스트/개발 로그](../../.ai-context/phases/phase-03/2026-12-07-91.md).
+
 ## Session 90 — Python 프로세스가 살아 있는 동안 PostgreSQL 쓰기 연결이 종료된 경우
 
 Session86은 작업자 OS 프로세스 자체가 사라진 경우였지만, Session90은 **PostgreSQL 서버가 해당 작업자의 미커밋 쓰기 세션만 종료하는 상황**을 구분했습니다. 기존 Python 프로세스가 여전히 실행 중이더라도 서버가 해당 트랜잭션을 롤백하고 Row Lock을 해제하면, 독립된 새 Python 작업자는 원본 Journal/Inbox/Ack/Run별 Receipt·Outcome·Completion을 처음부터 검증하고 누락된 기록을 정당하게 진행할 수 있습니다.
