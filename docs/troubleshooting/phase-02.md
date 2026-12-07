@@ -1,5 +1,13 @@
 # Phase 2 트러블슈팅
 
+## TS-02-59 — VIX 약 900초 source 지연·원유 Yahoo WS 프레임 0 (2026-12-07)
+
+- **재현:** 미국 정규장 23:48:52–23:49:49 KST, 고정 `yfinance1.8.0` protobuf decoder와 프록시/우회/자동 재시도 없는 독립 WS 4개; `scripts/phase2_yahoo_ws_probe.py --allow-live-yahoo --symbols '^VIX' 'CL=F' 'BZ=F' 'NVDA' --seconds 55`. VIX 4 frames, 원본 시각 45초 진행, 원본→수신 901.234~902.360초. 원유 각각 정상 연결/구독 완료·0 frames, NVDA 대조 95 frames, 전체 오류 응답 없음.
+- **확인된 원인:** Yahoo 공식 거래소별 데이터 안내는 **Cboe Indices = 15 min delayed, ICE Data Services**(https://help.yahoo.com/kb/finance/article-exchanges-data-delays-sln2310.html). 읽기 전용 `w32tm /stripchart`로 호스트 offset 약 +0.55초 관측; Windows Time Service 미시작이지만 900초의 원인은 아님. Yahoo WS 접속과 데이터의 실시간 제공은 별개. VIX 수신은 공급자 지연 정책에 일치하며 시각을 재기록/TTL 완화해 해결할 문제가 아니다.
+- **원유 한계:** WS 연결·서브스크립션 요청 성공만으로 `CL=F`/`BZ=F` quote 지원을 확정할 수 없음. 개별 55초 0개와 앞선 5종 합동 35초 0개가 관측된 사실이며, 제공자 명시적 unsubscribe/unsupported 응답은 없었다. 공식 Yahoo 웹 delayed quote/Chart HTTP 지원은 WebSocket 지원 증거가 아니다. 단정적 “영구 미지원”이나 대체 인증/경로 우회 금지.
+- **안전 경계:** VIX TTL10/원본 UTC timestamp/STALE/실거래 차단 유지. 유효 Yahoo oil WS 프레임 0이면 `quiet_bounded_session`, source selection 없음; 진짜 Binance primary transport fault 후에만, 독립 검수된 History 계약이 있을 때 Chart에 안전하게 분기. 해당 VIX 및 WTI/Brent 합성 회귀 3건 추가, focused **29 passed**. Windows asyncio Proactor shutdown 비치명 `WinError10022`는 별도 원인 미확인.
+- **후속:** VIX 10초 정밀도가 필요하면 권한과 지연을 확인한 별도 실시간 공급원 필요. CL=F/BZ=F 라이브 WS를 운영 자동 fallback 성공으로 표시하지 않음. 장시간/다일 실측·운영 소스 권한·NTP 교정·인증 API까지는 별개. [2026-12-07 실제 후속 조사](../../.ai-context/phases/phase-02/2026-12-07-yahoo-vix-oil-ws-probe.md).
+
 ## TS-02-20261207 — Yahoo 프리마켓 WS 실측의 승인·시각 사전조건 미충족
 - 사용자 지시: 2026-12-07 약 23:00 KST 프리마켓 실제 Yahoo WS 시험, 본장 재검증 후 통합. 이전 사용자 연기 지시를 시험 범위에서 변경.
 - 확인: 현재 실행 환경에는 Yahoo 관련 별도 evidence/market-runtime DSN이 없고, Yahoo 자체의 자동 접근 허가 확인이 없다. Yahoo Terms의 사전 허가 의무와 기존 provider gate를 사용자 테스트 요청이나 이전 synthetic grant로 대체할 수 없다. `w32tm /query /status` → Windows Time Service 중지(0x80070426), 실제 offset은 미측정.

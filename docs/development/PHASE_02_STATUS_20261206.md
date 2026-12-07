@@ -5,6 +5,8 @@
 
 **2026-12-07 Yahoo 후속 검증:** 아래의 12월 6일 표는 당시 스냅샷이다. 12월 7일 23:31 KST 이후 실제 Yahoo WS **111프레임(NVDA73, QLD36, VIX2, 원유2종0)**을 수신했다. `market_hours` 정수 protobuf 필드 처리 문제를 수정한 후 NVDA/QLD 실제 WS→폐기 PostgreSQL 17 **28 관측값 저장 성공**. VIX 원본 시각은 수신보다 약 **902초 이전**이었으며 live quote 신선도 미충족, 원유 두 종목은 프레임이 없어 아직 미검증. [실제 테스트·버그 수정·재현 로그](../../.ai-context/phases/phase-02/2026-12-07-yahoo-ws-live.md). 소스 이용권·운영 인증/배포·자동 거래와 전체 Phase2 종료는 별도다.
 
+**23:48 KST 후속 독립 진단:** Yahoo 공식 Cboe Indices **15분 지연** 정책과 실제 VIX WS **4프레임·901.234~902.360초 지연** 일치. 호스트 시각 offset ~0.55초. WTI `CL=F`와 Brent `BZ=F`는 개별 정상 WS 구독 55초씩 각각 **0프레임**, 동시 NVDA 대조 **95프레임**; 원유 WS 지원은 여전히 확인되지 않았으며 명시적 거부·영구 미지원 확정은 아니다. [증거와 안전 fallback 회귀](../../.ai-context/phases/phase-02/2026-12-07-yahoo-vix-oil-ws-probe.md).
+
 ## 1. 해석 기준 및 근거 위치
 
 - 상위 수용 기준: [PHASE_PLAN.md §5](PHASE_PLAN.md#5-phase-2--전체-지표-및-대시보드)의 P2.1~P2.8 및 [원래 구현·이력 문서](PHASE_02_IMPLEMENTATION.md), [로컬 E2E](PHASE_02_LOCAL_E2E.md), [운영 가이드](../user-guide/PHASE2_OPERATIONS.md), [공급자 수집 정책](../indicator-collection/Indicator_Data_Sources.md).

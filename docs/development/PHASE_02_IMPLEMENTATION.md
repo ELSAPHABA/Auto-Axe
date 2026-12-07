@@ -2,6 +2,10 @@
 
 **2026-12-06 현재 기준 문서:** [Phase 2 전체 진행 현황·실측/E2E 근거·잔여 게이트](PHASE_02_STATUS_20261206.md)를 먼저 참조한다. 이 문서의 **아래 날짜별 기록과 초기 상태표는 당시의 역사적 기준**이므로 최신 구현/운영 판정으로 읽지 않는다. Phase 2 전체 종료는 `VALIDATION_PENDING`, 공급자별 실제 운영 허가는 별도다. 원본 [Phase 계획](PHASE_PLAN.md) §5의 P2.1~P2.8을 변경하지 않는다. [상세 세션 기록](../../.ai-context/phases/phase-02/2026-11-27-01.md) · [별도 트러블슈팅](../troubleshooting/phase-02.md) · [전체 운영 맥락](../../.ai-context/CONTEXT.md).
 
+## 2026-12-07 Yahoo ^VIX 지연 원인·WTI/Brent 독립 WebSocket 지원 검증
+
+Yahoo Finance 공식 거래소별 안내는 Cboe Indices를 **15분 지연(ICE Data Services)**으로 규정한다. 23:48:52~23:49:49 KST 제한 독립 WS 실측에서 `^VIX`는 **4개 갱신 프레임, 수신-원본 시각 901.234–902.360초**로 이를 재현했고, 호스트 NTP 간이 offset 약 0.55초는 원인이 아니다. `CL=F`/`BZ=F`는 각각 55초 정상 독립 구독에도 **0 frames**로 WS 지원을 확인할 수 없었다. 동시 대조 NVDA는 95 frames로 연결/디코더 정상 확인. 기존 **VIX TTL10은 그대로, 15분 지연 시세는 STALE/비거래**이며, 원유 WS quiet은 명시 승인 Chart History 계약 있을 때만 안전하게 fallback한다. 재사용 가능한 제한 opt-in probe·합성 회귀 3건 추가, 자세한 재현/잔여 범위는 [2026-12-07 독립 후속 실측](../../.ai-context/phases/phase-02/2026-12-07-yahoo-vix-oil-ws-probe.md). 운영 데이터/권한/배포 변경 없음, 전체 Phase2 `VALIDATION_PENDING`.
+
 ## 2026-12-07 Yahoo 정규장 실수신 및 PostgreSQL 통합 (최신 기술 검증)
 
 기존 프리마켓 `BLOCKED` 사전점검 이후 사용자가 **개인·비상업적·연구용 공개 Yahoo API의 별도 서면허가 불필요**라는 입장을 명시하고 실제 시험을 재요청했다. 이용권의 법적 판정과 실제 technical live probe는 구별한다. 첫 실제 시험은 **23:31 KST 정규장 개장 이후**이며, Yahoo WS protobuf **111 frames** (NVDA73, QLD36, ^VIX2/시각 약 902초 지연, CL=F/BZ=F 0). 기존 yfinance MessageToDict의 정수 `market_hours` 코드가 문자열만 허용하는 샘플러에서 전체 거부되는 결함을 발견·수정했으며, 같은 timestamp에서 증가하는 누적 day_volume을 수용하고 역순/감소/변경된 market-hours는 계속 차단한다. 수정 후 실제 1Hz 후보 생성 **NVDA 16 valid / QLD 11 valid+5 stale**, 폐기 PG17 **실제 WS 관측 28건/1 passed**, 별도 fixture PG17 **6건/1 passed**, 최종 전체 비통합 **658 passed/60 deselected**. 실제 Yahoo 공급자 상시 접근권·지연 없는 SIP·VIX live/원유 WS·운영 OIDC/DB/소스 허가/실거래는 검증되지 않았으며 Phase2 `VALIDATION_PENDING` 유지. [상세 로그](../../.ai-context/phases/phase-02/2026-12-07-yahoo-ws-live.md).

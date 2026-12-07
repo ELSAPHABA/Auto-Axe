@@ -1,5 +1,17 @@
 # Yahoo oil fallback — 2026-12-06 KST
 
+**2026-12-07 independent WS follow-up:** At 23:48:52–23:49:49 KST,
+`CL=F` and `BZ=F` were subscribed on **separate successful WebSockets**
+for 55 s, each receiving **0 frames**, with no handshake denial. A simultaneous
+`NVDA` control received **95 frames**, and `^VIX` got 4 delayed frames.
+Yahoo's web-delayed futures quote pages do not prove streamer WS coverage.
+Thus **no real Yahoo oil WS quote/fallback has been validated**, but 0 frames
+cannot prove permanent non-support. Existing policy is fail-closed: a quiet
+Yahoo WS is never treated as a quote; only a separately approved, pinned
+Chart History contract can supply an informational (not-tradable) fallback.
+Synthetic tests for WTI and Brent cover this boundary. See
+[live probe](../../.ai-context/phases/phase-02/2026-12-07-yahoo-vix-oil-ws-probe.md).
+
 **2026-12-07 regular-session follow-up:** The bounded Yahoo WS five-symbol
 subscription at 23:31:55 KST returned **0 frames** for both `CL=F` and `BZ=F`.
 The socket delivered 111 frames across other symbols, so this is **no evidence

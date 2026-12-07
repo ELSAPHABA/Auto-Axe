@@ -1,5 +1,17 @@
 # VIX Yahoo hybrid — 2026-12-06 KST
 
+**2026-12-07 follow-up, independent real WS test:** Yahoo officially lists
+**US Cboe Indices as 15-minute delayed / ICE Data Services**
+(https://help.yahoo.com/kb/finance/article-exchanges-data-delays-sln2310.html).
+At 23:48:52–23:49:49 KST, a fixed one-symbol `^VIX` subscriber received
+**4 distinct timestamped protobuf frames**, **901.234–902.360 s old**
+(median 901.601 s). Provider timestamp advanced **45 s**, so this is delayed
+updating data rather than an unchanged frozen frame. A read-only host NTP
+comparison reported about 0.55 s offset. **Retain original source time and
+10 s TTL; always mark this delayed quote STALE and unverified for trading.**
+Independent real-time Cboe feed entitlement is not proven. Follow-up:
+[VIX delay and oil WS probe](../../.ai-context/phases/phase-02/2026-12-07-yahoo-vix-oil-ws-probe.md).
+
 **2026-12-07 regular-session follow-up:** A bounded real Yahoo WS subscription at
 23:31:55–23:32:31 KST received **2 `^VIX` protobuf frames** with provider
 timestamps approximately **902 seconds behind host receipt**. Connection and

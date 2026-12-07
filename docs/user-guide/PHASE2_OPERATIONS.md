@@ -21,6 +21,16 @@ try {
 
 해당 검증은 실제 운영 Owner API, VIX/원유 보조 시세, Yahoo 상시 접속·접근 허가, SIP 지연이나 DB 장기 보존을 확인하지 않는다. 테스트 종료 시 Docker 서비스/이미지(실행·중지 및 다른 프로젝트 포함)를 조사하고 필요한 자원은 보존한다.
 
+### Yahoo VIX·원유 독립 WebSocket 진단 (2026-12-07)
+
+명시적으로 허용된 개발 단발 시험에서만 실행한다. 이 스크립트는 **WebSocket 연결·원본 timestamp의 시차·실제 프레임 수를 기록**할 뿐, 데이터베이스에 시세를 저장하지 않으며 자동 재시도·HTTP fallback·거래를 수행하지 않는다. 허용 종목 및 최대 60초 상한이 있다.
+
+```powershell
+apps/backend/.venv/Scripts/python.exe scripts/phase2_yahoo_ws_probe.py --allow-live-yahoo --symbols '^VIX' 'CL=F' 'BZ=F' 'NVDA' --seconds 55
+```
+
+2026-12-07 정규장 결과: VIX 4프레임/약 901~902초 지연(공식 Yahoo Cboe Indices 15분 지연에 일치), 원유 두 종목 각각 독립 구독에서도 0프레임, NVDA 대조군 95프레임. 따라서 VIX 10초 TTL을 만족했다고 보고하거나 WTI/Brent Yahoo WS 가격이 수집됐다고 표시하지 않는다. [증거와 설정 제한](../../.ai-context/phases/phase-02/2026-12-07-yahoo-vix-oil-ws-probe.md).
+
 ## 구성 및 준비
 
 

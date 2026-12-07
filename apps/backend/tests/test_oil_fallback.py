@@ -400,3 +400,65 @@ async def test_chart_http_denial_shared_circuit_and_no_bypass(db):
     assert await worker.run_oil(db, "WTI", **kwargs) == "fallback_http_error"
     assert await worker.run_oil(db, "BRENT", **kwargs) == "permission_changed"
     assert calls == ["WTI"] and not db.saved
+
+
+@pytest.mark.parametrize("oil", ["WTI", "BRENT"])
+@pytest.mark.asyncio
+async def test_open_session_quiet_yahoo_ws_uses_only_approved_history_fallback(db, oil):
+    # Absence of WS frames must not be relabelled as a received Yahoo quote.
+    db.now = datetime(2026, 12, 7, 14, 50, tzinfo=UTC)
+    contract = ApprovedHTTP(db.evidence, db.now + timedelta(days=2), "oil_test", {})
+    calls = []
+
+    async def primary_disconnected(oil, permit):
+        permit()
+        raise oil_ws.StreamFailure("synthetic primary disconnect")
+        yield primary(oil)
+
+    async def yahoo_quiet(oil, permit):
+        permit()
+        calls.append(("ws_quiet", oil))
+        if False:
+            yield yahoo(oil)
+
+    def approved_history(oil, permit, approved):
+        permit()
+        assert approved is contract
+        calls.append(("chart", oil))
+        return Candidate(
+            HISTORY[oil],
+            "quote:2026-12-07",
+            "75.25",
+            db.now - timedelta(minutes=15),
+            db.now,
+            db.now,
+            Quality.STALE,
+            {
+                "symbol": oil_ws.OIL[oil][2],
+                "quote_currency": "USD",
+                "provenance": "yahoo_oil_chart_fallback",
+                "price_type": "delayed_quote",
+                "bar_session_date": "2026-12-07",
+                "automated_trading_allowed": False,
+                "contract_month_verified": False,
+            },
+        )
+
+    result = await worker.run_oil(
+        db,
+        oil,
+        primary=primary_disconnected,
+        fallback=yahoo_quiet,
+        yahoo_evidence=db.evidence,
+        calendar_enabled=True,
+        history_contract=contract,
+        history_fetch=approved_history,
+    )
+    assert result == "fallback_history_received"
+    assert calls == [("ws_quiet", oil), ("chart", oil)]
+    assert len(db.saved) == 1 and db.saved[0].series_id == HISTORY[oil]
+    assert not any(x.series_id == oil_ws.OIL[oil][3] for x in db.saved)
+    assert db.selections[oil_ws.OIL[oil][1].removesuffix("_SNAPSHOT")] == (
+        HISTORY[oil],
+        "fallback_history_received",
+    )

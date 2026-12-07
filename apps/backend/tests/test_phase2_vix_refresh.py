@@ -36,6 +36,16 @@ def test_quote_ttl_and_unverified_not_live():
     )
 
 
+def test_yahoo_cboe_index_fifteen_minute_delay_cannot_satisfy_ten_second_ttl():
+    # The 2026-12-07 real ^VIX WS frames had an age of ~901–902 seconds,
+    # consistent with Yahoo's published 15-minute Cboe Indices delay.
+    item = normalize_quote(quote(902), NOW)
+    assert item.source_event_at == NOW - timedelta(seconds=902)
+    assert item.quality == Quality.STALE
+    assert item.metadata["live_verified"] is False
+    assert item.metadata["session_verified"] is False
+
+
 @pytest.mark.parametrize(
     "change", [{"id": "VXX"}, {"time": 0}, {"time": True}, {"price": "NaN"}, {"price": 0}]
 )
