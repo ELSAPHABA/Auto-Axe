@@ -1,5 +1,11 @@
 # Phase 2 트러블슈팅
 
+## TS-02-20261207 — Yahoo 프리마켓 WS 실측의 승인·시각 사전조건 미충족
+- 사용자 지시: 2026-12-07 약 23:00 KST 프리마켓 실제 Yahoo WS 시험, 본장 재검증 후 통합. 이전 사용자 연기 지시를 시험 범위에서 변경.
+- 확인: 현재 실행 환경에는 Yahoo 관련 별도 evidence/market-runtime DSN이 없고, Yahoo 자체의 자동 접근 허가 확인이 없다. Yahoo Terms의 사전 허가 의무와 기존 provider gate를 사용자 테스트 요청이나 이전 synthetic grant로 대체할 수 없다. `w32tm /query /status` → Windows Time Service 중지(0x80070426), 실제 offset은 미측정.
+- 조치: 실제 WS/HTTP 연결 **시도하지 않음**; yfinance1.8.0/websockets16.1.1 및 관련 5파일 fixture 회귀 **75 passed/3.45s**. 네트워크 허용·시각/future-event guard를 완화하지 않음. 정규장 조건부 후속 점검 2026-12-07 23:35 KST 예약. 본장 시험에도 승인 증빙이 없다면 미시도 상태를 보고해야 한다.
+- 원인/잔여: 직접 WS 서버 문제로 확인된 것은 없으며 현재 문제는 공급자 승인 요건 미충족. 실제 프리마켓 시세 유무/WS 수신률·지연·DB roundtrip은 모두 미검증. [세부 검증 로그](../../.ai-context/phases/phase-02/2026-12-07-yahoo-preopen.md).
+
 [현재 Phase 2 운영 기록](../../.ai-context/phases/phase-02/2026-11-27-01.md)과 함께 읽는다. 사용자 2026-11-27 별도 상세 기록 요구에 따른 문서이다.
 
 이 문서에는 문제의 증상과 정확한 재현 절차·환경, 조사/증거, 확인된 원인과 가설, 기각한 해결책, 변경 파일·기술 계약, 실제 재검증 결과, 잔여 위험을 별도로 기록한다. 원본 로그 전체나 비밀정보는 저장하지 않는다.

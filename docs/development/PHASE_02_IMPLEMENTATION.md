@@ -2,6 +2,10 @@
 
 **2026-12-06 현재 기준 문서:** [Phase 2 전체 진행 현황·실측/E2E 근거·잔여 게이트](PHASE_02_STATUS_20261206.md)를 먼저 참조한다. 이 문서의 **아래 날짜별 기록과 초기 상태표는 당시의 역사적 기준**이므로 최신 구현/운영 판정으로 읽지 않는다. Phase 2 전체 종료는 `VALIDATION_PENDING`, 공급자별 실제 운영 허가는 별도다. 원본 [Phase 계획](PHASE_PLAN.md) §5의 P2.1~P2.8을 변경하지 않는다. [상세 세션 기록](../../.ai-context/phases/phase-02/2026-11-27-01.md) · [별도 트러블슈팅](../troubleshooting/phase-02.md) · [전체 운영 맥락](../../.ai-context/CONTEXT.md).
 
+## 2026-12-07 Yahoo WebSocket 프리마켓 시험 사전 점검
+
+사용자가 기존 Yahoo WebSocket 시험 연기를 변경하여 2026-12-07 프리마켓 시험과 이후 미국 본장 재검증·통합을 요청했다. 현재 Yahoo 자체의 자동화 접근 사전 허가 및 승인된 개발 evidence가 확인되지 않고 Windows Time Service도 미시작(`0x80070426`; 실제 NTP offset 미측정)이므로 외부 Yahoo WS 연결을 시도하지 않았다. 코드의 yfinance 1.8.0 / websockets 16.1.1 확인 및 equity/VIX/oil 오프라인 5파일 **75 passed/3.45s**는 실제 외부 실측이 아니다. 조건부 정규장 후속 23:35 KST 예약; 공급자 승인/권한 없이 운영 경계를 우회하거나 Yahoo 시세가 검증됐다고 표시하지 않는다. [상세 Phase 기록](../../.ai-context/phases/phase-02/2026-12-07-yahoo-preopen.md).
+
 ## 2026-12-06 통합 진행 기록 — Phase 2 우선 문서
 
 - [**현행 P2.1~P2.8 상태표, 공급자별 실제 수신/격리 DB/API, 증거와 차단 요건**](PHASE_02_STATUS_20261206.md): 12월 3~6일 Binance Spot/Metals/Oil/Ratios/QQQ, MEXC REST/Protobuf, Treasury, Toss, VIX/Yahoo, SEIBro, CNN, PizzINT, DRAM, CME 공식/Archive를 각각 구별한다.
