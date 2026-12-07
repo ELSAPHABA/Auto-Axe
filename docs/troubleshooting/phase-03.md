@@ -1,5 +1,12 @@
 # Phase 3 트러블슈팅
 
+## TS-03-71 — Session 76 과거 시점 누락과 Publisher 수신 Ack의 처리 완료 오인 방지
+
+- **증상/위험:** Session75의 Inbox와 Ack만 존재하면 원본 event ID/version/hash는 검증할 수 있지만, 당시 Run의 전체 `ready` 상태·Stop 평가 결과가 없을 수 있다. Ack를 전략 처리 완료로 간주하면 아직 평가하지 않은 중간 이벤트를 누락시켜 Stop-first FIFO/UNKNOWN 안전 경계를 위반한다.
+- **확인된 설계 원인:** Market Publisher Journal은 참여 Market DB 트랜잭션의 발행 순번만 제공한다. 과거 전체 Run 상태는 Session68~73의 별도 `committed_interrupt_receipts` 및 `committed_interrupt_receipt_outcomes`에 실제로 저장된 범위에서만 검증할 수 있다. 두 DB의 과거 전역 시계·공급자 원본 순서나 누락된 Group/Health snapshot은 기록 없이 재구성할 수 없다.
+- **조치:** `0070_publisher_processing`의 독립 Run-local 완료 원장/Checkpoint와 명시적 reconciliation CLI로 분리. 원본 Ack + run enrollment + 유일한 발생 원본을 갖는 hash/previous_hash/ordinal 연속 Receipt + 영속 Outcome + Stop terminal 증거가 모두 맞는 순서만 완료로 저장. 하나라도 없으면 보류 또는 Conflict/rollback. 이전 완료 cursor와 Outcome 변조 검사, Run row 잠금으로 동시 호출 직렬화. Producer Inbox/Market Ack와 신규 Run-local cursor는 서로 독립적이며 0070은 기존 자동 Worker를 교체하거나 새 평가를 하지 않는다.
+- **검증 및 미해결:** 독립 PostgreSQL 17에서 기존 Publisher receive/ack 후 receipt-only·pending Outcome에서 완료 0, 합성 *이미 저장된* Outcome에서만 완료 증가, 크래시/rollback, 중복·동시 호출 및 Outcome 해시 변조 차단을 시험한다. 이것은 실제 과거 전체 상태 재생/실서비스 프로덕션 운영 또는 실거래 검증이 아니다. `uncertain`은 UNKNOWN 기록이며 자동 거래 승인 근거로 활용하지 않는다. [Session76](../../.ai-context/phases/phase-03/2026-12-07-76.md).
+
 ## TS-03-70 — Session 75 CI 마이그레이션 재실행 및 Publisher Reference Ack 복구
 
 - **GitHub Actions 실측:** `ELSAPHABA/Auto-Axe` main commit `019e3403f680c95b0df72a2abc34b57de0ecbb91`, workflow `Auto-Axe fixture checks` run #146 (run ID 47665996920), `contracts-backend`의 `uv run --project apps/backend --locked pytest apps/backend/tests`에서 **1 failed, 665 passed, 16 skipped**, 나머지 스캐너/프런트/Compose jobs 성공. 실패는 `test_scrape_scheduler_db.py::test_generic_scheduler_and_review_fences` → `psycopg.errors.DuplicateTable: publisher_commit_counter already exists`.

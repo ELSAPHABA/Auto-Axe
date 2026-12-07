@@ -315,6 +315,15 @@ apps/backend/.venv/Scripts/python.exe -m pytest apps/backend/tests/test_workflow
 - 소비자 COMMIT 뒤 Market Ack 전 장애가 나면 다음 명시 실행에서 기존 Inbox cursor의 미확인 prefix만 Ack한다. Ack COMMIT 후 호출자 응답 실패는 재실행 시 중복 기록 없이 넘어간다. 원본 Outbox 결손·비연속 Journal, 소비자 Inbox 누락/변조, Ack 원장 불일치·앞선 cursor·중복 event ID는 **Fail-Closed**한다. 별도 DB 사이의 원자성은 보장하지 않으며 실패/불확실한 구간은 자동 건너뛰지 않는다.
 - **미지원 범위:** 현재 이 파이프라인은 reference-only 복제용 내구성 경계다. Session68~73 실제 Action Mixed Run/Interrupt FIFO의 평가·Stop/Refresh와 **연결하지 않았다**. 공급자 발생 전역 순서·과거 미관측 상태의 복원, DB 간 단일 atomic commit, 0068 이전 Outbox의 소급 전달, 장기 운영 HA·실제 공급자 검증, 실거래·운영 배포는 포함하지 않는다. [Session75](../../.ai-context/phases/phase-03/2026-12-07-75.md) 및 `test_workflow_publisher_delivery_db.py` 참조.
 
+## 수신 Ack와 분리된 Workflow 소비 완료 증거 (Session 76)
+
+- **명시적 일회성 검증 명령:** `python -m autoaxe.entrypoints.workflow_publisher_processing_cli --once --run-id <기존_Run_ID> --limit 16`. 기존 `AUTOAXE_OWNER_SUBJECT_REF`, `AUTOAXE_MARKET_READ_DSN`, `AUTOAXE_DRY_RUN_RUNTIME_DSN` 필요. limit 1~32, 자동 실행/외부 전송·주문 없음. **0070 마이그레이션은 disposable 환경에서만 검증한 개발 변경이며, 운영 DB에는 별도 승인 없이 적용하지 않는다.**
+- `workflow.publisher_workflow_checkpoint.processed_receipt_ordinal`은 **해당 Run의 Interrupt Receipt 순번**을 나타낸다. Session75의 `received_ordinal` 및 Market `acknowledged_ordinal`은 어디까지나 원본 *참조 수신* 순번이며 이 처리 완료 증거를 대신하지 않는다. 둘을 전역 하나의 처리 체크포인트라고 표시하지 않는다.
+- 이미 저장된 `committed_interrupt_enrollments`, 연속된 `committed_interrupt_receipts`, 각 Receipt와 정확히 결합된 `committed_interrupt_receipt_outcomes`가 있어야 한다. 해당 Receipt에 *하나*의 명시적 Publisher 원본 이벤트가 지정되어 있고, DRY_RUN Inbox/Market Ack 및 Market 원본 Journal ID·series/version·해시가 일치해야 한다. Stop 완료 결과는 기존 terminal 원장까지 검증한다. 일치하면 동일 DRY_RUN 트랜잭션에서 `workflow.publisher_workflow_completions`와 Run-local Checkpoint를 갱신한다.
+- Outcome이 아직 없거나 과거 시점의 전체 준비 상태/원본 이벤트가 증명되지 않으면 처리 완료로 표시하지 않는다. 원본이 없는 오래된 Cadence/Legacy Receipt, 여러 독립 Source의 순서를 복원하지 못한 구간은 자동 건너뛰거나 `processed`로 올리지 않는다. 후행 Receipt를 처리하려고 앞의 미완료 Receipt를 건너뛰지 않으며 기존 Stop-first FIFO도 변경하지 않는다.
+- 이 명령은 **기존 Workflow 엔진이 실제로 기록해 둔 Outcome을 사후 대조하는 검증기**다. 과거 전략을 다시 실행하지 않고, 처리되지 않은 원본을 새로 처리하지 않으며, `uncertain`은 UNKNOWN 판정의 기록이지 Stop=FALSE의 증거가 아니다. 현재 Workflow 실행 경로와 Publisher Inbox 사이에 **자동 소비 Worker는 없다**. 과거의 관측되지 않은 시장 건강 상태를 만들어내거나, 원본 Publisher Ack 이후 모든 Run이 처리 완료됐다고 추론해서는 안 된다.
+- Session76부터 **매 Session 종료 시 불필요한 Docker 이미지 정리**: 활성/중지 컨테이너와 기존 재사용 이미지를 먼저 확인하고, 이번 세션에서 만든 필요 없는 테스트 이미지를 제거한 뒤 안전한 dangling-image prune 수행. 다른 앱·서비스 컨테이너가 쓰는 이미지는 삭제하지 않음. [Session76 기록](../../.ai-context/phases/phase-03/2026-12-07-76.md)에 결과 보존.
+
 ## 독립 Market Ingress 즉시 갱신 (Session 39)
 
 - 0054 이후 신규 run에 `python -m autoaxe.entrypoints.workflow_market_ingress_cli <run_id> --enroll --refresh-scope yahoo-treasury`로 명시 등록. Ingress와 Clock 명령은 기존대로; event worker에 `--evaluate --refresh-scope yahoo-treasury` 및 AUTOAXE_MARKET_RUNTIME_DSN 설정. 기존 scope 없는 등록은 변경할 수 없고 새 run이 필요하다.
