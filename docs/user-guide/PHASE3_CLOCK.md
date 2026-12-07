@@ -2,6 +2,10 @@
 
 이 기능은 **합성 DRY_RUN의 거래일 리셋 및 갱신 만료만** 수행한다. 외부 시장 데이터 조회, 공급자 갱신, 조건 달성 횟수 증가, 주문 Intent 생성 및 실제 주문 제출은 하지 않는다. 독립 worker 없이 수동 합성 재생을 계속 사용할 수 있다.
 
+## Session 82 — Publisher 전체 복구 감사 성능·기본 DB 제한
+
+Publisher Genesis Anchor가 있는 Run의 `--audit-publisher-recovery --once`, `--capture-next-publisher-event --once`, `--interrupt-only --once`는 **최대 512 Receipt, 128개 페이지 전체 검증**을 그대로 수행합니다. Journal이 이미 읽고 검증한 원본 Event를 다시 조회하지 않도록 변경했지만, 원본 typed/DB 해시·Inbox/Ack·Stop-first·과거 Outcome 무결성 검증은 생략하지 않습니다. 기존 CLI의 statement **5초**, DRY_RUN 트랜잭션 **15초**, Market 트랜잭션 **10초** 제한은 유지됩니다. 로컬 disposable PostgreSQL17의 합성 129 Receipt 감사에서는 변경 전 1.451초, 변경 후 0.941초를 각각 측정했고, 512 Receipt 전체 감사는 **5.742초**에 통과했습니다. 이는 실사용 성능 보장이나 클라우드 SLA가 아닙니다. [Session82 측정·검증 기록](../../.ai-context/phases/phase-03/2026-12-07-82.md).
+
 ## Session 81 — Publisher 복구 감사 128개 페이지 분할, 총 512개
 
 기존 `--audit-publisher-recovery --once` 명령과 `--capture-next-publisher-event --once`, `--interrupt-only --once`는 동일한 검증된 Genesis Anchor를 사용합니다. Session81부터는 등록된 Receipt가 128개를 넘더라도 **128개씩 순서대로 나누어 모두** 검증합니다. 새 최대 범위는 **Run당 512개 Receipt**입니다. 이전 페이지의 마지막 Receipt 해시와 시간, Stop 여부가 다음 페이지에서 계속 검증되며, 앞부분이 변조된 경우 뒷부분이 정상이어도 감사 전체가 거부됩니다. Session76 처리 완료 대사 명령도 **이미 저장된 이전 모든 Receipt/Outcome의 전수 감사가 성공해야만** 다음 완료 커서를 전진시킬 수 있습니다.

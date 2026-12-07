@@ -267,16 +267,12 @@ def _verify_receipt(
         or ack != (expected_hash,)
     ):
         raise store.Conflict("publisher recovery durable Inbox/Ack binding")
-    envelope = market.execute(
-        "SELECT envelope FROM market.publisher_journal_events WHERE ordinal=%s",
-        (publisher_ordinal,),
-    ).fetchone()
-    if envelope is None:
-        raise store.Conflict("publisher recovery missing original envelope")
-    try:
-        event = ObservationEvent.model_validate(envelope[0])
-    except ValidationError as exc:
-        raise store.Conflict("publisher recovery malformed original") from exc
+    # read_committed() already fetched, type-checked and hash-checked this
+    # exact journal row under the same Market RR snapshot. Do not query the
+    # identical original a second time, or accept an unverified stub entry.
+    event = published.event
+    if event is None:
+        raise store.Conflict("publisher recovery missing validated original envelope")
     if (
         canonical_sha256(event.model_dump(mode="json")) != ref.envelope_hash
         or (event.event_id, event.series_id, event.aggregate_version)

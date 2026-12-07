@@ -7,6 +7,7 @@ explicit disposable-DB fixtures; no actual Run or strategy is executed.
 import secrets
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from time import perf_counter
 
 import psycopg
 import pytest
@@ -32,7 +33,10 @@ from autoaxe.infrastructure.market_store import ingest, set_permission
 
 
 @pytest.mark.integration
-def test_full_publisher_recovery_two_real_pages_and_cross_page_tamper(monkeypatch):
+@pytest.mark.parametrize("receipt_count", [129, 512])
+def test_full_publisher_recovery_two_real_pages_and_cross_page_tamper(
+    monkeypatch, receipt_count: int
+):
     monkeypatch.setenv("AUTOAXE_DISPOSABLE_DB", "true")
     owner = "session81-fixture-owner"
     run_id = "session81-paged"
@@ -64,7 +68,7 @@ def test_full_publisher_recovery_two_real_pages_and_cross_page_tamper(monkeypatc
             )
         source_at = datetime.now(UTC) - timedelta(minutes=2)
         with psycopg.connect(mw) as market:
-            for index in range(130):
+            for index in range(receipt_count + 1):
                 observed = source_at + timedelta(milliseconds=index)
                 _, _, inserted = ingest(
                     market,
@@ -80,9 +84,9 @@ def test_full_publisher_recovery_two_real_pages_and_cross_page_tamper(monkeypatc
                 assert inserted
         # 130 committed Market originals; reference-only Inbox and Ack are
         # separate transactions, and Ack does not imply Workflow execution.
-        for _ in range(5):
+        for _ in range((receipt_count + 32) // 32):
             result = deliver(mr, dry, mw, limit=32)
-        assert "ack_head=130/130" in result
+        assert f"ack_head={receipt_count + 1}/{receipt_count + 1}" in result
 
         with psycopg.connect(mw) as market:
             origins = market.execute(
@@ -97,7 +101,7 @@ def test_full_publisher_recovery_two_real_pages_and_cross_page_tamper(monkeypatc
                 "ORDER BY j.ordinal"
             ).fetchall()
             asserted_time = market.execute("SELECT clock_timestamp()").fetchone()[0]
-        assert len(origins) == 130
+        assert len(origins) == receipt_count + 1
         seed = ObservationEvent.model_validate(origins[0][1])
         seed_hash = canonical_sha256(seed.model_dump(mode="json"))
 
@@ -212,17 +216,38 @@ def test_full_publisher_recovery_two_real_pages_and_cross_page_tamper(monkeypatc
                     ),
                 )
 
-        def audit() -> recovery.Audited:
+        def audit(*, cli_limits: bool = False) -> recovery.Audited:
             with psycopg.connect(dry) as mode, psycopg.connect(mr) as market:
-                mode.execute("SET LOCAL statement_timeout='60s'")
-                mode.execute("SET LOCAL transaction_timeout='120s'")
-                market.execute("SET LOCAL statement_timeout='60s'")
-                market.execute("SET LOCAL transaction_timeout='120s'")
+                mode.execute(
+                    "SET LOCAL statement_timeout='5s'"
+                    if cli_limits
+                    else "SET LOCAL statement_timeout='60s'"
+                )
+                mode.execute(
+                    "SET LOCAL transaction_timeout='15s'"
+                    if cli_limits
+                    else "SET LOCAL transaction_timeout='120s'"
+                )
+                market.execute(
+                    "SET LOCAL statement_timeout='5s'"
+                    if cli_limits
+                    else "SET LOCAL statement_timeout='60s'"
+                )
+                market.execute(
+                    "SET LOCAL transaction_timeout='10s'"
+                    if cli_limits
+                    else "SET LOCAL transaction_timeout='120s'"
+                )
                 mode.execute("SELECT 1 FROM workflow.runs WHERE run_id=%s FOR UPDATE", (run_id,))
                 now = ingress.market_snapshot(market)
                 return recovery.audit(mode, market, run_id=run_id, now=now)
 
-        assert audit() == recovery.Audited(129, 129, 130, False)
+        assert audit() == recovery.Audited(receipt_count, receipt_count, receipt_count + 1, False)
+        baseline = perf_counter()
+        assert audit(cli_limits=True) == recovery.Audited(
+            receipt_count, receipt_count, receipt_count + 1, False
+        )
+        print(f"SESSION82_CLI_LIMIT_AUDIT_{receipt_count}_SECONDS={perf_counter() - baseline:.3f}")
         with psycopg.connect(dry) as mode:
             assert mode.execute(
                 "SELECT count(*) FROM workflow.publisher_workflow_completions WHERE run_id=%s",
@@ -267,7 +292,7 @@ def test_full_publisher_recovery_two_real_pages_and_cross_page_tamper(monkeypatc
                     run_id,
                 ),
             )
-        assert audit() == recovery.Audited(129, 129, 130, False)
+        assert audit() == recovery.Audited(receipt_count, receipt_count, receipt_count + 1, False)
 
         # The separate Session76 processed-outcome ledger must also refuse
         # late completion credit if an older (already completed) Outcome was
@@ -280,7 +305,7 @@ def test_full_publisher_recovery_two_real_pages_and_cross_page_tamper(monkeypatc
                 market.execute("SET LOCAL transaction_timeout='120s'")
                 return processing.reconcile(mode, market, owner=owner, run_id=run_id, limit=16)
 
-        assert reconcile_once() == processing.Reconciled(0, 16, 130)
+        assert reconcile_once() == processing.Reconciled(0, 16, receipt_count + 1)
         with psycopg.connect(admin, dbname="autoaxe_dry_run") as mode:
             mode.execute(
                 "UPDATE workflow.committed_interrupt_receipt_outcomes SET outcome_hash=%s "

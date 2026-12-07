@@ -51,6 +51,10 @@ def test_reader_returns_strict_next_ordinal(monkeypatch):
     batch = journal.read_committed(market, after=1, limit=2)
     assert batch.head_ordinal == 3
     assert [x.ordinal for x in batch.entries] == [2, 3]
+    assert [x.event.event_id for x in batch.entries if x.event is not None] == [
+        "event-2",
+        "event-3",
+    ]
     assert journal.read_committed(market, after=3).entries == ()
     with pytest.raises(store.Conflict, match="cursor ahead"):
         journal.read_committed(market, after=4)

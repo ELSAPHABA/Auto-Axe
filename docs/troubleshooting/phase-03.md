@@ -1,5 +1,13 @@
 # Phase 3 트러블슈팅
 
+## TS-03-77 — Session 82 Publisher 복구 감사의 CLI DB timeout과 중복 원본 조회
+
+- **증상 / 측정:** Session81에서 최대 512 Receipt 분할 감사 로직을 구현했으나 실제 129개 통합 테스트는 `statement_timeout=60s`, `transaction_timeout=120s` 테스트 전용 설정을 사용했다. 실사용 CLI의 **5s statement, 15s DRY_RUN, 10s Market** 제한을 만족한다는 증거가 없었다. 같은 disposable PG17 129개 Fixture에서 CLI 제한을 설정한 첫 감사 **1.451s** 정상 통과.
+- **확인된 병목:** `market_publisher_journal.read_committed`가 128개 단위 원본 `envelope`을 이미 가져와 Pydantic 모델 및 PostgreSQL `observed_hash`를 검증했지만, `workflow_publisher_recovery._verify_receipt`가 **매 Receipt마다 동일한 Market Journal envelope를 다시 SELECT**해 재검증했다. 저장된 증거 누락을 검출하는 데 필수인 추가 독립 증거가 아니라 같은 트랜잭션의 같은 원본 재조회였다.
+- **해결:** `PublisherEntry.event`는 기존 `read_committed`가 이미 타입·원본 DB 해시를 검사한 같은 in-memory `ObservationEvent`를 전달한다. Recovery는 이를 이용해 원본의 typed canonical SHA를 ScalarRef에 대조하고 Market의 persisted source event/payload 검증을 그대로 수행한다. `event=None`은 Fail-Closed이며 DB JSONB SHA와 typed SHA의 서로 다른 영역을 합치지 않는다. 테스트에서 동일 129 Receipt의 한 번 감사 측정 **0.941s**(기존 1.451s 대비 약 35% 단축; 환경 제한된 두 번의 서로 다른 측정이므로 SLA가 아님). **512 Receipt도 실제 CLI 제한에서 5.742s로 통과.** [Session82](../../.ai-context/phases/phase-03/2026-12-07-82.md)에 두 케이스 및 회귀 결과를 기록.
+- **별도 회귀 테스트 결함:** `test_market_publisher_journal_serializes_commits_and_preserves_gaps_pg17`에서 DB 커밋 순서와 무관한 사후 Python 스레드 콜백 리스트도 `['price','scalar']`여야 한다는 단언이 일시적으로 `['scalar','price']`로 실패. 진짜 Publisher DB 순서는 해당 테스트의 Journal ordinal 4 NVDA → ordinal 5 UST 검증으로 증명한다. 단순 완료 목록은 `sorted(committed)==['price','scalar']`로만 확인하고 **진짜 DB 순서 검증을 그대로 보존**한다. 소스의 journal commit fence를 바꾸거나 체크를 삭제하지 않는다.
+- **잔여 위험:** 더 높은 DB 부하·네트워크 지연·대규모 512개 범위는 별도 실제 성능 수치로 판단해야 한다. 실제 운영 파일 권한/Group historical readiness, strategy/BFF E2E 검증이 없고 기본 timeout을 허가 없이 늘리거나 검사 부분을 생략하면 안 된다. Timeout 발생 시 DRY_RUN 변경은 rollback/Fail-Closed 유지.
+
 ## TS-03-76 — Session 81 128개 초과 Publisher Receipt 감사의 전체 Prefix 미검증 위험
 
 - **증상/근거:** Session80 `workflow_publisher_recovery.audit`는 `MAX_AUDIT=128`이며 단일 `SELECT ... ORDER BY ordinal` 및 `journal.read_committed(limit=end)` 호출에 의존했다. Run에 129개 Receipt가 저장되면 모두 정당한 원본/Inbox/Ack/Outcome 증거를 가지고 있어도 Conflict였다. 단순 상한 증가나 마지막 Checkpoint 이후만 검사하면 오래된 변조된 Stop/Outcome을 빠뜨리는 위험이 있다.

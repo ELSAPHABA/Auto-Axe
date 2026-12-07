@@ -1,6 +1,6 @@
 """Session80: bounded audit and empty-FIFO safety without external IO."""
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import ANY, Mock
 
@@ -194,3 +194,64 @@ def test_recovery_paginates_complete_prefix_without_resetting_chain(monkeypatch)
     with pytest.raises(store.Conflict, match="old suffix mutated"):
         recovery.audit(Mode(), Market(), run_id="paged", now=now)
     assert checked == list(range(1, 129))
+
+
+def test_recovery_rejects_journal_entry_without_prevalidated_original(monkeypatch):
+    """The optimization cannot turn a string-only stub into trusted evidence."""
+    now = datetime.now(UTC)
+    origin = SimpleNamespace(
+        series_id="UST_10Y", series_version=2, event_id="event", envelope_hash="typed"
+    )
+    item = SimpleNamespace(
+        ordinal=1,
+        active=True,
+        event_origin=origin,
+        group_event_origin=None,
+        mixed_event_witness=None,
+        multi_group_event_witness=None,
+        scalars={"UST_10Y": origin},
+        as_of=now,
+        previous_hash=None,
+    )
+    monkeypatch.setattr(recovery.receipts, "checked", lambda row, proof: item)
+    db_hash = "a" * 64
+    reference_hash = recovery.delivery.receipt_hash(5, "event", "UST_10Y", 2, db_hash)
+
+    class Mode:
+        def execute(self, sql, params):
+            if "publisher_reference_inbox" in sql:
+                return SimpleNamespace(fetchone=lambda: ("UST_10Y", 2, db_hash, reference_hash))
+            raise AssertionError(sql)
+
+    class Market:
+        def execute(self, sql, params):
+            if "publisher_reference_acks" in sql:
+                return SimpleNamespace(fetchone=lambda: (reference_hash,))
+            raise AssertionError("unexpected second Market original read: " + sql)
+
+    with pytest.raises(store.Conflict, match="missing validated original envelope"):
+        recovery._verify_receipt(
+            Mode(),
+            Market(),
+            run_id="run-fixture",
+            now=now,
+            genesis=capture.Genesis(4, "UST_10Y", 1, "seed", "s" * 64, "e" * 64),
+            proof=None,
+            row=(1, now, {}, "0" * 64, None, None),
+            number=1,
+            consumed=0,
+            total=1,
+            received=5,
+            ack_head=5,
+            published=recovery.journal.PublisherEntry(
+                ordinal=5,
+                event_id="event",
+                series_id="UST_10Y",
+                series_version=2,
+                envelope_hash=db_hash,
+                # No validated Pydantic observation payload on this entry.
+            ),
+            previous_hash=None,
+            previous_time=now - timedelta(seconds=1),
+            terminal=False,
+        )

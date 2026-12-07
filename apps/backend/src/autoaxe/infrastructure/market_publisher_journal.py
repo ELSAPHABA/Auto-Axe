@@ -25,6 +25,10 @@ class PublisherEntry:
     series_id: str
     series_version: int
     envelope_hash: str
+    # Validated against this same DB journal row and its observed_hash in
+    # read_committed(). Reuse it in bounded audits instead of issuing a
+    # second envelope SELECT per Receipt. Not a historical readiness proof.
+    event: ObservationEvent | None = None
 
 
 @dataclass(frozen=True)
@@ -81,6 +85,7 @@ def read_committed(market: Connection[Any], *, after: int, limit: int = 100) -> 
                 series_id=sid,
                 series_version=int(version),
                 envelope_hash=str(saved_hash),
+                event=event,
             )
         )
     if head > after and not results:

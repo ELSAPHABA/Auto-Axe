@@ -148,7 +148,11 @@ def test_publisher_journal_serializes_commits_and_preserves_gaps_pg17(monkeypatc
                 release_first.set()
             future_first.result(timeout=20)
             future_second.result(timeout=20)
-        assert committed == ["price", "scalar"]
+        # Threads can resume and append to this Python list in either order
+        # *after* their DB transactions have committed. Publisher commit
+        # order is proven by the journal ordinal assertions below, not by
+        # thread scheduling of this non-transactional diagnostic list.
+        assert sorted(committed) == ["price", "scalar"]
         assert [(r.ordinal, r.series_id) for r in read(after=3).entries] == [
             (4, "NVDA_REGULAR_PRICE"),
             (5, "UST_10Y"),
