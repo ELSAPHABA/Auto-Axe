@@ -11,6 +11,7 @@ from decimal import Decimal, localcontext
 from html.parser import HTMLParser
 from typing import Annotated, Literal
 from urllib.parse import urljoin
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
@@ -55,7 +56,11 @@ def sec_filing_refs(data: dict[str, object], cik: str) -> list[dict[str, str]]:
         raise ValueError("SEC submissions limit")
     results = []
     for form, item, accession, stamp in zip(forms, items, accessions, stamps, strict=True):
-        if form != "8-K" or not isinstance(item, str) or "2.02" not in item.split(","):
+        if (
+            form not in ("8-K", "8-K/A")
+            or not isinstance(item, str)
+            or "2.02" not in {value.strip() for value in item.split(",")}
+        ):
             continue
         if not isinstance(accession, str) or not re.fullmatch(r"\d{10}-\d{2}-\d{6}", accession):
             raise ValueError("invalid SEC accession")
@@ -247,6 +252,7 @@ class CompanyGuidance(CapturedDocument):
     cik: Annotated[str, StringConstraints(pattern=r"^\d{10}$")]
     accession: Annotated[str, StringConstraints(pattern=r"^\d{10}-\d{2}-\d{6}$")]
     values: list[GuidanceValue] = Field(min_length=1, max_length=32)
+    capture_id: UUID | None = None
 
     @model_validator(mode="after")
     def valid_filing(self) -> "CompanyGuidance":

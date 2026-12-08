@@ -1,5 +1,6 @@
 """Independent administrator review, atomic promotion, and PIT guidance reads."""
 
+import hashlib
 from datetime import datetime
 from decimal import Decimal
 from typing import Any
@@ -25,11 +26,61 @@ def candidate_payload(candidate: PolicyDecision | CompanyGuidance) -> dict[str, 
     # Preserve all historical candidate hashes when the new field is unknown.
     if isinstance(candidate, PolicyDecision) and candidate.effective_date is None:
         payload.pop("effective_date", None)
+    if isinstance(candidate, CompanyGuidance) and candidate.capture_id is None:
+        payload.pop("capture_id", None)
     return payload
 
 
 def source_of(candidate: PolicyDecision | CompanyGuidance) -> str:
     return "boj" if isinstance(candidate, PolicyDecision) else "sec_edgar"
+
+
+def guidance_capture_evidence(
+    conn: Connection[Any], candidate: CompanyGuidance, version: int
+) -> dict[str, Any]:
+    """Bind an optional reviewed capture to the exact immutable inbox record.
+
+    Offline administrator review remains supported, without claiming a
+    scheduler capture or verified SEC acceptance timestamp.
+    """
+    if candidate.capture_id is None:
+        return {}
+    with conn.cursor(row_factory=dict_row) as cur:
+        row = cur.execute(
+            """SELECT * FROM ops.official_document_inbox
+               WHERE id=%s AND source_id='sec_edgar' AND permission_version=%s""",
+            (candidate.capture_id, version),
+        ).fetchone()
+    if (
+        row is None
+        or row["document_key"] != f"{candidate.cik}:{candidate.accession}"
+        or row["source_url"] != candidate.source_url
+        or row["captured_at"] != candidate.first_seen_at
+        or not row["rendered_text"].strip()
+        or hashlib.sha256(row["rendered_text"].encode()).hexdigest() != candidate.document_sha256
+    ):
+        raise PermissionDenied("guidance capture evidence mismatch")
+    original = row["candidate"]
+    acceptance = None
+    if original is not None:
+        if canonical_sha256(original) != row["candidate_hash"]:
+            raise PermissionDenied("guidance capture hash mismatch")
+        parsed = CompanyGuidance.model_validate(original)
+        if (
+            parsed.cik != candidate.cik
+            or parsed.accession != candidate.accession
+            or parsed.source_url != candidate.source_url
+            or parsed.document_sha256 != candidate.document_sha256
+            or parsed.first_seen_at != candidate.first_seen_at
+            or parsed.issued_at != candidate.issued_at
+        ):
+            raise PermissionDenied("guidance capture candidate mismatch")
+        acceptance = parsed.issued_at
+    return {
+        "capture_id": str(candidate.capture_id),
+        "raw_sha256": row["raw_sha256"],
+        "sec_accepted_at": acceptance.isoformat() if acceptance else None,
+    }
 
 
 def record_review(
@@ -62,6 +113,8 @@ def record_review(
     ).fetchone()
     if row is None or candidate.first_seen_at > row[1]:
         raise PermissionDenied("source permission or capture time invalid")
+    if isinstance(candidate, CompanyGuidance):
+        guidance_capture_evidence(conn, candidate, row[0])
     result = conn.execute(
         """INSERT INTO ops.official_document_reviews
            (id,source_id,permission_version,candidate,candidate_hash,reviewer_ref,evidence_ref)
@@ -137,6 +190,7 @@ def promote_review(conn: Connection[Any], review_id: str) -> str:
                 expected_permission_version=version,
             )
     else:
+        capture_evidence = guidance_capture_evidence(conn, candidate, version)
         for item in candidate.values:
             # A new filing accession is a new immutable observation. Conflicting
             # values for the same accession/scope are not overwritten.
@@ -144,6 +198,7 @@ def promote_review(conn: Connection[Any], review_id: str) -> str:
                 "document_sha256": candidate.document_sha256,
                 "candidate_hash": review["candidate_hash"],
                 "source_kind": "issuer_guidance",
+                **capture_evidence,
             }
             row = conn.execute(
                 """INSERT INTO indicators.corporate_guidance
@@ -216,7 +271,13 @@ def query_guidance(
     with conn.cursor(row_factory=dict_row) as cur:
         rows = cur.execute(
             """SELECT g.cik,g.accession,g.fiscal_period,g.metric,g.basis,g.low,g.high,g.unit,
-                      g.source_url,g.issued_at,g.first_seen_at,g.available_at
+                      g.source_url,g.issued_at,g.first_seen_at,g.available_at,
+                      g.review_id::text AS review_id,
+                      g.evidence->>'document_sha256' AS document_sha256,
+                      g.evidence->>'candidate_hash' AS candidate_hash,
+                      g.evidence->>'capture_id' AS capture_id,
+                      g.evidence->>'raw_sha256' AS raw_sha256,
+                      g.evidence->>'sec_accepted_at' AS sec_accepted_at
                FROM indicators.corporate_guidance g
                JOIN catalog.source_registry r ON r.source_id='sec_edgar'
                WHERE g.review_id IS NOT NULL AND g.review_status='checked'

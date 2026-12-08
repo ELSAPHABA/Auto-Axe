@@ -103,7 +103,10 @@ def main() -> None:
                     elif row["candidate"] is None:
                         raise ValueError("capture requires manual extraction")
                     else:
-                        print(json.dumps(row["candidate"], ensure_ascii=False, indent=2))
+                        payload = row["candidate"]
+                        if payload.get("kind") == "sec_guidance":
+                            payload = {**payload, "capture_id": str(args.capture_id)}
+                        print(json.dumps(payload, ensure_ascii=False, indent=2))
             return
         if args.command == "discover-sec":
             print(

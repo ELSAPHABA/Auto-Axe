@@ -2459,8 +2459,14 @@ export interface components {
              * @enum {string}
              */
             basis: "GAAP" | "ADJUSTED";
+            /** Candidate Hash */
+            candidate_hash?: string | null;
+            /** Capture Id */
+            capture_id?: string | null;
             /** Cik */
             cik: string;
+            /** Document Sha256 */
+            document_sha256?: string | null;
             /**
              * First Seen At
              * Format: date-time
@@ -2482,6 +2488,12 @@ export interface components {
              * @constant
              */
             quality: "manual_checked";
+            /** Raw Sha256 */
+            raw_sha256?: string | null;
+            /** Review Id */
+            review_id?: string | null;
+            /** Sec Accepted At */
+            sec_accepted_at?: string | null;
             /** Source Url */
             source_url: string;
             /** Unit */

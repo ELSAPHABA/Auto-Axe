@@ -259,6 +259,9 @@ function setup(
                             high: "73",
                             unit: "percent",
                             issued_at: null,
+                            sec_accepted_at: "2024-05-22T20:00:00Z",
+                            capture_id: "fixture-capture",
+                            document_sha256: "a".repeat(64),
                             first_seen_at: "2026-11-27T02:00:00Z",
                             available_at: "2026-11-27T02:00:00Z",
                             source_url:
@@ -543,6 +546,12 @@ test("reviewed guidance, expiry uncertainty and SEIBro empty state stay separate
   const guidance = screen.getByRole("region", { name: "기업 실적 가이던스" });
   expect(await within(guidance).findByText("ADJUSTED")).toBeVisible();
   expect(within(guidance).getByText("72 ~ 73 percent")).toBeVisible();
+  expect(within(guidance).getByText("0001045810-24-000113")).toBeVisible();
+  expect(within(guidance).getByText("기업 IR 발표 시각 아님")).toBeVisible();
+  expect(within(guidance).getByText("수집 기록 연결")).toBeVisible();
+  expect(
+    within(guidance).getByRole("columnheader", { name: "검수 공개 (UTC)" }),
+  ).toBeVisible();
   const expiry = screen.getByRole("region", { name: "파생상품 만기 일정" });
   expect(await within(expiry).findByText("PENDING_VERIFICATION")).toBeVisible();
   expect(

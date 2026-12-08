@@ -30,6 +30,12 @@ class GuidanceView(Contract):
     issued_at: UtcTime | None
     first_seen_at: UtcTime
     available_at: UtcTime
+    review_id: str | None = None
+    document_sha256: str | None = None
+    candidate_hash: str | None = None
+    capture_id: str | None = None
+    raw_sha256: str | None = None
+    sec_accepted_at: UtcTime | None = None
     quality: Literal["manual_checked"] = "manual_checked"
 
 

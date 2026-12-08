@@ -22,7 +22,7 @@ from autoaxe.adapters.official_documents import (
 )
 from autoaxe.application.document_fetch import capture_once
 from autoaxe.domain.canonical import canonical_sha256
-from autoaxe.domain.reviewed_documents import boj_date
+from autoaxe.domain.reviewed_documents import CompanyGuidance, boj_date
 from autoaxe.infrastructure.document_store import candidate_payload, source_of
 from autoaxe.infrastructure.event_store import require_event_permission
 from autoaxe.infrastructure.market_store import PermissionDenied, verify_connection
@@ -67,6 +67,11 @@ def save_scan(conn: Connection[Any], source: str, scan: Scan, version: int) -> N
             or item.candidate.document_sha256 != hashlib.sha256(item.text.encode()).hexdigest()
         ):
             raise ValueError("document candidate does not match rendered evidence")
+        if isinstance(item.candidate, CompanyGuidance) and (
+            item.document_key != f"{item.candidate.cik}:{item.candidate.accession}"
+            or item.candidate.capture_id is not None
+        ):
+            raise ValueError("SEC capture identity mismatch")
         conn.execute(
             """INSERT INTO ops.official_document_inbox
                (id,source_id,document_key,source_url,raw_sha256,rendered_text,

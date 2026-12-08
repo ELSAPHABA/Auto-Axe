@@ -169,7 +169,8 @@ export function CorporateGuidancePanel() {
       <p className="eyebrow">ISSUER OUTLOOK / SEC EDGAR</p>
       <h2>기업 실적 가이던스</h2>
       <p className="subline">
-        기업 자체 전망 · GAAP / 조정 지표 · 실적 및 애널리스트 컨센서스와 구분
+        기업 자체 전망 · GAAP / 조정 지표 · 실적 및 애널리스트 컨센서스와 구분.
+        검수 공개 순서의 공시 이력이며 최신 전망을 자동 확정하지 않습니다.
       </p>
       {!allowed ? (
         <p className="panel-empty">인증된 조회 권한이 필요합니다.</p>
@@ -188,11 +189,14 @@ export function CorporateGuidancePanel() {
               <tr>
                 {[
                   "CIK",
+                  "공시 번호",
                   "회계기간",
                   "지표",
                   "회계 기준",
                   "전망 범위",
-                  "최초 확인",
+                  "SEC 접수 (UTC)",
+                  "최초 확인 (UTC)",
+                  "검수 공개 (UTC)",
                   "원본",
                 ].map((text) => (
                   <th key={text} scope="col">
@@ -213,13 +217,22 @@ export function CorporateGuidancePanel() {
                   ].join(":")}
                 >
                   <td>{row.cik}</td>
+                  <td>{row.accession}</td>
                   <td>{row.fiscal_period}</td>
                   <td>{row.metric}</td>
                   <td>{row.basis}</td>
                   <td>
                     {row.low} ~ {row.high} {row.unit}
                   </td>
+                  <td>
+                    {row.sec_accepted_at ?? "미확인"}
+                    {row.sec_accepted_at && <div>기업 IR 발표 시각 아님</div>}
+                    {!row.sec_accepted_at && row.issued_at && (
+                      <div>기존 기록 시각: {row.issued_at}</div>
+                    )}
+                  </td>
                   <td>{row.first_seen_at}</td>
+                  <td>{row.available_at}</td>
                   <td>
                     <a
                       href={row.source_url}
@@ -228,6 +241,14 @@ export function CorporateGuidancePanel() {
                     >
                       SEC 원문
                     </a>
+                    <div>
+                      {row.capture_id ? "수집 기록 연결" : "수집 기록 미연결"}
+                    </div>
+                    {row.document_sha256 && (
+                      <div title={row.document_sha256}>
+                        문서 SHA-256: {row.document_sha256.slice(0, 12)}…
+                      </div>
+                    )}
                   </td>
                 </tr>
               ))}

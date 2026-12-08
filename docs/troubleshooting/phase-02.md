@@ -1,5 +1,13 @@
 # Phase 2 트러블슈팅
 
+## TS-02-73 — SEC 수정 공시 및 공시별 가이던스 이력 식별 (2026-12-08)
+
+- 8-K-only discovery and literal comma split missed 8-K/A or whitespace around Item2.02. Accept exact trimmed token, separate accession for each filing, preserve no automatic amendment supersession. UI shows accession and review availability, no claim of latest-current outlook. Synthetic PG17 first filing four rows plus amendment one row; earlier PIT unchanged, same-scope conflict rejected. Local related11, backend679, web45 pass. Actual SEC/IR source proof remains deferred. [R06](../../.ai-context/phases/phase-02/2026-12-08-P2-R06.md).
+
+## TS-02-72 — SEC 수집 기록과 독립 검수 연결 및 시각 근거 (2026-12-08)
+
+- Optional capture UUID validated against current-permission inbox, document key/URL/timestamp/rendered hash and original candidate hash at review/promotion. API exposes capture and review IDs, raw/rendered/candidate hashes and SEC acceptance only when parsed capture supports it. Distinguish SEC acceptance from issuer publication; legacy offline reviews retain old hashes and no invented capture evidence. Test rejects unknown capture, mismatched document hash and changed acceptance. No real provider request; full original raw HTTP chain replay and issuer IR acquisition still open. Initial new-test lint F401/UP012 fixed. [R06](../../.ai-context/phases/phase-02/2026-12-08-P2-R06.md).
+
 ## TS-02-71 — BOJ 목표금리 원본 검수 연결 및 개정 검증 (2026-12-08)
 
 - BOJ promoted targets lacked direct review provenance and application persistence did not enforce independent review. Add exact current-grant review/candidate hash, rendered document SHA and optional reviewed effective date checks; preserve prior records, existing candidate hashes without explicit date, and separate target endpoints. PG17 denies missing review and forged rate with valid review ID; correction preserves old PIT and does not invent effective date. Initial new integration failed httpx.StreamConsumed because mock response used pre-consumed content; changed mock to ByteStream, not production raw capture. Final related27 pass, nonintegration679, frontend45. Actual BOJ candidate not reviewed in this session. [R05](../../.ai-context/phases/phase-02/2026-12-08-P2-R05.md).
