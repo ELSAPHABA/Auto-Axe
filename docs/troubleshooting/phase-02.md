@@ -4,7 +4,7 @@
 
 - Symptom: main 66deba4 CONTEXT lines6,7,9 contain literal merge markers. Local/remote identical and clean, compare and local diff show only two context files changed since R09; R07-R09 code and TS-02-74-79 already published.
 - Cause: committed markers verified; exact editing sequence unknown. Previous local-only and divergence status historical. No need for rebase or force push.
-- Fix: remove three marker lines, preserve both sides, mark old handoff historical and insert current precedence. Initial connector write disconnected; remote remained unchanged, local normal Git fallback. [Audit](../../.ai-context/phases/phase-02/2026-12-08-postmerge-reentry-audit.md). Verify diff and remote readback; no new application tests. #162 observed backend in progress, Phase2 VALIDATION_PENDING / Phase3 IN_PROGRESS.
+- Fix: remove three marker lines, preserve both sides, mark old handoff historical and insert current precedence. Initial connector write disconnected; remote remained unchanged, local normal Git fallback. [Audit](../../.ai-context/phases/phase-02/2026-12-08-postmerge-reentry-audit.md). Verify diff and remote readback; no new application tests. #162 later verified completed/success (all four jobs). Local commit 55388df created; normal push blocked by unavailable Git credentials (noninteractive exit128), remote unchanged. Phase2 VALIDATION_PENDING / Phase3 IN_PROGRESS.
 
 ## TS-02-79 — 경제지표 선택 키 정규화 및 브라우저/타입 회귀 (2026-12-08)
 
