@@ -78,10 +78,14 @@ function setup(
   failure = false,
   authorized = false,
   seibroTrading?: boolean,
-  oilHistory = false,
+  oilHistory: boolean | "legacy" = false,
   mexc = false,
   qqq = false,
 ) {
+  const oilSeries =
+    oilHistory === "legacy"
+      ? "WTI_YAHOO_FUTURES_WS"
+      : "WTI_YAHOO_FUTURES_HISTORY";
   const qqqRows = qqq
     ? [
         {
@@ -152,7 +156,7 @@ function setup(
                       ...(oilHistory
                         ? [
                             {
-                              series_id: "WTI_YAHOO_FUTURES_HISTORY",
+                              series_id: oilSeries,
                               source_id: "yfinance",
                               unit: "USD/bbl",
                               value: "83.15",
@@ -202,7 +206,7 @@ function setup(
                       ...(oilHistory
                         ? {
                             oil_selected: {
-                              WTI_BINANCE_PERP: "WTI_YAHOO_FUTURES_HISTORY",
+                              WTI_BINANCE_PERP: oilSeries,
                             },
                           }
                         : {}),
@@ -441,6 +445,14 @@ test("oil History fallback is visibly separate from the Binance perpetual", asyn
     within(card).getByText(/시장 휴장.*정산가\/계약월 미검증/),
   ).toBeVisible();
   expect(within(card).getByText(/2026-12-04T21:59:58Z/)).toBeVisible();
+});
+
+test("retired Yahoo oil WS selection never displays an active quote", async () => {
+  setup(false, true, undefined, "legacy");
+  const card = await screen.findByRole("article", { name: "WTI Binance" });
+  expect(await within(card).findByText("unavailable")).toBeVisible();
+  expect(within(card).queryByText("83.15")).not.toBeInTheDocument();
+  expect(within(card).getByText("활성 원유 공급원 없음")).toBeVisible();
 });
 
 test("MEXC REST and Protobuf are separate authorized watchlist quotes", async () => {

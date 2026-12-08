@@ -18,6 +18,7 @@ from autoaxe.domain.calendars import (
     third_friday,
     witching_flags,
 )
+from autoaxe.domain.catalog import catalog
 from autoaxe.domain.indicator_math import (
     ClosedBar,
     derive_features,
@@ -45,6 +46,26 @@ def test_all_indicator_catalog_is_registered_without_claiming_permission():
         "level",
         "5m",
     )
+
+
+def test_current_indicator_policy_preserves_retired_physical_series():
+    rows = {item.id: item for item in all_indicators()}
+    physical = catalog()
+    for oil in ("WTI", "BRENT"):
+        for suffix in ("WS", "HISTORY"):
+            sid = f"{oil}_YAHOO_FUTURES_{suffix}"
+            assert sid in physical and sid not in rows
+        assert f"{oil}_BINANCE_PERP" in rows
+    assert rows["US_FED_RATE_PROBABILITY"].cadence == ">=6h"
+    assert "24시간 최대 4회" in rows["US_FED_RATE_PROBABILITY"].note
+    assert physical["VIX_YAHOO_WS"].ttl == 10
+    assert "약 15분 지연" in rows["VIX_YAHOO_WS"].note
+    assert "약 15분 지연" in rows["VIX"].note
+    for sid in ("UST_3M", "UST_5Y", "UST_10Y", "UST_30Y"):
+        assert rows[sid].cadence == "15m"
+        assert physical[sid].ttl == 300
+    assert rows["NASDAQ100_CME_NQ_YAHOO_DELAYED"].cadence == "reference_only"
+    assert "원본 단위 미검증" in rows["DRAM_DDR5_UDIMM_AUTO"].note
 
 
 def test_technical_features_no_partial_bars_or_holiday_padding():

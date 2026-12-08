@@ -3,6 +3,7 @@
 import asyncio
 import os
 import secrets
+from dataclasses import replace
 from datetime import UTC, datetime, time, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -16,11 +17,12 @@ from autoaxe.adapters.equity_http import ApprovedHTTP
 from autoaxe.adapters.oil_http import HISTORY, fetch_history, normalize_chart
 from autoaxe.adapters.oil_ws import OIL, StreamFailure, primary_candidate
 from autoaxe.application.collection import FetchError
+from autoaxe.application.market_worker import record_health
 from autoaxe.application.oil_fallback import run_oil
 from autoaxe.domain.oil_calendar import NY, market_open
 from autoaxe.entrypoints.api import create_app
 from autoaxe.infrastructure.db_bootstrap import provision
-from autoaxe.infrastructure.market_store import PermissionDenied, gate, set_permission
+from autoaxe.infrastructure.market_store import PermissionDenied, gate, ingest, set_permission
 from autoaxe.infrastructure.sessions import create_session
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -194,6 +196,24 @@ def test_oil_history_disposable(monkeypatch):
                 assert detail.status_code == 200
                 assert detail.json()["meta"]["unit"] == "USD/bbl"
                 assert detail.json()["data"][0]["quality"] == "stale"
+
+            # A pre-retirement selection and stored quote must remain readable
+            # as history, but must not become the active Yahoo oil source.
+            legacy = OIL["WTI"][3]
+            with psycopg.connect(market) as conn:
+                ingest(conn, replace(items["WTI"], series_id=legacy, key="legacy-fixture"))
+                record_health(conn, legacy, "healthy", "legacy fixture")
+                conn.execute(
+                    "INSERT INTO market.source_selections(indicator_id,series_id,reason) "
+                    "VALUES (%s,%s,%s)",
+                    ("WTI_BINANCE_PERP", legacy, "legacy fixture"),
+                )
+            response = api.get(path)
+            assert response.status_code == 200
+            assert response.json()["meta"]["oil_selected"]["WTI_BINANCE_PERP"] is None
+            detail = api.get("/api/v1/dashboard/authorized/market/" + legacy)
+            assert detail.status_code == 200
+            assert detail.json()["data"][0]["value"] == items["WTI"].value
 
             async def recovered(oil, permit):
                 permit()

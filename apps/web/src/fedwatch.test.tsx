@@ -97,6 +97,8 @@ test("FedWatch displays reviewed meeting probabilities and supports meeting sele
   expect(
     await screen.findByText("인하 45% · 동결 48% · 인상 7%"),
   ).toBeInTheDocument();
+  expect(screen.getByText(/브로커 수신 시각/)).toBeInTheDocument();
+  expect(screen.getByText(/직접 수집 최소 6시간 간격/)).toBeInTheDocument();
   fireEvent.change(screen.getByLabelText("FOMC 회의"), {
     target: { value: "2027-01-27" },
   });

@@ -237,14 +237,6 @@ def read_snapshot(
             ):
                 oil_selected[indicator] = selected
             elif (
-                selected == fallback
-                and point
-                and point.value is not None
-                and point.collector_checked_at is not None
-                and 0 <= (as_of - point.collector_checked_at).total_seconds() <= 60
-            ):
-                oil_selected[indicator] = selected
-            elif (
                 selected == history
                 and point
                 and point.value is not None

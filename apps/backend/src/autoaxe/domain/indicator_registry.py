@@ -23,8 +23,8 @@ STATIC = (
         "rates",
         "cme_fedwatch",
         "percent",
-        "15m",
-        "차기 FOMC 현재 목표금리 대비 상승 확률; 수집 권한/원본 시각 미확인",
+        ">=6h",
+        "CN 공식 포털; 최소 6시간 간격·24시간 최대 4회 시작; 원본 시각 미확인·비거래",
     ),
     IndicatorDefinition(
         "UST_2Y_TOSS",
@@ -45,31 +45,22 @@ STATIC = (
         "공식 일별 par yield; 장중 실시간 값 아님",
     ),
     IndicatorDefinition(
+        "VIX",
+        "VIX",
+        "market",
+        "yfinance",
+        "index_point",
+        "1m",
+        "2026-12-07 Yahoo WS 약 15분 지연 실측; TTL 10초 유지·실시간 거래 부적합",
+    ),
+    IndicatorDefinition(
         "VIX_YAHOO_WS",
         "VIX Yahoo 지수 quote",
         "market",
         "yfinance",
         "index_point",
         "ticker",
-        "TTL 10초 필수; 원본 실시간성 미검증",
-    ),
-    IndicatorDefinition(
-        "WTI_YAHOO_FUTURES_WS",
-        "WTI Yahoo 선물 (fallback)",
-        "market",
-        "yfinance",
-        "USD/bbl",
-        "ticker",
-        "Binance WS 실패 시만; 계약월·세션·실시간성 미검증",
-    ),
-    IndicatorDefinition(
-        "BRENT_YAHOO_FUTURES_WS",
-        "Brent Yahoo 선물 (fallback)",
-        "market",
-        "yfinance",
-        "USD/bbl",
-        "ticker",
-        "Binance WS 실패 시만; 계약월·세션·실시간성 미검증",
+        "TTL 10초 유지; 2026-12-07 실측 약 15분 지연; 실시간 거래 부적합",
     ),
     IndicatorDefinition(
         "NASDAQ100_MEXC_PERP_USDT",
@@ -104,8 +95,8 @@ STATIC = (
         "market",
         "yfinance",
         "USD/index_point",
-        "1m",
-        "CME delayed",
+        "reference_only",
+        "지연 비교용 등록만 완료; 운영 수집 미구현·미승인",
     ),
     IndicatorDefinition(
         "US_STOCK_DAILY_CUM_VOLUME_1S_NVDA",
@@ -275,7 +266,7 @@ STATIC = (
         "dramexchange",
         "USD/module",
         "weekly",
-        "Session Average; 사용자 지정 USD/module, 독립 검수 후 반영",
+        "Session Average; 수집 간격 최소 1일; 사용자 지정 USD/module (원본 단위 미검증)",
     ),
     IndicatorDefinition(
         "DRAM_DDR5_RDIMM_AUTO",
@@ -284,7 +275,7 @@ STATIC = (
         "dramexchange",
         "USD/module",
         "weekly",
-        "Session Average; 사용자 지정 USD/module, 독립 검수 후 반영",
+        "Session Average; 수집 간격 최소 1일; 사용자 지정 USD/module (원본 단위 미검증)",
     ),
 )
 
@@ -292,27 +283,34 @@ STATIC = (
 def all_indicators() -> list[IndicatorDefinition]:
     records = {item.id: item for item in STATIC}
     for series in catalog().values():
-        # The archive is an alternate source on the single FedWatch card,
-        # not a second independent indicator.
+        # Alternatives belong to their primary cards; retired oil WS IDs
+        # remain in the physical catalog for authorized historical reads only.
         if series.id in {
             "US_FED_RATE_PROBABILITY_ARCHIVE",
             "VIX_YAHOO_HISTORY",
+            "WTI_YAHOO_FUTURES_WS",
+            "BRENT_YAHOO_FUTURES_WS",
             "WTI_YAHOO_FUTURES_HISTORY",
             "BRENT_YAHOO_FUTURES_HISTORY",
         }:
             continue
         if series.id not in records:
+            treasury_intraday = series.id in {"UST_3M", "UST_5Y", "UST_10Y", "UST_30Y"}
             records[series.id] = IndicatorDefinition(
                 series.id,
                 series.id.replace("_", " "),
                 "market" if series.source_id not in {"manual:" + series.id} else "manual",
                 series.source_id,
                 series.unit,
-                series.interval,
+                "15m" if treasury_intraday else series.interval,
                 (
                     "수집 설정 및 데이터 검증 대기"
                     if series.source_id == "cme_fedwatch"
-                    else "등록만 완료; 권한 확인 전 외부 자동수집 비활성"
+                    else (
+                        "15분 조회; 원본 TTL 300초 별도; 실시간성·권한 미확인"
+                        if treasury_intraday
+                        else "등록만 완료; 권한 확인 전 외부 자동수집 비활성"
+                    )
                 ),
             )
     return sorted(records.values(), key=lambda item: (item.category, item.id))

@@ -203,9 +203,13 @@ function IndicatorCard({ row }: { row: IndicatorView }) {
   const vix =
     row.indicator_id === "VIX" ? selectVix(snapshot?.data) : undefined;
   const twoYear = row.indicator_id === "UST_2Y_TOSS";
-  const selected = twoYear
+  const storedSelection = twoYear
     ? (snapshot?.meta.two_year_selected ?? null)
     : snapshot?.meta.oil_selected?.[row.indicator_id];
+  // Old snapshots may still carry a retired Yahoo oil WS selection.
+  const selected = storedSelection?.endsWith("_YAHOO_FUTURES_WS")
+    ? null
+    : storedSelection;
   const sourceId = vix?.point
     ? vix.point.series_id
     : selected === undefined
@@ -219,11 +223,9 @@ function IndicatorCard({ row }: { row: IndicatorView }) {
       : "미국 국채 2년 (토스증권)"
     : selected?.endsWith("_YAHOO_FUTURES_HISTORY")
       ? `${oilName} (Yahoo 선물 History fallback)`
-      : selected?.endsWith("_YAHOO_FUTURES_WS")
-        ? `${oilName} (Yahoo 선물 fallback)`
-        : selected?.endsWith("_SNAPSHOT")
-          ? `${oilName} (Binance WS)`
-          : row.label;
+      : selected?.endsWith("_SNAPSHOT")
+        ? `${oilName} (Binance WS)`
+        : row.label;
   if (row.indicator_id === "PENTAGON_PIZZA_PIZZINT")
     return <DoughconCard row={row} />;
   if (row.indicator_id === "US_FED_RATE_PROBABILITY") return <FedWatchCard />;
@@ -260,7 +262,7 @@ function IndicatorCard({ row }: { row: IndicatorView }) {
             (sourceId === "VIX_YAHOO_HISTORY"
               ? "History Chart · 마지막 가격/종가 후보"
               : sourceId === "VIX_YAHOO_WS"
-                ? "Yahoo WS · 실시간성 미검증"
+                ? "Yahoo WS · 2026-12-07 실측 약 15분 지연"
                 : "Yahoo 기존 관측값") +
             " · 원본 시각 (UTC): " +
             (point.source_event_at ?? "—")
@@ -424,9 +426,10 @@ export function FedWatchCard() {
             </tbody>
           </table>
           <p className="indicator-note">
-            {useArchive ? "아카이브 수신" : "수집"} 시각 (UTC):{" "}
-            {point?.received_at} · 원본 갱신 시각 미확인. 미래 회의는 현재
-            목표금리 대비 확률이며 회의 자체의 인상 확률과 다릅니다.
+            {useArchive ? "아카이브 수신" : "브로커 수신"} 시각 (UTC):{" "}
+            {point?.received_at} · 원본 갱신 시각 미확인. 재반입 시 실제 수집
+            시각과 수신 시각이 다를 수 있습니다. 미래 회의는 현재 목표금리 대비
+            확률이며 회의 자체의 인상 확률과 다릅니다.
           </p>
         </>
       ) : (
@@ -437,6 +440,9 @@ export function FedWatchCard() {
           </p>
         </>
       )}
+      <span className="indicator-frequency">
+        직접 수집 최소 6시간 간격 · 24시간 최대 4회 시작
+      </span>
       <a
         href="https://www.cmegroup.cn/fed-watch/"
         target="_blank"

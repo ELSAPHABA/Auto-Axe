@@ -1,5 +1,17 @@
 # Phase 2 트러블슈팅
 
+## TS-02-65 — 논리 지표 주기·검증 상태·시각 표기 계약 불일치 (2026-12-08)
+
+- FedWatch registry 15m was a misleading cadence; actual broker min 6h and 4 starts/24h, 15m is job deadline. Treasury 4 tenor logical 1m interval was not 900s polling; TTL300 separate. VIX prior generic unverified text omitted 12/7 actual ~15min delay; DRAM USD/module configured not independently verified; NQ registered only. FedWatch card labeled broker received_at as collection time, misleading for replay. R02 corrected display/registry metadata, not runtime schedule, physical IDs, rights, TTL or original timestamps. No independently verified capture date added; directDay receipt-based comparison remains R08/R09 provenance item.
+- Initial root-level pnpm exec prettier failed (command not found); package-scoped pnpm --dir apps/web exec prettier succeeded. Final backend nonintegration 673 passed, web 42 passed, typecheck/build, mypy178/schema/Ruff green. [R02 detailed evidence](../../.ai-context/phases/phase-02/2026-12-08-P2-R02.md). R02 hosted execution not yet claimed.
+
+## TS-02-64 — 폐기한 Yahoo 원유 WS가 기존 선택 이력으로 재노출 (2026-12-08)
+
+- Reproduction from current code: authorized_dashboard.read_snapshot accepted legacy WTI/BRENT_YAHOO_FUTURES_WS selected row with value and recent health (<=60s); indicator registry still exposed both old WS logical cards; web label could display old selected WS. Contradicted user-approved HTTP-only on genuine Binance disconnect. Removed selection branch, hide old logical cards, client maps legacy selected WS to null/unavailable. Preserve physical IDs, historical authorized data, source rights, Binance/History eligibility, raw hashes. No data migration or actual provider call.
+- Verified disposable PG17 inserts legacy fixture observation and selection: historical detail readable, active selection null, primary recovery succeeds. Focused backend 43 passed/28.18s; UI regression shows unavailable and no stale WS quote, web total42 pass. Local verified, hosted R02 pending. [R02](../../.ai-context/phases/phase-02/2026-12-08-P2-R02.md).
+
+- TS-02-63 subsequent hosted verification: [Actions #157](https://github.com/ELSAPHABA/Auto-Axe/actions/runs/48008773895) on c53e211 completed SUCCESS, all 4 jobs success including both previously failing scraper paths; isolated Chromium 295 passed/2 skipped. Resolved and verified on repaired commit.
+
 ## TS-02-63 — FedWatch import container test collection fails (2026-12-08; UNRESOLVED)
 
 - **후속 2026-12-08 (LOCAL VERIFIED / HOSTED PENDING):** Fixed test-only capture path discovery and added layout regression. Actual isolated Chromium image full 295 passed/2 skipped (raw capture absent), focused 3 passed/2 skipped, exit0. Source permissions/hash/age checks unchanged. Hosted full CI/compose still pending. [Repair evidence](../../.ai-context/phases/phase-02/2026-12-08-shared-ci-repair.md).

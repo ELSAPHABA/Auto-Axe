@@ -1,5 +1,7 @@
 # Phase 3 트러블슈팅
 
+- TS-03-89 subsequent hosted verification 2026-12-08: [Actions #157](https://github.com/ELSAPHABA/Auto-Axe/actions/runs/48008773895) on c53e211 completed SUCCESS, full backend 716 passed/17 skipped/31 warnings (342.34s). All previously failing Publisher fixture cases passed; future-event production guard and original hashes preserved. Resolved CI regression, not Phase3 acceptance. [Shared repair](../../.ai-context/phases/phase-02/2026-12-08-shared-ci-repair.md).
+
 ## TS-03-89 — Publisher PG17 fixture time versus actual Outbox timestamp (2026-12-08; UNRESOLVED)
 
 - **후속 2026-12-08 (LOCAL VERIFIED / HOSTED PENDING):** Test-only event_clock coherent with simulated timestamp before immutable INSERT in all ten fixtures. Actual ten affected PG17 tests 10 passed/307.53s, backend nonintegration 672 passed, Ruff/mypy/schema pass. Production future-original rejection unchanged. Hosted full CI pending. [Repair evidence](../../.ai-context/phases/phase-02/2026-12-08-shared-ci-repair.md).
