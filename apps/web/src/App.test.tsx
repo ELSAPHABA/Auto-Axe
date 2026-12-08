@@ -311,12 +311,29 @@ function setup(
                                 available_at: "2026-11-27T02:00:00Z",
                                 source_url: "https://www.bls.gov/developers/",
                               },
+                              {
+                                event_key: "FED_TARGET_LOWER:2026-11-26",
+                                source_id: "fred",
+                                revision: 1,
+                                actual: "3.5",
+                                forecast: null,
+                                previous: null,
+                                unit: "percent",
+                                scheduled_at: null,
+                                released_at: null,
+                                first_seen_at: "2026-11-27T02:00:00Z",
+                                available_at: "2026-11-27T02:00:00Z",
+                                source_url:
+                                  "https://fred.stlouisfed.org/series/DFEDTARL",
+                                fred_realtime_start: "2026-11-27",
+                                fred_realtime_end: "2026-11-27",
+                              },
                             ],
                             meta: {
                               request_id: "test",
                               as_of: "2026-11-27T02:00:00Z",
                               source_scope: null,
-                              available_count: 1,
+                              available_count: 2,
                             },
                           }
                         : String(url).includes(
@@ -499,6 +516,10 @@ test("only authorized, permission-gated official events appear separately", asyn
     await screen.findByText("US_CPI:2026-10", {}, { timeout: 5000 }),
   ).toBeVisible();
   expect(screen.getByText("321.75 index")).toBeVisible();
+  expect(screen.getByText(/FRED 조회 범위:.*발표 시각 아님/)).toBeVisible();
+  expect(
+    screen.getByRole("columnheader", { name: "개정별 최초 관측 (UTC)" }),
+  ).toBeVisible();
   expect(screen.getByText("합성 검증 값")).toBeVisible();
   expect(await screen.findByText("98765", {}, { timeout: 5000 })).toBeVisible();
   const ratios = screen.getByRole("region", { name: "롱숏 비율" });

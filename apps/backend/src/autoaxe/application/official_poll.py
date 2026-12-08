@@ -146,7 +146,8 @@ def fetch_release(
     if client.trust_env or client.follow_redirects:
         raise ValueError("official transport must not use proxies or redirects")
     if task_id == "bls_actual":
-        return collect_bls_v1(client, authorize=permit, series_ids=tuple(BLS_IDS))
+        # Sample the supplied clock after the HTTP response, not at reservation.
+        return collect_bls_v1(client, authorize=permit, series_ids=tuple(BLS_IDS), clock=clock)
     key = os.environ.get(task.key_env) if task.key_env else None
     if task.key_env and not key:
         raise PermissionDenied("registered free API credential required")
@@ -265,7 +266,10 @@ def poll_once(
                 )
                 permit()
                 for row in rows:
-                    persist_event(conn, row, expected_permission_version=version)
+                    try:
+                        persist_event(conn, row, expected_permission_version=version)
+                    except ValueError as exc:
+                        raise OfficialSourceError("official revision contract failed") from exc
             return "stored"
         except PermissionDenied:
             return "blocked"

@@ -118,3 +118,26 @@ def test_bls_permission_revocation_during_request_fences_result() -> None:
                 series_ids=("CUUR0000SA0",),
                 received_at=NOW,
             )
+
+
+@pytest.mark.parametrize("case", ["partial", "duplicate", "future", "missing_value"])
+def test_bls_incomplete_or_invalid_batch_rejected(case):
+    payload = json.loads(json.dumps(PAYLOAD))
+    series = payload["Results"]["series"]
+    requested = ("CUUR0000SA0",)
+    if case == "partial":
+        requested += ("CES0000000001",)
+    elif case == "duplicate":
+        series[0]["data"].append(series[0]["data"][0].copy())
+    elif case == "future":
+        series[0]["data"][0]["period"] = "M12"
+    else:
+        del series[0]["data"][0]["value"]
+    with (
+        httpx.Client(
+            transport=httpx.MockTransport(lambda _: httpx.Response(200, json=payload)),
+            trust_env=False,
+        ) as client,
+        pytest.raises(OfficialSourceError),
+    ):
+        collect_bls_v1(client, authorize=lambda: None, series_ids=requested, clock=lambda: NOW)

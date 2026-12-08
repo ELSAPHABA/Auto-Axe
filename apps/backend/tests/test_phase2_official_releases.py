@@ -145,6 +145,22 @@ def test_ecb_mismatched_key():
         parse_release("ecb_dfr", b"KEY,TIME_PERIOD,OBS_VALUE\nWRONG,2026-11-26,2.0\n", NOW)
 
 
+def test_fred_realtime_window_is_date_only_context_not_release_time():
+    row = {
+        "date": "2026-11-25",
+        "value": "3.5",
+        "realtime_start": "2026-11-26",
+        "realtime_end": "2026-11-27",
+    }
+    event = parse_release("fred_lower", json.dumps({"observations": [row]}).encode(), NOW)[0]
+    assert event.fred_realtime_window.start == date(2026, 11, 26)
+    assert event.fred_realtime_window.end == date(2026, 11, 27)
+    assert event.released_at is None and event.available_at == NOW
+    row["realtime_start"] = "2026-11-28"
+    with pytest.raises(ValueError):
+        parse_release("fred_lower", json.dumps({"observations": [row]}).encode(), NOW)
+
+
 def test_rates_and_census():
     ecb = f"KEY,TIME_PERIOD,OBS_VALUE\n{ECB_KEY},2026-11-26,2.0\n".encode()
     assert parse_release("ecb_dfr", ecb, NOW)[0].event_key == "ECB_DFR:2026-11-26"

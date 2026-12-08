@@ -1,5 +1,6 @@
 """Official data feed *offline* normalizers with retained release/receipt timestamps."""
 
+import re
 from datetime import UTC, date, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any, Literal
@@ -53,9 +54,15 @@ def parse_bls_actual(data: dict[str, Any], received: datetime) -> list[EventRevi
             raise ValueError("unregistered BLS series")
         metric, unit = BLS_IDS[sid]
         for row in group.get("data", []):
-            period, year = str(row["period"]), int(row["year"])
-            if not period.startswith("M") or len(period) != 3 or not 1 <= int(period[1:]) <= 12:
+            period, year = str(row["period"]), str(row["year"])
+            if not re.fullmatch(r"M(?:0[1-9]|1[0-2])", period) or not re.fullmatch(
+                r"[0-9]{4}", year
+            ):
                 raise ValueError("BLS monthly observation expected")
+            if (int(year), int(period[1:])) > (received.year, received.month):
+                raise ValueError("future BLS observation period")
+            if "value" not in row:
+                raise ValueError("missing BLS observation value")
             key = f"{metric}:{year}-{period[1:]}"
             output.append(
                 EventRevision(
@@ -76,6 +83,8 @@ def parse_bls_actual(data: dict[str, Any], received: datetime) -> list[EventRevi
                     "https://www.bls.gov/developers/",
                 )
             )
+    if len(output) > 2000 or len({row.event_key for row in output}) != len(output):
+        raise ValueError("duplicate or oversized BLS observations")
     return output
 
 

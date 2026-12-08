@@ -4,6 +4,7 @@ import csv
 import io
 import json
 import re
+from dataclasses import replace
 from datetime import date, datetime
 from typing import Any
 
@@ -13,7 +14,7 @@ from autoaxe.adapters.official_calendar_html import (
     parse_census_retail_calendar,
     parse_fed_calendar,
 )
-from autoaxe.domain.calendars import EventRevision
+from autoaxe.domain.calendars import EventRevision, FredRealtimeWindow
 from autoaxe.domain.types import decimal_string
 
 BEA_URL = "https://apps.bea.gov/api/data"
@@ -39,6 +40,11 @@ def event(
 def period(value: str, pattern: str, now: datetime) -> str:
     if not re.fullmatch(pattern, value) or int(value[:4]) > now.year:
         raise ValueError("invalid observation period")
+    if int(value[:4]) == now.year:
+        if ("Q" in value and int(value[-1]) > (now.month - 1) // 3 + 1) or (
+            "Q" not in value and int(value[-2:]) > now.month
+        ):
+            raise ValueError("future observation period")
     return value
 
 
@@ -123,14 +129,23 @@ def parse_fred(raw: bytes, now: datetime, *, series: str) -> list[EventRevision]
         if stamp > now.date():
             raise ValueError("future FRED observation")
         if row["value"] != ".":
+            window = None
+            if "realtime_start" in row or "realtime_end" in row:
+                window = FredRealtimeWindow(
+                    date.fromisoformat(row["realtime_start"]),
+                    date.fromisoformat(row["realtime_end"]),
+                )
             rows.append(
-                event(
-                    "fred",
-                    f"{metric}:{stamp.isoformat()}",
-                    row["value"],
-                    "percent",
-                    now,
-                    f"https://fred.stlouisfed.org/series/{series}",
+                replace(
+                    event(
+                        "fred",
+                        f"{metric}:{stamp.isoformat()}",
+                        row["value"],
+                        "percent",
+                        now,
+                        f"https://fred.stlouisfed.org/series/{series}",
+                    ),
+                    fred_realtime_window=window,
                 )
             )
     return rows

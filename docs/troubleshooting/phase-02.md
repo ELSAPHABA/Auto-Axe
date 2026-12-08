@@ -1,5 +1,13 @@
 # Phase 2 트러블슈팅
 
+## TS-02-69 — 공식 경제지표 중복 반환 시 관측시각 불일치 및 과거 개정 역전 (2026-12-08)
+
+- Duplicate semantic event returned new incoming observation timestamps although DB retained earlier revision; changed delayed observation could acquire a higher revision with regressed availability. Return stored original event on duplicate; reject regressing first_seen_at/available_at for changed observations, atomic batch rollback via existing official circuit. FRED realtime_start/end date-only context persisted separately in existing provenance, not content hash or inferred publication. New PG17 test covers 9 identities +6 revisions, repeated identical receipts, PIT before correction and rejected delayed correction. Existing rights policy preserved. Final focused53 pass, full nonintegration678, web45. Actual historical ALFRED data and operating DB unverified. [R04](../../.ai-context/phases/phase-02/2026-12-08-P2-R04.md).
+
+## TS-02-68 — BLS 응답 부분 누락·중복 및 receipt clock 일관성 (2026-12-08)
+
+- Previous BLS request accepted subset of requested series and allowed repeated/future period identities or absent value field; official_poll clock not forwarded to BLS receipt. Require all requested series, bounded unique valid periods, explicit value field, preserve "-" null; sample injected clock after response. BEA/Census reject future current-year periods. No provider call or permission weakening. Four new BLS invalid-batch regression cases, FRED date-window regression, existing Phase2 DB suite all pass. [R04](../../.ai-context/phases/phase-02/2026-12-08-P2-R04.md).
+
 ## TS-02-67 — 누적 거래량 차트의 원본 틱 시각 중복 및 결측 연결 (2026-12-08)
 
 - Local 1Hz volume samples can share provider source_event_at; old generic line chart used source time for every sample, filtered nulls, and could misrepresent gaps. R03 uses received_at local sample time for cumulative volume, retains stale/reset/disconnected/no_data as null and connectNulls=false; valid/no_update values retained; regular quote invalidation likewise remains a gap. Not provider 1Hz or fabricated missing samples. Three ECharts option regressions pass, web total45; full browser/visual acceptance R09. [R03](../../.ai-context/phases/phase-02/2026-12-08-P2-R03.md).

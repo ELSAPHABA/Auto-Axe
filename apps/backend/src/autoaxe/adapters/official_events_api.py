@@ -56,6 +56,8 @@ class OfficialEventView(Contract):
     reference_period: str | None = None
     link_status: LinkStatus = "not_applicable"
     period_match: OfficialPeriodMatch | None = None
+    fred_realtime_start: date | None = None
+    fred_realtime_end: date | None = None
 
 
 def event_view(event: EventRevision, link: LinkResult) -> OfficialEventView:
@@ -73,6 +75,10 @@ def event_view(event: EventRevision, link: LinkResult) -> OfficialEventView:
         first_seen_at=event.first_seen_at,
         available_at=event.available_at,
         source_url=event.source_url,
+        fred_realtime_start=event.fred_realtime_window.start
+        if event.fred_realtime_window
+        else None,
+        fred_realtime_end=event.fred_realtime_window.end if event.fred_realtime_window else None,
         calendar=OfficialCalendarView(
             title=event.calendar.title,
             date_only=event.calendar.date_only,

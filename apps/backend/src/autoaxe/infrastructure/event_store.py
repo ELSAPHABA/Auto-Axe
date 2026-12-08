@@ -14,7 +14,7 @@ from psycopg import Connection
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
-from autoaxe.domain.calendars import CalendarEvidence, EventRevision
+from autoaxe.domain.calendars import CalendarEvidence, EventRevision, FredRealtimeWindow
 from autoaxe.domain.canonical import canonical_sha256
 from autoaxe.domain.economic_linkage import LinkResult, actual_identity, link_actuals
 from autoaxe.domain.types import utc_datetime
@@ -90,13 +90,18 @@ def persist_event(
     content_hash = canonical_sha256(data)
     with conn.cursor(row_factory=dict_row) as cur:
         previous = cur.execute(
-            """SELECT revision,provenance FROM indicators.event_calendar
+            """SELECT * FROM indicators.event_calendar
                WHERE source_id=%s AND event_uid=%s
                ORDER BY revision DESC LIMIT 1""",
             (event.source_id, event.event_key),
         ).fetchone()
     if previous and previous["provenance"].get("content_hash") == content_hash:
-        return replace(event, revision=int(previous["revision"])), False
+        return _event_from_row(previous), False
+    if previous and (
+        event.first_seen_at < previous["first_seen_at"]
+        or event.available_at < previous["available_at"]
+    ):
+        raise ValueError("official correction regresses observation time")
     revision = (int(previous["revision"]) if previous else 0) + 1
     result = replace(event, revision=revision)
     conn.execute(
@@ -123,6 +128,16 @@ def persist_event(
                     "content_hash": content_hash,
                     "permission_version": permission_version,
                     **({"calendar": data["calendar"]} if event.calendar is not None else {}),
+                    **(
+                        {
+                            "fred_realtime_window": {
+                                "start": event.fred_realtime_window.start.isoformat(),
+                                "end": event.fred_realtime_window.end.isoformat(),
+                            }
+                        }
+                        if event.fred_realtime_window is not None
+                        else {}
+                    ),
                 }
             ),
         ),
@@ -141,6 +156,7 @@ def _event_from_row(row: dict[str, Any]) -> EventRevision:
             date.fromisoformat(metadata["date_only"]) if metadata["date_only"] else None,
             metadata["status"],
         )
+    window = row["provenance"].get("fred_realtime_window")
     return EventRevision(
         row["event_uid"],
         row["source_id"],
@@ -155,6 +171,9 @@ def _event_from_row(row: dict[str, Any]) -> EventRevision:
         int(row["revision"]),
         row["source_url"],
         calendar,
+        FredRealtimeWindow(date.fromisoformat(window["start"]), date.fromisoformat(window["end"]))
+        if window is not None
+        else None,
     )
 
 

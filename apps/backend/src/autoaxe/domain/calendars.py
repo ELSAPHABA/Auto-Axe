@@ -70,6 +70,18 @@ class CalendarEvidence:
 
 
 @dataclass(frozen=True)
+class FredRealtimeWindow:
+    """Provider date-only real-time query context, not a publication timestamp."""
+
+    start: date
+    end: date
+
+    def __post_init__(self) -> None:
+        if type(self.start) is not date or type(self.end) is not date or self.start > self.end:
+            raise ValueError("invalid FRED real-time window")
+
+
+@dataclass(frozen=True)
 class EventRevision:
     event_key: str
     source_id: str
@@ -84,6 +96,7 @@ class EventRevision:
     revision: int
     source_url: str
     calendar: CalendarEvidence | None = None
+    fred_realtime_window: FredRealtimeWindow | None = None
 
     def __post_init__(self) -> None:
         for stamp in (self.first_seen_at, self.available_at, self.scheduled_at, self.released_at):
@@ -91,6 +104,12 @@ class EventRevision:
                 utc_datetime(stamp)
         if self.available_at < self.first_seen_at:
             raise ValueError("availability before first observation")
+        if self.fred_realtime_window is not None and (
+            self.source_id != "fred"
+            or self.calendar is not None
+            or self.fred_realtime_window.start > self.first_seen_at.date()
+        ):
+            raise ValueError("invalid FRED real-time context")
         if self.revision <= 0 or not self.event_key or not self.source_url.startswith("https://"):
             raise ValueError("invalid event evidence")
         if self.calendar is not None and (

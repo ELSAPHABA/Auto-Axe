@@ -740,7 +740,7 @@ function OfficialEventsPanel() {
                 <th scope="col">예정 (UTC / 원본 날짜)</th>
                 <th scope="col">동일 기간 일정 근거</th>
                 <th scope="col">실제 발표 (UTC)</th>
-                <th scope="col">최초 관측 (UTC)</th>
+                <th scope="col">개정별 최초 관측 (UTC)</th>
                 <th scope="col">원본</th>
               </tr>
             </thead>
@@ -799,6 +799,12 @@ function OfficialEventsPanel() {
                     >
                       {event.source_id}
                     </a>
+                    {event.fred_realtime_start && event.fred_realtime_end && (
+                      <div>
+                        FRED 조회 범위: {event.fred_realtime_start} ~{" "}
+                        {event.fred_realtime_end} (발표 시각 아님)
+                      </div>
+                    )}
                   </td>
                 </tr>
               ))}

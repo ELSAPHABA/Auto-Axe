@@ -3420,6 +3420,10 @@ export interface components {
             first_seen_at: string;
             /** Forecast */
             forecast: string | null;
+            /** Fred Realtime End */
+            fred_realtime_end?: string | null;
+            /** Fred Realtime Start */
+            fred_realtime_start?: string | null;
             /**
              * Link Status
              * @default not_applicable

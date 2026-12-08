@@ -37,6 +37,7 @@ def collect_bls_v1(
     authorize: Callable[[], None],
     series_ids: tuple[str, ...],
     received_at: datetime | None = None,
+    clock: Callable[[], datetime] = lambda: datetime.now(UTC),
 ) -> list[EventRevision]:
     """Perform one v1 POST with no redirects, proxy fallback or token.
 
@@ -97,12 +98,12 @@ def collect_bls_v1(
         payload: dict[str, Any] = json.loads(raw)
         if not isinstance(payload, dict):
             raise ValueError("invalid BLS JSON root")
-        clock = utc_datetime(received_at or datetime.now(UTC))
-        events = parse_bls_actual(payload, clock)
+        captured = utc_datetime(received_at or clock())
+        events = parse_bls_actual(payload, captured)
         returned = {event.event_key.split(":", 1)[0] for event in events}
         requested = {BLS_IDS[item][0] for item in series_ids}
-        if not events or not returned <= requested:
-            raise ValueError("BLS returned no matching observations")
+        if not events or returned != requested:
+            raise ValueError("BLS returned incomplete or unexpected series")
         return events
     except (ValueError, TypeError, KeyError) as exc:
         raise OfficialSourceError("invalid BLS release payload") from exc

@@ -6828,6 +6828,30 @@
             ],
             "title": "Forecast"
           },
+          "fred_realtime_end": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fred Realtime End"
+          },
+          "fred_realtime_start": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fred Realtime Start"
+          },
           "link_status": {
             "default": "not_applicable",
             "enum": [
