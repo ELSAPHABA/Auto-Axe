@@ -1,5 +1,9 @@
 # Phase 2 트러블슈팅
 
+## TS-02-93 — R14 run02 snapshot visibility and shortened deadline (2026-12-08)
+
+- At reentry run02 had already failed after last recorded306.56s,61 cycles,5 probes, "snapshot missing committed value", cleanup[]. Ratio and PizzINT second collection coincided; offending series and cutoff not recorded, no confirmed root cause. Possible host/DB receipt-time skew vs PIT as_of. Test-only diagnostic records latest committed row series/version/available_at/ingested_at and actual as_of in visibility.jsonl; bounded retry only for evidenced positive <=5s visibility delay with identical version; fail on unexplained/missing/timeouts. No production changes, no bypass of PIT. User approved deadline Dec9 00:00 KST instead of 24h laptop test; dedicated deadline_passed, full24h deferred, no combined elapsed. [R14](../../.ai-context/phases/phase-02/2026-12-08-P2-R14.md).
+
 ## TS-02-92 — R14 first long-run retry clock audit (2026-12-08)
 
 - Actual run01 failed "retry before durable cooldown" after last recorded21.75s, cleanup[]. Audit compared min(host UTC, DB UTC) with DB deadline after collection; invalid clock basis, exact original offset/admission not retained. Correct synthetic callback to record actual DB clock at admission and compare that with persisted DB deadline, retain margin in status. No production scheduling change or weakened cooldown. Smoke04 pass76.28s/14 cycles/5 samples, DB deadline13:31:12.460720Z and admission13:31:19.391750Z (+6.93103s); 11 observations,9 proofs, one DB and worker restart, cleanup[]. New full run separate time window. [R14](../../.ai-context/phases/phase-02/2026-12-08-P2-R14.md).

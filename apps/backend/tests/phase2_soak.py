@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import math
 import os
 import queue
 import re
@@ -316,6 +317,8 @@ def resources(container, admin, pid):
 
 def run(args):
     require(re.fullmatch(r"[a-z0-9][a-z0-9-]{0,39}", args.run_id), "invalid run ID")
+    deadline = datetime.fromisoformat(args.until) if args.until else None
+    require(deadline is None or deadline.utcoffset() is not None, "deadline timezone required")
     require(30 <= args.seconds <= 90000, "duration must be 30..90000 seconds")
     require(args.seconds >= 86400 or args.smoke, "short duration requires --smoke")
     output = ROOT / ".phase2-soak" / args.run_id
@@ -324,6 +327,7 @@ def run(args):
         "run_id": args.run_id,
         "status": "starting",
         "target_seconds": args.seconds,
+        "deadline": deadline.isoformat() if deadline else None,
         "smoke": args.smoke,
         "scope": list(SERIES),
         "elapsed_seconds": 0,
@@ -527,6 +531,17 @@ def run(args):
         started = time.monotonic()
         last_cycle = started
         last_wall = datetime.now(UTC)
+        duration = (deadline - last_wall).total_seconds() if deadline else args.seconds
+        require(30 <= duration <= 90000, "deadline outside bounded duration")
+        require(args.smoke or not deadline or duration >= 3600, "deadline run requires one hour")
+        state["target_seconds"] = duration
+        if deadline and not args.smoke:
+            state["minimum_samples"] = math.floor(duration / SAMPLE_PERIOD * 0.9)
+            state["minimum_source_calls"] = {
+                RATIO: math.floor(duration / CADENCE[RATIO] * 0.9),
+                PIZZA: math.floor(duration / 300 * 0.9),
+                TOSS: math.floor(duration / 900 * 0.9),
+            }
         last_sample = started - SAMPLE_PERIOD
         last_session = started
         restarted = False
@@ -549,19 +564,25 @@ def run(args):
             if (output / "STOP").exists():
                 outcome = "stopped"
                 break
-            if elapsed >= args.seconds:
-                outcome = "smoke_passed" if args.smoke else "soak_passed"
+            if (deadline and wall >= deadline) or (not deadline and elapsed >= duration):
+                outcome = (
+                    "smoke_passed"
+                    if args.smoke
+                    else "deadline_passed"
+                    if deadline
+                    else "soak_passed"
+                )
                 break
             last_cycle = now
             # One controlled worker restart and one DB server restart, both
             # only at completed-cycle boundaries. R13 covers in-flight kills.
-            if not restarted and elapsed >= args.seconds / 3:
+            if not restarted and elapsed >= duration / 3:
                 check_code()
                 active.close()
                 active = Worker(market)
                 state["worker_restarts"] += 1
                 restarted = True
-            if not db_restarted and elapsed >= args.seconds * 2 / 3:
+            if not db_restarted and elapsed >= duration * 2 / 3:
                 before = audit(market)
                 container.restart(timeout=5)
                 container.reload()
@@ -668,14 +689,69 @@ def run(args):
                         all(body[s] == ledger["versions"][s] for s in (RATIO, PIZZA, TOSS)),
                         "snapshot version mismatch",
                     )
-                    require(
-                        all(
-                            p["value"] is not None
-                            for p in snapshot.json()["data"]
-                            if p["series_id"] in (RATIO, PIZZA, TOSS)
-                        ),
-                        "snapshot missing committed value",
-                    )
+                    # A newly committed row may still be beyond the snapshot's
+                    # PIT cutoff if the host clock leads the database. Only
+                    # permit a bounded, explicitly evidenced visibility wait.
+                    expected = {RATIO, PIZZA, TOSS}
+                    points = {p["series_id"]: p for p in snapshot.json()["data"]}
+                    require(expected <= points.keys(), "snapshot missing authorized series")
+                    missing = sorted(s for s in expected if points[s]["value"] is None)
+                    if missing:
+                        cutoff = datetime.fromisoformat(snapshot.json()["meta"]["as_of"])
+                        with psycopg.connect(market) as conn:
+                            rows = conn.execute(
+                                """SELECT o.series_id,o.series_version,o.available_at,o.ingested_at
+                                FROM market.latest_observations l JOIN market.observations o
+                                ON o.partition_at=l.partition_at
+                                AND o.observation_id=l.observation_id
+                                WHERE l.series_id=ANY(%s)""",
+                                (missing,),
+                            ).fetchall()
+                        evidence = [
+                            {
+                                "series_id": s,
+                                "version": v,
+                                "available_at": a.isoformat(),
+                                "ingested_at": i.isoformat(),
+                                "snapshot_as_of": cutoff.isoformat(),
+                                "visibility_delay_seconds": (max(a, i) - cutoff).total_seconds(),
+                            }
+                            for s, v, a, i in rows
+                        ]
+                        with (output / "visibility.jsonl").open("a", encoding="utf-8") as file:
+                            file.write(json.dumps(evidence) + "\n")
+                        require(
+                            len(rows) == len(missing)
+                            and all(
+                                v == ledger["versions"][s]
+                                and 0 < (max(a, i) - cutoff).total_seconds() <= 5
+                                for s, v, a, i in rows
+                            ),
+                            "snapshot missing committed value without bounded PIT evidence",
+                        )
+                        visibility_start = time.monotonic()
+                        while time.monotonic() - visibility_start < 5:
+                            time.sleep(0.2)
+                            retry = client.get(PATH + "snapshot")
+                            require(retry.status_code == 200, "snapshot visibility retry")
+                            data = retry.json()
+                            require(
+                                all(
+                                    data["meta"]["versions"][s] == ledger["versions"][s]
+                                    for s in expected
+                                ),
+                                "snapshot visibility version mismatch",
+                            )
+                            points = {p["series_id"]: p for p in data["data"]}
+                            if all(
+                                s in points and points[s]["value"] is not None for s in expected
+                            ):
+                                state["pit_visibility_waits"] = (
+                                    state.get("pit_visibility_waits", 0) + 1
+                                )
+                                break
+                        else:
+                            raise SoakFailure("snapshot PIT visibility timeout")
                     for line in lines:
                         require(time.monotonic() - latency_start < 12, "SSE heartbeat deadline")
                         require(line != "event: resync", "unexpected SSE resync")
@@ -699,8 +775,11 @@ def run(args):
                 )
                 last_sample = now
             save()
-            time.sleep(max(0, PERIOD - (time.monotonic() - now)))
-        if outcome in ("smoke_passed", "soak_passed"):
+            sleep = max(0, PERIOD - (time.monotonic() - now))
+            if deadline:
+                sleep = min(sleep, max(0, (deadline - datetime.now(UTC)).total_seconds()))
+            time.sleep(sleep)
+        if outcome in ("smoke_passed", "soak_passed", "deadline_passed"):
             check_code()
             final = audit(market)
             require(injected and state.get("cooldown_recovered"), "missing cooldown recovery")
@@ -713,7 +792,16 @@ def run(args):
                 final["versions"][FIXTURE] == calls[FIXTURE] - 1,
                 "fixture count vs calls and injected failure",
             )
-            if not args.smoke:
+            if outcome == "deadline_passed":
+                require(time.monotonic() - started >= duration - 2, "deadline monotonic gate")
+                require(
+                    state["samples"] >= state["minimum_samples"], "insufficient deadline samples"
+                )
+                require(
+                    all(calls[s] >= n for s, n in state["minimum_source_calls"].items()),
+                    "insufficient deadline cadence coverage",
+                )
+            elif not args.smoke:
                 require(time.monotonic() - started >= 86400, "24-hour wall-time gate")
                 require(
                     (
@@ -759,7 +847,9 @@ def run(args):
         )
         save()
     print(json.dumps(state), flush=True)
-    return 0 if state["status"] in ("smoke_passed", "soak_passed", "stopped") else 1
+    return (
+        0 if state["status"] in ("smoke_passed", "soak_passed", "deadline_passed", "stopped") else 1
+    )
 
 
 if __name__ == "__main__":
@@ -767,6 +857,7 @@ if __name__ == "__main__":
     parser.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--run-id")
     parser.add_argument("--seconds", type=int, default=86400)
+    parser.add_argument("--until", help="ISO-8601 deadline with timezone; shortened acceptance")
     parser.add_argument("--smoke", action="store_true")
     options = parser.parse_args()
     if options.worker:

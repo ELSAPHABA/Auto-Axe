@@ -11,6 +11,8 @@
 apps/backend/.venv/Scripts/python.exe apps/backend/tests/phase2_soak.py --run-id smoke-001 --seconds 75 --smoke
 # 실제 24시간: 전원/절전 및 Docker 상태를 운영자가 유지해야 함
 apps/backend/.venv/Scripts/python.exe apps/backend/tests/phase2_soak.py --run-id soak-001 --seconds 86400
+# 사용자 승인 단축 수용 시험: timezone 포함 절대 종료 시각
+apps/backend/.venv/Scripts/python.exe apps/backend/tests/phase2_soak.py --run-id deadline-001 --until 2026-12-09T00:00:00+09:00
 ```
 
 run-id는 소문자/숫자/하이픈 1~40자이며 매번 고유해야 한다. 기존 R14 label 컨테이너가 있으면 새 실행은 거부된다. 결과 디렉터리는 Git에 포함하지 않는다. 장시간 시험은 커밋된 backend 코드로 시작하고 매 표본 및 Worker 재시작 전 코드 변경을 검사한다. 시험 중 backend 파일을 수정하지 않는다. 짧은 실행은 `--smoke`를 명시해야 하며 성공 상태가 `smoke_passed`로 분리된다. 실제 24시간은 `soak_passed`와 최소 경과/수집/표본 기준을 모두 충족할 때만 검증된 것으로 간주한다.
@@ -29,6 +31,14 @@ run-id는 소문자/숫자/하이픈 1~40자이며 매번 고유해야 한다. �
 | 실제 시간 | 최소 86400초 monotonic 및 UTC 경과, cycle gap 및 UTC 시각 불연속 ≤90초, 최소 1400표본, 300초 수집 각각 ≥270회, 900초 ≥90회, 장애 복구 및 cleanup 성공. 단축 실행에는 장시간 최소 횟수 조건 미적용 |
 
 위 수치는 한정된 fixture 시험의 판정 기준이며 실제 모든 공급원이나 운영 SLO/HA를 보증하지 않는다. 메모리·CPU·응답 시간은 장시간 표본 추세로 분석하며 단일 짧은 측정만으로 누수 없음이나 추가 서비스 분리 필요를 확정하지 않는다. 원장 손실/중복, 시간 불연속, 실패, 미완료 또는 강제 중단은 장시간 합격으로 처리하지 않는다.
+
+## 사용자 승인 단축 종료 시각 (2026-12-08)
+
+이번 R14는 노트북 연속 실행 부담을 줄이기 위해 2026-12-09 00:00 KST 종료로 변경한다. `--until`은 timezone 포함 절대 시각이며 초기 DB/API 준비 후 실제 남은 시간이 최소 3600초인 경우에만 본시험을 시작한다. 수집 중에는 실제 시계와 monotonic 연속성, 기존 수집 주기/권한/원장/429/Worker 및 DB 재시작/cleanup 기준을 유지한다. 종료 시각 이후 새 cycle은 시작하지 않으며 진행 중인 bounded cycle 및 최종 audit/cleanup은 종료 시각 직후 끝날 수 있다. 시계 변경이나 강제 종료는 합격으로 처리하지 않는다.
+
+단축 본시험의 표본/공급원별 최소 호출 횟수는 준비 이후 계획 시간에 대해 floor(0.9 × 계획 초 / 각 주기 초)로 시작 시 확정하고 status에 기록한다. 최종 결과 `deadline_passed`는 단축 범위만 의미하며 `soak_passed`(24h 이상)와 다르다. 24시간 누수·일주기·운영 소스 검증은 추후 운영 검증 gate로 이관한다. 실패/중단된 이전 실행의 시간을 합산하지 않는다.
+
+Snapshot 값이 누락된 경우 최신 실제 원장의 available_at/ingested_at이 snapshot as_of보다 늦다는 명시적 근거를 visibility.jsonl에 남긴 경우에만 최대 5초간 재조회한다. 버전 불일치, 근거 없는 누락 또는 재조회 실패는 실패 처리한다. PIT guard, 운영 코드, 생산 시각 및 수집 주기는 변경하지 않는다. 장시간 검증 결과에서 이런 지연 횟수/원인을 별도로 검토한다.
 
 ## 상태 확인 및 정리
 
