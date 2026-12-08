@@ -1,5 +1,11 @@
 # Phase 2 트러블슈팅
 
+## TS-02-80 - Committed context conflict markers after merge (2026-12-08)
+
+- Symptom: main 66deba4 CONTEXT lines6,7,9 contain literal merge markers. Local/remote identical and clean, compare and local diff show only two context files changed since R09; R07-R09 code and TS-02-74-79 already published.
+- Cause: committed markers verified; exact editing sequence unknown. Previous local-only and divergence status historical. No need for rebase or force push.
+- Fix: remove three marker lines, preserve both sides, mark old handoff historical and insert current precedence. Initial connector write disconnected; remote remained unchanged, local normal Git fallback. [Audit](../../.ai-context/phases/phase-02/2026-12-08-postmerge-reentry-audit.md). Verify diff and remote readback; no new application tests. #162 observed backend in progress, Phase2 VALIDATION_PENDING / Phase3 IN_PROGRESS.
+
 ## TS-02-79 — 경제지표 선택 키 정규화 및 브라우저/타입 회귀 (2026-12-08)
 
 - HTML option without explicit value normalizes trailing whitespace; group ID no longer matched when selecting another source/unit. Reproduced by new Vitest, set explicit value; fix test getByLabelText and required link_status, earlier exact role selector/undefined key TS errors. Final 50 Vitest, tsc/ESLint/build and 3 Chromium tests pass. Fixture/strategy tests still emit localhost dry-run endpoint ECONNREFUSED (no backend attached), no real service proof; Vite chunk warning retained. [R09](../../.ai-context/phases/phase-02/2026-12-08-P2-R09.md).
