@@ -8342,6 +8342,30 @@
             "title": "Revision",
             "type": "integer"
           },
+          "trading_calendar_available_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "pattern": "Z$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trading Calendar Available At"
+          },
+          "trading_calendar_evidence_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trading Calendar Evidence Ref"
+          },
           "trading_days_to_expiry": {
             "anyOf": [
               {

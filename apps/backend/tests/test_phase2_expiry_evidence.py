@@ -96,6 +96,8 @@ def test_expiry_not_last_trade_or_processing_time_and_no_guessed_timestamps():
     )
     with pytest.raises(ValueError, match="settlement/session"):
         replace(am, session_date=DAY - timedelta(days=1))
+    with pytest.raises(ValueError, match="settlement date/session"):
+        claim(settlement_date=DAY - timedelta(days=1))
 
 
 def test_juneteenth_date_only_processing_not_timestamp_or_expiry_rewrite():

@@ -277,7 +277,9 @@ export function ExpiryCalendarPanel() {
       <h2>파생상품 만기 일정</h2>
       <p className="subline">
         기본 일정은 분기 셋째 금요일을 미국 주식시장 휴장일에 맞춰 이전 거래일로
-        보정한 예상치입니다. 계약별 확정 근거는 별도로 표시합니다.
+        보정한 예상치입니다. 계약별 확정 근거는 별도로 표시합니다. DTE는 미국
+        동부 날짜 기준이며 당일은 0일입니다. 시각별 만기 카운트다운이 아니며
+        상품별 거래 세션 근거가 없으면 거래일 DTE는 결측입니다.
       </p>
       <label>
         조회 후보일{" "}
@@ -389,8 +391,17 @@ export function ExpiryCalendarPanel() {
                       revision,
                       calendar_days_to_expiry,
                       trading_days_to_expiry,
+                      trading_calendar_available_at,
+                      trading_calendar_evidence_ref,
                     }) => (
-                      <tr key={claim.evidence_key + ":" + revision}>
+                      <tr
+                        key={[
+                          claim.source_id,
+                          claim.family,
+                          claim.evidence_key,
+                          revision,
+                        ].join(":")}
+                      >
                         <td>{claim.family}</td>
                         <td>{claim.contract_ref ?? "—"}</td>
                         <td>{claim.nominal_expiry_date ?? "—"}</td>
@@ -404,7 +415,16 @@ export function ExpiryCalendarPanel() {
                           {claim.settlement_at ?? claim.settlement_date ?? "—"}
                         </td>
                         <td>{calendar_days_to_expiry ?? "—"}</td>
-                        <td>{trading_days_to_expiry ?? "—"}</td>
+                        <td>
+                          {trading_days_to_expiry ?? "—"}
+                          {trading_calendar_available_at && (
+                            <div
+                              title={trading_calendar_evidence_ref ?? undefined}
+                            >
+                              세션 검수: {trading_calendar_available_at}
+                            </div>
+                          )}
+                        </td>
                         <td>
                           <a
                             href={claim.source_url}

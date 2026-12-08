@@ -40,6 +40,9 @@ class ProductSessionCalendar:
             or not self.contract_ref.strip()
             or not self.evidence_ref.strip()
             or self.coverage_end < self.coverage_start
+            or not self.sessions
+            or len(self.sessions) > 800
+            or (self.coverage_end - self.coverage_start).days > 1096
             or tuple(sorted(set(self.sessions))) != self.sessions
             or any(not self.coverage_start <= d <= self.coverage_end for d in self.sessions)
         ):

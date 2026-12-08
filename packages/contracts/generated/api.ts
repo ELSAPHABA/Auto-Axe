@@ -3880,6 +3880,10 @@ export interface components {
             permission_version: number;
             /** Revision */
             revision: number;
+            /** Trading Calendar Available At */
+            trading_calendar_available_at?: string | null;
+            /** Trading Calendar Evidence Ref */
+            trading_calendar_evidence_ref?: string | null;
             /** Trading Days To Expiry */
             trading_days_to_expiry?: number | null;
         };

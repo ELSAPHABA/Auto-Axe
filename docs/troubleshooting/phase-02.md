@@ -1,5 +1,13 @@
 # Phase 2 트러블슈팅
 
+## TS-02-75 — 상품별 거래일 DTE 근거 표기 및 UI 행 식별 (2026-12-08)
+
+- API previously returned session count without associated reviewed calendar availability/evidence; evidence React key could collide across families. Add optional supporting calendar review time/reference only when exact product calendar supports non-null DTE, distinguish date-only ET countdown from intraday, include source/family in row key. Real disposable PG17 test confirms pending/triple/quadruple/conflict, calendar count mismatch, historical cutoff and current permission revocation. Related50, backend679, web45 pass; actual contract calendars still unverified. [R07](../../.ai-context/phases/phase-02/2026-12-08-P2-R07.md).
+
+## TS-02-74 — 날짜형 결제일·확정 세션 불일치와 상품 캘린더 범위 (2026-12-08)
+
+- ExpiryClaim checked settlement timestamp versus session but not standalone settlement_date; reject contradictory date-only evidence without inferring time. Align ProductSessionCalendar nonempty/count/coverage limits with importer. Preserve separate nominal expiry/last trade/processing and original evidence. Unit and isolated PG17 regression pass; no provider request or production permission changes. [R07](../../.ai-context/phases/phase-02/2026-12-08-P2-R07.md).
+
 ## TS-02-73 — SEC 수정 공시 및 공시별 가이던스 이력 식별 (2026-12-08)
 
 - 8-K-only discovery and literal comma split missed 8-K/A or whitespace around Item2.02. Accept exact trimmed token, separate accession for each filing, preserve no automatic amendment supersession. UI shows accession and review availability, no claim of latest-current outlook. Synthetic PG17 first filing four rows plus amendment one row; earlier PIT unchanged, same-scope conflict rejected. Local related11, backend679, web45 pass. Actual SEC/IR source proof remains deferred. [R06](../../.ai-context/phases/phase-02/2026-12-08-P2-R06.md).

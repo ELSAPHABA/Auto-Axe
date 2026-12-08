@@ -125,6 +125,8 @@ class ExpiryClaim:
                 and self.settlement_at.astimezone(ET).date() != self.session_date
             ):
                 raise ValueError("settlement/session mismatch")
+            if self.settlement_date is not None and self.settlement_date != self.session_date:
+                raise ValueError("settlement date/session mismatch")
         else:
             if any(
                 value is not None

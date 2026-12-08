@@ -58,6 +58,8 @@ class ReviewedExpiryView(Contract):
     permission_version: int
     calendar_days_to_expiry: int | None = None
     trading_days_to_expiry: int | None = None
+    trading_calendar_available_at: UtcTime | None = None
+    trading_calendar_evidence_ref: str | None = None
 
 
 class ExpirySessionView(Contract):
@@ -154,12 +156,19 @@ def get_expiry_calendar(
                     if claim.contract_ref
                     else None
                 )
+                trading_days = product_session_dte(record, calendar, cutoff)
                 evidence_views.append(
                     ReviewedExpiryView.model_validate(
                         {
                             **asdict(record),
                             "calendar_days_to_expiry": calendar_expiry_dte(record, cutoff),
-                            "trading_days_to_expiry": product_session_dte(record, calendar, cutoff),
+                            "trading_days_to_expiry": trading_days,
+                            "trading_calendar_available_at": calendar.available_at
+                            if calendar and trading_days is not None
+                            else None,
+                            "trading_calendar_evidence_ref": calendar.evidence_ref
+                            if calendar and trading_days is not None
+                            else None,
                         }
                     )
                 )
