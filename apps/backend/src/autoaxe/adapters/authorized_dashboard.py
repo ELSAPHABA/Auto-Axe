@@ -23,6 +23,7 @@ from starlette.types import Receive, Scope, Send
 
 from autoaxe.adapters.contracts import Contract, Identifier, UtcTime
 from autoaxe.domain.catalog import catalog
+from autoaxe.domain.equity_cache import displayable_daily
 from autoaxe.domain.owner_access import is_configured_owner
 from autoaxe.entrypoints.auth import SESSION_COOKIE
 from autoaxe.entrypoints.auth import _dsn as identity_dsn
@@ -98,7 +99,7 @@ def read_snapshot(
                 rows = cur.execute(
                     """SELECT s.series_id,s.source_id,s.mapping_version,s.unit,
                        r.permission_version,COALESCE(v.version,0) AS version,
-                       o.value,o.quality,o.source_event_at,o.received_at,o.metadata,
+                       o.value,o.quality,o.source_event_at,o.received_at,o.metadata,o.source_event_key,
                        h.status,h.checked_at,h.reason
                        FROM catalog.series s JOIN catalog.source_registry r USING(source_id)
                        LEFT JOIN market.series_versions v USING(series_id)
@@ -183,6 +184,14 @@ def read_snapshot(
             ):
                 continue
             quality = row["quality"] or "no_data"
+            value = row["value"]
+            if (
+                series_id.endswith("_DAILY_OHLCV")
+                and value is not None
+                and not displayable_daily(row["metadata"], value, row["source_event_key"])
+            ):
+                value = None
+                quality = "unknown"
             stamp = row["source_event_at"]
             if (
                 series_id
@@ -207,7 +216,7 @@ def read_snapshot(
                     source_id=series.source_id,
                     unit=series.unit,
                     version=row["version"],
-                    value=str(row["value"]) if row["value"] is not None else None,
+                    value=str(value) if value is not None else None,
                     quality=quality,
                     source_event_at=stamp,
                     received_at=row["received_at"],

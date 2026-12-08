@@ -1,5 +1,13 @@
 # Phase 2 트러블슈팅
 
+## TS-02-67 — 누적 거래량 차트의 원본 틱 시각 중복 및 결측 연결 (2026-12-08)
+
+- Local 1Hz volume samples can share provider source_event_at; old generic line chart used source time for every sample, filtered nulls, and could misrepresent gaps. R03 uses received_at local sample time for cumulative volume, retains stale/reset/disconnected/no_data as null and connectNulls=false; valid/no_update values retained; regular quote invalidation likewise remains a gap. Not provider 1Hz or fabricated missing samples. Three ECharts option regressions pass, web total45; full browser/visual acceptance R09. [R03](../../.ai-context/phases/phase-02/2026-12-08-P2-R03.md).
+
+## TS-02-66 — 무효화된 최신 일봉의 detail/snapshot 표시 및 이전 지표 재노출 (2026-12-08)
+
+- Existing detail projected metadata into DailyBar without finality/invalidation guard and exposed scalar close; latest snapshot likewise exposed invalidated close; frontend selected features from last remaining valid bar, potentially reviving older snapshot. Shared displayable_daily validates confirmation/adjustment/session/OHLCV/close, masks invalidated detail and snapshot value, no rewrite of underlying observations. Frontend latest features anchored to latest row, no fallback after latest invalidation. PG17 test proves revision2 null and previous revision1 at earlier PIT cutoff; focused41/55.57s, full nonintegration673, web45; hosted new commit not yet run. Actual approval/finality, prior-input revision recomputation, generation continuity and UI acceptance remain separate. [R03](../../.ai-context/phases/phase-02/2026-12-08-P2-R03.md).
+
 ## TS-02-65 — 논리 지표 주기·검증 상태·시각 표기 계약 불일치 (2026-12-08)
 
 - FedWatch registry 15m was a misleading cadence; actual broker min 6h and 4 starts/24h, 15m is job deadline. Treasury 4 tenor logical 1m interval was not 900s polling; TTL300 separate. VIX prior generic unverified text omitted 12/7 actual ~15min delay; DRAM USD/module configured not independently verified; NQ registered only. FedWatch card labeled broker received_at as collection time, misleading for replay. R02 corrected display/registry metadata, not runtime schedule, physical IDs, rights, TTL or original timestamps. No independently verified capture date added; directDay receipt-based comparison remains R08/R09 provenance item.

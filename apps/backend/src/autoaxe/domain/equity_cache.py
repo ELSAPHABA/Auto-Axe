@@ -15,6 +15,39 @@ MAX_HISTORY = 2000
 MAX_RANGES = 8
 
 
+def displayable_daily(metadata: dict[str, Any] | None, value: object, event_key: str) -> bool:
+    """A historical display must not revive a rejected or non-final candle."""
+    if not metadata or value is None:
+        return False
+    m = metadata
+    try:
+        day = date.fromisoformat(event_key)
+        if (
+            day.isoformat() != event_key
+            or m.get("session_date") != event_key
+            or m.get("interval") != "1d"
+            or m.get("price_basis") != "adjusted"
+            or m.get("bar_closed") is not True
+            or m.get("provider_final") is not True
+            or m.get("calendar_verified") is not True
+            or m.get("close_confirmation") != "provider_final_and_scheduled_close"
+            or m.get("invalidated") is True
+        ):
+            return False
+        o, h, low, c, vol = (
+            Decimal(decimal_string(m[k])) for k in ("open", "high", "low", "close", "volume")
+        )
+        return (
+            0 < low <= o <= h
+            and low <= c <= h
+            and vol >= 0
+            and vol == vol.to_integral_value()
+            and Decimal(decimal_string(value)) == c
+        )
+    except (ValueError, TypeError, KeyError):
+        return False
+
+
 def confirmed_cache(
     rows: list[Candidate],
     symbol: str,

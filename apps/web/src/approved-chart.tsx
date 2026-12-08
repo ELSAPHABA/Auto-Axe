@@ -20,7 +20,12 @@ export function ApprovedChart({ page }: { page: ApprovedMarketPage }) {
     .flatMap((item) => (item.bar ? [item.bar] : []))
     .sort((a, b) => a.session_date.localeCompare(b.session_date));
   const fundamentals = page.data[0]?.fundamentals;
-  if (daily.length) return <DailyChart rows={daily} />;
+  if (page.meta.series_id.endsWith("_DAILY_OHLCV"))
+    return daily.length ? (
+      <DailyChart rows={daily} latestFeatures={page.data[0]?.bar?.features} />
+    ) : (
+      <p>확정된 조정 일봉이 없습니다.</p>
+    );
   if (fundamentals)
     return (
       <div>
@@ -40,7 +45,13 @@ export function ApprovedChart({ page }: { page: ApprovedMarketPage }) {
 
 type DailyBar = NonNullable<ApprovedMarketPage["data"][number]["bar"]>;
 
-function DailyChart({ rows }: { rows: DailyBar[] }) {
+function DailyChart({
+  rows,
+  latestFeatures,
+}: {
+  rows: DailyBar[];
+  latestFeatures: DailyBar["features"] | undefined;
+}) {
   const root = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!root.current || !root.current.clientWidth) return;
@@ -95,7 +106,7 @@ function DailyChart({ rows }: { rows: DailyBar[] }) {
   }, [rows]);
   return (
     <div className="demo-chart">
-      <p>조정 일봉 · 수집 시점 기준, 거래소 세션 및 과거 시점 유효성 미검증</p>
+      <p>조정 확정 일봉 · 검수된 세션 기준, 과거 시점 유효성 미검증</p>
       <div
         ref={root}
         role="img"
@@ -103,29 +114,42 @@ function DailyChart({ rows }: { rows: DailyBar[] }) {
         style={{ height: 380, width: "100%" }}
       />
       <dl>
-        {Object.entries(rows[rows.length - 1]?.features ?? {}).map(
-          ([key, value]) => (
-            <div key={key}>
-              <dt>{key}</dt>
-              <dd>{value ?? "워밍업"}</dd>
-            </div>
-          ),
-        )}
+        {Object.entries(latestFeatures ?? {}).map(([key, value]) => (
+          <div key={key}>
+            <dt>{key}</dt>
+            <dd>{value ?? "워밍업"}</dd>
+          </div>
+        ))}
       </dl>
+      {!latestFeatures && <p>최신 세션 기술지표를 확인할 수 없습니다.</p>}
     </div>
   );
 }
 
 function LineHistory({ page }: { page: ApprovedMarketPage }) {
   const root = useRef<HTMLDivElement>(null);
+  const localVolume = page.meta.series_id.startsWith(
+    "US_STOCK_DAILY_CUM_VOLUME_1S_",
+  );
+  const regularPrice = page.meta.series_id.endsWith("_REGULAR_PRICE");
   const rows = useMemo(
     () =>
       [...page.data]
-        .filter((item) => item.value !== null && item.source_event_at !== null)
+        .filter(
+          (item) =>
+            localVolume ||
+            (item.source_event_at !== null &&
+              (regularPrice || item.value !== null)),
+        )
         .sort((a, b) =>
-          (a.source_event_at ?? "").localeCompare(b.source_event_at ?? ""),
+          (localVolume
+            ? a.received_at
+            : (a.source_event_at ?? "")
+          ).localeCompare(
+            localVolume ? b.received_at : (b.source_event_at ?? ""),
+          ),
         ),
-    [page.data],
+    [page.data, localVolume, regularPrice],
   );
   useEffect(() => {
     if (!root.current || root.current.clientWidth === 0 || rows.length < 2)
@@ -137,7 +161,9 @@ function LineHistory({ page }: { page: ApprovedMarketPage }) {
       grid: { top: 18, left: 50, right: 20, bottom: 50 },
       xAxis: {
         type: "category",
-        data: rows.map((r) => r.source_event_at),
+        data: rows.map((item) =>
+          localVolume ? item.received_at : item.source_event_at,
+        ),
         axisLabel: { color: "#96aec8", rotate: 25 },
         axisLine: {
           lineStyle: { color: "#345072" },
@@ -158,7 +184,13 @@ function LineHistory({ page }: { page: ApprovedMarketPage }) {
         {
           type: "line",
           name: page.meta.series_id,
-          data: rows.map((r) => (r.value === null ? null : Number(r.value))),
+          data: rows.map((r) =>
+            r.value === null ||
+            (localVolume && !["valid", "no_update"].includes(r.quality)) ||
+            (regularPrice && r.quality !== "valid")
+              ? null
+              : Number(r.value),
+          ),
           showSymbol: rows.length < 20,
           connectNulls: false,
           symbolSize: 5,
@@ -173,7 +205,7 @@ function LineHistory({ page }: { page: ApprovedMarketPage }) {
       window.removeEventListener("resize", resize);
       chart.dispose();
     };
-  }, [page.meta.series_id, rows]);
+  }, [page.meta.series_id, rows, localVolume, regularPrice]);
   if (rows.length < 2)
     return (
       <p className="panel-empty">
@@ -185,10 +217,20 @@ function LineHistory({ page }: { page: ApprovedMarketPage }) {
       <p className="eyebrow">
         APPROVED HISTORY · {page.meta.source_id} · {page.meta.unit}
       </p>
+      {localVolume && (
+        <p>
+          로컬 1초 누적 거래량 샘플 · 원본 틱 1Hz 보장 아님 · 미수신/리셋/지연은
+          결측
+        </p>
+      )}
       <div
         ref={root}
         role="img"
-        aria-label="승인된 원본 시각을 사용한 관측값 선 그래프"
+        aria-label={
+          localVolume
+            ? "로컬 샘플 시각 기준 누적 거래량"
+            : "승인된 원본 시각을 사용한 관측값 선 그래프"
+        }
         style={{ height: 290, width: "100%" }}
       />
     </div>

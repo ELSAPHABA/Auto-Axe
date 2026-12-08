@@ -10,6 +10,7 @@ from fastapi import APIRouter, Cookie, HTTPException, Query, Request
 from autoaxe.adapters.authorized_cnn import CnnGraphPage, read_cnn_graphs
 from autoaxe.adapters.contracts import Contract, Identifier, Money, UtcTime
 from autoaxe.domain.catalog import catalog
+from autoaxe.domain.equity_cache import displayable_daily
 from autoaxe.domain.fedwatch import ARCHIVE_SID, archive_details, validate_details
 from autoaxe.domain.fedwatch import SID as FEDWATCH_SID
 from autoaxe.domain.owner_access import is_configured_owner
@@ -60,6 +61,24 @@ class DailyBar(Contract):
     close: Money
     volume: Money
     features: dict[str, Money | None]
+
+
+def daily_bar_view(row: dict[str, Any]) -> DailyBar | None:
+    metadata = row["metadata"]
+    if not displayable_daily(metadata, row["value"], row["source_event_key"]):
+        return None
+    return DailyBar(
+        session_date=date.fromisoformat(metadata["session_date"]),
+        open=metadata["open"],
+        high=metadata["high"],
+        low=metadata["low"],
+        close=metadata["close"],
+        volume=metadata["volume"],
+        features={
+            k: v["value"] if v.get("quality") == "valid" else None
+            for k, v in metadata.get("features", {}).items()
+        },
+    )
 
 
 class FedWatchOutcome(Contract):
@@ -196,9 +215,19 @@ def list_authorized_market_observations(
             AuthorizedPoint(
                 event_key=row["source_event_key"],
                 revision=row["revision"],
-                value=str(row["value"]) if row["value"] is not None else None,
+                value=(
+                    str(row["value"])
+                    if row["value"] is not None
+                    and (
+                        series_id not in {"NVDA_DAILY_OHLCV", "QLD_DAILY_OHLCV"}
+                        or daily_bar_view(row) is not None
+                    )
+                    else None
+                ),
                 quality=(
-                    "stale"
+                    "unknown"
+                    if series_id.endswith("_DAILY_OHLCV") and daily_bar_view(row) is None
+                    else "stale"
                     if series_id
                     in {
                         "VIX_YAHOO_WS",
@@ -214,17 +243,7 @@ def list_authorized_market_observations(
                 source_event_at=row["source_event_at"],
                 received_at=row["received_at"],
                 available_at=row["available_at"],
-                bar=DailyBar(
-                    session_date=date.fromisoformat(row["metadata"]["session_date"]),
-                    open=row["metadata"]["open"],
-                    high=row["metadata"]["high"],
-                    low=row["metadata"]["low"],
-                    close=row["metadata"]["close"],
-                    volume=row["metadata"]["volume"],
-                    features={
-                        k: v["value"] for k, v in row["metadata"].get("features", {}).items()
-                    },
-                )
+                bar=daily_bar_view(row)
                 if series_id in {"NVDA_DAILY_OHLCV", "QLD_DAILY_OHLCV"}
                 else None,
                 fundamentals={
