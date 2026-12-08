@@ -163,15 +163,35 @@ def run_one(
                 if isinstance(exc, FetchError)
                 else ("transport_error" if retryable else "policy_or_schema_error")
             )
+            # An earlier grant's failure can finish its own job, but must not
+            # schedule a retry or overwrite the current grant's health/circuit.
+            # The source lock above serializes this check with grant changes.
+            current_version = (
+                conn.execute(
+                    "SELECT permission_version FROM catalog.source_registry WHERE source_id=%s",
+                    (permission["source_id"],),
+                ).fetchone()
+                if permission is not None
+                else None
+            )
+            current_grant = permission is None or current_version == (
+                permission["permission_version"],
+            )
             try:
                 status = finish(
-                    conn, jid, token, success=False, retryable=retryable, error_code=code
+                    conn,
+                    jid,
+                    token,
+                    success=False,
+                    retryable=retryable and current_grant,
+                    error_code=code,
                 )
             except StaleLease:
                 return "lease_lost"
-            if status != "cancelled" and on_failure and permission is not None:
-                on_failure(conn, sid, exc, permission["permission_version"])
-            record_health(conn, sid, "disconnected" if retryable else "blocked", code)
+            if status != "cancelled" and current_grant:
+                if on_failure and permission is not None:
+                    on_failure(conn, sid, exc, permission["permission_version"])
+                record_health(conn, sid, "disconnected" if retryable else "blocked", code)
             return status
 
 

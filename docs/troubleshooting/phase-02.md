@@ -1,5 +1,14 @@
 # Phase 2 트러블슈팅
 
+## TS-02-90 — Recovery regression Windows TCP10048 (2026-12-08)
+
+- Initial Ruff F401 two unused datetime imports in new helper, fixed; new real PG17 recovery1/86.64s then expanded1/87.19s passed. Related suite 11 passed/1 failed in206.59s: test_workflow_ingress_refresh.py:1068 psycopg OperationalError connection to disposable localhost port10553 Address already in use (WinError10048). Not an assertion failure. Read-only later diagnostic dynamic IPv4 ports1024+13977, TimeWait616; root cause not established. Rejected changing network settings or weakening assertions; isolated same test passed103.73s. All12 related tests have passing results across runs; combined suite not claimed green. Final backend680/70 deselected, static green. [R13](../../.ai-context/phases/phase-02/2026-12-08-P2-R13.md).
+
+## TS-02-89 — Old pinned grant retry and collector health overwrite (2026-12-08)
+
+- Audit: market_worker.run_one failure could finish/requeue based on an obsolete pinned permission and write collector_health even if record_failure discarded its circuit update; cancelled failure also wrote health. Under existing source lock compare actual registry version before finish, suppress stale retry and health/circuit writes, skip cancelled health/circuit. Current-grant failure and unpinned gate-denial behavior unchanged. No new schema or provider policy.
+- Real disposable PG17/OS-process test: old paused 429 after new grant+fresh successful writer leaves exact healthy row and circuit intact; cancelled in-flight429 also suppressed; current429 durable retry survives restart. Separate real process kill and pg_terminate_backend rollback before commit, stale lease fencing, duplicate proof, PizzINT slot and Toss lease/quarantine/review recovery; real HTTP SSE reconnect v4→fresh REST v5→delta v6, duplicate no v7. Synthetic inputs, test-only short leases/due adjustment, no operating failure claim. [R13](../../.ai-context/phases/phase-02/2026-12-08-P2-R13.md).
+
 ## TS-02-88 — P2-R12 display correction and PizzINT fixture clock boundary (2026-12-08)
 
 - User requested three display-only removals. Earlier registry assertion expecting DRAM warning failed; replace with user-approved absence and unchanged units/cadence. Actual browser run failed direct replay at PizzINT v1 (other five present), before UI assertions. Likely host/DB cutoff mismatch, exact offset not measured. Scope synthetic PizzINT receipt clock to min(actual host UTC, disposable DB clock) around test poll; production unchanged. Existing replay sort and exact gap check retained.
