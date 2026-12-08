@@ -1,5 +1,9 @@
 # Phase 2 트러블슈팅
 
+## TS-02-94 — R14 midnight run unexpected SSE resync (2026-12-09)
+
+- Actual shortened run failed Dec8 22:54:05 KST, last recorded424.22s/85 cycles/7 samples. Harness rejected SSE resync event name before reading reason payload, so reason among authorization_changed/version_reset/replay_overflow/version_gap/authority_unavailable is unknown. No visibility.jsonl; no restart reached, no planned grant change. Seven prior audits passed; final audit absent. WinError10022/shutdown warnings observed, causal relation unproven. Cleanup[]; all existing16 containers/58 images preserved and no R14 container/PID. No new test or production change on status check. Next capture reason + sanitized DB/authority/snapshot/replay evidence, reproduce and fix verified cause, retain fail-closed behavior and repeat only with agreed duration. [Result](../../.ai-context/phases/phase-02/2026-12-09-P2-R14-result.md).
+
 ## TS-02-93 — R14 run02 snapshot visibility and shortened deadline (2026-12-08)
 
 - At reentry run02 had already failed after last recorded306.56s,61 cycles,5 probes, "snapshot missing committed value", cleanup[]. Ratio and PizzINT second collection coincided; offending series and cutoff not recorded, no confirmed root cause. Possible host/DB receipt-time skew vs PIT as_of. Test-only diagnostic records latest committed row series/version/available_at/ingested_at and actual as_of in visibility.jsonl; bounded retry only for evidenced positive <=5s visibility delay with identical version; fail on unexplained/missing/timeouts. No production changes, no bypass of PIT. User approved deadline Dec9 00:00 KST instead of 24h laptop test; dedicated deadline_passed, full24h deferred, no combined elapsed. [R14](../../.ai-context/phases/phase-02/2026-12-08-P2-R14.md).
