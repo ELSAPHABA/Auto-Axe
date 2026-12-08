@@ -1,5 +1,17 @@
 # Phase 2 트러블슈팅
 
+## TS-02-82 - SSE aggregate version reversal vs replay (2026-12-08)
+
+- Symptom from code audit: SnapshotGate ignores all versions <= current, so a lower stream version greater than original REST baseline after a newer stream version is silently discarded. Not a measured production incident.
+- Fix: store per-aggregate REST baseline; ignore <= baseline and exact current duplicate, resync when baseline < incoming < current; preserve contiguous sequence, unknown/gap/overflow and aggregate separation. No global cursor. Focused Vitest new independent A/B test and existing gate cases pass, full web53. Real PG17 HTTP test confirms contiguous v2/v3 and source/session revocation; not a live provider stream.
+- Remaining: real high-rate/slow-consumer and all-source operating checks. [R10](../../.ai-context/phases/phase-02/2026-12-08-P2-R10.md).
+
+## TS-02-81 - SSE initial snapshot failure and authority-loss cache boundary (2026-12-08)
+
+- Code audit: snapshot fetch failure could leave existing SSE connection alive/stale forever; heartbeat alone reset reconnect backoff. Invalidation could cancel ongoing snapshot. Terminal authorization resync cleared market caches via generic disconnect but previous auth=true remained until async recheck.
+- Fix: failed sync disconnects and retries fresh ready/snapshot with existing bounded backoff, only synchronized heartbeat resets failures, coalesced invalidate cancelRefetch:false; terminal authorization_changed/authority_unavailable cancels old authority check and sets session false before cache purge/recheck. Existing generation fencing/limits preserved. No production backend or grant change.
+- Regression: focused web8/2.64s, full web53, Chromium4/24.3s incl actual mounted private history disappears before delayed mock session check. Actual disposable PG17+loopback HTTP backend focused8/66.25s incl version replay/source revoke/reconnect/session revoke. Backend nonintegration680 and static green. Existing proxy ECONNREFUSED/large chunk/deprecation warnings remain. Full actual browser/DB/operating end-to-end not claimed. Git push dry-run exit128 authentication unchanged. [R10](../../.ai-context/phases/phase-02/2026-12-08-P2-R10.md).
+
 ## TS-02-80 - Committed context conflict markers after merge (2026-12-08)
 
 - Symptom: main 66deba4 CONTEXT lines6,7,9 contain literal merge markers. Local/remote identical and clean, compare and local diff show only two context files changed since R09; R07-R09 code and TS-02-74-79 already published.

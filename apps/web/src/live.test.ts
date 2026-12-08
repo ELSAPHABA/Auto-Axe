@@ -74,3 +74,27 @@ test("buffer overflow and invalid deltas require a fresh snapshot, never replay 
   gate.receive({ ...event, aggregate_version: -1 });
   expect(gap).toHaveBeenCalledTimes(2);
 });
+
+test("independent aggregate versions reject reversal beyond the REST baseline", () => {
+  const refresh = vi.fn();
+  const gap = vi.fn();
+  const gate = new SnapshotGate(refresh, gap);
+  const send = (aggregate_id: string, aggregate_version: number) =>
+    gate.receive({
+      schema_version: 1,
+      aggregate_id,
+      aggregate_version,
+      event_type: "market.observation.recorded",
+    });
+  gate.snapshot({ A: 3, B: 20 });
+  send("A", 4);
+  send("B", 21);
+  send("A", 5);
+  send("A", 3); // already in REST
+  send("A", 5); // exact duplicate
+  expect(refresh).toHaveBeenCalledTimes(3);
+  expect(gap).not.toHaveBeenCalled();
+  send("A", 4); // reversal after accepting A:5
+  expect(gap).toHaveBeenCalledTimes(1);
+  expect(refresh).toHaveBeenCalledTimes(3);
+});

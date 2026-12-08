@@ -10,6 +10,7 @@ export type LiveStatus = "connecting" | "ready" | "reconnecting" | "stale";
 
 export class SnapshotGate {
   private versions = new Map<string, number>();
+  private baseline = new Map<string, number>();
   private buffered: Delta[] = [];
   private snapshotReady = false;
   private requireSnapshot: () => void;
@@ -22,6 +23,7 @@ export class SnapshotGate {
 
   reconnect(): void {
     this.versions.clear();
+    this.baseline.clear();
     this.buffered = [];
     this.snapshotReady = false;
     this.onGap();
@@ -29,6 +31,7 @@ export class SnapshotGate {
 
   snapshot(versions: Record<string, number>): void {
     this.versions = new Map(Object.entries(versions));
+    this.baseline = new Map(this.versions);
     this.snapshotReady = true;
     const pending = this.buffered;
     this.buffered = [];
@@ -62,7 +65,18 @@ export class SnapshotGate {
       this.reconnect();
       return;
     }
-    if (delta.aggregate_version <= current) return;
+    // Replay already included in the REST snapshot is harmless, as is an
+    // exact duplicate. Reversal of a newer stream version is not a duplicate.
+    const baseline = this.baseline.get(delta.aggregate_id) ?? current;
+    if (
+      delta.aggregate_version <= baseline ||
+      delta.aggregate_version === current
+    )
+      return;
+    if (delta.aggregate_version < current) {
+      this.reconnect();
+      return;
+    }
     this.versions.set(delta.aggregate_id, delta.aggregate_version);
     // We purposely invalidate data rather than synthesizing a price from SSE metadata.
     this.requireSnapshot();

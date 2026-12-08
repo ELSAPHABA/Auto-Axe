@@ -5,20 +5,29 @@ No provider, production DB, or public listener is involved.
 """
 
 import asyncio
+import json
+import secrets
 import socket
 from contextlib import AsyncExitStack
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from threading import BoundedSemaphore
 from types import SimpleNamespace
 
 import httpx
+import psycopg
 import pytest
 import uvicorn
 from fastapi import HTTPException
+from testcontainers.postgres import PostgresContainer
 
 from autoaxe.adapters import authorized_dashboard as live
+from autoaxe.domain.market import Candidate
 from autoaxe.entrypoints.api import create_app
+from autoaxe.infrastructure.db_bootstrap import provision
+from autoaxe.infrastructure.market_store import ingest, set_permission
+from autoaxe.infrastructure.sessions import create_session, revoke
 
 
 def state(version=0, *, replay=None, permission=1):
@@ -183,3 +192,141 @@ async def test_real_loopback_eight_streams_capacity_revoke_and_reopen(monkeypatc
         server.should_exit = True
         await asyncio.wait_for(task, timeout=5)
         sock.close()
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_committed_pg17_http_replay_reconnect_source_and_session_revocation(monkeypatch):
+    """Actual socket, DB roles and authority; no provider or operating service."""
+    monkeypatch.setenv("AUTOAXE_DISPOSABLE_DB", "true")
+    owner = "https://idp.example.test/realms/fixture|stream-owner"
+    monkeypatch.setenv("AUTOAXE_OWNER_SUBJECT_REF", owner)
+    monkeypatch.setattr(live, "_connections", BoundedSemaphore(8))
+    image = "postgres:17@sha256:87c8b42f423b45d5247e6aa8fdb2e7762fec164c68a50fe3eb07e7bfcaf4dbcf"
+    secret = secrets.token_urlsafe(24)
+    with PostgresContainer(
+        image, username="fixture_admin", password=secret, dbname="postgres"
+    ) as pg:
+        opts = dict(host=pg.get_container_host_ip(), port=pg.get_exposed_port(5432))
+        admin = psycopg.conninfo.make_conninfo(
+            **opts, dbname="postgres", user="fixture_admin", password=secret
+        )
+        passwords = provision(admin, Path(__file__).resolve().parents[1] / "alembic.ini")
+
+        def dsn(db, suffix):
+            role = f"{db}_{suffix}"
+            return psycopg.conninfo.make_conninfo(
+                **opts, dbname=db, user=role, password=passwords[role]
+            )
+
+        app = dsn("autoaxe_app", "runtime")
+        market = dsn("autoaxe_market", "runtime")
+        monkeypatch.setenv("AUTOAXE_APP_RUNTIME_DSN", app)
+        monkeypatch.setenv("AUTOAXE_MARKET_READ_DSN", dsn("autoaxe_market", "read"))
+        with psycopg.connect(admin, dbname="autoaxe_app") as conn:
+            conn.execute(
+                "INSERT INTO identity.user_grants(subject_ref,role,scopes) "
+                "VALUES (%s,'viewer','[\"indicators:read\"]'::jsonb)",
+                (owner,),
+            )
+        with psycopg.connect(app) as conn:
+            sid, _ = create_session(
+                conn, owner, owner.split("|")[0], datetime.now(UTC) + timedelta(minutes=30)
+            )
+
+        def permission(approved):
+            with psycopg.connect(admin, dbname="autoaxe_market") as conn:
+                set_permission(
+                    conn,
+                    "yfinance",
+                    approved=approved,
+                    evidence="disposable SSE fixture",
+                    fetch=approved,
+                    storage=approved,
+                    redistribution=False,
+                )
+
+        def ticks(*values):
+            with psycopg.connect(market) as conn:
+                db_now = conn.execute("SELECT clock_timestamp()").fetchone()[0]
+                now = min(datetime.now(UTC), db_now) - timedelta(seconds=1)
+                for key, value in values:
+                    assert ingest(conn, Candidate("VIX", key, value, now, now, now))[2]
+
+        permission(True)
+        ticks(("first", "23"))
+        sock = socket.socket()
+        sock.bind(("127.0.0.1", 0))
+        sock.listen()
+        port = sock.getsockname()[1]
+        server = uvicorn.Server(
+            uvicorn.Config(
+                create_app(), log_level="error", lifespan="off", timeout_graceful_shutdown=2
+            )
+        )
+        task = asyncio.create_task(server.serve(sockets=[sock]))
+        path = "/api/v1/dashboard/authorized/"
+
+        async def event(lines, name):
+            async with asyncio.timeout(12):
+                async for line in lines:
+                    if line == f"event: {name}":
+                        payload = await anext(lines)
+                        assert payload.startswith("data: ")
+                        return json.loads(payload[6:])
+                    assert line != "event: resync", "unexpected terminal resync"
+            raise AssertionError(f"missing {name}")
+
+        try:
+            async with asyncio.timeout(10):
+                while not server.started:
+                    if task.done():
+                        task.result()
+                        raise AssertionError("loopback startup failed")
+                    await asyncio.sleep(0.01)
+            async with httpx.AsyncClient(
+                base_url=f"http://127.0.0.1:{port}",
+                trust_env=False,
+                cookies={"__Host-autoaxe-sid": sid},
+                timeout=12,
+            ) as client:
+                async with client.stream("GET", path + "stream") as response:
+                    assert response.status_code == 200
+                    lines = response.aiter_lines()
+                    assert (await event(lines, "ready"))["mode"] == "market_read"
+                    baseline = await client.get(path + "snapshot")
+                    assert baseline.status_code == 200
+                    assert baseline.json()["meta"]["versions"]["VIX"] == 1
+                    await asyncio.to_thread(ticks, ("second", "24"), ("third", "25"))
+                    for version in (2, 3):
+                        delta = await event(lines, "market.invalidate")
+                        assert delta["aggregate_id"] == "VIX"
+                        assert delta["aggregate_version"] == version
+                    await event(lines, "heartbeat")
+                    updated = (await client.get(path + "snapshot")).json()
+                    assert updated["meta"]["versions"]["VIX"] == 3
+                    assert (
+                        next(p for p in updated["data"] if p["series_id"] == "VIX")["value"] == "25"
+                    )
+                    await asyncio.to_thread(permission, False)
+                    assert (await event(lines, "resync"))["reason"] == "authorization_changed"
+                    assert [line async for line in lines] == [""]
+                # Same valid session, but revoked source disappears after reconnect.
+                async with client.stream("GET", path + "stream") as response:
+                    assert response.status_code == 200
+                    lines = response.aiter_lines()
+                    await event(lines, "ready")
+                    fresh = await client.get(path + "snapshot")
+                    assert fresh.status_code == 200
+                    assert "VIX" not in fresh.json()["meta"]["versions"]
+                    assert (await client.get(path + "market/VIX")).status_code == 403
+                    with psycopg.connect(app) as conn:
+                        revoke(conn, sid)
+                    assert (await event(lines, "resync"))["reason"] == "authority_unavailable"
+                    assert [line async for line in lines] == [""]
+                assert (await client.get(path + "snapshot")).status_code == 401
+                assert (await client.get(path + "stream")).status_code == 401
+        finally:
+            server.should_exit = True
+            await asyncio.wait_for(task, timeout=5)
+            sock.close()

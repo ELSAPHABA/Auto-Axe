@@ -53,8 +53,15 @@ export function useAuthorizedStream(): LiveStatus {
       void client.resetQueries({ queryKey: ["official-events"] });
     };
     const refresh = () => {
-      void client.invalidateQueries({ queryKey: ["authorized"] });
-      void client.invalidateQueries({ queryKey: ["official-events"] });
+      // Coalesced display refresh must not cancel an in-flight REST snapshot.
+      void client.invalidateQueries(
+        { queryKey: ["authorized"] },
+        { cancelRefetch: false },
+      );
+      void client.invalidateQueries(
+        { queryKey: ["official-events"] },
+        { cancelRefetch: false },
+      );
     };
     if (!authenticated) {
       client.removeQueries({ queryKey: ["authorized"] });
@@ -68,6 +75,7 @@ export function useAuthorizedStream(): LiveStatus {
     let refreshTimer: number | undefined;
     let heartbeatTimer: number | undefined;
     let failures = 0;
+    let synchronized = false;
     const coalesce = () => {
       if (refreshTimer !== undefined) return;
       refreshTimer = window.setTimeout(() => {
@@ -77,6 +85,7 @@ export function useAuthorizedStream(): LiveStatus {
     };
     const synchronize = async () => {
       const attempt = ++generation;
+      synchronized = false;
       setStatus("reconnecting");
       try {
         await client.cancelQueries({ queryKey: ["authorized", "snapshot"] });
@@ -88,11 +97,19 @@ export function useAuthorizedStream(): LiveStatus {
         });
         if (!disposed && generation === attempt) {
           gate.snapshot(snapshot.meta.versions);
-          if (generation === attempt) setStatus("ready");
-          coalesce();
+          if (generation === attempt) {
+            synchronized = true;
+            setStatus("ready");
+            coalesce();
+          }
         }
       } catch {
-        if (!disposed && generation === attempt) setStatus("stale");
+        if (!disposed && generation === attempt) {
+          // A heartbeat alone cannot repair a failed initial snapshot. Start
+          // a fresh bounded connection attempt rather than stay stale forever.
+          if (source) disconnect(source);
+          else setStatus("stale");
+        }
       }
     };
     const newGate = () =>
@@ -103,6 +120,7 @@ export function useAuthorizedStream(): LiveStatus {
     const disconnect = (current: EventSource) => {
       if (disposed || source !== current) return;
       generation += 1;
+      synchronized = false;
       source = undefined;
       current.close();
       gate = newGate();
@@ -167,9 +185,28 @@ export function useAuthorizedStream(): LiveStatus {
       });
       listen("market.refresh", coalesce);
       listen("heartbeat", () => {
-        failures = 0; // only a confirmed healthy stream resets the delay
+        if (synchronized) failures = 0;
       });
-      current.addEventListener("resync", () => disconnect(current));
+      current.addEventListener("resync", (event) => {
+        if (disposed || source !== current) return;
+        // The server's terminal authorization signal is stronger than the
+        // last successful session poll. Hide protected views immediately,
+        // cancel old authority queries and require a new session check.
+        let reason: unknown;
+        try {
+          reason = JSON.parse((event as MessageEvent<string>).data)?.reason;
+        } catch {
+          reason = undefined;
+        }
+        if (
+          reason === "authorization_changed" ||
+          reason === "authority_unavailable"
+        ) {
+          void client.cancelQueries({ queryKey: ["auth", "session"] });
+          client.setQueryData(["auth", "session"], false);
+        }
+        disconnect(current);
+      });
       current.onerror = () => disconnect(current);
     };
     connect();
