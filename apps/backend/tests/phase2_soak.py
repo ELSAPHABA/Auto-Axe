@@ -74,10 +74,16 @@ def worker():
     for line in sys.stdin:
         command = json.loads(line)
         calls = []
+        call_times = []
         stamp = clock(dsn) - timedelta(milliseconds=100)
 
-        def collect(sid, calls=calls, command=command, stamp=stamp):
+        def collect(sid, calls=calls, command=command, stamp=stamp, call_times=call_times):
             require(sid in (FIXTURE, RATIO), "unexpected series")
+            # Retry-After uses the DB clock. Record actual request admission
+            # time on that same clock, not the conservative source timestamp.
+            with psycopg.connect(dsn) as conn:
+                admitted = conn.execute("SELECT clock_timestamp()").fetchone()[0]
+            call_times.append([sid, admitted.isoformat()])
             calls.append(sid)
             if command["inject"] and sid == FIXTURE:
                 raise FetchError(429, "10")
@@ -133,6 +139,7 @@ def worker():
                 {
                     "worker_pid": os.getpid(),
                     "calls": calls,
+                    "call_times": call_times,
                     "poll": polled,
                     "pizza": pizza_result,
                     "schedule": schedule,
@@ -578,8 +585,16 @@ def run(args):
                     cooldown = conn.execute(
                         "SELECT retry_at FROM ops.poll_circuits WHERE source_id='fixture'"
                     ).fetchone()[0]
+                state["cooldown_until_db"] = cooldown.isoformat()
             elif cooldown and FIXTURE in result["calls"]:
-                require(clock(market) >= cooldown, "retry before durable cooldown")
+                actual = next(
+                    datetime.fromisoformat(stamp)
+                    for series, stamp in result["call_times"]
+                    if series == FIXTURE
+                )
+                state["cooldown_recovery_db"] = actual.isoformat()
+                state["cooldown_recovery_margin_seconds"] = (actual - cooldown).total_seconds()
+                require(actual >= cooldown, "retry before durable cooldown")
                 state["cooldown_recovered"] = True
                 cooldown = None
             if result["job"]:

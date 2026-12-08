@@ -1,5 +1,9 @@
 # Phase 2 트러블슈팅
 
+## TS-02-92 — R14 first long-run retry clock audit (2026-12-08)
+
+- Actual run01 failed "retry before durable cooldown" after last recorded21.75s, cleanup[]. Audit compared min(host UTC, DB UTC) with DB deadline after collection; invalid clock basis, exact original offset/admission not retained. Correct synthetic callback to record actual DB clock at admission and compare that with persisted DB deadline, retain margin in status. No production scheduling change or weakened cooldown. Smoke04 pass76.28s/14 cycles/5 samples, DB deadline13:31:12.460720Z and admission13:31:19.391750Z (+6.93103s); 11 observations,9 proofs, one DB and worker restart, cleanup[]. New full run separate time window. [R14](../../.ai-context/phases/phase-02/2026-12-08-P2-R14.md).
+
 ## TS-02-91 — R14 disposable DB restart and Windows SSE shutdown (2026-12-08)
 
 - Initial smoke actual Docker restart changed auto-assigned loopback host port 8747→14440 while PostgreSQL log reported ready. Existing DSN pointed to previous port; ready timed out, exit1, cleanup successful. Root cause verified by docker inspect/logs, not an application data loss. Use explicit available loopback port, verify same binding after restart, bound ready timeout; create then start for owned-resource cleanup. Two subsequent short runs pass75.88s/76.69s, real DB restart ledger identical, Worker restarted, 429 actual cooldown recovered, five SSE probes and ten observations; no time acceleration. Worker reports actual Python PID to avoid venv launcher measurement. Initial Ruff closure/line length corrected. Windows Proactor WinError10022 and graceful shutdown timeout with 0 tasks appeared in failed and final smoke; final process exit0/cleanup[], no proven cause or long-run leak conclusion. [R14](../../.ai-context/phases/phase-02/2026-12-08-P2-R14.md).
