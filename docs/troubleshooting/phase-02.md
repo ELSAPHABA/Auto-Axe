@@ -1,5 +1,18 @@
 # Phase 2 트러블슈팅
 
+## TS-02-87 — Native browser fixture diagnostics and shutdown warnings (2026-12-08)
+
+- Initial browser assertion output was truncated to tail; retain first bounded error text and identify missing series/version, plus bounded CDP diagnostic. New standalone mjs lint did not recognize browser evaluate fetch; declare global fetch only there. Initial failing runs printed Windows Proactor WinError10022 during shutdown; final expanded browser passed, no OS/root cause conclusion. Full scraper295 passed/2 skipped exit0 but Playwright pending tasks/TargetClosedError and lxml warnings remain. Accidental repository-root Ruff reported42 out-of-scope legacy findings; scoped backend/scraper checks green, unrelated files untouched. [R12](../../.ai-context/phases/phase-02/2026-12-08-P2-R12.md).
+
+## TS-02-86 — Cross-series replay canonical ordering (2026-12-08)
+
+- Actual expanded native Chromium test received terminal version_gap instead of CNN v1, then fresh ready/heartbeat. Reproduced twice. Code audit identified locale-dependent PostgreSQL ordering compared to Python sorted expected IDs; US_FED... vs UST_2Y... can differ. Exact raw collation order not separately measured. Canonically sort bounded replay tuples before comparison; do not deduplicate or weaken gap/authority/cutoff fences.
+- Actual disposable PG17 direct six-series replay assertion and real HTTPS/SSE/UI passed54.30s, existing SSE8 passed34.60s. No claim of sustained/all-source production acceptance. [R12](../../.ai-context/phases/phase-02/2026-12-08-P2-R12.md).
+
+## TS-02-85 — DOUGHCON hidden by initial indicator pagination (2026-12-08)
+
+- Real browser saw CNN update and PizzINT v1 but no DOUGHCON card. Actual catalog103 entries, DOUGHCON103rd, API default40 and client requests100. Home depended on general loaded pages. Independently request sentiment metadata and render one DOUGHCON card, protected value still gated by authorized snapshot. Added regression with first general page omitting DOUGHCON, general cursor remains. Actual three-source E2E passed37.71s, final expanded E2E passed54.30s, web54 and mocked Chromium4 pass. [R12](../../.ai-context/phases/phase-02/2026-12-08-P2-R12.md).
+
 ## TS-02-84 - Integrated collector fixture denial and format regression (2026-12-08)
 
 - Ruff E501 SQL string length102 fixed by splitting literal. First actual shared PG17 test reached DRAM adapter denial, incorrectly expected None from claim; actual PermissionDenied is intended. Updated test expectation without relaxing adapter grant. Expanded MEXC/BOJ, parallel CNN scheduling, archive fallback and no-network sentinel.

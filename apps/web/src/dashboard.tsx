@@ -877,12 +877,19 @@ export function DashboardHome() {
     retry: false,
   });
   const dashboard = useDashboard();
+  // The home reference card must not depend on the unfiltered catalog cursor.
+  const sentiment = useDashboard("sentiment");
   const stream = useFixtureStream();
   const data = useMemo(
     () => dashboard.data?.pages.flatMap((p) => p.data) ?? [],
     [dashboard.data],
   );
   const fixture = data.find((row) => row.indicator_id === "FIXTURE_PRICE");
+  const doughcon =
+    sentiment.data?.pages
+      .flatMap((p) => p.data)
+      .find((row) => row.indicator_id === "PENTAGON_PIZZA_PIZZINT") ??
+    data.find((row) => row.indicator_id === "PENTAGON_PIZZA_PIZZINT");
   return (
     <div className="dashboard-view">
       <div className="page-heading">
@@ -948,18 +955,16 @@ export function DashboardHome() {
           })}
         </div>
       </section>
-      {data
-        .filter((row) => row.indicator_id === "PENTAGON_PIZZA_PIZZINT")
-        .map((row) => (
-          <section className="section-block" key={row.indicator_id}>
-            <div className="section-title">
-              <h2>참고 지표</h2>
-            </div>
-            <div className="indicator-grid">
-              <IndicatorCard row={row} />
-            </div>
-          </section>
-        ))}
+      {doughcon && (
+        <section className="section-block" key={doughcon.indicator_id}>
+          <div className="section-title">
+            <h2>참고 지표</h2>
+          </div>
+          <div className="indicator-grid">
+            <IndicatorCard row={doughcon} />
+          </div>
+        </section>
+      )}
       <RatioPanel rows={data} />
       <OfficialEventsPanel />
       <CorporateGuidancePanel />

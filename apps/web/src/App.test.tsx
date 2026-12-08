@@ -81,6 +81,7 @@ function setup(
   oilHistory: boolean | "legacy" = false,
   mexc = false,
   qqq = false,
+  paginated = false,
 ) {
   const oilSeries =
     oilHistory === "legacy"
@@ -364,22 +365,30 @@ function setup(
                             ? { meta: { authenticated: authorized } }
                             : String(url).includes("dashboard/indicators")
                               ? {
-                                  data: oilHistory
-                                    ? [
-                                        ...fake,
-                                        ...mexcRows,
-                                        ...qqqRows,
-                                        {
-                                          ...fake[2],
-                                          indicator_id: "WTI_BINANCE_PERP",
-                                          label: "WTI Binance",
-                                          source_id: "binance_futures",
-                                          unit: "USDT/bbl",
-                                        },
-                                      ]
-                                    : [...fake, ...mexcRows, ...qqqRows],
+                                  data: paginated
+                                    ? String(url).includes("category=sentiment")
+                                      ? [fake[0]]
+                                      : fake.slice(1)
+                                    : oilHistory
+                                      ? [
+                                          ...fake,
+                                          ...mexcRows,
+                                          ...qqqRows,
+                                          {
+                                            ...fake[2],
+                                            indicator_id: "WTI_BINANCE_PERP",
+                                            label: "WTI Binance",
+                                            source_id: "binance_futures",
+                                            unit: "USDT/bbl",
+                                          },
+                                        ]
+                                      : [...fake, ...mexcRows, ...qqqRows],
                                   meta: {
-                                    next_cursor: null,
+                                    next_cursor:
+                                      paginated &&
+                                      !String(url).includes("category=")
+                                        ? "next-fixture-page"
+                                        : null,
                                     environment: "fixture",
                                     schema_version: 1,
                                     as_of: "2026-11-27T00:00:00Z",
@@ -571,6 +580,16 @@ test("DOUGHCON only shows an authenticated stored level and API timestamp", asyn
   expect(await within(card).findByText("5")).toBeVisible();
   expect(within(card).getByText("최근 저장값 · 참고용")).toBeVisible();
   expect(within(card).getByText(/API 시각.*2026-11-27/)).toBeVisible();
+});
+
+test("home DOUGHCON is independent of the general catalog cursor", async () => {
+  setup(false, true, undefined, false, false, false, true);
+  const card = await screen.findByRole("article", { name: "DOUGHCON" });
+  expect(await within(card).findByText("5")).toBeVisible();
+  expect(
+    screen.getByRole("button", { name: "지표 더 가져오기" }),
+  ).toBeVisible();
+  expect(screen.getAllByRole("article", { name: "DOUGHCON" })).toHaveLength(1);
 });
 
 test.each([true, false])(

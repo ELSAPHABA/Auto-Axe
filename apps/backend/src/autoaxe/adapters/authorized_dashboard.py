@@ -169,7 +169,13 @@ def read_snapshot(
                                     MAX_REPLAY + 1,
                                 ),
                             ).fetchall()
-                            replay = tuple((r["series_id"], r["series_version"]) for r in items)
+                            # PostgreSQL's locale-dependent text ordering may differ
+                            # from Python's canonical series-id ordering in changes().
+                            # Sort the bounded replay identically, without dropping
+                            # duplicates or relaxing the exact gap comparison.
+                            replay = tuple(
+                                sorted((r["series_id"], r["series_version"]) for r in items)
+                            )
                         else:
                             replay = ()
         points: list[SnapshotPoint] = []
