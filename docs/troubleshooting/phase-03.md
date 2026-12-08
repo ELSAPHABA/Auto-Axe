@@ -1,5 +1,12 @@
 # Phase 3 트러블슈팅
 
+## TS-03-89 — Publisher PG17 fixture time versus actual Outbox timestamp (2026-12-08; UNRESOLVED)
+
+- **증상:** [Actions #155](https://github.com/ELSAPHABA/Auto-Axe/actions/runs/47996798664) full backend 10 failed / 706 passed / 17 skipped. Ten Publisher owner-enrollment/Stop/restart/lock tests expect HTTP200 but return 409 `market outbox reference mismatch`. Prior Session93 Windows tests were green within their original scope/date.
+- **코드 증거/원인 진단:** tests freeze `simulated` at 2026-12-07 20:15 UTC while market_store.emit uses PostgreSQL clock_timestamp() for immutable Outbox committed_at. workflow_market_ingress.read_reference rejects event.committed_at > now with exact error. #155 actual time 2026-12-08 05:53 UTC is later than simulated. Test-only observation ingested_at modification cannot change Outbox committed_at. Common time conflict is consistent with code and logs; corrected regression not yet executed.
+- **해결 원칙:** coherent disposable fixture-only clocks/time/session/TTL, new date-advance regression. Never weaken production future-event rejection, canonical hashes, Stop-first, or rewrite actual original Outbox. No code modified in this audit.
+- **재검증:** NOT RUN; individually affected ten PG17 tests, full backend and hosted CI needed. [Phase3 audit and complete failure list](../../.ai-context/phases/phase-03/2026-12-08-phase3-repository-audit.md).
+
 ## TS-03-88 — Session 93 독립 OS 프로세스 2개의 전체 Publisher 복구 동시 실행
 
 - **검증 공백:** 이전 Session88의 `Lock` 관측은 Inbox/Market Ack/Receipt/Stop/Completion을 **단일 단계씩** 실행한 OS 프로세스에 관한 것이었다. Session91–92의 전체 8단계 `--once` 복구는 동일한 두 Owner Run을 **순차적으로** 실행했다. 둘의 장점을 합쳐, 두 별도 OS 프로세스가 다른 Owner Run에 대하여 전체 복구를 동시에 호출할 때 글로벌 Inbox/Ack에 중복이 없는지 실제 PostgreSQL 서버에서 확인해야 한다.

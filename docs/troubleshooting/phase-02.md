@@ -1,5 +1,12 @@
 # Phase 2 트러블슈팅
 
+## TS-02-63 — FedWatch import container test collection fails (2026-12-08; UNRESOLVED)
+
+- **증상/실제 증거:** [Actions #153](https://github.com/ELSAPHABA/Auto-Axe/actions/runs/47866943683), [#154](https://github.com/ELSAPHABA/Auto-Axe/actions/runs/47872309465), [#155](https://github.com/ELSAPHABA/Auto-Axe/actions/runs/47996798664) isolated Chromium/fixture-compose fails at `tests/test_fedwatch_import.py:12`: `ROOT = Path(__file__).resolve().parents[3]`, `IndexError: 3` during pytest collection, exit2. Subsequent smoke steps skipped.
+- **확인된 원인:** `/app/tests/test_fedwatch_import.py` does not have a fourth parent; host checkout depth assumed at import time. Not a live CME parser, site permission or browser data failure.
+- **수정 계획/기각:** No code change in audit. Resolve optional local capture safely regardless of layout, skip only missing-capture-dependent tests while collecting independent broker tests. No raw provider capture upload, permission weakening or bypass of immutable proof/24h age gate.
+- **재검증:** NOT RUN after fix (not implemented); isolated Chromium, fixture-compose, full hosted CI required. [Phase2 audit](../../.ai-context/phases/phase-02/2026-12-08-phase2-repository-audit.md).
+
 ## TS-02-62 — 실제 CME 수집물의 운영 DB 연결 부재·폐기형 PG17 통합 (2026-12-08)
 
 - **사용자 목표:** 성공한 12/8 CME CN 8회의/48개 분포를 실제 운영 DB에 넣고 최신 정상 수집값으로 조회.
