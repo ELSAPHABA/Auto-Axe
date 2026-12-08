@@ -45,9 +45,8 @@ def test_real_postcommit_response_loss_is_idempotent_across_new_processes_pg17(m
     monkeypatch.setenv("AUTOAXE_OWNER_SUBJECT_REF", OWNER)
     monkeypatch.setenv("AUTOAXE_PUBLIC_ORIGIN", ORIGIN)
 
-    # The real system date is outside New York's trading hours. Fix one
-    # future valid 2026-12-07 XNYS session and simulate ingestion timestamps
-    # exclusively in this disposable fixture. DB writes/locks stay genuine.
+    # Use a fixed XNYS session regardless of the host or CI wall clock.
+    # Only this disposable test simulates timestamps; DB writes/locks stay genuine.
     reference = datetime(2026, 12, 7, 20, 10, tzinfo=UTC)
     simulated = datetime(2026, 12, 7, 20, 15, tzinfo=UTC)
     actual_snapshot = ingress.market_snapshot
@@ -63,9 +62,15 @@ def test_real_postcommit_response_loss_is_idempotent_across_new_processes_pg17(m
 
     monkeypatch.setattr(ingress, "market_snapshot", market_snapshot)
     monkeypatch.setattr(market_store, "datetime", FixtureDatetime)
+    # The original envelope must use the same clock BEFORE the real INSERT.
+    # Keep the actual DB identity and immutable Journal digest computation.
+    real_event_clock = market_store.event_clock
+    monkeypatch.setattr(
+        market_store, "event_clock", lambda conn: (real_event_clock(conn)[0], simulated)
+    )
     # Genesis enrollment uses the DB clock through store.db_now whereas
     # receipt capture uses the Market snapshot. Their fixture times must
-    # agree; this never overrides a production clock or persisted timestamp.
+    # agree; no production clock or preexisting original is modified.
     monkeypatch.setattr(store, "db_now", lambda conn: simulated)
 
     definition = group()
@@ -204,7 +209,7 @@ def test_real_postcommit_response_loss_is_idempotent_across_new_processes_pg17(m
                     "checked_at=excluded.checked_at",
                     (candidate.series_id, simulated),
                 )
-            # Fixture clock is future relative to physical container time.
+            # Ingestion time is controlled independently of physical container time.
             # Real production ingestion never uses this timestamp override.
             with psycopg.connect(admin, dbname="autoaxe_market") as conn:
                 conn.execute(

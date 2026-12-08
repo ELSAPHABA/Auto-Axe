@@ -9,32 +9,52 @@ import pytest
 
 from autoaxe_scraper import fedwatch_import as importer
 
-ROOT = Path(__file__).resolve().parents[3]
-CAPTURE_DIR = ROOT / ".phase0-cache"
 CAPTURED = datetime.fromisoformat("2026-12-07T15:57:24.161669+00:00")
 
 
-def test_pinned_snapshot_valid_without_new_fetch():
-    if not (CAPTURE_DIR / "fedwatch-cn-live-result.json").exists():
+def capture_directory(test_path: Path) -> Path | None:
+    # The installed Docker test tree is /app/tests, not the source checkout.
+    path = test_path.resolve()
+    for parent in path.parents:
+        if path.parent == parent / "apps" / "scraper" / "tests":
+            return parent / ".phase0-cache"
+    return None
+
+
+@pytest.fixture
+def capture_dir():
+    directory = capture_directory(Path(__file__))
+    if directory is None or not (directory / "fedwatch-cn-live-result.json").exists():
         pytest.skip("local actual CME capture not mounted")
-    item, stamp = importer.pinned_capture(CAPTURE_DIR, now=CAPTURED + timedelta(minutes=2))
+    return directory
+
+
+def test_capture_directory_is_layout_safe(tmp_path):
+    checkout = tmp_path / "repo"
+    assert (
+        capture_directory(checkout / "apps" / "scraper" / "tests" / "test_fedwatch_import.py")
+        == checkout / ".phase0-cache"
+    )
+    assert capture_directory(tmp_path / "app" / "tests" / "test_fedwatch_import.py") is None
+
+
+def test_pinned_snapshot_valid_without_new_fetch(capture_dir):
+    item, stamp = importer.pinned_capture(capture_dir, now=CAPTURED + timedelta(minutes=2))
     assert stamp == CAPTURED
     assert item["series_id"] == importer.SID
     assert len(item["details"]["meetings"]) == 8
     assert item["source_event_at"] is None
     assert item["automated_trading_allowed"] is False
     with pytest.raises(ValueError, match="expired"):
-        importer.pinned_capture(CAPTURE_DIR, now=CAPTURED + timedelta(days=2))
+        importer.pinned_capture(capture_dir, now=CAPTURED + timedelta(days=2))
 
 
-def test_immutable_proof_rejects_altered_capture(tmp_path):
-    if not (CAPTURE_DIR / "fedwatch-cn-live-result.json").exists():
-        pytest.skip("local actual CME capture not mounted")
-    shutil.copy2(CAPTURE_DIR / "fedwatch-cn-live-result.json", tmp_path)
-    shutil.copy2(CAPTURE_DIR / "fedwatch-cn-live-attempt.json", tmp_path)
+def test_immutable_proof_rejects_altered_capture(tmp_path, capture_dir):
+    shutil.copy2(capture_dir / "fedwatch-cn-live-result.json", tmp_path)
+    shutil.copy2(capture_dir / "fedwatch-cn-live-attempt.json", tmp_path)
     (tmp_path / "fedwatch-reference/daily").mkdir(parents=True)
     shutil.copy2(
-        CAPTURE_DIR / "fedwatch-reference/daily/2026-12-07.json",
+        capture_dir / "fedwatch-reference/daily/2026-12-07.json",
         tmp_path / "fedwatch-reference/daily/2026-12-07.json",
     )
     target = tmp_path / "fedwatch-cn-live-result.json"
