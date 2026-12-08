@@ -13,6 +13,22 @@
 - 계획된 경로는 기존 architecture.md §3의 제안 구조를 기준으로 하며 실제 작업 트리 검증 후 확정. 변경 없음에도 매 Phase 시작/종료/중단에 인계 문서를 갱신.
 - 단계별 병렬화는 독립 계약 및 선행 gate 확보 시에만 허용. 공유 schema/migrations/lockfiles는 단일 담당자 또는 직렬 통합. 서브에이전트 사용 여부는 향후 환경과 사용자 지시에 따름.
 
+### 1.1 진화적 아키텍처 원칙 (2026-12-08 사용자 승인)
+
+핵심 API/BFF는 모듈러 모놀리스로 유지하고, 독립적인 장애 격리와 확장이 필요한 서비스만 점진적으로 분리한다. [ADR-001 및 서비스 분리 기준](../tech-stack/architecture.md#11-진화적-아키텍처와-서비스-분리-기준)을 따른다. 개인용 플랫폼의 운영 비용, 데이터 정합성, 보안, 유지보수성을 우선하며 전면적인 마이크로서비스 전환을 개발 목표로 삼지 않는다.
+
+| 적용 시점 | 개발 계획 및 판단 기준 |
+|---|---|
+| Phase 2 R14/R15 | 현재 수집기·스크래퍼·API 경계 유지, 실제 장시간 검증에서 CPU/RAM/DB 연결·락·수집 지연·SSE 및 장애 전파 근거 확보. 구조 전환을 이유로 기존 검수 지연 또는 통과 처리 금지 |
+| Phase 3 | Workflow Engine의 도메인/API/저장 책임과 versioned Market Journal/Inbox/Ack 및 Stop-first 경계를 강화. 기존 별도 Worker 유지; 추가 서비스 추출은 독립 실행·장애·부하 요구가 증명될 때 검토 |
+| Phase 4 | 연구·백테스트·모델 작업은 durable job 기반 Worker에서 실행. CPU/RAM/실행시간이 API나 Workflow에 영향을 주는 경우 독립 Worker 이미지·리소스 한도·확장부터 검토 |
+| Phase 5 | 기존 Executor 독립 패키지·이미지·credential·network·DB role 격리 필수. 안전 경계는 부하 증명과 무관하게 유지하고 모드별 단일 주문 제출 권한 및 대사 검증 |
+| Phase 6 | 단일 논리 MCP와 공통 Application Service 유지; 내부 서비스가 분리되더라도 외부 도구/인가 계약 및 API/BFF 일관성 유지 |
+| Phase 7 | 실측 부하·운영비·장애 영향·보안 요구로 Market Data/Workflow 등 서비스 추출 필요성 재평가. 분리 전후 비교, ADR, 마이그레이션/호환·롤백 및 수용 테스트로 검증 |
+| Phase 8 | 별도 승인 범위에서만 필요한 실행기/DB/호스트 물리 격리·복구 검토. 이 원칙 자체는 LIVE 승인이나 신규 공급원 이용 권한이 아님 |
+
+서비스 분리는 선택적이고 증거 기반이다. 먼저 모듈 경계, 별도 프로세스/Worker, 리소스 제한, DB 튜닝으로 문제를 해결할 수 있는지 비교하고, 독립 배포·장애 도메인·확장이 실제로 필요한 경우에만 추출한다. 서비스별 쓰기 소유권과 명시적 버전 계약, 멱등성·Outbox/Inbox, 장애 복구·관측성·롤백을 수용 조건으로 한다. 기존 PostgreSQL 논리 DB 및 Docker Compose 기준을 유지하고 Kafka/Kubernetes/추가 DB 인스턴스는 별도 근거와 승인 없이 필수화하지 않는다. Phase 0~8 순서와 기존 FR/SEC/계약 및 승인 gate는 변경하지 않는다.
+
 ## 2. 의존성과 통합 순서
 
 | Phase | 선행 조건 | 산출물 및 다음 단계로 전달할 계약 |
@@ -152,6 +168,7 @@ Exit: complete catalog trace and auth/error/contract tests; actual Host compatib
 - P7.2 CI/CD reproducible pinned builds, GHCR, SBOM/Syft/Trivy/Gitleaks/pip-audit/npm audit, least privilege; PR synthetic only, production secret unavailable; migrations expand/contract, staging smoke, rollback; LIVE never auto-start.
 - P7.3 Prometheus/Grafana/OTel structured logs, collector age/queue/lag, order UNKNOWN/reconcile/kill, API/SSE/DB/backup/TLS alerts; private ops and no sensitive labels.
 - P7.4 Load test k6/Locust, 100 symbols 1Hz + 20 workflows hypothesis, internal p95 500ms excluding upstream; query p95 300ms hypothesis, actual hardware, query range, disk/WAL/retention/budget, bottleneck-based ADR; no SLA claim.
+- P7.4 아키텍처 검토: §1.1 및 ADR-001에 따라 현재 경계 유지·Worker 조정·선택적 서비스 추출을 비교한다. 추출이 필요하면 단일 쓰기 소유권, 계약 호환, 장애 전파 차단, 독립 배포/복구 및 비용의 분리 전후 증거를 확보한다. 불필요하면 현 구조 유지로 결정하고 근거를 기록한다.
 - P7.5 Failure/recovery: process kill, DB restore/off-host encrypted backup/PITR, schema migration rollback, secret rotation, reauthorization/reconciliation before rearm. RPO 5m/RTO 2h only after demonstrated WAL/PITR; single host not HA.
 - P7.6 SEC-01~10 full matrix: invalid/revoked/session CSRF; BOLA/roles; external ports/network; SSRF/scraper compromised; secret leak; trade safety; stale/poisoned artifact; supply chain; DoS/restore; audit/incident drills. ZAP staging, synthetic only. Remediate/retest or explicitly block.
 Exit: test evidence and runbooks/rollback/restore/gates, staging approval separate from real production; LIVE still off.

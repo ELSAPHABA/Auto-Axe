@@ -51,6 +51,28 @@ flowchart LR
 
 초기에는 collector/scheduler/worker/outbox를 역할별 command로 같은 이미지에서 실행 가능하게 한다. 분리 개수는 운영 프로필에 따라 조절하되 executor는 항상 격리한다.
 
+### 1.1 진화적 아키텍처와 서비스 분리 기준
+
+2026-12-08 사용자 승인으로 ADR-001의 장기 방향을 명시한다: **Event-driven Modular Monolith with Isolated Workers and Services**. 핵심 API/BFF는 모듈러 모놀리스로 유지하고, 독립적인 장애 격리와 확장이 필요한 서비스만 점진적으로 분리한다. Monorepo, 별도 실행 프로세스, Docker 컨테이너, 논리 DB 분리 자체는 완전한 마이크로서비스 또는 물리적 HA를 의미하지 않는다.
+
+| 경계 | 유지/진화 방향 |
+|---|---|
+| Core API/BFF 및 공통 Application Service | 모듈러 모놀리스 유지. 도메인별 use case/port/repository/UoW와 인증·권한·버전 계약을 명확히 하며 API/MCP가 공통 정책을 사용 |
+| Market Data / Collector | 현재 독립 실행 Worker와 공통 시장 원장 유지. 공급원별 수집 장애·자원·호출 제한을 격리하고 병목이 증명될 때만 별도 서비스/독립 배포 경계 검토 |
+| Workflow Engine | 기존 별도 실행 Worker와 모드별 원장 유지. Market Journal/Inbox/Ack, versioned snapshot 및 Stop-first 계약으로 추출 가능성을 확보하되 필요성 검증 전에는 추가 네트워크 서비스로 전환하지 않음 |
+| Scraper / Broker / Egress | 기존 보안 격리 유지. 제한된 typed job/result·mTLS 경계와 비밀·DB 접근 제한을 약화하지 않음 |
+| Research / Backtest | durable job과 독립 Worker, 자원 한도 우선. CPU/RAM 병목 및 별도 릴리스 필요성이 입증되면 서비스 추출 검토 |
+| Trading Executor | 기존 별도 패키지/이미지/비밀/네트워크/role 격리를 필수 보안 경계로 유지. 주문 권한, 모드별 원장, Stop/Kill Switch 및 대사 불변식 보존 |
+
+추출 후보마다 다음을 ADR로 기록한다.
+
+1. 필요성: 실제 지연(p95), backlog, CPU/RAM/DB 연결·락·저장소, 장애 전파, 독립 배포 또는 보안 요구. 단순 기술 선호가 아닌 재현 가능한 증거와 운영비 비교. 안전에 필수인 기존 격리는 실측 부하를 기다리지 않는다.
+2. 대안: 현 구조 유지, 모듈 정리, Worker/리소스 격리, DB 튜닝 및 선택적 서비스 추출 비교. 비용·복잡도·실패 모드·복구 시간을 평가하고 추출 이점이 충분하지 않으면 유지한다.
+3. 계약: 추출된 서비스의 데이터 쓰기 소유권과 credential/role, versioned API/이벤트, idempotency, lease/fencing, Outbox/Inbox, timeout/backpressure 및 실패 시 안전 상태. 타 서비스 소유 테이블 직접 쓰기나 cross-DB ACID 가정으로 경계를 우회하지 않는다. 기존 PostgreSQL 논리 DB가 충분하면 물리 DB 분리는 요구하지 않는다.
+4. 전환: 호환 가능한 점진적 변경, 단일 writer, 마이그레이션/롤백, 이전·신규 경로의 정합성 비교, 실제 DB/프로세스 기반 계약·장애·권한·부하 회귀 검증. 기능/보안/수집/거래 정책과 Phase 승인 범위를 그대로 지킨다. 독립 배포나 물리 HA는 실제 증거로만 인정한다.
+
+실행 시점은 [개발 계획 §1.1](../development/PHASE_PLAN.md#11-진화적-아키텍처-원칙-2026-12-08-사용자-승인)과 [인프라 확장 기준](./infrastructure.md#4-확장-기준)을 따른다. 이 결정은 장기 방향이며 새로운 서비스가 이미 구현·배포되었다는 의미가 아니다.
+
 ## 2. 저장·통신 결정
 
 [공통 기술 계약](./contracts.md)을 적용한다. 위 DB 노드는 단일 PostgreSQL 인스턴스 내 market/app/identity/모드별 Database의 논리 표현이다. 모드별 local UoW에서 Workflow·주문·위험·outbox를 원자 커밋하고 DB 사이에는 versioned snapshot/reference와 at-least-once outbox/inbox를 사용한다. API는 OpenAPI 3.1, Workflow는 versioned JSON Schema, 이벤트는 Pydantic Envelope, scraper broker는 내부 FastAPI+mTLS, BFF 세션은 PostgreSQL, UI 복구는 Snapshot+Version이다.
@@ -102,7 +124,7 @@ auto-axe/
 
 | ADR | 선택 | 이유 / 보류 대안 |
 |---|---|---|
-| ADR-001 | Python 모듈러 모놀리스 + 별도 실행 프로세스 | 기존 코드와 ML/NH 연동 재사용; 초기 microservices/K8s 오버헤드 배제 |
+| ADR-001 | Python 모듈러 모놀리스 + 별도 실행 프로세스; 증거 기반 점진적 서비스 분리 (§1.1, 2026-12-08 사용자 승인) | 핵심 API/BFF 유지, 기존 코드와 ML/NH 연동 재사용; 필요한 장애 격리·확장·보안 경계만 추출, 전면 microservices/K8s 오버헤드 배제 |
 | ADR-002 | React + Vite + React Flow | 노드 편집기, 클라이언트 중심 대시보드; SSR/Next.js 및 자체 canvas 엔진 불필요 |
 | ADR-003 | PostgreSQL 모드별 DB 원장 | 동일 모드 원자성·DB/Role 격리; cross-DB outbox/inbox; MongoDB·별도 TSDB 초기 제외 |
 | ADR-004 | PostgreSQL durable queue/outbox | 상태·명령 원자성, 단순한 운영; Kafka/RabbitMQ/Temporal은 부하 증명 후 |

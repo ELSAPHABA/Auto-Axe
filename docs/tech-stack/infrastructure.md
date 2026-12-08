@@ -58,4 +58,6 @@ Prometheus metrics + Grafana dashboard + structlog JSON logs, OpenTelemetry SDK 
 
 DB/collector/worker의 p95, backlog, disk/retention, 동시 사용자, 비용을 기록하고 병목이 확인될 때 수직 확장 → worker 분리/replica → DB 튜닝/파티션 → 필요 시 Valkey 또는 별도 queue/TSDB/객체 저장소. Kafka/Temporal/K8s/managed cloud는 load test·운영 인력·장애 격리 이점이 비용을 상회할 때 ADR. 고가용성이 필요한 LIVE 단계에는 별도 executor host, DB HA/복제, 백업/복구·failover 대사 설계 검토. 상태 머신/계좌의 단일 제출 권한을 유지하며 이중 실행 금지.
 
+2026-12-08 승인된 [ADR-001 진화적 아키텍처](./architecture.md#11-진화적-아키텍처와-서비스-분리-기준)에 따라 핵심 API/BFF는 모듈러 모놀리스로 유지한다. Worker의 독립 확장/제한과 보안 격리는 우선 적용하되 별도 네트워크 서비스·물리 DB·메시지 클러스터는 실측한 필요성과 비용 비교로 결정한다. Phase 7에서 분리 전후 p95/lag/자원/비용, 장애 전파, 단일 쓰기 소유권, 독립 배포/롤백·복구를 검증한다. 기존 필수 Scraper/Executor 보안 격리 및 LIVE gate는 이 판단과 무관하게 유지한다.
+
 [Docker Compose](https://docs.docker.com/compose/) · [GitHub Actions](https://docs.github.com/actions) · [Prometheus](https://prometheus.io/docs/) · [Grafana](https://grafana.com/docs/) · [OpenTelemetry](https://opentelemetry.io/docs/)

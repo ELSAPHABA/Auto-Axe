@@ -1,0 +1,14 @@
+# 2026-12-08 — User-approved evolutionary architecture plan (documentation only)
+
+## METADATA / USER SPECIFICATION
+- ELSAPHABA/Auto-Axe main, Asia/Seoul. Entry clean local 657dfe06044c8bad27dcca3640d9db6cca1d3cc9, ahead1 of actual remote 710df01d4264a8cf711f581b3f0a0a7012c37e8c. R13 local recovery evidence preserved. User approved adding the previously proposed direction: keep core API as modular monolith, progressively separate only services needing independent fault isolation and scaling.
+- This is a planning decision, not authorization to implement a microservices migration now. Preserve Phase0–8, Phase2 R14/R15 next and Phase3 Session93 historical. Personal/non-commercial, prior UI wording corrections, provider permission, Owner-only BFF, DRY_RUN, Scraper/Executor mandatory security isolation and LIVE gates unchanged.
+
+## ARCHITECTURE / DECISIONS / DONE
+- Existing ADR-001 already selects Python modular monolith + separate processes; refine it, do not replace it with conflicting architecture. [architecture §1.1](../../../docs/tech-stack/architecture.md#11-진화적-아키텍처와-서비스-분리-기준) records module/process/service differences, ownership/versioned contracts, isolation/scaling evidence, cost comparisons, staged migration/rollback and actual validation. Shared PostgreSQL logical DB and Compose remain defaults; no mandatory Kafka/K8s/physical DB split.
+- [Phase plan §1.1](../../../docs/development/PHASE_PLAN.md#11-진화적-아키텍처-원칙-2026-12-08-사용자-승인) maps the policy into existing phases: R14/R15 evidence, Phase3 Workflow boundary, Phase4 research worker, Phase5 isolated Executor, Phase6 single logical MCP/common policy, Phase7 measured extraction decision and Phase8 separate approval. P7.4 adds extraction-vs-maintain evaluation and acceptance evidence. These criteria/phase mapping are agent elaborations of approved direction, not separate implementation approval.
+- [Infrastructure §4](../../../docs/tech-stack/infrastructure.md#4-확장-기준), AGENTS.md and [CONTEXT](../../CONTEXT.md) aligned. No runtime files, migrations, API/event contracts, Compose profiles or provider calls changed.
+
+## VERIFICATION / STATE / NEXT
+- Reviewed modified documentation; 13 new/changed relative links and heading anchors verified with a local Python check of added Markdown lines, git diff --check passed (LF/CRLF warnings only). Runtime tests not run for documentation-only change, no R14 soak or new feature claim. Existing 16 containers (2 running/14 stopped) preserved, images58→58, dangling prune -f recovered0B. Noninteractive push dry-run exit128, credentials unavailable; actual remote remains710df01 before commit. Local commit only, no force push or independent remote context commit; exact Git result in commit history/final report.
+- Phase2 VALIDATION_PENDING (13/15 scoped sessions addressed), Phase3 IN_PROGRESS. Next P2-R14 actual elapsed 24h+ isolated soak; then R15 acceptance matrix. No new application work, operational approvals or delegated agents.
