@@ -225,6 +225,7 @@ __marimo__/
 .env.phase3
 .venv-tools/
 .phase0-cache/
+.phase2-soak/
 node_modules/
 dist/
 playwright-report/

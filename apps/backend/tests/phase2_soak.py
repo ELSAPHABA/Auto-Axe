@@ -1,0 +1,761 @@
+"""Explicit local, real-time R14 fixture soak. No operational DSNs or provider I/O."""
+
+import argparse
+import json
+import os
+import queue
+import re
+import secrets
+import socket
+import subprocess
+import sys
+import threading
+import time
+from collections import Counter
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import docker
+import httpx
+import psycopg
+import uvicorn
+from psycopg.types.json import Jsonb
+
+from autoaxe.application import pizzint_poll, scrape_broker
+from autoaxe.application.collection import FetchError
+from autoaxe.application.polling import CADENCE, tick
+from autoaxe.domain.catalog import catalog
+from autoaxe.domain.market import Candidate
+from autoaxe.entrypoints.api import create_app
+from autoaxe.infrastructure.db_bootstrap import provision
+from autoaxe.infrastructure.market_store import set_permission, verify_connection
+from autoaxe.infrastructure.sessions import create_session, revoke
+
+ROOT = Path(__file__).resolve().parents[3]
+IMAGE = "postgres:17@sha256:87c8b42f423b45d5247e6aa8fdb2e7762fec164c68a50fe3eb07e7bfcaf4dbcf"
+FIXTURE = "FIXTURE_PRICE"
+RATIO = "BINANCE_GLOBAL_ACCOUNTS_BTCUSDT"
+PIZZA = pizzint_poll.SERIES
+TOSS = "UST_2Y_TOSS"
+SERIES = (FIXTURE, RATIO, PIZZA, TOSS)
+PERIOD = 5
+SAMPLE_PERIOD = 60
+MAX_GAP = 90
+PATH = "/api/v1/dashboard/authorized/"
+
+
+class SoakFailure(RuntimeError):
+    """Only fixed, secret-free diagnostic messages from this runner."""
+
+
+def require(condition, message):
+    if not condition:
+        raise SoakFailure(message)
+
+
+def clean_environment():
+    for key in tuple(os.environ):
+        if key.startswith("AUTOAXE_"):
+            del os.environ[key]
+    os.environ["AUTOAXE_DISPOSABLE_DB"] = "true"
+
+
+def clock(dsn):
+    with psycopg.connect(dsn, connect_timeout=3) as conn:
+        return min(datetime.now(UTC), conn.execute("SELECT clock_timestamp()").fetchone()[0])
+
+
+def worker():
+    """Only receives disposable runtime connection over anonymous stdin."""
+    config = json.loads(sys.stdin.readline())
+    dsn = config["dsn"]
+    with psycopg.connect(dsn) as conn:
+        verify_connection(conn, write=True)
+    for line in sys.stdin:
+        command = json.loads(line)
+        calls = []
+        stamp = clock(dsn) - timedelta(milliseconds=100)
+
+        def collect(sid, calls=calls, command=command, stamp=stamp):
+            require(sid in (FIXTURE, RATIO), "unexpected series")
+            calls.append(sid)
+            if command["inject"] and sid == FIXTURE:
+                raise FetchError(429, "10")
+            value = "123.45" if sid == FIXTURE else "1.25"
+            point = Candidate(sid, stamp.isoformat(), value, stamp, stamp, stamp)
+            return [point, point]
+
+        polled = tick(dsn, [FIXTURE, RATIO], collect)
+
+        def pizza(permit, calls=calls, stamp=stamp):
+            permit()
+            calls.append(PIZZA)
+            return {
+                "series_id": PIZZA,
+                "value": "3",
+                "source_event_at": stamp.isoformat(),
+                "quality": "manual_review_required",
+                "automated_trading_allowed": False,
+            }
+
+        pizza_result = pizzint_poll.poll_once(dsn, pizza)
+        with psycopg.connect(dsn) as conn:
+            schedule = scrape_broker.schedule_due(conn, "toss")
+        job = None
+        with psycopg.connect(dsn) as conn:
+            lease = scrape_broker.claim(conn, source="toss", scheduled_only=True)
+        if lease:
+            calls.append(TOSS)
+            job = lease.job_id
+            with psycopg.connect(dsn) as conn:
+                require(
+                    scrape_broker.complete(
+                        conn,
+                        job,
+                        "toss",
+                        lease.lease_token,
+                        lease.nonce,
+                        [
+                            {
+                                "series_id": TOSS,
+                                "value": "4.2",
+                                "source_event_at": None,
+                                "quality": "manual_review_required",
+                                "automated_trading_allowed": False,
+                            }
+                        ],
+                    )
+                    == "quarantined",
+                    "scrape complete",
+                )
+        print(
+            json.dumps(
+                {
+                    "worker_pid": os.getpid(),
+                    "calls": calls,
+                    "poll": polled,
+                    "pizza": pizza_result,
+                    "schedule": schedule,
+                    "job": job,
+                }
+            ),
+            flush=True,
+        )
+
+
+class Worker:
+    def __init__(self, dsn):
+        env = {k: v for k, v in os.environ.items() if not k.startswith("AUTOAXE_")}
+        env["PYTHONPATH"] = str(ROOT / "apps/backend/src")
+        self.process = subprocess.Popen(
+            [sys.executable, str(Path(__file__).resolve()), "--worker"],
+            env=env,
+            text=True,
+            encoding="utf-8",
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+        )
+        self.messages = queue.Queue()
+
+        def read():
+            for line in self.process.stdout:
+                self.messages.put(line)
+            self.messages.put(None)
+
+        self.reader = threading.Thread(target=read, daemon=True)
+        self.reader.start()
+        self.send({"dsn": dsn})
+
+    def send(self, value):
+        self.process.stdin.write(json.dumps(value) + "\n")
+        self.process.stdin.flush()
+
+    def cycle(self, inject=False):
+        self.send({"inject": inject})
+        raw = self.messages.get(timeout=30)
+        require(raw is not None, "worker exited")
+        return json.loads(raw)
+
+    def close(self):
+        # End the real Python worker through its pipe, not just the Windows
+        # virtualenv launcher PID. At a completed cycle there is no work in flight.
+        if not self.process.stdin.closed:
+            self.process.stdin.close()
+        try:
+            self.process.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            self.process.kill()
+            self.process.wait(timeout=10)
+            raise RuntimeError("worker shutdown deadline") from None
+        finally:
+            self.process.stdout.close()
+            self.reader.join(timeout=5)
+
+
+def audit(dsn):
+    """Versions, identities and outbox equality in one committed snapshot."""
+    with psycopg.connect(dsn, connect_timeout=3) as conn:
+        conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        rows = conn.execute(
+            "SELECT series_id,version FROM market.series_versions WHERE series_id=ANY(%s)",
+            (list(SERIES),),
+        ).fetchall()
+        versions = {sid: 0 for sid in SERIES} | dict(rows)
+        for table in (
+            "market.observations",
+            "market.source_events",
+            "market.workflow_observation_events",
+        ):
+            counts = dict(
+                conn.execute(
+                    f"SELECT series_id,count(*) FROM {table} "
+                    "WHERE series_id=ANY(%s) GROUP BY series_id",
+                    (list(SERIES),),
+                ).fetchall()
+            )
+            require(all(counts.get(sid, 0) == n for sid, n in versions.items()), "ledger " + table)
+        counts = dict(
+            conn.execute(
+                """SELECT aggregate_id,count(*) FROM ops.outbox
+            WHERE event_type='market.observation.recorded' AND aggregate_id=ANY(%s)
+            GROUP BY aggregate_id""",
+                (list(SERIES),),
+            ).fetchall()
+        )
+        require(all(counts.get(sid, 0) == n for sid, n in versions.items()), "outbox count")
+        for sid, n in versions.items():
+            require(
+                conn.execute(
+                    """SELECT count(DISTINCT series_version),COALESCE(min(series_version),0),
+                COALESCE(max(series_version),0) FROM market.observations WHERE series_id=%s""",
+                    (sid,),
+                ).fetchone()
+                == (n, 1 if n else 0, n),
+                "version continuity",
+            )
+        jobs = dict(conn.execute("SELECT status,count(*) FROM ops.jobs GROUP BY status").fetchall())
+        proofs = conn.execute("SELECT count(*) FROM market.workflow_collection_results").fetchone()[
+            0
+        ]
+        require(proofs == jobs.get("succeeded", 0), "collection proof count")
+        require(
+            not any(jobs.get(s, 0) for s in ("running", "cancel_requested", "failed")),
+            "unexpected terminal or active generic job",
+        )
+        results, reviews, promotions = conn.execute(
+            """SELECT (SELECT count(*) FROM ops.scrape_results),
+            (SELECT count(*) FROM ops.scrape_reviews),
+            (SELECT count(*) FROM ops.scrape_promotions)"""
+        ).fetchone()
+        require(results == reviews == promotions == versions[TOSS], "scrape evidence count")
+        return {
+            "versions": versions,
+            "jobs": jobs,
+            "proofs": proofs,
+            "scrape_promotions": promotions,
+        }
+
+
+def resources(container, admin, pid):
+    data = container.stats(stream=False)
+    memory = data["memory_stats"]
+    with psycopg.connect(admin, connect_timeout=3) as conn:
+        db = conn.execute(
+            """SELECT sum(pg_database_size(datname)) FROM pg_database WHERE NOT datistemplate"""
+        ).fetchone()[0]
+        connections, idle_tx, waiting = conn.execute(
+            """SELECT count(*) FILTER (WHERE backend_type='client backend'),
+            count(*) FILTER (WHERE state='idle in transaction'),
+            count(*) FILTER (WHERE wait_event_type='Lock') FROM pg_stat_activity"""
+        ).fetchone()
+    result = {
+        "db_bytes": int(db),
+        "connections": connections,
+        "idle_tx": idle_tx,
+        "lock_waiters": waiting,
+        "db_container_memory_bytes": memory.get("usage"),
+        "db_container_memory_limit": memory.get("limit"),
+        "db_container_cpu_ns": data["cpu_stats"]["cpu_usage"]["total_usage"],
+    }
+    # Use native OS process counters without adding a production dependency.
+    if os.name == "nt":
+        raw = subprocess.check_output(
+            [
+                "powershell",
+                "-NoProfile",
+                "-Command",
+                f"Get-Process -Id {os.getpid()},{pid} | "
+                "Select-Object Id,CPU,WorkingSet64 | ConvertTo-Json -Compress",
+            ],
+            text=True,
+            timeout=10,
+        )
+        result["processes"] = json.loads(raw)
+    else:
+        result["processes_ps"] = (
+            subprocess.check_output(
+                ["ps", "-o", "pid=,time=,rss=", "-p", f"{os.getpid()},{pid}"],
+                text=True,
+                timeout=10,
+            )
+            .strip()
+            .splitlines()
+        )
+    require(idle_tx == 0 and waiting == 0, "DB lock or idle transaction at sample")
+    require(connections <= 20, "connection budget")
+    return result
+
+
+def run(args):
+    require(re.fullmatch(r"[a-z0-9][a-z0-9-]{0,39}", args.run_id), "invalid run ID")
+    require(30 <= args.seconds <= 90000, "duration must be 30..90000 seconds")
+    require(args.seconds >= 86400 or args.smoke, "short duration requires --smoke")
+    output = ROOT / ".phase2-soak" / args.run_id
+    output.mkdir(parents=True, exist_ok=False)
+    state = {
+        "run_id": args.run_id,
+        "status": "starting",
+        "target_seconds": args.seconds,
+        "smoke": args.smoke,
+        "scope": list(SERIES),
+        "elapsed_seconds": 0,
+        "cycles": 0,
+        "worker_restarts": 0,
+        "db_restarts": 0,
+        "samples": 0,
+        "sse_probes": 0,
+        "calls": {},
+        "started_at": None,
+        "supervisor_pid": os.getpid(),
+        "code_commit": subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True
+        ).strip(),
+    }
+
+    def save():
+        state["updated_at"] = datetime.now(UTC).isoformat()
+        tmp = output / "status.tmp"
+        tmp.write_text(json.dumps(state, indent=2), encoding="utf-8")
+        for attempt in range(5):
+            try:
+                tmp.replace(output / "status.json")
+                break
+            except PermissionError:
+                if attempt == 4:
+                    raise
+                time.sleep(0.1)
+
+    def sample(data):
+        with (output / "samples.jsonl").open("a", encoding="utf-8") as file:
+            file.write(json.dumps(data, default=str) + "\n")
+        state["samples"] += 1
+
+    clean_environment()
+    save()
+    container = None
+    active = None
+    server = None
+    thread = None
+    sock = None
+    client = None
+    engine = None
+    outcome = "failed"
+    try:
+
+        def check_code():
+            if not args.smoke:
+                require(
+                    subprocess.run(
+                        ["git", "diff", "--quiet", state["code_commit"], "--", "apps/backend"],
+                        cwd=ROOT,
+                        timeout=10,
+                    ).returncode
+                    == 0,
+                    "backend changed during soak",
+                )
+
+        check_code()
+        require(
+            not os.getenv("DOCKER_HOST")
+            or os.environ["DOCKER_HOST"].startswith(("npipe:", "unix:")),
+            "local Docker engine required",
+        )
+        engine = docker.from_env(timeout=20)
+        engine.images.get(IMAGE)  # require the already approved pinned local image
+        require(
+            not engine.containers.list(
+                all=True, filters={"label": "autoaxe.disposable=phase2-r14"}
+            ),
+            "another R14 container exists",
+        )
+        secret = secrets.token_urlsafe(32)
+        # Docker Desktop may reassign an automatically allocated host port on
+        # restart. Reserve a candidate explicitly; a bind race fails closed.
+        with socket.socket() as port_probe:
+            port_probe.bind(("127.0.0.1", 0))
+            db_port = port_probe.getsockname()[1]
+        container = engine.containers.create(
+            IMAGE,
+            name="autoaxe-r14-" + args.run_id,
+            labels={"autoaxe.disposable": "phase2-r14", "autoaxe.soak.run": args.run_id},
+            environment={
+                "POSTGRES_USER": "fixture_admin",
+                "POSTGRES_PASSWORD": secret,
+                "POSTGRES_DB": "postgres",
+            },
+            ports={"5432/tcp": ("127.0.0.1", db_port)},
+            mem_limit="768m",
+            nano_cpus=1_000_000_000,
+            pids_limit=128,
+        )
+        state["container_id"] = container.id
+        save()
+        container.start()
+        container.reload()
+        binding = container.attrs["NetworkSettings"]["Ports"]["5432/tcp"][0]
+        require(
+            binding["HostIp"] == "127.0.0.1" and int(binding["HostPort"]) == db_port,
+            "DB not bound to expected loopback port",
+        )
+        opts = {"host": "127.0.0.1", "port": binding["HostPort"], "connect_timeout": 3}
+        admin = psycopg.conninfo.make_conninfo(
+            **opts, dbname="postgres", user="fixture_admin", password=secret
+        )
+
+        def ready():
+            deadline = time.monotonic() + 40
+            while time.monotonic() < deadline:
+                try:
+                    with psycopg.connect(admin) as conn:
+                        require(conn.execute("SELECT 1").fetchone() == (1,), "DB ready")
+                    return
+                except psycopg.OperationalError:
+                    time.sleep(1)
+            raise RuntimeError("disposable DB did not become ready")
+
+        ready()
+        passwords = provision(admin, ROOT / "apps/backend/alembic.ini")
+
+        def dsn(db, suffix="runtime"):
+            role = db + "_" + suffix
+            return psycopg.conninfo.make_conninfo(
+                **opts, dbname=db, user=role, password=passwords[role]
+            )
+
+        market, app = dsn("autoaxe_market"), dsn("autoaxe_app")
+        with psycopg.connect(admin, dbname="autoaxe_market") as conn:
+            for source in ("binance_futures", "pizzint", "toss"):
+                set_permission(
+                    conn,
+                    source,
+                    approved=True,
+                    fetch=True,
+                    storage=True,
+                    evidence="isolated R14 synthetic soak only",
+                )
+            version = conn.execute(
+                "SELECT permission_version FROM catalog.source_registry WHERE source_id='toss'"
+            ).fetchone()[0]
+            conn.execute(
+                """INSERT INTO ops.scrape_adapter_grants
+                (source_id,permission_version,adapter_version,schema_version,
+                 mapping_versions,interval_seconds,evidence_ref)
+                VALUES ('toss',%s,1,1,%s,900,'synthetic soak only')""",
+                (version, Jsonb({TOSS: catalog()[TOSS].mapping_version})),
+            )
+        issuer = "https://idp.example.test/realms/fixture"
+        owner = issuer + "|r14-owner"
+        os.environ.update(
+            AUTOAXE_OWNER_SUBJECT_REF=owner,
+            AUTOAXE_APP_RUNTIME_DSN=app,
+            AUTOAXE_MARKET_READ_DSN=dsn("autoaxe_market", "read"),
+        )
+        with psycopg.connect(admin, dbname="autoaxe_app") as conn:
+            conn.execute(
+                "INSERT INTO identity.user_grants(subject_ref,role,scopes) "
+                "VALUES (%s,'viewer','[\"indicators:read\"]'::jsonb)",
+                (owner,),
+            )
+
+        def new_session(old=None):
+            with psycopg.connect(app) as conn:
+                if old:
+                    revoke(conn, old)
+                return create_session(conn, owner, issuer, datetime.now(UTC) + timedelta(hours=11))[
+                    0
+                ]
+
+        sid = new_session()
+        sock = socket.socket()
+        sock.bind(("127.0.0.1", 0))
+        sock.listen()
+        origin = f"http://127.0.0.1:{sock.getsockname()[1]}"
+        os.environ["AUTOAXE_PUBLIC_ORIGIN"] = origin.replace("http:", "https:", 1)
+        server = uvicorn.Server(
+            uvicorn.Config(
+                create_app(),
+                log_level="error",
+                access_log=False,
+                lifespan="off",
+                timeout_graceful_shutdown=3,
+            )
+        )
+        thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
+        thread.start()
+        for _ in range(100):
+            if server.started:
+                break
+            time.sleep(0.1)
+        require(server.started, "API startup")
+        client = httpx.Client(
+            base_url=origin, trust_env=False, timeout=10, cookies={"__Host-autoaxe-sid": sid}
+        )
+        require(
+            httpx.get(origin + PATH + "snapshot", trust_env=False, timeout=5).status_code == 401,
+            "anonymous snapshot must fail",
+        )
+        active = Worker(market)
+        calls = Counter()
+        started = time.monotonic()
+        last_cycle = started
+        last_wall = datetime.now(UTC)
+        last_sample = started - SAMPLE_PERIOD
+        last_session = started
+        restarted = False
+        db_restarted = False
+        injected = False
+        cooldown = None
+        last_calls = {}
+        state.update(status="running", started_at=datetime.now(UTC).isoformat())
+        save()
+        while True:
+            now = time.monotonic()
+            elapsed = now - started
+            require(now - last_cycle <= MAX_GAP, "sample gap exceeds continuity budget")
+            wall = datetime.now(UTC)
+            require(
+                0 <= (wall - last_wall).total_seconds() <= MAX_GAP,
+                "wall clock discontinuity exceeds continuity budget",
+            )
+            last_wall = wall
+            if (output / "STOP").exists():
+                outcome = "stopped"
+                break
+            if elapsed >= args.seconds:
+                outcome = "smoke_passed" if args.smoke else "soak_passed"
+                break
+            last_cycle = now
+            # One controlled worker restart and one DB server restart, both
+            # only at completed-cycle boundaries. R13 covers in-flight kills.
+            if not restarted and elapsed >= args.seconds / 3:
+                check_code()
+                active.close()
+                active = Worker(market)
+                state["worker_restarts"] += 1
+                restarted = True
+            if not db_restarted and elapsed >= args.seconds * 2 / 3:
+                before = audit(market)
+                container.restart(timeout=5)
+                container.reload()
+                require(
+                    container.attrs["NetworkSettings"]["Ports"]["5432/tcp"][0] == binding,
+                    "DB binding changed on restart",
+                )
+                ready()
+                require(audit(market) == before, "DB restart changed ledger")
+                state["db_restarts"] += 1
+                db_restarted = True
+            if now - last_session >= 10 * 3600:
+                sid = new_session(sid)
+                client.cookies.set("__Host-autoaxe-sid", sid)
+                last_session = now
+            inject = not injected and elapsed >= 10
+            result = active.cycle(inject=inject)
+            if inject and FIXTURE in result["calls"]:
+                injected = True
+                with psycopg.connect(market) as conn:
+                    cooldown = conn.execute(
+                        "SELECT retry_at FROM ops.poll_circuits WHERE source_id='fixture'"
+                    ).fetchone()[0]
+            elif cooldown and FIXTURE in result["calls"]:
+                require(clock(market) >= cooldown, "retry before durable cooldown")
+                state["cooldown_recovered"] = True
+                cooldown = None
+            if result["job"]:
+                with psycopg.connect(market) as conn:
+                    digest, submitted = conn.execute(
+                        "SELECT result_hash,submitted_at FROM ops.scrape_results WHERE job_id=%s",
+                        (result["job"],),
+                    ).fetchone()
+                for _ in range(50):
+                    if datetime.now(UTC) >= submitted:
+                        break
+                    time.sleep(0.1)
+                require(datetime.now(UTC) >= submitted, "review clock skew")
+                with psycopg.connect(admin, dbname="autoaxe_market") as conn:
+                    conn.execute(
+                        """INSERT INTO ops.scrape_reviews
+                        (job_id,result_hash,decision,reviewer_ref,evidence_ref,units,reviewed_at)
+                        VALUES (%s,%s,'checked','fixture reviewer','synthetic only',%s,%s)""",
+                        (result["job"], digest, Jsonb({TOSS: "percent"}), submitted),
+                    )
+                with psycopg.connect(market) as conn:
+                    require(
+                        scrape_broker.promote_reviewed(conn, result["job"]) == "promoted",
+                        "promotion",
+                    )
+                    require(
+                        scrape_broker.promote_reviewed(conn, result["job"]) == "duplicate",
+                        "promotion duplicate",
+                    )
+            # Check persisted reservation times, not parent wall-clock estimates.
+            with psycopg.connect(market) as conn:
+                for item in result["calls"]:
+                    if item == TOSS:
+                        observed = conn.execute(
+                            "SELECT last_scheduled_at FROM ops.scrape_schedule "
+                            "WHERE source_id='toss'"
+                        ).fetchone()[0]
+                        interval = 900
+                    else:
+                        observed = conn.execute(
+                            "SELECT last_enqueued_at FROM ops.poll_slots WHERE series_id=%s",
+                            (item,),
+                        ).fetchone()[0]
+                        interval = 300 if item == PIZZA else CADENCE[item]
+                    if item != FIXTURE and item in last_calls:
+                        require(
+                            (observed - last_calls[item]).total_seconds() >= interval,
+                            "early source reservation",
+                        )
+                    last_calls[item] = observed
+                    calls[item] += 1
+            state["cycles"] += 1
+            state["calls"] = dict(calls)
+            state["elapsed_seconds"] = round(time.monotonic() - started, 2)
+            if now - last_sample >= (15 if args.smoke else SAMPLE_PERIOD):
+                check_code()
+                ledger = audit(market)
+                latency_start = time.monotonic()
+                with client.stream("GET", PATH + "stream") as response:
+                    require(response.status_code == 200, "SSE authorization")
+                    lines = response.iter_lines()
+                    require(next(lines) == "event: ready", "SSE ready")
+                    ready_ms = round((time.monotonic() - latency_start) * 1000, 1)
+                    rest_start = time.monotonic()
+                    snapshot = client.get(PATH + "snapshot")
+                    rest_ms = round((time.monotonic() - rest_start) * 1000, 1)
+                    require(snapshot.status_code == 200, "snapshot")
+                    body = snapshot.json()["meta"]["versions"]
+                    # A host/DB clock discrepancy cannot manufacture a visible value.
+                    require(
+                        all(body[s] == ledger["versions"][s] for s in (RATIO, PIZZA, TOSS)),
+                        "snapshot version mismatch",
+                    )
+                    require(
+                        all(
+                            p["value"] is not None
+                            for p in snapshot.json()["data"]
+                            if p["series_id"] in (RATIO, PIZZA, TOSS)
+                        ),
+                        "snapshot missing committed value",
+                    )
+                    for line in lines:
+                        require(time.monotonic() - latency_start < 12, "SSE heartbeat deadline")
+                        require(line != "event: resync", "unexpected SSE resync")
+                        if line == "event: heartbeat":
+                            break
+                    else:
+                        raise SoakFailure("SSE ended before heartbeat")
+                state["sse_probes"] += 1
+                sample(
+                    {
+                        "utc": datetime.now(UTC).isoformat(),
+                        "elapsed_seconds": state["elapsed_seconds"],
+                        "ledger": ledger,
+                        "resources": resources(container, admin, result["worker_pid"]),
+                        "sse_ready_ms": ready_ms,
+                        "rest_ms": rest_ms,
+                        "calls": dict(calls),
+                        "worker_restarts": state["worker_restarts"],
+                        "db_restarts": state["db_restarts"],
+                    }
+                )
+                last_sample = now
+            save()
+            time.sleep(max(0, PERIOD - (time.monotonic() - now)))
+        if outcome in ("smoke_passed", "soak_passed"):
+            check_code()
+            final = audit(market)
+            require(injected and state.get("cooldown_recovered"), "missing cooldown recovery")
+            require(restarted and db_restarted and state["sse_probes"] >= 2, "missing fault/probe")
+            require(all(final["versions"][s] > 0 for s in SERIES), "missing source observations")
+            require(final["jobs"].get("queued", 0) == 0, "unfinished generic jobs")
+            for s in (RATIO, PIZZA, TOSS):
+                require(final["versions"][s] == calls[s], "source count vs calls")
+            require(
+                final["versions"][FIXTURE] == calls[FIXTURE] - 1,
+                "fixture count vs calls and injected failure",
+            )
+            if not args.smoke:
+                require(time.monotonic() - started >= 86400, "24-hour wall-time gate")
+                require(
+                    (
+                        datetime.now(UTC) - datetime.fromisoformat(state["started_at"])
+                    ).total_seconds()
+                    >= 86400,
+                    "24-hour UTC gate",
+                )
+                require(state["samples"] >= 1400, "insufficient continuity samples")
+                require(
+                    calls[RATIO] >= 270 and calls[PIZZA] >= 270 and calls[TOSS] >= 90,
+                    "insufficient real cadence coverage",
+                )
+            state["final_ledger"] = final
+            state["elapsed_seconds"] = round(time.monotonic() - started, 2)
+    except (Exception, KeyboardInterrupt) as exc:
+        # Never persist exception text containing a DSN, provider response or token.
+        state["error"] = type(exc).__name__
+        if isinstance(exc, SoakFailure):
+            state["failure_stage"] = str(exc)
+        outcome = "failed"
+    finally:
+        cleanup_errors = []
+        for name, action in (
+            ("worker", lambda: active.close() if active else None),
+            ("client", lambda: client.close() if client else None),
+            ("api", lambda: setattr(server, "should_exit", True) if server else None),
+            ("thread", lambda: thread.join(timeout=10) if thread else None),
+            ("socket", lambda: sock.close() if sock else None),
+            ("database", lambda: container.remove(force=True, v=True) if container else None),
+            ("docker", lambda: engine.close() if engine else None),
+        ):
+            try:
+                action()
+            except Exception:
+                cleanup_errors.append(name)
+        if thread and thread.is_alive():
+            cleanup_errors.append("api_alive")
+        state.update(
+            status=outcome if not cleanup_errors else "failed",
+            cleanup_errors=cleanup_errors,
+            finished_at=datetime.now(UTC).isoformat(),
+        )
+        save()
+    print(json.dumps(state), flush=True)
+    return 0 if state["status"] in ("smoke_passed", "soak_passed", "stopped") else 1
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--run-id")
+    parser.add_argument("--seconds", type=int, default=86400)
+    parser.add_argument("--smoke", action="store_true")
+    options = parser.parse_args()
+    if options.worker:
+        clean_environment()
+        worker()
+    else:
+        parser.error("--run-id required") if not options.run_id else sys.exit(run(options))

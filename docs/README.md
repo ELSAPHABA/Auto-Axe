@@ -49,6 +49,7 @@
 - [Phase 작업 기록 양식](../.ai-context/PHASE_LOG_TEMPLATE.md) · [최초 계획 기준선](../.ai-context/phases/planning-baseline.md)
 - [Phase 1 데이터 수집·저장 구현](./development/PHASE_01_IMPLEMENTATION.md)
 - [Phase 2 지표·스크래퍼·대시보드 구현](./development/PHASE_02_IMPLEMENTATION.md)
+- [Phase 2 R14 격리 장시간 안정성 시험](./user-guide/PHASE2_SOAK.md)
 - [Phase 3 그룹 및 Workflow Core 구현 현황](./development/PHASE_03_IMPLEMENTATION.md)
 - [Phase 3 독립 시계 Worker 재현 및 운영](./user-guide/PHASE3_CLOCK.md)
 - [Phase 3 첫 세션 및 인계](../.ai-context/phases/phase-03/2026-11-29-01.md)

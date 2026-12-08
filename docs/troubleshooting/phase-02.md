@@ -1,5 +1,9 @@
 # Phase 2 트러블슈팅
 
+## TS-02-91 — R14 disposable DB restart and Windows SSE shutdown (2026-12-08)
+
+- Initial smoke actual Docker restart changed auto-assigned loopback host port 8747→14440 while PostgreSQL log reported ready. Existing DSN pointed to previous port; ready timed out, exit1, cleanup successful. Root cause verified by docker inspect/logs, not an application data loss. Use explicit available loopback port, verify same binding after restart, bound ready timeout; create then start for owned-resource cleanup. Two subsequent short runs pass75.88s/76.69s, real DB restart ledger identical, Worker restarted, 429 actual cooldown recovered, five SSE probes and ten observations; no time acceleration. Worker reports actual Python PID to avoid venv launcher measurement. Initial Ruff closure/line length corrected. Windows Proactor WinError10022 and graceful shutdown timeout with 0 tasks appeared in failed and final smoke; final process exit0/cleanup[], no proven cause or long-run leak conclusion. [R14](../../.ai-context/phases/phase-02/2026-12-08-P2-R14.md).
+
 ## TS-02-90 — Recovery regression Windows TCP10048 (2026-12-08)
 
 - Initial Ruff F401 two unused datetime imports in new helper, fixed; new real PG17 recovery1/86.64s then expanded1/87.19s passed. Related suite 11 passed/1 failed in206.59s: test_workflow_ingress_refresh.py:1068 psycopg OperationalError connection to disposable localhost port10553 Address already in use (WinError10048). Not an assertion failure. Read-only later diagnostic dynamic IPv4 ports1024+13977, TimeWait616; root cause not established. Rejected changing network settings or weakening assertions; isolated same test passed103.73s. All12 related tests have passing results across runs; combined suite not claimed green. Final backend680/70 deselected, static green. [R13](../../.ai-context/phases/phase-02/2026-12-08-P2-R13.md).
