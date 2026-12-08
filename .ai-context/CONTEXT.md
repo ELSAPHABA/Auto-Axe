@@ -2,6 +2,16 @@
 
 이 문서는 다음 세션에서 가장 먼저 읽는 작업 기준점이다. 원본 설계·요구사항은 Git에 보존된 문서로 연결하며 그 내용을 축소하거나 대체하지 않는다. 이 문서의 계획은 구현 완료나 추가 사용자 승인과 동일하지 않다.
 
+## CURRENT RE-ENTRY AUDIT — 2026-12-09 (after context persistence)
+
+- Latest user asks to inherit work, read mandatory context/template/plan and related specs, verify actual state especially Phase2, and persist detailed progress/decisions/errors/implementation/verification in repository. Phase completion only on actual evidence. [Re-entry audit](phases/phase-02/2026-12-09-reentry-audit.md). This is a documentation-only audit, not a new elapsed soak or provider/deployment authorization.
+- Entry local clean main, origin/main and actual remote all `877f56d013669f824fad0cf2dc71fa6ca15def4c`; compare with implementation 5332728 proves only CONTEXT +46 lines. #168 exact implementation CI independently audited **4/4 jobs success** (contracts-backend, frontend, fixture-compose, secret-scan); #169 context-only at observation 3/4 success, backend running. Local ignored status files corroborate prior failed runs and final 76.75s smoke_passed. Docker 16 existing/58 images, zero R14 labeled containers, no mutation. No new runtime tests or source edits.
+- Phase2 remains VALIDATION_PENDING: R01–R13 scoped verified (13/15 sessions, not full FR coverage), R14 elapsed validation pending after verified specific SSE repair, R15 NOT_STARTED. Phase3 Session93 historical, no Session94. Existing Session28 BEA/Census/FRED/SEC dummy-first exception and delayed VIX exception remain distinct from full actual-source acceptance. See audit matrix and prior repair/result/remaining-plan logs. Exact historical midnight SSE cause, diagnostic Worker exit and startup ConnectionTimeout unresolved; no current elapsed run.
+- Next action after explicit user-approved new window: use existing isolated R14 runner, pinned code and unique run-id; preserve cadence, authorization, PIT, restart and ledger checks. 15–30m retest is a proposal only, expired midnight deadline not reusable, `--smoke` is not elapsed acceptance, `--until` requires ≥3600s after setup; full24h deferred not passed. R15 final evidence/exception review before Phase3. No production activation, source changes, RPi migration, new architecture, trading, or background work inferred.
+- This entry supersedes older actual Git/CI observations only; prior user decisions, constraints and history below retained verbatim. Audit commit in Git history.
+
+---
+
 ## CURRENT HANDOFF — 2026-12-09 02:35 KST (authoritative re-entry checkpoint)
 
 ### METADATA
