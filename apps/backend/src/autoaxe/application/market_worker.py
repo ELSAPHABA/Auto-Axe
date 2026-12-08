@@ -64,7 +64,7 @@ def run_one(
     *,
     owner: str | None = None,
     series: list[str] | None = None,
-    on_failure: Callable[[Connection[Any], str, Exception], None] | None = None,
+    on_failure: Callable[[Connection[Any], str, Exception, int], None] | None = None,
 ) -> str | None:
     """Claim/commit, collect outside transaction, fence result in new transaction.
 
@@ -81,9 +81,13 @@ def run_one(
     if job["kind"] != "collect" or not isinstance(sid, str):
         with psycopg.connect(dsn) as conn:
             return finish(conn, jid, token, success=False, error_code="unsupported_job")
+    permission: dict[str, Any] | None = None
     try:
         with psycopg.connect(dsn) as conn:
             permission = gate(conn, sid, "fetch")
+            if gate(conn, sid, "storage")["permission_version"] != permission["permission_version"]:
+                raise PermissionDenied("permission changed before collection")
+            require_open_circuit(conn, permission)
         candidates = collect(sid)
         if len(candidates) > 1000 or any(row.series_id != sid for row in candidates):
             raise ValueError("bad candidate batch")
@@ -97,6 +101,7 @@ def run_one(
             current = gate(conn, sid, "storage")
             if current["permission_version"] != permission["permission_version"]:
                 raise PermissionDenied("permission changed during collection")
+            require_open_circuit(conn, current)
             witnessed = conn.execute("SELECT current_database()").fetchone() == ("autoaxe_market",)
             result: dict[str, Any] = {"candidate_count": len(candidates)}
             if witnessed:
@@ -145,6 +150,11 @@ def run_one(
         return "lease_lost"
     except (ValueError, TimeoutError, ConnectionError, FetchError, KeyError, TypeError) as exc:
         with psycopg.connect(dsn) as conn:
+            if permission is not None:
+                conn.execute(
+                    "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))",
+                    ("source:" + permission["source_id"],),
+                )
             retryable = isinstance(exc, (TimeoutError, ConnectionError)) or (
                 isinstance(exc, FetchError) and exc.status in (429, 500, 502, 503, 504)
             )
@@ -159,10 +169,20 @@ def run_one(
                 )
             except StaleLease:
                 return "lease_lost"
-            if status != "cancelled" and on_failure:
-                on_failure(conn, sid, exc)
+            if status != "cancelled" and on_failure and permission is not None:
+                on_failure(conn, sid, exc, permission["permission_version"])
             record_health(conn, sid, "disconnected" if retryable else "blocked", code)
             return status
+
+
+def require_open_circuit(conn: Connection[Any], permission: dict[str, Any]) -> None:
+    circuit = conn.execute(
+        "SELECT permission_version,blocked,retry_at>clock_timestamp() "
+        "FROM ops.poll_circuits WHERE source_id=%s",
+        (permission["source_id"],),
+    ).fetchone()
+    if circuit and ((circuit[0] == permission["permission_version"] and circuit[1]) or circuit[2]):
+        raise PermissionDenied("provider circuit open")
 
 
 def synthetic_collect(sid: str) -> list[Candidate]:

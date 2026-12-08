@@ -13,7 +13,7 @@ from websockets.exceptions import WebSocketException
 from autoaxe.adapters.providers import binance_rest_trade
 from autoaxe.adapters.transport import ProviderTransport
 from autoaxe.application.collection import FetchError, SourceUnavailable
-from autoaxe.application.market_worker import record_health
+from autoaxe.application.market_worker import record_health, require_open_circuit
 from autoaxe.application.polling import record_failure
 from autoaxe.application.stream_worker import run_stream
 from autoaxe.domain.catalog import FUTURES
@@ -116,19 +116,12 @@ async def run(dsn: str, *, spot: bool) -> None:
         versions = {sid: gate(authority, sid, "fetch")["permission_version"] for sid in ids}
 
         def permit(sid: str) -> None:
-            if sid not in versions or any(
-                gate(authority, sid, action)["permission_version"] != versions[sid]
-                for action in ("fetch", "storage")
-            ):
+            if sid not in versions:
                 raise PermissionDenied("stream approval changed")
-            source = gate(authority, sid, "fetch")["source_id"]
-            circuit = authority.execute(
-                "SELECT permission_version,blocked,retry_at>clock_timestamp() "
-                "FROM ops.poll_circuits WHERE source_id=%s",
-                (source,),
-            ).fetchone()
-            if circuit and circuit[0] == versions[sid] and (circuit[1] or circuit[2]):
-                raise PermissionDenied("provider circuit open")
+            grants = [gate(authority, sid, action) for action in ("fetch", "storage")]
+            if any(grant["permission_version"] != versions[sid] for grant in grants):
+                raise PermissionDenied("stream approval changed")
+            require_open_circuit(authority, grants[0])
 
         transport = ProviderTransport(permit, network_opt_in=True)
 
@@ -157,7 +150,7 @@ async def run(dsn: str, *, spot: bool) -> None:
         except FetchError as exc:
             with psycopg.connect(dsn) as conn:
                 for sid in ids:
-                    record_failure(conn, sid, exc)
+                    record_failure(conn, sid, exc, versions[sid])
             raise
         except (OSError, WebSocketException, SourceUnavailable, ValueError):
             # Fail closed; operator restarts after investigating the gap or

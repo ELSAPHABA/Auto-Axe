@@ -183,7 +183,7 @@ def _provider_error(
         conn.execute("SELECT pg_advisory_xact_lock(hashtextextended('source:yfinance',0))")
         if _version(conn, ids) != version:
             raise PermissionDenied("equity approval changed")
-        record_failure(conn, ids[0], exc)
+        record_failure(conn, ids[0], exc, version)
         for sid in ids:
             record_health(
                 conn,

@@ -1,5 +1,16 @@
 # Phase 2 트러블슈팅
 
+## TS-02-84 - Integrated collector fixture denial and format regression (2026-12-08)
+
+- Ruff E501 SQL string length102 fixed by splitting literal. First actual shared PG17 test reached DRAM adapter denial, incorrectly expected None from claim; actual PermissionDenied is intended. Updated test expectation without relaxing adapter grant. Expanded MEXC/BOJ, parallel CNN scheduling, archive fallback and no-network sentinel.
+- Final related PG17 3/96.93s and scraper/workflow regression 2/128.17s, nonintegration680/68 deselected, static and all-profile config5 green. All transport fixtures only; full simultaneous collector processes and operating integration pending. [R11](../../.ai-context/phases/phase-02/2026-12-08-P2-R11.md).
+
+## TS-02-83 - Shared source circuit and grant-version fences across collectors (2026-12-08)
+
+- Audit: generic record_failure omitted 418/nonfinite and could overwrite a longer deadline/current block; error writer used current rather than originating permission. Official poll and market stream coupled retry to permission version. Generic runner lacked circuit recheck at dispatch and commit. No measured new provider incident.
+- Fix: source-serialized generic failure with pinned version, conservative 418 three-day floor (bounded), retain longer active retry and current-version block; fetch/storage pin and independent cooldown before I/O/storage; source lock order aligned in success/failure. Official rate poll and stream no longer bypass time fence on regrant. No schema or cadence change.
+- Actual disposable PG17 shared test verifies 32 market observations/slots, BOJ document/rate shared cooldown, ban preserved against shorter error and regrant, stale failure cannot overwrite, in-flight result fails without new observation, independent CNN/Toss/DRAM/FedWatch scheduling and archive fallback. No live network. Existing source-specific regression green, remaining all-source runtime and recovery gates in R12-R15. [R11](../../.ai-context/phases/phase-02/2026-12-08-P2-R11.md).
+
 ## TS-02-82 - SSE aggregate version reversal vs replay (2026-12-08)
 
 - Symptom from code audit: SnapshotGate ignores all versions <= current, so a lower stream version greater than original REST baseline after a newer stream version is silently discarded. Not a measured production incident.

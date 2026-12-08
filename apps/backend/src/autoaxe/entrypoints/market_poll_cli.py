@@ -13,6 +13,7 @@ import psycopg
 
 from autoaxe.adapters.equity_http import DailyTransportUnavailable, load_approved_http
 from autoaxe.adapters.transport import ProviderTransport, fetch_yahoo
+from autoaxe.application.market_worker import require_open_circuit
 from autoaxe.application.polling import YAHOO_TREASURY_SERIES, tick
 from autoaxe.domain.catalog import FUTURES, RATIOS, TREASURY
 from autoaxe.domain.market import Candidate
@@ -54,11 +55,12 @@ def collect(
         scope = TREASURY_SERIES if shared else (sid,)
 
         def permit(requested: str) -> None:
-            if requested not in scope or any(
-                gate(conn, requested, action)["permission_version"] != version
-                for action in ("fetch", "storage")
-            ):
+            if requested not in scope:
                 raise PermissionDenied("poll approval changed")
+            grants = [gate(conn, requested, action) for action in ("fetch", "storage")]
+            if any(grant["permission_version"] != version for grant in grants):
+                raise PermissionDenied("poll approval changed")
+            require_open_circuit(conn, grants[0])
 
         permit(sid)
         try:

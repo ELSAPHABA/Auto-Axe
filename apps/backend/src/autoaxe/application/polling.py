@@ -1,5 +1,6 @@
 """Durable scheduler, fixture-only executable entrypoint; no source activation here."""
 
+import math
 from collections.abc import Callable, Iterable
 from datetime import datetime, timedelta
 from typing import Any
@@ -38,6 +39,8 @@ CADENCE.update(dict.fromkeys(YAHOO_TREASURY_SERIES, 900))
 def _open(conn: Connection[Any], sid: str, now: datetime) -> bool:
     try:
         info = gate(conn, sid, "fetch")
+        if gate(conn, sid, "storage")["permission_version"] != info["permission_version"]:
+            return False
     except PermissionDenied:
         return False
     row = conn.execute(
@@ -91,27 +94,59 @@ def schedule_due(conn: Connection[Any], series: Iterable[str], now: datetime) ->
     return ids
 
 
-def record_failure(conn: Connection[Any], sid: str, exc: Exception) -> None:
+def record_failure(
+    conn: Connection[Any], sid: str, exc: Exception, expected_version: int | None = None
+) -> None:
     """Provider-wide cooldown, or circuit requiring a new permission version."""
     if not isinstance(exc, FetchError):
         return
     try:
+        source = catalog()[sid].source_id
+        conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("source:" + source,))
         info = gate(conn, sid, "fetch")
     except PermissionDenied:
         return
+    version = info["permission_version"]
+    if expected_version is not None and version != expected_version:
+        return
     now = conn.execute("SELECT clock_timestamp()").fetchone()
     assert now is not None
-    blocked = exc.status in (401, 403)
     delay = retry_after(1, exc.retry_header, now[0])
-    # Extreme Retry-After must never overflow or cause an earlier retry.
-    if delay > 604800:
-        blocked = True
-    until = None if blocked else now[0] + timedelta(seconds=delay)
+    invalid = False
+    if exc.retry_header is not None:
+        try:
+            invalid = not math.isfinite(float(exc.retry_header))
+        except ValueError:
+            pass
+    blocked = exc.status not in (429, 500, 502, 503, 504) or delay > 604800 or invalid
+    # Match the dedicated Binance collectors: an IP ban is not cleared merely
+    # by changing the permission version. Keep the conservative three-day floor.
+    if exc.status == 418:
+        delay = max(delay, 259200)
+    until = (
+        now[0] + timedelta(seconds=delay)
+        if not blocked or (exc.status == 418 and not invalid and delay <= 604800)
+        else None
+    )
+    old = conn.execute(
+        "SELECT permission_version,blocked,retry_at,reason FROM ops.poll_circuits "
+        "WHERE source_id=%s",
+        (source,),
+    ).fetchone()
+    reason = f"http_{exc.status}"
+    if old:
+        if old[2] is not None and old[2] > now[0] and (until is None or old[2] > until):
+            until = old[2]
+            if not blocked:
+                reason = old[3]
+        if old[0] == version and old[1]:
+            blocked = True
+            reason = old[3]
     conn.execute(
         """INSERT INTO ops.poll_circuits VALUES (%s,%s,%s,%s,%s)
         ON CONFLICT(source_id) DO UPDATE SET permission_version=EXCLUDED.permission_version,
         blocked=EXCLUDED.blocked,retry_at=EXCLUDED.retry_at,reason=EXCLUDED.reason""",
-        (info["source_id"], info["permission_version"], blocked, until, f"http_{exc.status}"),
+        (source, version, blocked, until, reason),
     )
 
 

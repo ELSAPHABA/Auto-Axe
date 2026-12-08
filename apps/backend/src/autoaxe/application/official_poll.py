@@ -201,7 +201,7 @@ def _grant(conn: Connection[Any], source: str) -> int:
         "FROM ops.poll_circuits WHERE source_id=%s",
         (source,),
     ).fetchone()
-    if circuit and circuit[0] == version and (circuit[1] or circuit[2]):
+    if circuit and ((circuit[0] == version and circuit[1]) or circuit[2]):
         raise PermissionDenied("official source circuit open")
     return version
 
