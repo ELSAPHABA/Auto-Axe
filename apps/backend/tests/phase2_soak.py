@@ -22,6 +22,7 @@ import psycopg
 import uvicorn
 from psycopg.types.json import Jsonb
 
+from autoaxe.adapters.authorized_dashboard import database_failure_code
 from autoaxe.application import pizzint_poll, scrape_broker
 from autoaxe.application.collection import FetchError
 from autoaxe.application.polling import CADENCE, tick
@@ -54,6 +55,23 @@ def require(condition, message):
         raise SoakFailure(message)
 
 
+def sse_reason(payload):
+    """Retain only a known resync reason, not arbitrary wire payloads."""
+    try:
+        data = json.loads(payload[6:]) if payload.startswith("data: ") else {}
+        reason = data.get("reason") if isinstance(data, dict) else None
+    except ValueError:
+        reason = None
+    allowed = {
+        "authorization_changed",
+        "version_reset",
+        "replay_overflow",
+        "version_gap",
+        "authority_unavailable",
+    }
+    return reason if isinstance(reason, str) and reason in allowed else "unknown"
+
+
 def clean_environment():
     for key in tuple(os.environ):
         if key.startswith("AUTOAXE_"):
@@ -66,16 +84,18 @@ def clock(dsn):
         return min(datetime.now(UTC), conn.execute("SELECT clock_timestamp()").fetchone()[0])
 
 
-def worker():
+def worker(diagnostic):
     """Only receives disposable runtime connection over anonymous stdin."""
     config = json.loads(sys.stdin.readline())
     dsn = config["dsn"]
+    diagnostic["stage"] = "verify_role"
     with psycopg.connect(dsn) as conn:
         verify_connection(conn, write=True)
     for line in sys.stdin:
         command = json.loads(line)
         calls = []
         call_times = []
+        diagnostic["stage"] = "clock"
         stamp = clock(dsn) - timedelta(milliseconds=100)
 
         def collect(sid, calls=calls, command=command, stamp=stamp, call_times=call_times):
@@ -92,6 +112,7 @@ def worker():
             point = Candidate(sid, stamp.isoformat(), value, stamp, stamp, stamp)
             return [point, point]
 
+        diagnostic["stage"] = "poll"
         polled = tick(dsn, [FIXTURE, RATIO], collect)
 
         def pizza(permit, calls=calls, stamp=stamp):
@@ -105,13 +126,17 @@ def worker():
                 "automated_trading_allowed": False,
             }
 
+        diagnostic["stage"] = "pizzint"
         pizza_result = pizzint_poll.poll_once(dsn, pizza)
+        diagnostic["stage"] = "scrape_schedule"
         with psycopg.connect(dsn) as conn:
             schedule = scrape_broker.schedule_due(conn, "toss")
         job = None
+        diagnostic["stage"] = "scrape_claim"
         with psycopg.connect(dsn) as conn:
             lease = scrape_broker.claim(conn, source="toss", scheduled_only=True)
         if lease:
+            diagnostic["stage"] = "scrape_complete"
             calls.append(TOSS)
             job = lease.job_id
             with psycopg.connect(dsn) as conn:
@@ -151,6 +176,17 @@ def worker():
         )
 
 
+def worker_main():
+    diagnostic = {"stage": "startup"}
+    try:
+        worker(diagnostic)
+    except Exception as exc:
+        code = database_failure_code(exc) if isinstance(exc, psycopg.Error) else "worker_internal"
+        print(json.dumps({"worker_error": code, "worker_stage": diagnostic["stage"]}), flush=True)
+        return 1
+    return 0
+
+
 class Worker:
     def __init__(self, dsn):
         env = {k: v for k, v in os.environ.items() if not k.startswith("AUTOAXE_")}
@@ -180,10 +216,38 @@ class Worker:
         self.process.stdin.flush()
 
     def cycle(self, inject=False):
-        self.send({"inject": inject})
+        try:
+            self.send({"inject": inject})
+        except BrokenPipeError:
+            # An initialization error may already be waiting in stdout.
+            pass
         raw = self.messages.get(timeout=30)
         require(raw is not None, "worker exited")
-        return json.loads(raw)
+        result = json.loads(raw)
+        if "worker_error" in result:
+            code = result["worker_error"]
+            stage = result.get("worker_stage")
+            require(
+                isinstance(code, str)
+                and re.fullmatch(
+                    r"[0-9A-Z]{5}|winsock_[0-9]{5}|operational|database|worker_internal", code
+                )
+                and isinstance(stage, str)
+                and stage
+                in {
+                    "startup",
+                    "verify_role",
+                    "clock",
+                    "poll",
+                    "pizzint",
+                    "scrape_schedule",
+                    "scrape_claim",
+                    "scrape_complete",
+                },
+                "invalid worker error envelope",
+            )
+            raise SoakFailure(f"worker failure stage={stage} code={code}")
+        return result
 
     def close(self):
         # End the real Python worker through its pipe, not just the Windows
@@ -754,7 +818,11 @@ def run(args):
                             raise SoakFailure("snapshot PIT visibility timeout")
                     for line in lines:
                         require(time.monotonic() - latency_start < 12, "SSE heartbeat deadline")
-                        require(line != "event: resync", "unexpected SSE resync")
+                        if line == "event: resync":
+                            payload = next(lines, "")
+                            state["sse_resync_reason"] = sse_reason(payload)
+                            save()
+                            raise SoakFailure("unexpected SSE resync")
                         if line == "event: heartbeat":
                             break
                     else:
@@ -822,6 +890,8 @@ def run(args):
         state["error"] = type(exc).__name__
         if isinstance(exc, SoakFailure):
             state["failure_stage"] = str(exc)
+        elif isinstance(exc, psycopg.Error):
+            state["database_failure_code"] = database_failure_code(exc)
         outcome = "failed"
     finally:
         cleanup_errors = []
@@ -862,6 +932,6 @@ if __name__ == "__main__":
     options = parser.parse_args()
     if options.worker:
         clean_environment()
-        worker()
+        sys.exit(worker_main())
     else:
         parser.error("--run-id required") if not options.run_id else sys.exit(run(options))

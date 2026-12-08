@@ -53,3 +53,5 @@ New-Item -ItemType File .phase2-soak/soak-001/STOP -Force
 `status.json`은 현재 상태/실제 elapsed/횟수/commit/정리 결과, `samples.jsonl`은 시계열 계측을 제공한다. 시험은 정상 종료/실패/STOP에 자체 Worker, API, 시험 DB와 익명 볼륨만 정리한다. Supervisor가 강제 종료되면 상태가 `running`으로 남을 수 있으므로 실제 PID와 마지막 표본 시각을 확인한다. 더 이상 해당 supervisor가 실행 중이지 않은 것이 확인된 경우에만 해당 run-id label과 container ID를 대조하여 남은 시험 컨테이너를 수동 정리한다. 전체 컨테이너/볼륨 삭제나 `docker image prune -a`를 실행하지 않는다.
 
 종료 후 R15 검토 전 실제 상태, 표본 누락/추세, 최소 호출 간격, 최종 원장과 실패 이력을 읽고 Phase log에 secret-free 요약을 남긴다. 실측 결과는 [진화적 아키텍처 기준](../tech-stack/architecture.md#11-진화적-아키텍처와-서비스-분리-기준)의 병목·장애 전파 판단에 활용하되 결과 없이 서비스 추출을 결정하지 않는다.
+
+2026-12-09 SSE 수정: 커밋된 head의 replay identity와 PIT-visible 값을 분리한다(contracts §8). resync 발생 시 status.json에 allowlist 기반 sse_resync_reason을 저장하고 실패 처리한다. Backend 로그는 DB stage/SQLSTATE 또는 인식된 Winsock 코드와 HTTP 상태, replay count를 기록한다. Worker 실패는 정해진 stage/code만 pipe로 전달하고 비밀 원문을 남기지 않는다. 기존 자정 시험의 정확한 resync 원인은 미확정이며 별도 진단의 worker exit/초기 연결 시간 초과도 남아 있다. 새 시험은 사용자 승인 시간에만 실행한다.

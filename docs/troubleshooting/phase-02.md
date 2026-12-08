@@ -1,5 +1,9 @@
 # Phase 2 트러블슈팅
 
+## TS-02-95 — R14 reproducible false SSE version_gap (2026-12-09)
+
+- Actual PG17+HTTP test reproduces committed VIX v4 with producer fixture clock +6s: snapshot head4 but value not yet PIT-visible; replay query excluded v4 identity and yielded version_gap. Before fix integration failed26.07s; after fix8 tests pass41.90s, same-v4 refresh after cutoff. Preserve PIT value guards and all actual gaps/auth checks, replay identities only. Historical midnight reason unknown; not proven identical. Safe stage/code/reason diagnostics now retained, worker error envelope on exit/broken pipe. Instrumented old replay diagnostic510s failed at392.31s after26 SSE probes on worker exit, stderr lost; no resync captured. Postfix smoke01 startup ConnectionTimeout, retry smoke02 pass76.75s/14 cycles/5 probes/12 originals/10 proofs, both restarts, cleanup[]. No arbitrary retry/pool or authority bypass. R14 duration gate remains pending. [Repair log](../../.ai-context/phases/phase-02/2026-12-09-P2-R14-sse-repair.md).
+
 ## TS-02-94 — R14 midnight run unexpected SSE resync (2026-12-09)
 
 - Actual shortened run failed Dec8 22:54:05 KST, last recorded424.22s/85 cycles/7 samples. Harness rejected SSE resync event name before reading reason payload, so reason among authorization_changed/version_reset/replay_overflow/version_gap/authority_unavailable is unknown. No visibility.jsonl; no restart reached, no planned grant change. Seven prior audits passed; final audit absent. WinError10022/shutdown warnings observed, causal relation unproven. Cleanup[]; all existing16 containers/58 images preserved and no R14 container/PID. No new test or production change on status check. Next capture reason + sanitized DB/authority/snapshot/replay evidence, reproduce and fix verified cause, retain fail-closed behavior and repeat only with agreed duration. [Result](../../.ai-context/phases/phase-02/2026-12-09-P2-R14-result.md).

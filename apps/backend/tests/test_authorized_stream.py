@@ -25,6 +25,7 @@ from testcontainers.postgres import PostgresContainer
 from autoaxe.adapters import authorized_dashboard as live
 from autoaxe.domain.market import Candidate
 from autoaxe.entrypoints.api import create_app
+from autoaxe.infrastructure import market_store
 from autoaxe.infrastructure.db_bootstrap import provision
 from autoaxe.infrastructure.market_store import ingest, set_permission
 from autoaxe.infrastructure.sessions import create_session, revoke
@@ -52,6 +53,19 @@ class Request:
 
     async def is_disconnected(self):
         return self.disconnected
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        (psycopg.errors.AdminShutdown("private password=fixture"), "57P01"),
+        (psycopg.OperationalError("Address already in use (10048) private DSN"), "winsock_10048"),
+        (psycopg.OperationalError("connection refused; private credential"), "operational"),
+        (psycopg.Error("raw database details"), "database"),
+    ],
+)
+def test_database_diagnostic_does_not_return_raw_error(error, expected):
+    assert live.database_failure_code(error) == expected
 
 
 @pytest.mark.asyncio
@@ -274,7 +288,9 @@ async def test_committed_pg17_http_replay_reconnect_source_and_session_revocatio
                         payload = await anext(lines)
                         assert payload.startswith("data: ")
                         return json.loads(payload[6:])
-                    assert line != "event: resync", "unexpected terminal resync"
+                    if line == "event: resync":
+                        payload = await anext(lines)
+                        raise AssertionError("unexpected terminal resync: " + payload)
             raise AssertionError(f"missing {name}")
 
         try:
@@ -307,6 +323,39 @@ async def test_committed_pg17_http_replay_reconnect_source_and_session_revocatio
                     assert updated["meta"]["versions"]["VIX"] == 3
                     assert (
                         next(p for p in updated["data"] if p["series_id"] == "VIX")["value"] == "25"
+                    )
+                    # Reproduce a committed observation ahead of the DB PIT cutoff:
+                    # the producer clock is deliberately advanced only in this fixture.
+                    with psycopg.connect(market) as conn:
+                        now = conn.execute("SELECT clock_timestamp()").fetchone()[0]
+                    future = now + timedelta(seconds=6)
+
+                    class ProducerClock(datetime):
+                        @classmethod
+                        def now(cls, tz=None):
+                            return future.astimezone(tz)
+
+                    with monkeypatch.context() as patch:
+                        patch.setattr(market_store, "datetime", ProducerClock)
+                        with psycopg.connect(market) as conn:
+                            assert ingest(
+                                conn, Candidate("VIX", "clock-skew", "26", now, now, future)
+                            )[2]
+                    pending = (await client.get(path + "snapshot")).json()
+                    assert pending["meta"]["versions"]["VIX"] == 4
+                    assert datetime.fromisoformat(pending["meta"]["as_of"]) < future
+                    assert (
+                        next(p for p in pending["data"] if p["series_id"] == "VIX")["value"] is None
+                    )
+                    delta = await event(lines, "market.invalidate")
+                    assert delta["aggregate_id"] == "VIX" and delta["aggregate_version"] == 4
+                    # The notification is not the value; PIT remains authoritative.
+                    await event(lines, "heartbeat")
+                    await event(lines, "market.refresh")
+                    visible = (await client.get(path + "snapshot")).json()
+                    assert visible["meta"]["versions"]["VIX"] == 4
+                    assert (
+                        next(p for p in visible["data"] if p["series_id"] == "VIX")["value"] == "26"
                     )
                     await asyncio.to_thread(permission, False)
                     assert (await event(lines, "resync"))["reason"] == "authorization_changed"

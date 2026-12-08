@@ -7,7 +7,9 @@ assumed. SSE is an invalidation channel, not a replacement for the ledger.
 
 import asyncio
 import json
+import logging
 import os
+import re
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from threading import BoundedSemaphore
@@ -35,6 +37,19 @@ _connections = BoundedSemaphore(8)
 POLL_SECONDS = 2
 MAX_POLLS = 450
 MAX_REPLAY = 256
+logger = logging.getLogger(__name__)
+
+
+def database_failure_code(error: psycopg.Error) -> str:
+    """Bounded diagnostic only; never log a connection string or raw exception."""
+    state = error.sqlstate
+    if state and re.fullmatch(r"[0-9A-Z]{5}", state):
+        return state
+    # libpq on Windows can put a Winsock code only in its error text.
+    for code in ("10048", "10054", "10060", "10061", "10055"):
+        if re.search(r"\b" + code + r"\b", str(error)):
+            return "winsock_" + code
+    return "operational" if isinstance(error, psycopg.OperationalError) else "database"
 
 
 class SnapshotPoint(Contract):
@@ -83,11 +98,13 @@ def read_snapshot(
     dsn = os.environ.get("AUTOAXE_MARKET_READ_DSN")
     if not dsn:
         raise HTTPException(503, "read-only market authority not configured")
+    stage = "identity"
     try:
         with psycopg.connect(identity_dsn(), connect_timeout=3) as app:
             grant = authorize(app, sid, required_scope="indicators:read", touch=touch)
         private = is_configured_owner(grant.subject_ref)
         entries = catalog()
+        stage = "market"
         with psycopg.connect(dsn, connect_timeout=3) as market:
             market.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
             market.execute("SET LOCAL statement_timeout = '3s'")
@@ -158,17 +175,20 @@ def read_snapshot(
                                      AND o.series_version>bounds.lo AND o.series_version<=bounds.hi
                                    JOIN catalog.series s ON s.series_id=o.series_id
                                      AND s.mapping_version=o.mapping_version
-                                   WHERE o.available_at<=%s AND o.ingested_at<=%s
                                    ORDER BY o.series_id,o.series_version LIMIT %s""",
                                 (
                                     [r[0] for r in ranges],
                                     [r[1] for r in ranges],
                                     [r[2] for r in ranges],
-                                    as_of,
-                                    as_of,
                                     MAX_REPLAY + 1,
                                 ),
                             ).fetchall()
+                            # The snapshot vector is the durable committed head,
+                            # not a PIT-visible value version. Replay only authorized
+                            # committed identities (no values/timestamps). Applying
+                            # the PIT cutoff here would turn clock skew into a false
+                            # version gap. The REST value join retains both time
+                            # predicates; market.refresh signals later visibility.
                             # PostgreSQL's locale-dependent text ordering may differ
                             # from Python's canonical series-id ordering in changes().
                             # Sort the bounded replay identically, without dropping
@@ -299,6 +319,9 @@ def read_snapshot(
     except PermissionDenied as exc:
         raise HTTPException(403, "market authority denied") from exc
     except psycopg.Error as exc:
+        logger.warning(
+            "dashboard authority failure stage=%s code=%s", stage, database_failure_code(exc)
+        )
         raise HTTPException(503, "market authority unavailable") from exc
 
 
@@ -317,6 +340,12 @@ def changes(old: SnapshotState, new: SnapshotState) -> list[str]:
         return [sse_event("resync", {"reason": "replay_overflow"})]
     expected = tuple((k, v) for k in sorted(before) for v in range(before[k] + 1, after[k] + 1))
     if count and new.replay != expected:
+        logger.warning(
+            "dashboard replay gap expected_count=%d actual_count=%s as_of=%s",
+            count,
+            len(new.replay) if new.replay is not None else "unavailable",
+            new.snapshot.meta.as_of.isoformat(),
+        )
         return [sse_event("resync", {"reason": "version_gap"})]
     events = [
         sse_event(
@@ -363,12 +392,18 @@ async def market_stream(
             current = await run_in_threadpool(
                 read_snapshot, sid, request.state.request_id, touch=False, previous=previous
             )
-        except HTTPException:
+        except HTTPException as exc:
+            logger.warning(
+                "dashboard SSE resync reason=authority_unavailable status=%d", exc.status_code
+            )
             yield sse_event("resync", {"reason": "authority_unavailable"})
             return
         for event in changes(previous, current):
             yield event
             if event.startswith("event: resync\n"):
+                # The event is generated here; the payload contains only the
+                # fixed reason, never user or market values.
+                logger.warning("dashboard SSE terminal %s", event.strip())
                 return
         previous = current
         yield sse_event("heartbeat", {"schema_version": 1, "mode": "market_read"})

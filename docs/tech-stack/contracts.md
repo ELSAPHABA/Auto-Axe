@@ -148,6 +148,7 @@ FastAPI private scrape-broker에서 `/internal/v1/scrape/jobs/claim`, `/internal
 3. 재접속 시 항상 snapshot 재동기화 및 reconnecting/stale 표시. Last-Event-ID는 보조이며 장기 replay를 보장하지 않는다. Workflow 실행은 UI 연결과 독립.
 4. TanStack Query key는 account/mode/resource/version/기간 구분. UI coalescing은 표시 최적화만 허용하고 원본·업무 이벤트·평가 로그는 원장에 남긴다. 상세 로그는 cursor pagination REST.
 5. snapshot/delta 모두 인가 검사, 세션 만료/폐기 시 stream 종료. 권한 상실 cache 제거. DB/인가 장애 시 과거 화면을 정상 상태로 표시하지 않는다.
+6. Authorized Market snapshot의 version vector는 커밋된 series head이며, PIT 시점에 값이 공개 가능한 버전과 동일하다고 가정하지 않는다. SSE replay는 인가 범위 내 커밋 원장의 연속된 identity/version만 확인하며 데이터 값·공급자 시각은 전달하지 않는다. REST 값에는 기존 available_at/ingested_at ≤ as_of 조건을 유지한다. 커밋됐지만 아직 PIT에서 보이지 않는 값은 노출하지 않고, 같은 버전에서 값이 공개 가능해지면 market.refresh로 재조회한다. 실제 누락·역전·중복·권한 변경 및 overflow는 종전과 같이 resync한다.
 
 ## 9. Frontend 필수 및 선택 라이브러리
 
