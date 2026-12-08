@@ -33,7 +33,7 @@ STATIC = (
         "toss",
         "percent",
         "15m",
-        "원본 갱신 시각 미확인; 검수된 표시값 / Treasury 일별 fallback",
+        "검수된 표시값 / Treasury 일별 fallback",
     ),
     IndicatorDefinition(
         "UST_2Y_TREASURY",
@@ -282,7 +282,7 @@ STATIC = (
         "dramexchange",
         "USD/module",
         "weekly",
-        "Session Average; 수집 간격 최소 1일; 사용자 지정 USD/module (원본 단위 미검증)",
+        "Session Average; 수집 간격 최소 1일",
     ),
     IndicatorDefinition(
         "DRAM_DDR5_RDIMM_AUTO",
@@ -291,7 +291,7 @@ STATIC = (
         "dramexchange",
         "USD/module",
         "weekly",
-        "Session Average; 수집 간격 최소 1일; 사용자 지정 USD/module (원본 단위 미검증)",
+        "Session Average; 수집 간격 최소 1일",
     ),
 )
 

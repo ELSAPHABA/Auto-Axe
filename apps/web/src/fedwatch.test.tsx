@@ -128,6 +128,7 @@ test("FedWatch switches to a labeled archive after primary failure", async () =>
   setup(true, "2026-11-28T00:00:00Z", true, "2026-11-28");
   expect(await screen.findByText(/GitHub fallback/)).toBeInTheDocument();
   expect(screen.getByText(/기준일 2026-11-28/)).toBeInTheDocument();
+  expect(screen.queryByText(/실시간 CME 데이터 아님/)).not.toBeInTheDocument();
   expect(
     screen.getByText("인하 45% · 동결 43% · 인상 12%"),
   ).toBeInTheDocument();

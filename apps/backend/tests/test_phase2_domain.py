@@ -65,7 +65,12 @@ def test_current_indicator_policy_preserves_retired_physical_series():
         assert rows[sid].cadence == "15m"
         assert physical[sid].ttl == 300
     assert rows["NASDAQ100_CME_NQ_YAHOO_DELAYED"].cadence == "reference_only"
-    assert "원본 단위 미검증" in rows["DRAM_DDR5_UDIMM_AUTO"].note
+    for sid in ("DRAM_DDR5_UDIMM_AUTO", "DRAM_DDR5_RDIMM_AUTO"):
+        assert rows[sid].unit == physical[sid].unit == "USD/module"
+        assert "수집 간격 최소 1일" in rows[sid].note
+        assert "원본 단위 미검증" not in rows[sid].note
+    assert rows["UST_2Y_TOSS"].cadence == "15m"
+    assert "원본 갱신 시각 미확인" not in rows["UST_2Y_TOSS"].note
 
 
 def test_technical_features_no_partial_bars_or_holiday_padding():

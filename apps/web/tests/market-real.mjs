@@ -138,7 +138,8 @@ try {
     },
   );
   await expect(fed.getByText(/인상 7%/)).toBeVisible();
-  await expect(fed.getByText(/실시간 CME 데이터 아님/)).toBeVisible();
+  await expect(fed.getByText(/제3자 일별 아카이브 · 기준일/)).toBeVisible();
+  await expect(fed.getByText(/실시간 CME 데이터 아님/)).toHaveCount(0);
   const promoted = await snapshot();
   for (const [id, value] of [
     [cnnId, "32"],
@@ -155,7 +156,23 @@ try {
   await expect(toss.locator(".indicator-value")).toContainText("4.2", {
     timeout,
   });
-  await expect(toss.getByText(/원본 갱신 시각 미확인/)).toBeVisible();
+  await expect(toss.getByText(/수집 시각 \(UTC\):/)).toBeVisible();
+  await expect(toss.getByText(/원본 갱신 시각 미확인/)).toHaveCount(0);
+  const tossHistory = await page.evaluate(
+    async (path) => {
+      const r = await fetch(path);
+      return { status: r.status, body: await r.json() };
+    },
+    base + "market/" + tossId,
+  );
+  expect(tossHistory.status).toBe(200);
+  expect(tossHistory.body.data[0].source_event_at).toBeNull();
+  await toss.getByRole("link", { name: "원본·시계열 상세" }).click();
+  await expect(
+    page.getByRole("cell", { name: "4.2 percent", exact: true }),
+  ).toBeVisible();
+  await expect(page.getByText(/원본 (갱신 )?시각 미확인/)).toHaveCount(0);
+  await page.getByRole("link", { name: "시장 대시보드", exact: true }).click();
   await page.getByRole("link", { name: "전체 지표", exact: true }).click();
   await page.getByRole("button", { name: /산업/ }).click();
   for (const [id, value] of [
@@ -168,9 +185,29 @@ try {
     await expect(card.locator(".indicator-value")).toContainText(value, {
       timeout,
     });
+    await expect(card.locator(".indicator-value")).toContainText("USD/module");
+    await expect(card.getByText(/사용자 지정|공급자 단위 미확인/)).toHaveCount(
+      0,
+    );
+    const history = await page.evaluate(
+      async (path) => {
+        const r = await fetch(path);
+        return { status: r.status, body: await r.json() };
+      },
+      base + "market/" + id,
+    );
+    expect(history.status).toBe(200);
+    expect(history.body.data[0].unit_basis).toBe("user_configured");
+    expect(history.body.data[0].source_unit_verified).toBe(false);
+    await card.getByRole("link", { name: "원본·시계열 상세" }).click();
     await expect(
-      card.getByText(/USD\/module 사용자 지정 · 공급자 단위 미확인/),
+      page.getByRole("cell", { name: value + " USD/module", exact: true }),
     ).toBeVisible();
+    await expect(
+      page.getByText(/사용자 지정 단위|원본 단위 미검증|공급자 단위 미확인/),
+    ).toHaveCount(0);
+    await page.getByRole("link", { name: "전체 지표", exact: true }).click();
+    await page.getByRole("button", { name: /산업/ }).click();
   }
   await page.getByRole("link", { name: "시장 대시보드", exact: true }).click();
   await stage("PROMOTED_VISIBLE");

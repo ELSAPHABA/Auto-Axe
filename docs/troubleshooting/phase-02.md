@@ -1,5 +1,10 @@
 # Phase 2 트러블슈팅
 
+## TS-02-88 — P2-R12 display correction and PizzINT fixture clock boundary (2026-12-08)
+
+- User requested three display-only removals. Earlier registry assertion expecting DRAM warning failed; replace with user-approved absence and unchanged units/cadence. Actual browser run failed direct replay at PizzINT v1 (other five present), before UI assertions. Likely host/DB cutoff mismatch, exact offset not measured. Scope synthetic PizzINT receipt clock to min(actual host UTC, disposable DB clock) around test poll; production unchanged. Existing replay sort and exact gap check retained.
+- Final domain8, frontend54, lint/build and actual six-series browser1/51.49s pass; verify UI labels absent, underlying DRAM unit flags/Toss null source timestamp retained, prior authority revoke regression preserved. No actual CNN grant revoked or Toss cadence change. [Follow-up](../../.ai-context/phases/phase-02/2026-12-08-P2-R12-display-correction.md).
+
 ## TS-02-87 — Native browser fixture diagnostics and shutdown warnings (2026-12-08)
 
 - Initial browser assertion output was truncated to tail; retain first bounded error text and identify missing series/version, plus bounded CDP diagnostic. New standalone mjs lint did not recognize browser evaluate fetch; declare global fetch only there. Initial failing runs printed Windows Proactor WinError10022 during shutdown; final expanded browser passed, no OS/root cause conclusion. Full scraper295 passed/2 skipped exit0 but Playwright pending tasks/TargetClosedError and lxml warnings remain. Accidental repository-root Ruff reported42 out-of-scope legacy findings; scoped backend/scraper checks green, unrelated files untouched. [R12](../../.ai-context/phases/phase-02/2026-12-08-P2-R12.md).

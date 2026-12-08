@@ -27,6 +27,7 @@ from test_scrape_broker_mtls import broker_certificates, running_broker
 from testcontainers.postgres import PostgresContainer
 
 from autoaxe.adapters.authorized_dashboard import read_snapshot
+from autoaxe.application import pizzint_poll
 from autoaxe.application.pizzint_poll import poll_once
 from autoaxe.application.scrape_broker import SERIES, promote_reviewed, schedule_due
 from autoaxe.domain.catalog import catalog
@@ -193,6 +194,16 @@ def test_reviewed_collectors_native_sse_browser(monkeypatch, tmp_path):
         monkeypatch.setenv("AUTOAXE_FEDWATCH_ARCHIVE_EGRESS_VERIFIED", "1")
 
         def pizza(level):
+            # Synthetic input clock: avoid a future availability relative to the
+            # disposable PostgreSQL snapshot when the Windows host runs ahead.
+            # Do not modify production clocks or the SSE cutoff/replay checks.
+            class FixtureClock(datetime):
+                @classmethod
+                def now(cls, tz=None):
+                    with psycopg.connect(market) as conn:
+                        db_now = conn.execute("SELECT clock_timestamp()").fetchone()[0]
+                    return min(datetime.now(UTC), db_now).astimezone(tz)
+
             def fetch(permit):
                 permit()
                 payload = transport.parse_pizzint_json(
@@ -200,14 +211,16 @@ def test_reviewed_collectors_native_sse_browser(monkeypatch, tmp_path):
                         {
                             "success": True,
                             "defcon_level": level,
-                            "timestamp": (datetime.now(UTC) - timedelta(seconds=2)).isoformat(),
+                            "timestamp": (FixtureClock.now(UTC) - timedelta(seconds=2)).isoformat(),
                         }
                     ).encode()
                 )
                 permit()
                 return payload
 
-            assert poll_once(market, fetch) == "stored"
+            with monkeypatch.context() as patch:
+                patch.setattr(pizzint_poll, "datetime", FixtureClock)
+                assert poll_once(market, fetch) == "stored"
 
         def capture(client, source):
             with psycopg.connect(market) as conn:

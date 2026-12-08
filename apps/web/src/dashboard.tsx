@@ -279,8 +279,7 @@ function IndicatorCard({ row }: { row: IndicatorView }) {
               "Yahoo 선물 마지막 가격/종가 후보 · 정산가/계약월 미검증 · 원본 시각 (UTC): " +
               (point.source_event_at ?? "—")
             : twoYear && selected === "UST_2Y_TOSS"
-              ? "원본 갱신 시각 미확인 · 수집 시각 (UTC): " +
-                (point?.received_at ?? "—")
+              ? "수집 시각 (UTC): " + (point?.received_at ?? "—")
               : twoYear && selected === "UST_2Y_TREASURY"
                 ? "미 재무부 공식 일별값 · 장중 실시간 아님"
                 : twoYear && selected === null
@@ -296,11 +295,6 @@ function IndicatorCard({ row }: { row: IndicatorView }) {
       </span>
       {point?.collector_status && (
         <p className="indicator-note">수집 상태: {point.collector_status}</p>
-      )}
-      {row.indicator_id.startsWith("DRAM_DDR5_") && point && (
-        <p className="indicator-note">
-          USD/module 사용자 지정 · 공급자 단위 미확인
-        </p>
       )}
       {(row.category === "market" || point || row.category === "equities") && (
         <Link
@@ -415,8 +409,7 @@ export function FedWatchCard() {
           {useArchive && (
             <p role="status">
               제3자 일별 아카이브 · 기준일 {archiveDay} ·{" "}
-              {distribution.archive_format?.toUpperCase()} · 실시간 CME 데이터
-              아님
+              {distribution.archive_format?.toUpperCase()}
               {archiveExpired ? " · 7일 초과 과거 데이터" : ""}
             </p>
           )}
@@ -1194,8 +1187,9 @@ function MarketDetail({ instrumentId }: { instrumentId?: string }) {
               </button>
             </div>
             <p className="indicator-note">
-              최대 최근 200건 내 기간 필터 · 전체 기간 수집을 보장하지 않음 ·
-              원본 시각 미확인 값은 조회 전체에서 확인
+              최대 최근 200건 내 기간 필터 · 전체 기간 수집을 보장하지 않음
+              {instrumentId !== "UST_2Y_TOSS" &&
+                " · 원본 시각 미확인 값은 조회 전체에서 확인"}
             </p>
             <p role="status">
               표시 {visible?.data.length ?? 0} / 조회 {history.data.data.length}
@@ -1223,12 +1217,18 @@ function MarketDetail({ instrumentId }: { instrumentId?: string }) {
                 <tbody>
                   {visible?.data.map((point) => (
                     <tr key={point.event_key + ":" + point.revision}>
-                      <td>{point.source_event_at ?? "원본 시각 미확인"}</td>
+                      <td>
+                        {point.source_event_at ??
+                          (instrumentId === "UST_2Y_TOSS"
+                            ? "—"
+                            : "원본 시각 미확인")}
+                      </td>
                       <td>{point.received_at}</td>
                       <td>{point.available_at}</td>
                       <td>
                         {point.value ?? "—"} {history.data.meta.unit}
-                        {point.unit_basis === "user_configured" &&
+                        {!instrumentId?.startsWith("DRAM_DDR5_") &&
+                          point.unit_basis === "user_configured" &&
                           point.source_unit_verified === false && (
                             <div>사용자 지정 단위 · 원본 미확인</div>
                           )}
