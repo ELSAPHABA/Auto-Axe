@@ -464,7 +464,7 @@ test("oil History fallback is visibly separate from the Binance perpetual", asyn
   });
   expect(within(card).getByText("83.15")).toBeVisible();
   expect(within(card).getByText("USD/bbl")).toBeVisible();
-  expect(within(card).getByText("stale")).toBeVisible();
+  expect(within(card).getByText("저장 관측 · stale")).toBeVisible();
   expect(
     within(card).getByText(/시장 휴장.*정산가\/계약월 미검증/),
   ).toBeVisible();
@@ -490,7 +490,7 @@ test("MEXC REST and Protobuf are separate authorized watchlist quotes", async ()
     });
     expect(await within(card).findByText(price)).toBeVisible();
     expect(within(card).getByText("USDT/contract")).toBeVisible();
-    expect(within(card).getByText("unknown")).toBeVisible();
+    expect(within(card).getByText("저장 관측 · unknown")).toBeVisible();
     expect(within(card).getByText(/2026-12-05T18:52:49Z/)).toBeVisible();
     expect(
       within(card).getByRole("link", { name: "원본·시계열 상세" }),
@@ -505,7 +505,7 @@ test("Binance QQQ REST remains distinct from MEXC Nasdaq contracts", async () =>
   });
   expect(await within(card).findByText("651.97")).toBeVisible();
   expect(within(card).getByText("USDT/QQQ")).toBeVisible();
-  expect(within(card).getByText("unknown")).toBeVisible();
+  expect(within(card).getByText("저장 관측 · unknown")).toBeVisible();
   expect(within(card).getByText(/2026-12-06T05:12:32.795Z/)).toBeVisible();
   expect(
     within(card).getByRole("link", { name: "원본·시계열 상세" }),

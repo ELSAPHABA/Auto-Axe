@@ -1,27 +1,43 @@
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import * as echarts from "echarts/core";
-import { BarChart, CandlestickChart, LineChart } from "echarts/charts";
-import { GridComponent, TooltipComponent } from "echarts/components";
+import {
+  BarChart,
+  CandlestickChart,
+  LineChart,
+  ScatterChart,
+} from "echarts/charts";
+import {
+  GridComponent,
+  LegendComponent,
+  TooltipComponent,
+} from "echarts/components";
 import { SVGRenderer } from "echarts/renderers";
 
-import type { ApprovedMarketPage } from "./api";
+import type { ApprovedMarketPage, OfficialEventsPage } from "./api";
 
 echarts.use([
   BarChart,
   CandlestickChart,
   LineChart,
+  ScatterChart,
   GridComponent,
+  LegendComponent,
   TooltipComponent,
   SVGRenderer,
 ]);
 
 export function ApprovedChart({ page }: { page: ApprovedMarketPage }) {
   const daily = page.data
-    .flatMap((item) => (item.bar ? [item.bar] : []))
-    .sort((a, b) => a.session_date.localeCompare(b.session_date));
+    .flatMap((item) => {
+      const date = item.bar?.session_date ?? item.event_key;
+      return /^\d{4}-\d{2}-\d{2}$/.test(date)
+        ? [{ date, bar: item.bar ?? null }]
+        : [];
+    })
+    .sort((a, b) => a.date.localeCompare(b.date));
   const fundamentals = page.data[0]?.fundamentals;
   if (page.meta.series_id.endsWith("_DAILY_OHLCV"))
-    return daily.length ? (
+    return daily.some((row) => row.bar !== null) ? (
       <DailyChart rows={daily} latestFeatures={page.data[0]?.bar?.features} />
     ) : (
       <p>확정된 조정 일봉이 없습니다.</p>
@@ -44,24 +60,145 @@ export function ApprovedChart({ page }: { page: ApprovedMarketPage }) {
 }
 
 type DailyBar = NonNullable<ApprovedMarketPage["data"][number]["bar"]>;
+type DailyRow = { date: string; bar: DailyBar | null };
+
+const overlayKeys = [
+  "SMA_5",
+  "SMA_20",
+  "SMA_60",
+  "SMA_120",
+  "SMA_200",
+  "EMA_12",
+  "EMA_26",
+  "HIGH_5D",
+  "HIGH_10D",
+  "HIGH_20D",
+  "LOW_5D",
+  "LOW_10D",
+  "LOW_20D",
+] as const;
+
+function numberOrNull(value: string | null | undefined) {
+  return value != null && value.trim() !== "" && Number.isFinite(Number(value))
+    ? Number(value)
+    : null;
+}
+
+export function OfficialHistory({ page }: { page: OfficialEventsPage }) {
+  const [selected, setSelected] = useState("");
+  const root = useRef<HTMLDivElement>(null);
+  const groups = useMemo(() => {
+    const result = new Map<
+      string,
+      Map<string, OfficialEventsPage["data"][number]>
+    >();
+    for (const event of page.data) {
+      const metric =
+        event.metric_id ??
+        (event.rate_kind ? event.event_key.split(":")[0] : null);
+      const period = event.reference_period ?? event.rate_reference_date;
+      if (!metric || !period || event.calendar) continue;
+      const key = [
+        event.source_id,
+        metric,
+        event.unit,
+        event.rate_kind ?? "",
+      ].join(" · ");
+      const group = result.get(key) ?? new Map();
+      const prior = group.get(period);
+      if (!prior || prior.revision < event.revision) group.set(period, event);
+      result.set(key, group);
+    }
+    return result;
+  }, [page]);
+  const choices = [...groups.keys()].sort();
+  const key = groups.has(selected) ? selected : (choices[0] ?? "");
+  const rows = useMemo(
+    () => [...(groups.get(key) ?? [])].sort(([a], [b]) => a.localeCompare(b)),
+    [groups, key],
+  );
+  useEffect(() => {
+    if (!root.current?.clientWidth || !rows.length) return;
+    const chart = echarts.init(root.current, undefined, { renderer: "svg" });
+    chart.setOption({
+      animation: false,
+      tooltip: { trigger: "axis" },
+      grid: { left: 65, right: 20, top: 18, bottom: 50 },
+      xAxis: {
+        type: "category",
+        data: rows.map(([period]) => period),
+        axisLabel: { color: "#96aec8", rotate: 25 },
+      },
+      yAxis: { type: "value", axisLabel: { color: "#96aec8" } },
+      series: [
+        {
+          type: "bar",
+          name: "Actual",
+          data: rows.map(([, event]) => numberOrNull(event.actual)),
+          itemStyle: { color: "#72c4a5" },
+        },
+      ],
+    });
+    const resize = () => chart.resize();
+    window.addEventListener("resize", resize);
+    return () => {
+      window.removeEventListener("resize", resize);
+      chart.dispose();
+    };
+  }, [rows]);
+  if (!choices.length) return null;
+  return (
+    <div className="demo-chart">
+      <label>
+        경제·정책 지표 그래프{" "}
+        <select value={key} onChange={(e) => setSelected(e.target.value)}>
+          {choices.map((name) => (
+            <option key={name} value={name}>
+              {name}
+            </option>
+          ))}
+        </select>
+      </label>
+      <p>
+        조회된 동일 공급원·지표·단위의 기간별 Actual · 최신 가용 개정 · 발표
+        시각이나 당시 시장 컨센서스 아님 · 전체 기간 이력 보장 안 함
+      </p>
+      <div
+        ref={root}
+        role="img"
+        aria-label="공식 경제·정책 지표 기간별 관측값"
+        style={{ height: 270, width: "100%" }}
+      />
+      <p>
+        {rows.length}개 기간 ·{" "}
+        {rows
+          .map(([period, event]) => period + ": " + (event.actual ?? "—"))
+          .join(" / ")}
+      </p>
+    </div>
+  );
+}
 
 function DailyChart({
   rows,
   latestFeatures,
 }: {
-  rows: DailyBar[];
+  rows: DailyRow[];
   latestFeatures: DailyBar["features"] | undefined;
 }) {
   const root = useRef<HTMLDivElement>(null);
+  const [mode, setMode] = useState<"candlestick" | "line">("candlestick");
+  const [overlays, setOverlays] = useState<string[]>([]);
   useEffect(() => {
     if (!root.current || !root.current.clientWidth) return;
     const chart = echarts.init(root.current, undefined, { renderer: "svg" });
-    const dates = rows.map((row) => row.session_date);
+    const dates = rows.map((row) => row.date);
     chart.setOption({
       animation: false,
       tooltip: { trigger: "axis" },
+      legend: { show: overlays.length > 0, textStyle: { color: "#96aec8" } },
       grid: [
-        { left: 65, right: 18, top: 12, height: "60%" },
+        { left: 65, right: 18, top: overlays.length ? 40 : 12, height: "54%" },
         { left: 65, right: 18, top: "76%", height: "16%" },
       ],
       xAxis: [
@@ -78,23 +215,48 @@ function DailyChart({
         { gridIndex: 1, axisLabel: { color: "#96aec8" } },
       ],
       series: [
-        {
-          type: "candlestick",
-          name: "조정 OHLC",
-          data: rows.map((r) => [
-            Number(r.open),
-            Number(r.close),
-            Number(r.low),
-            Number(r.high),
-          ]),
-        },
+        mode === "candlestick"
+          ? {
+              type: "candlestick",
+              name: "조정 OHLC",
+              data: rows.map(({ bar: r }) =>
+                r
+                  ? [
+                      Number(r.open),
+                      Number(r.close),
+                      Number(r.low),
+                      Number(r.high),
+                    ]
+                  : ["-", "-", "-", "-"],
+              ),
+              itemStyle: {
+                color: "#ef646b",
+                color0: "#478ce8",
+                borderColor: "#ef646b",
+                borderColor0: "#478ce8",
+              },
+            }
+          : {
+              type: "line",
+              name: "조정 종가",
+              data: rows.map((r) => numberOrNull(r.bar?.close)),
+              connectNulls: false,
+              showSymbol: false,
+            },
         {
           type: "bar",
           name: "거래량",
           xAxisIndex: 1,
           yAxisIndex: 1,
-          data: rows.map((r) => Number(r.volume)),
+          data: rows.map((r) => numberOrNull(r.bar?.volume)),
         },
+        ...overlays.map((key) => ({
+          type: "line",
+          name: key,
+          data: rows.map((r) => numberOrNull(r.bar?.features[key])),
+          connectNulls: false,
+          showSymbol: false,
+        })),
       ],
     });
     const resize = () => chart.resize();
@@ -103,10 +265,52 @@ function DailyChart({
       window.removeEventListener("resize", resize);
       chart.dispose();
     };
-  }, [rows]);
+  }, [rows, mode, overlays]);
   return (
     <div className="demo-chart">
       <p>조정 확정 일봉 · 검수된 세션 기준, 과거 시점 유효성 미검증</p>
+      <div role="group" aria-label="일봉 차트 형식" className="segment-tabs">
+        <button
+          aria-pressed={mode === "candlestick"}
+          onClick={() => setMode("candlestick")}
+        >
+          캔들
+        </button>
+        <button aria-pressed={mode === "line"} onClick={() => setMode("line")}>
+          종가선
+        </button>
+      </div>
+      <details>
+        <summary>기술지표 오버레이 (저장된 확정봉 기준)</summary>
+        <div
+          className="segment-tabs"
+          role="group"
+          aria-label="기술지표 오버레이"
+        >
+          {overlayKeys.map((key) => (
+            <button
+              key={key}
+              aria-pressed={overlays.includes(key)}
+              disabled={
+                !rows.some((r) => numberOrNull(r.bar?.features[key]) !== null)
+              }
+              onClick={() =>
+                setOverlays((old) =>
+                  old.includes(key)
+                    ? old.filter((k) => k !== key)
+                    : [...old, key],
+                )
+              }
+            >
+              {key}
+            </button>
+          ))}
+        </div>
+      </details>
+      <p>
+        무효화된 저장 세션은 결측으로 표시합니다. 저장되지 않은 세션의 존재
+        여부는 추정하지 않습니다.
+      </p>
       <div
         ref={root}
         role="img"
@@ -135,12 +339,7 @@ function LineHistory({ page }: { page: ApprovedMarketPage }) {
   const rows = useMemo(
     () =>
       [...page.data]
-        .filter(
-          (item) =>
-            localVolume ||
-            (item.source_event_at !== null &&
-              (regularPrice || item.value !== null)),
-        )
+        .filter((item) => localVolume || item.source_event_at !== null)
         .sort((a, b) =>
           (localVolume
             ? a.received_at
@@ -149,21 +348,39 @@ function LineHistory({ page }: { page: ApprovedMarketPage }) {
             localVolume ? b.received_at : (b.source_event_at ?? ""),
           ),
         ),
-    [page.data, localVolume, regularPrice],
+    [page.data, localVolume],
   );
+  // Delayed/unknown provider history is reference evidence, not a continuous
+  // live quote. Never join it to the valid-observation line.
+  const reference =
+    !localVolume &&
+    !regularPrice &&
+    rows.some(
+      (r) =>
+        ["stale", "unknown", "session_closed"].includes(r.quality) &&
+        numberOrNull(r.value) !== null,
+    );
   useEffect(() => {
     if (!root.current || root.current.clientWidth === 0 || rows.length < 2)
       return;
     const chart = echarts.init(root.current, undefined, { renderer: "svg" });
+    const timestamp = (item: ApprovedMarketPage["data"][number]) =>
+      Date.parse(localVolume ? item.received_at : (item.source_event_at ?? ""));
+    const mainValue = (r: ApprovedMarketPage["data"][number]) => {
+      const allowed = regularPrice
+        ? ["valid"]
+        : localVolume
+          ? ["valid", "no_update"]
+          : ["valid", "manual_checked", "no_update"];
+      return allowed.includes(r.quality) ? numberOrNull(r.value) : null;
+    };
     chart.setOption({
       backgroundColor: "transparent",
       animation: false,
+      useUTC: true,
       grid: { top: 18, left: 50, right: 20, bottom: 50 },
       xAxis: {
-        type: "category",
-        data: rows.map((item) =>
-          localVolume ? item.received_at : item.source_event_at,
-        ),
+        type: "time",
         axisLabel: { color: "#96aec8", rotate: 25 },
         axisLine: {
           lineStyle: { color: "#345072" },
@@ -184,19 +401,29 @@ function LineHistory({ page }: { page: ApprovedMarketPage }) {
         {
           type: "line",
           name: page.meta.series_id,
-          data: rows.map((r) =>
-            r.value === null ||
-            (localVolume && !["valid", "no_update"].includes(r.quality)) ||
-            (regularPrice && r.quality !== "valid")
-              ? null
-              : Number(r.value),
-          ),
+          data: rows.map((r) => [timestamp(r), mainValue(r)]),
           showSymbol: rows.length < 20,
           connectNulls: false,
           symbolSize: 5,
           lineStyle: { color: "#72c4a5", width: 2 },
           itemStyle: { color: "#72c4a5" },
         },
+        ...(reference
+          ? [
+              {
+                type: "scatter",
+                name: "지연·미확인 참고값",
+                data: rows
+                  .filter((r) =>
+                    ["stale", "unknown", "session_closed"].includes(r.quality),
+                  )
+                  .map((r) => [timestamp(r), numberOrNull(r.value)]),
+                symbol: "diamond",
+                symbolSize: 8,
+                itemStyle: { color: "#d6a85d" },
+              },
+            ]
+          : []),
       ],
     });
     const resize = () => chart.resize();
@@ -205,7 +432,7 @@ function LineHistory({ page }: { page: ApprovedMarketPage }) {
       window.removeEventListener("resize", resize);
       chart.dispose();
     };
-  }, [page.meta.series_id, rows, localVolume, regularPrice]);
+  }, [page.meta.series_id, rows, localVolume, regularPrice, reference]);
   if (rows.length < 2)
     return (
       <p className="panel-empty">
@@ -223,6 +450,11 @@ function LineHistory({ page }: { page: ApprovedMarketPage }) {
           결측
         </p>
       )}
+      {reference && <p>◆ 지연·미확인 참고값 (연속 시세선에 포함하지 않음)</p>}
+      <p>
+        원본 시각 미확인 값은 표에서 확인합니다. 결측 및 무효화는 선을 연결하지
+        않습니다.
+      </p>
       <div
         ref={root}
         role="img"

@@ -1,5 +1,13 @@
 # Phase 2 트러블슈팅
 
+## TS-02-79 — 경제지표 선택 키 정규화 및 브라우저/타입 회귀 (2026-12-08)
+
+- HTML option without explicit value normalizes trailing whitespace; group ID no longer matched when selecting another source/unit. Reproduced by new Vitest, set explicit value; fix test getByLabelText and required link_status, earlier exact role selector/undefined key TS errors. Final 50 Vitest, tsc/ESLint/build and 3 Chromium tests pass. Fixture/strategy tests still emit localhost dry-run endpoint ECONNREFUSED (no backend attached), no real service proof; Vite chunk warning retained. [R09](../../.ai-context/phases/phase-02/2026-12-08-P2-R09.md).
+
+## TS-02-78 — 시계열 결측 연결·기술지표 오버레이와 품질 근거 (2026-12-08)
+
+- Previously dropped dated null observations and invalidated daily rows, risking bridged gaps; category axis implied equal time spacing and features only textual. Keep known invalidation gaps, time-scale UTC for observations, separate delayed reference scatter, use stored optional features without recomputation. Detail range filter explicitly capped at fetched200, read refresh/error gating and timestamps/unit. Browser mocked 403 hides history chart/table, mobile390 no document overflow. Unknown sessions, complete historical coverage, real backend/browser and global SSE revocation still open. [R09](../../.ai-context/phases/phase-02/2026-12-08-P2-R09.md).
+
 ## TS-02-77 — DRAM 단위 provenance 및 관련 공급원 회귀 검증 (2026-12-08)
 
 - API unit previously lacked per-point unit basis; expose existing unit_basis/source_unit_verified, not new approval or unit conversion. USD/module user-configured, upstream unit independently unverified. Existing oil StreamFailure-only Chart and VIX 10s TTL regression pass, actual natural outage/live recovery and real-time VIX alternative still open. [R08](../../.ai-context/phases/phase-02/2026-12-08-P2-R08.md).

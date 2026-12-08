@@ -427,10 +427,15 @@ a {
   font-size: 11px;
 }
 .segment-tabs .active,
+.segment-tabs button[aria-pressed="true"],
 .category-list .selected {
   border-color: #488bea;
   background: #20406a;
   color: #e1f0ff;
+}
+.segment-tabs button:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 .ratio-grid {
   display: grid;

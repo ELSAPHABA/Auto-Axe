@@ -11,9 +11,10 @@ import {
   getHealth,
   getOfficialEvents,
   hasAuthorizedSession,
+  type ApprovedMarketPage,
   type IndicatorView,
 } from "./api";
-import { useAuthorizedSnapshot } from "./authorized-live";
+import { useAuthorizedSession, useAuthorizedSnapshot } from "./authorized-live";
 import { SnapshotGate, type Delta, type LiveStatus } from "./live";
 import {
   CorporateGuidancePanel,
@@ -29,6 +30,11 @@ const FixtureChart = lazy(() =>
 const ApprovedChart = lazy(() =>
   import("./approved-chart").then((module) => ({
     default: module.ApprovedChart,
+  })),
+);
+const OfficialHistory = lazy(() =>
+  import("./approved-chart").then((module) => ({
+    default: module.OfficialHistory,
   })),
 );
 const CnnPanel = lazy(() =>
@@ -238,7 +244,7 @@ function IndicatorCard({ row }: { row: IndicatorView }) {
         {selected === null ? (
           <span className="data-status">unavailable</span>
         ) : point ? (
-          <span className="data-status">{point.quality}</span>
+          <span className="data-status">저장 관측 · {point.quality}</span>
         ) : (
           <DataStatus row={row} />
         )}
@@ -288,7 +294,15 @@ function IndicatorCard({ row }: { row: IndicatorView }) {
       <span className="indicator-frequency">
         {twoYear && selected === "UST_2Y_TREASURY" ? "1d" : row.cadence}
       </span>
-      {(row.category === "market" || point) && (
+      {point?.collector_status && (
+        <p className="indicator-note">수집 상태: {point.collector_status}</p>
+      )}
+      {row.indicator_id.startsWith("DRAM_DDR5_") && point && (
+        <p className="indicator-note">
+          USD/module 사용자 지정 · 공급자 단위 미확인
+        </p>
+      )}
+      {(row.category === "market" || point || row.category === "equities") && (
         <Link
           className="indicator-detail-link"
           to={"/market/" + encodeURIComponent(sourceId ?? row.indicator_id)}
@@ -742,109 +756,114 @@ function OfficialEventsPanel() {
           이 계정에 제공 가능한 승인된 공식 관측값이 없습니다.
         </p>
       ) : (
-        <div className="official-events-table-wrap">
-          <table className="official-events-table">
-            <thead>
-              <tr>
-                <th scope="col">지표</th>
-                <th scope="col">Actual</th>
-                <th scope="col">Forecast</th>
-                <th scope="col">Revision</th>
-                <th scope="col">예정 (UTC / 원본 날짜)</th>
-                <th scope="col">동일 기간 일정 근거</th>
-                <th scope="col">실제 발표 (UTC)</th>
-                <th scope="col">개정별 최초 관측 (UTC)</th>
-                <th scope="col">원본</th>
-              </tr>
-            </thead>
-            <tbody>
-              {events.data.data.map((event) => (
-                <tr
-                  key={
-                    event.source_id +
-                    ":" +
-                    event.event_key +
-                    ":" +
-                    event.revision
-                  }
-                >
-                  <td>
-                    {event.calendar?.title ?? event.event_key}
-                    {event.rate_kind && (
-                      <div>
-                        {
-                          {
-                            target_lower: "정책 목표 하단",
-                            target_upper: "정책 목표 상단",
-                            policy_rate: "정책금리 관측값",
-                            market_effective_rate: "시장 실효금리",
-                          }[event.rate_kind]
-                        }
-                        {" · "}
-                        {event.rate_date_role === "decision_date"
-                          ? "결정일"
-                          : "관측일"}
-                        : {event.rate_reference_date ?? "미확인"}
-                        {" · 발효일: "}
-                        {event.rate_effective_date ?? "미확인"}
-                      </div>
-                    )}
-                  </td>
-                  <td>
-                    {event.actual ?? "—"} {event.unit}
-                  </td>
-                  <td>{event.forecast ?? "—"}</td>
-                  <td>{event.revision}</td>
-                  <td>
-                    {event.scheduled_at ??
-                      (event.calendar?.date_only
-                        ? event.calendar.date_only + " (시간 미확인)"
-                        : "—")}
-                  </td>
-                  <td>
-                    {event.period_match ? (
-                      <>
-                        <a
-                          href={event.period_match.source_url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                        >
-                          {event.period_match.scheduled_at ??
-                            event.period_match.date_only ??
-                            "공식 일정"}
-                        </a>
-                        <div>동일 기간 참조 · 실제 발표 시각 아님</div>
-                      </>
-                    ) : event.link_status === "ambiguous" ? (
-                      "복수 후보 — 미확정"
-                    ) : event.link_status === "context_incomplete" ? (
-                      "일정 근거 불완전"
-                    ) : (
-                      "—"
-                    )}
-                  </td>
-                  <td>{event.released_at ?? "—"}</td>
-                  <td>{event.first_seen_at}</td>
-                  <td>
-                    <a
-                      href={event.source_url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                    >
-                      {event.source_id}
-                    </a>
-                    {event.fred_realtime_start && event.fred_realtime_end && (
-                      <div>
-                        FRED 조회 범위: {event.fred_realtime_start} ~{" "}
-                        {event.fred_realtime_end} (발표 시각 아님)
-                      </div>
-                    )}
-                  </td>
+        <>
+          <Suspense fallback={<p role="status">경제 지표 그래프 로딩 중…</p>}>
+            <OfficialHistory page={events.data} />
+          </Suspense>
+          <div className="official-events-table-wrap">
+            <table className="official-events-table">
+              <thead>
+                <tr>
+                  <th scope="col">지표</th>
+                  <th scope="col">Actual</th>
+                  <th scope="col">Forecast</th>
+                  <th scope="col">Revision</th>
+                  <th scope="col">예정 (UTC / 원본 날짜)</th>
+                  <th scope="col">동일 기간 일정 근거</th>
+                  <th scope="col">실제 발표 (UTC)</th>
+                  <th scope="col">개정별 최초 관측 (UTC)</th>
+                  <th scope="col">원본</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+              </thead>
+              <tbody>
+                {events.data.data.map((event) => (
+                  <tr
+                    key={
+                      event.source_id +
+                      ":" +
+                      event.event_key +
+                      ":" +
+                      event.revision
+                    }
+                  >
+                    <td>
+                      {event.calendar?.title ?? event.event_key}
+                      {event.rate_kind && (
+                        <div>
+                          {
+                            {
+                              target_lower: "정책 목표 하단",
+                              target_upper: "정책 목표 상단",
+                              policy_rate: "정책금리 관측값",
+                              market_effective_rate: "시장 실효금리",
+                            }[event.rate_kind]
+                          }
+                          {" · "}
+                          {event.rate_date_role === "decision_date"
+                            ? "결정일"
+                            : "관측일"}
+                          : {event.rate_reference_date ?? "미확인"}
+                          {" · 발효일: "}
+                          {event.rate_effective_date ?? "미확인"}
+                        </div>
+                      )}
+                    </td>
+                    <td>
+                      {event.actual ?? "—"} {event.unit}
+                    </td>
+                    <td>{event.forecast ?? "—"}</td>
+                    <td>{event.revision}</td>
+                    <td>
+                      {event.scheduled_at ??
+                        (event.calendar?.date_only
+                          ? event.calendar.date_only + " (시간 미확인)"
+                          : "—")}
+                    </td>
+                    <td>
+                      {event.period_match ? (
+                        <>
+                          <a
+                            href={event.period_match.source_url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                          >
+                            {event.period_match.scheduled_at ??
+                              event.period_match.date_only ??
+                              "공식 일정"}
+                          </a>
+                          <div>동일 기간 참조 · 실제 발표 시각 아님</div>
+                        </>
+                      ) : event.link_status === "ambiguous" ? (
+                        "복수 후보 — 미확정"
+                      ) : event.link_status === "context_incomplete" ? (
+                        "일정 근거 불완전"
+                      ) : (
+                        "—"
+                      )}
+                    </td>
+                    <td>{event.released_at ?? "—"}</td>
+                    <td>{event.first_seen_at}</td>
+                    <td>
+                      <a
+                        href={event.source_url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        {event.source_id}
+                      </a>
+                      {event.fred_realtime_start && event.fred_realtime_end && (
+                        <div>
+                          FRED 조회 범위: {event.fred_realtime_start} ~{" "}
+                          {event.fred_realtime_end} (발표 시각 아님)
+                        </div>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
       )}
     </section>
   );
@@ -1037,21 +1056,60 @@ export function IndicatorsPage() {
   );
 }
 
+type HistoryRange = "all" | "1" | "30" | "90" | "365";
+
+export function withinHistoryRange(
+  page: ApprovedMarketPage,
+  range: HistoryRange,
+): ApprovedMarketPage {
+  if (range === "all") return page;
+  const end = Date.parse(page.meta.as_of);
+  const start = end - Number(range) * 86_400_000;
+  return {
+    ...page,
+    data: page.data.filter((point) => {
+      const day =
+        point.bar?.session_date ??
+        (page.meta.series_id.endsWith("_DAILY_OHLCV") ? point.event_key : null);
+      const stamp = Date.parse(
+        day ??
+          (page.meta.series_id.startsWith("US_STOCK_DAILY_CUM_VOLUME_1S_")
+            ? point.received_at
+            : (point.source_event_at ?? "")),
+      );
+      return Number.isFinite(stamp) && stamp >= start && stamp <= end;
+    }),
+  };
+}
+
 export function MarketDetailPage() {
   const { instrumentId } = useParams();
+  return <MarketDetail key={instrumentId} instrumentId={instrumentId} />;
+}
+
+function MarketDetail({ instrumentId }: { instrumentId?: string }) {
   const dashboard = useDashboard();
-  const session = useQuery({
-    queryKey: ["auth", "session"],
-    queryFn: hasAuthorizedSession,
-    retry: false,
-    staleTime: 30_000,
-  });
+  const session = useAuthorizedSession();
+  const [range, setRange] = useState<HistoryRange>("all");
   const history = useQuery({
-    queryKey: ["authorized", "history", instrumentId],
-    queryFn: () => getApprovedMarketSeries(instrumentId!),
-    enabled: session.data === true && !session.isError && !!instrumentId,
+    queryKey: ["authorized", "history", instrumentId, "detail"],
+    queryFn: async () => {
+      const page = await getApprovedMarketSeries(instrumentId!);
+      if (page.meta?.series_id !== instrumentId || !Array.isArray(page.data))
+        throw new Error("시계열 계약 불일치");
+      return page;
+    },
+    enabled:
+      session.data === true &&
+      !session.isError &&
+      !!instrumentId &&
+      instrumentId !== "FIXTURE_PRICE",
     retry: false,
+    refetchInterval: 15_000,
   });
+  const visible = history.data
+    ? withinHistoryRange(history.data, range)
+    : undefined;
   const data = dashboard.data?.pages.flatMap((p) => p.data) ?? [];
   const selected = data.find((row) => row.indicator_id === instrumentId);
   return (
@@ -1080,7 +1138,8 @@ export function MarketDetailPage() {
           </Suspense>
         ) : session.data !== true || session.isError ? (
           <p className="panel-empty">
-            시세 내역은 인증 및 원본 재배포 권한이 확인된 경우에만 조회합니다.
+            시세 내역은 인증 및 해당 계정의 열람 권한이 확인된 경우에만
+            조회합니다.
           </p>
         ) : history.isPending ? (
           <p className="panel-empty" role="status">
@@ -1094,25 +1153,80 @@ export function MarketDetailPage() {
           <p className="panel-empty">승인된 관측값이 없습니다.</p>
         ) : (
           <>
-            <Suspense fallback={<p>승인된 차트 로딩 중…</p>}>
-              <ApprovedChart page={history.data} />
-            </Suspense>
+            <p className="indicator-note">
+              승인된 저장 관측값 · {history.data.meta.source_id} ·{" "}
+              {history.data.meta.unit}
+              {" · 조회 기준 (UTC): "}
+              {history.data.meta.as_of}
+            </p>
+            <div
+              className="segment-tabs"
+              role="group"
+              aria-label="저장 이력 기간"
+            >
+              {(
+                [
+                  ["1", "1일"],
+                  ["30", "30일"],
+                  ["90", "90일"],
+                  ["365", "1년"],
+                  ["all", "조회 전체"],
+                ] as const
+              ).map(([key, label]) => (
+                <button
+                  key={key}
+                  aria-pressed={range === key}
+                  onClick={() => setRange(key)}
+                >
+                  {label}
+                </button>
+              ))}
+              <button
+                disabled={history.isFetching}
+                onClick={() => void history.refetch()}
+              >
+                저장 이력 새로고침
+              </button>
+            </div>
+            <p className="indicator-note">
+              최대 최근 200건 내 기간 필터 · 전체 기간 수집을 보장하지 않음 ·
+              원본 시각 미확인 값은 조회 전체에서 확인
+            </p>
+            <p role="status">
+              표시 {visible?.data.length ?? 0} / 조회 {history.data.data.length}
+              건
+            </p>
+            {visible && visible.data.length > 0 ? (
+              <Suspense fallback={<p>승인된 차트 로딩 중…</p>}>
+                <ApprovedChart page={visible} />
+              </Suspense>
+            ) : (
+              <p className="panel-empty">선택 기간의 관측값이 없습니다.</p>
+            )}
             <div className="official-events-table-wrap">
               <table className="official-events-table">
                 <thead>
                   <tr>
                     <th scope="col">원본 시각 (UTC)</th>
+                    <th scope="col">수신 시각 (UTC)</th>
+                    <th scope="col">조회 가능 시각 (UTC)</th>
                     <th scope="col">값</th>
                     <th scope="col">품질</th>
                     <th scope="col">개정</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {history.data.data.map((point) => (
+                  {visible?.data.map((point) => (
                     <tr key={point.event_key + ":" + point.revision}>
                       <td>{point.source_event_at ?? "원본 시각 미확인"}</td>
+                      <td>{point.received_at}</td>
+                      <td>{point.available_at}</td>
                       <td>
                         {point.value ?? "—"} {history.data.meta.unit}
+                        {point.unit_basis === "user_configured" &&
+                          point.source_unit_verified === false && (
+                            <div>사용자 지정 단위 · 원본 미확인</div>
+                          )}
                       </td>
                       <td>{point.quality}</td>
                       <td>{point.revision}</td>
