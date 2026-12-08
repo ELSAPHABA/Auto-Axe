@@ -1,5 +1,6 @@
 """Point-in-time calendar and evidence-based expiration classification."""
 
+import re
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from decimal import Decimal
@@ -82,6 +83,26 @@ class FredRealtimeWindow:
 
 
 @dataclass(frozen=True)
+class PolicyReviewEvidence:
+    review_id: str
+    candidate_hash: str
+    document_sha256: str
+    effective_date: date | None = None
+
+    def __post_init__(self) -> None:
+        from uuid import UUID
+
+        UUID(self.review_id)
+        if self.effective_date is not None and type(self.effective_date) is not date:
+            raise ValueError("invalid effective date")
+        if any(
+            not re.fullmatch(r"[0-9a-f]{64}", value)
+            for value in (self.candidate_hash, self.document_sha256)
+        ):
+            raise ValueError("invalid policy review evidence")
+
+
+@dataclass(frozen=True)
 class EventRevision:
     event_key: str
     source_id: str
@@ -97,6 +118,7 @@ class EventRevision:
     source_url: str
     calendar: CalendarEvidence | None = None
     fred_realtime_window: FredRealtimeWindow | None = None
+    policy_review: PolicyReviewEvidence | None = None
 
     def __post_init__(self) -> None:
         for stamp in (self.first_seen_at, self.available_at, self.scheduled_at, self.released_at):
@@ -112,6 +134,13 @@ class EventRevision:
             raise ValueError("invalid FRED real-time context")
         if self.revision <= 0 or not self.event_key or not self.source_url.startswith("https://"):
             raise ValueError("invalid event evidence")
+        if self.policy_review is not None and (
+            self.source_id != "boj"
+            or self.calendar is not None
+            or self.event_key.partition(":")[0]
+            not in ("BOJ_POLICY_TARGET_LOWER", "BOJ_POLICY_TARGET_UPPER")
+        ):
+            raise ValueError("invalid policy review scope")
         if self.calendar is not None and (
             self.unit != "event"
             or self.actual is not None

@@ -168,6 +168,8 @@ class PolicyDecision(CapturedDocument):
     decision_date: date
     low: str
     high: str
+    # Only an independently reviewed explicit date, never inferred from the URL.
+    effective_date: date | None = None
 
     @model_validator(mode="after")
     def valid_policy(self) -> "PolicyDecision":
@@ -175,6 +177,8 @@ class PolicyDecision(CapturedDocument):
             raise ValueError("BOJ document/date mismatch")
         if self.decision_date > self.first_seen_at.date():
             raise ValueError("future decision")
+        if self.effective_date is not None and self.effective_date < self.decision_date:
+            raise ValueError("effective date precedes decision")
         low, high = Decimal(decimal_string(self.low)), Decimal(decimal_string(self.high))
         if not Decimal("-10") <= low <= high <= Decimal("100"):
             raise ValueError("invalid policy rate bounds")

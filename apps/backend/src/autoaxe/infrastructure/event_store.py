@@ -14,7 +14,12 @@ from psycopg import Connection
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
-from autoaxe.domain.calendars import CalendarEvidence, EventRevision, FredRealtimeWindow
+from autoaxe.domain.calendars import (
+    CalendarEvidence,
+    EventRevision,
+    FredRealtimeWindow,
+    PolicyReviewEvidence,
+)
 from autoaxe.domain.canonical import canonical_sha256
 from autoaxe.domain.economic_linkage import LinkResult, actual_identity, link_actuals
 from autoaxe.domain.types import utc_datetime
@@ -72,6 +77,50 @@ def persist_event(
         and expected_permission_version != permission_version
     ):
         raise PermissionDenied("official source approval changed during collection")
+    if event.source_id == "boj" and event.event_key.partition(":")[0] in (
+        "BOJ_POLICY_TARGET_LOWER",
+        "BOJ_POLICY_TARGET_UPPER",
+    ):
+        proof = event.policy_review
+        if proof is None:
+            raise PermissionDenied("independent policy review required")
+        review = conn.execute(
+            """SELECT candidate,candidate_hash,reviewed_at
+               FROM ops.official_document_reviews
+               WHERE id=%s AND source_id='boj' AND permission_version=%s""",
+            (proof.review_id, permission_version),
+        ).fetchone()
+        if (
+            not review
+            or canonical_sha256(review[0]) != proof.candidate_hash
+            or review[1] != proof.candidate_hash
+        ):
+            raise PermissionDenied("policy review evidence mismatch")
+        candidate = review[0]
+        endpoint, _, day = event.event_key.partition(":")
+        bound = "low" if endpoint.endswith("_LOWER") else "high"
+        if (
+            candidate.get("kind") != "boj_policy"
+            or candidate.get("decision_date") != day
+            or candidate.get("source_url") != event.source_url
+            or candidate.get("document_sha256") != proof.document_sha256
+            or candidate.get("effective_date")
+            != (proof.effective_date.isoformat() if proof.effective_date else None)
+            or event.actual != candidate.get(bound)
+            or event.unit != "percent"
+            or event.scheduled_at is not None
+            or event.forecast is not None
+            or event.previous is not None
+            or event.first_seen_at != datetime.fromisoformat(candidate["first_seen_at"])
+            or event.released_at
+            != (
+                datetime.fromisoformat(candidate["issued_at"])
+                if candidate.get("issued_at")
+                else None
+            )
+            or not event.first_seen_at <= review[2] <= event.available_at
+        ):
+            raise PermissionDenied("policy review candidate mismatch")
     data: dict[str, Any] = {
         "scheduled_at": event.scheduled_at.isoformat() if event.scheduled_at else None,
         "released_at": event.released_at.isoformat() if event.released_at else None,
@@ -87,6 +136,12 @@ def persist_event(
             "date_only": event.calendar.date_only.isoformat() if event.calendar.date_only else None,
             "status": event.calendar.status,
         }
+    if event.policy_review is not None:
+        # Document content changes are meaningful, even at an unchanged rate.
+        # Review ID and receipt timestamps are not economic content identity.
+        data["policy_document_sha256"] = event.policy_review.document_sha256
+        if event.policy_review.effective_date is not None:
+            data["policy_effective_date"] = event.policy_review.effective_date.isoformat()
     content_hash = canonical_sha256(data)
     with conn.cursor(row_factory=dict_row) as cur:
         previous = cur.execute(
@@ -127,6 +182,20 @@ def persist_event(
                 {
                     "content_hash": content_hash,
                     "permission_version": permission_version,
+                    **(
+                        {
+                            "policy_review": {
+                                "review_id": event.policy_review.review_id,
+                                "candidate_hash": event.policy_review.candidate_hash,
+                                "document_sha256": event.policy_review.document_sha256,
+                                "effective_date": event.policy_review.effective_date.isoformat()
+                                if event.policy_review.effective_date is not None
+                                else None,
+                            },
+                        }
+                        if event.policy_review is not None
+                        else {}
+                    ),
                     **({"calendar": data["calendar"]} if event.calendar is not None else {}),
                     **(
                         {
@@ -157,6 +226,7 @@ def _event_from_row(row: dict[str, Any]) -> EventRevision:
             metadata["status"],
         )
     window = row["provenance"].get("fred_realtime_window")
+    review = row["provenance"].get("policy_review")
     return EventRevision(
         row["event_uid"],
         row["source_id"],
@@ -173,6 +243,14 @@ def _event_from_row(row: dict[str, Any]) -> EventRevision:
         calendar,
         FredRealtimeWindow(date.fromisoformat(window["start"]), date.fromisoformat(window["end"]))
         if window is not None
+        else None,
+        PolicyReviewEvidence(
+            review["review_id"],
+            review["candidate_hash"],
+            review["document_sha256"],
+            date.fromisoformat(review["effective_date"]) if review.get("effective_date") else None,
+        )
+        if review is not None
         else None,
     )
 

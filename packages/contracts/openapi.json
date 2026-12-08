@@ -6885,6 +6885,28 @@
               }
             ]
           },
+          "policy_document_sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Policy Document Sha256"
+          },
+          "policy_review_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Policy Review Id"
+          },
           "previous": {
             "anyOf": [
               {
@@ -6895,6 +6917,62 @@
               }
             ],
             "title": "Previous"
+          },
+          "rate_date_role": {
+            "anyOf": [
+              {
+                "enum": [
+                  "decision_date",
+                  "observation_date"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rate Date Role"
+          },
+          "rate_effective_date": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rate Effective Date"
+          },
+          "rate_kind": {
+            "anyOf": [
+              {
+                "enum": [
+                  "target_lower",
+                  "target_upper",
+                  "policy_rate",
+                  "market_effective_rate"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rate Kind"
+          },
+          "rate_reference_date": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rate Reference Date"
           },
           "reference_period": {
             "anyOf": [

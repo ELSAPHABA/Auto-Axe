@@ -327,6 +327,10 @@ function setup(
                                   "https://fred.stlouisfed.org/series/DFEDTARL",
                                 fred_realtime_start: "2026-11-27",
                                 fred_realtime_end: "2026-11-27",
+                                rate_kind: "target_lower",
+                                rate_date_role: "observation_date",
+                                rate_reference_date: "2026-11-26",
+                                rate_effective_date: null,
                               },
                             ],
                             meta: {
@@ -517,6 +521,9 @@ test("only authorized, permission-gated official events appear separately", asyn
   ).toBeVisible();
   expect(screen.getByText("321.75 index")).toBeVisible();
   expect(screen.getByText(/FRED 조회 범위:.*발표 시각 아님/)).toBeVisible();
+  expect(
+    screen.getByText(/정책 목표 하단.*관측일:.*발효일:.*미확인/),
+  ).toBeVisible();
   expect(
     screen.getByRole("columnheader", { name: "개정별 최초 관측 (UTC)" }),
   ).toBeVisible();

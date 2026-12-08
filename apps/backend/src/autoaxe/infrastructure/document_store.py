@@ -10,7 +10,7 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from pydantic import TypeAdapter
 
-from autoaxe.domain.calendars import EventRevision
+from autoaxe.domain.calendars import EventRevision, PolicyReviewEvidence
 from autoaxe.domain.canonical import canonical_sha256
 from autoaxe.domain.reviewed_documents import CompanyGuidance, PolicyDecision, ReviewedDocument
 from autoaxe.domain.types import utc_datetime
@@ -21,7 +21,11 @@ ADAPTER: TypeAdapter[PolicyDecision | CompanyGuidance] = TypeAdapter(ReviewedDoc
 
 
 def candidate_payload(candidate: PolicyDecision | CompanyGuidance) -> dict[str, Any]:
-    return candidate.model_dump(mode="json")
+    payload = candidate.model_dump(mode="json")
+    # Preserve all historical candidate hashes when the new field is unknown.
+    if isinstance(candidate, PolicyDecision) and candidate.effective_date is None:
+        payload.pop("effective_date", None)
+    return payload
 
 
 def source_of(candidate: PolicyDecision | CompanyGuidance) -> str:
@@ -123,6 +127,12 @@ def promote_review(conn: Connection[Any], review_id: str) -> str:
                     "percent",
                     1,
                     candidate.source_url,
+                    policy_review=PolicyReviewEvidence(
+                        str(review_id),
+                        review["candidate_hash"],
+                        candidate.document_sha256,
+                        candidate.effective_date,
+                    ),
                 ),
                 expected_permission_version=version,
             )

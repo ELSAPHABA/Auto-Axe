@@ -11,6 +11,7 @@ from autoaxe.adapters.contracts import Contract, Identifier, UtcTime
 from autoaxe.domain.calendars import EventRevision
 from autoaxe.domain.economic_linkage import LinkResult, LinkStatus
 from autoaxe.domain.owner_access import is_configured_owner
+from autoaxe.domain.policy_rates import DateRole, RateKind, rate_identity
 from autoaxe.entrypoints.auth import SESSION_COOKIE
 from autoaxe.entrypoints.auth import _dsn as identity_dsn
 from autoaxe.infrastructure.event_store import query_event_links, query_events
@@ -58,10 +59,17 @@ class OfficialEventView(Contract):
     period_match: OfficialPeriodMatch | None = None
     fred_realtime_start: date | None = None
     fred_realtime_end: date | None = None
+    rate_kind: RateKind | None = None
+    rate_date_role: DateRole | None = None
+    rate_reference_date: date | None = None
+    rate_effective_date: date | None = None
+    policy_document_sha256: str | None = None
+    policy_review_id: str | None = None
 
 
 def event_view(event: EventRevision, link: LinkResult) -> OfficialEventView:
     match = link.schedule
+    rate = rate_identity(event)
     return OfficialEventView(
         event_key=event.event_key,
         source_id=event.source_id,
@@ -75,6 +83,12 @@ def event_view(event: EventRevision, link: LinkResult) -> OfficialEventView:
         first_seen_at=event.first_seen_at,
         available_at=event.available_at,
         source_url=event.source_url,
+        rate_kind=rate.kind if rate else None,
+        rate_date_role=rate.date_role if rate else None,
+        rate_reference_date=rate.reference_date if rate else None,
+        rate_effective_date=event.policy_review.effective_date if event.policy_review else None,
+        policy_document_sha256=event.policy_review.document_sha256 if event.policy_review else None,
+        policy_review_id=event.policy_review.review_id if event.policy_review else None,
         fred_realtime_start=event.fred_realtime_window.start
         if event.fred_realtime_window
         else None,

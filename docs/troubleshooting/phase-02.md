@@ -1,5 +1,13 @@
 # Phase 2 트러블슈팅
 
+## TS-02-71 — BOJ 목표금리 원본 검수 연결 및 개정 검증 (2026-12-08)
+
+- BOJ promoted targets lacked direct review provenance and application persistence did not enforce independent review. Add exact current-grant review/candidate hash, rendered document SHA and optional reviewed effective date checks; preserve prior records, existing candidate hashes without explicit date, and separate target endpoints. PG17 denies missing review and forged rate with valid review ID; correction preserves old PIT and does not invent effective date. Initial new integration failed httpx.StreamConsumed because mock response used pre-consumed content; changed mock to ByteStream, not production raw capture. Final related27 pass, nonintegration679, frontend45. Actual BOJ candidate not reviewed in this session. [R05](../../.ai-context/phases/phase-02/2026-12-08-P2-R05.md).
+
+## TS-02-70 — 정책 목표·실효금리와 관측일·결정일·발효일 혼동 (2026-12-08)
+
+- FRED daily target endpoints, BoE/ECB daily observations and BOJ realized call rate must not infer decision/effective date. Exact source/unit classification, separate API date roles, optional BOJ reviewed effective date and UI labels. No inferred release time or rate midpoint. Synthetic PG17 and frontend tests passed; direct Fed/FOMC, BoE/MPC, ECB decision documents and actual effective/publication evidence still unverified. [R05](../../.ai-context/phases/phase-02/2026-12-08-P2-R05.md).
+
 ## TS-02-69 — 공식 경제지표 중복 반환 시 관측시각 불일치 및 과거 개정 역전 (2026-12-08)
 
 - Duplicate semantic event returned new incoming observation timestamps although DB retained earlier revision; changed delayed observation could acquire a higher revision with regressed availability. Return stored original event on duplicate; reject regressing first_seen_at/available_at for changed observations, atomic batch rollback via existing official circuit. FRED realtime_start/end date-only context persisted separately in existing provenance, not content hash or inferred publication. New PG17 test covers 9 identities +6 revisions, repeated identical receipts, PIT before correction and rejected delayed correction. Existing rights policy preserved. Final focused53 pass, full nonintegration678, web45. Actual historical ALFRED data and operating DB unverified. [R04](../../.ai-context/phases/phase-02/2026-12-08-P2-R04.md).

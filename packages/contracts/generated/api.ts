@@ -3433,8 +3433,20 @@ export interface components {
             /** Metric Id */
             metric_id?: string | null;
             period_match?: components["schemas"]["OfficialPeriodMatch"] | null;
+            /** Policy Document Sha256 */
+            policy_document_sha256?: string | null;
+            /** Policy Review Id */
+            policy_review_id?: string | null;
             /** Previous */
             previous: string | null;
+            /** Rate Date Role */
+            rate_date_role?: ("decision_date" | "observation_date") | null;
+            /** Rate Effective Date */
+            rate_effective_date?: string | null;
+            /** Rate Kind */
+            rate_kind?: ("target_lower" | "target_upper" | "policy_rate" | "market_effective_rate") | null;
+            /** Rate Reference Date */
+            rate_reference_date?: string | null;
             /** Reference Period */
             reference_period?: string | null;
             /** Released At */

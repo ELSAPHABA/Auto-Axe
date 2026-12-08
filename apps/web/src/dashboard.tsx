@@ -755,7 +755,28 @@ function OfficialEventsPanel() {
                     event.revision
                   }
                 >
-                  <td>{event.calendar?.title ?? event.event_key}</td>
+                  <td>
+                    {event.calendar?.title ?? event.event_key}
+                    {event.rate_kind && (
+                      <div>
+                        {
+                          {
+                            target_lower: "정책 목표 하단",
+                            target_upper: "정책 목표 상단",
+                            policy_rate: "정책금리 관측값",
+                            market_effective_rate: "시장 실효금리",
+                          }[event.rate_kind]
+                        }
+                        {" · "}
+                        {event.rate_date_role === "decision_date"
+                          ? "결정일"
+                          : "관측일"}
+                        : {event.rate_reference_date ?? "미확인"}
+                        {" · 발효일: "}
+                        {event.rate_effective_date ?? "미확인"}
+                      </div>
+                    )}
+                  </td>
                   <td>
                     {event.actual ?? "—"} {event.unit}
                   </td>
