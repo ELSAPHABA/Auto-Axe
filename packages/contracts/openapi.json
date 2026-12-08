@@ -276,6 +276,28 @@
             ],
             "title": "Source Event At"
           },
+          "source_unit_verified": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Unit Verified"
+          },
+          "unit_basis": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unit Basis"
+          },
           "value": {
             "anyOf": [
               {
@@ -2413,6 +2435,19 @@
               }
             ],
             "title": "Archive Format"
+          },
+          "captured_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "pattern": "Z$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Captured At"
           },
           "current_lower_bp": {
             "title": "Current Lower Bp",

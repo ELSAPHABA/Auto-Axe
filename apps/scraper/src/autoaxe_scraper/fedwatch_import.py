@@ -125,8 +125,23 @@ def pinned_capture(
     return candidate, captured
 
 
-def stage_once(broker: TLSBroker, candidate: dict[str, Any]) -> tuple[str, str | None]:
+def stage_once(
+    broker: TLSBroker, candidate: dict[str, Any], *, captured: datetime | None = None
+) -> tuple[str, str | None]:
     """Existing scheduled job and mTLS lease required; quarantine only."""
+    if captured is not None:
+        if (
+            captured.utcoffset() is None
+            or not timedelta() <= datetime.now(UTC) - captured <= MAX_CAPTURE_AGE
+        ):
+            raise ValueError("CME capture expired or future")
+        candidate = {
+            **candidate,
+            "details": {
+                **candidate["details"],
+                "captured_at": captured.astimezone(UTC).isoformat(),
+            },
+        }
     lease = broker.post(BROKER_PATH + "/claim", {"source_id": SOURCE, "lease_seconds": 30})
     if lease is None:
         return "no_scheduled_approved_job", None
@@ -180,7 +195,7 @@ def main() -> None:
             os.environ["AUTOAXE_SCRAPER_CERT"],
             os.environ["AUTOAXE_SCRAPER_KEY"],
         )
-        status, job_id = stage_once(broker, candidate)
+        status, job_id = stage_once(broker, candidate, captured=captured)
     except Exception:
         # Never print connection strings, job lease keys, cert paths or provider URLs.
         raise SystemExit("verified CME capture import blocked; inspect broker privately") from None

@@ -332,7 +332,10 @@ export function FedWatchCard() {
       ? archive.data?.data[0]
       : undefined;
   const archiveDay = fallback?.fedwatch?.snapshot_date;
-  const directDay = primary?.received_at.slice(0, 10);
+  const captureDay = primary?.fedwatch?.captured_at?.slice(0, 10);
+  // Legacy rows only establish a receipt upper bound, not a capture date.
+  const receiptDay = primary?.received_at.slice(0, 10);
+  const directDay = captureDay ?? receiptDay;
   const primaryFailed =
     history.isError ||
     ["unknown", "blocked", "schema_error"].includes(
@@ -405,6 +408,16 @@ export function FedWatchCard() {
           )}
           {!useArchive && primaryFailed && (
             <p role="status">직접 수집 실패 · 마지막 검수 데이터입니다.</p>
+          )}
+          {!useArchive && (
+            <p className="indicator-note">
+              직접 수집 완료 (UTC):{" "}
+              {distribution.captured_at ?? "미확인 (기존 수신 기록만 존재)"}
+              {" · 공급자 발표 시각 아님"}
+              {!captureDay &&
+                archiveDay &&
+                " · 아카이브와 실제 수집일 순서 미확인"}
+            </p>
           )}
           <p>
             인하 {meeting.cut}% · 동결 {meeting.hold}% · 인상 {meeting.hike}%

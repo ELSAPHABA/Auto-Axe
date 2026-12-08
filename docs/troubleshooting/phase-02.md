@@ -1,5 +1,13 @@
 # Phase 2 트러블슈팅
 
+## TS-02-77 — DRAM 단위 provenance 및 관련 공급원 회귀 검증 (2026-12-08)
+
+- API unit previously lacked per-point unit basis; expose existing unit_basis/source_unit_verified, not new approval or unit conversion. USD/module user-configured, upstream unit independently unverified. Existing oil StreamFailure-only Chart and VIX 10s TTL regression pass, actual natural outage/live recovery and real-time VIX alternative still open. [R08](../../.ai-context/phases/phase-02/2026-12-08-P2-R08.md).
+
+## TS-02-76 — FedWatch 수집 완료시각과 브로커 수신시각 혼동 (2026-12-08)
+
+- Direct snapshot ordering formerly used receipt, including delayed reimports. Optional UTC captured_at from completed worker or pinned original, enforce receipt age <=24h and unchanged review/permission/hash fences; known capture order and archive day comparison, legacy absence explicitly unknown. Provider source_event_at remains null. PG17 scheduler regression and real pinned artifact replay pass. Initial heartbeat mock lacked details, fixed mock not production validation; uv absent and formatting corrected. No new CME request/operating write. [R08](../../.ai-context/phases/phase-02/2026-12-08-P2-R08.md).
+
 ## TS-02-75 — 상품별 거래일 DTE 근거 표기 및 UI 행 식별 (2026-12-08)
 
 - API previously returned session count without associated reviewed calendar availability/evidence; evidence React key could collide across families. Add optional supporting calendar review time/reference only when exact product calendar supports non-null DTE, distinguish date-only ET countdown from intraday, include source/family in row key. Real disposable PG17 test confirms pending/triple/quadruple/conflict, calendar count mismatch, historical cutoff and current permission revocation. Related50, backend679, web45 pass; actual contract calendars still unverified. [R07](../../.ai-context/phases/phase-02/2026-12-08-P2-R07.md).

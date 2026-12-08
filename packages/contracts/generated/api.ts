@@ -1001,6 +1001,10 @@ export interface components {
             revision: number;
             /** Source Event At */
             source_event_at: string | null;
+            /** Source Unit Verified */
+            source_unit_verified?: boolean | null;
+            /** Unit Basis */
+            unit_basis?: string | null;
             /** Value */
             value: string | null;
         };
@@ -1745,6 +1749,8 @@ export interface components {
         FedWatchDistribution: {
             /** Archive Format */
             archive_format?: string | null;
+            /** Captured At */
+            captured_at?: string | null;
             /** Current Lower Bp */
             current_lower_bp: number;
             /** Current Upper Bp */

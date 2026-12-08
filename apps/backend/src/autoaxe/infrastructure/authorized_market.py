@@ -72,6 +72,9 @@ def authorized_observations(
                  ORDER BY o.source_event_key,o.revision DESC
                )
                SELECT * FROM visible ORDER BY
+                  CASE WHEN %s THEN
+                    COALESCE((metadata->'fedwatch'->>'captured_at')::timestamptz, received_at)
+                  END DESC NULLS LAST,
                   CASE WHEN %s THEN source_event_key END DESC NULLS LAST, partition_at DESC,
                   series_version DESC,observation_id DESC LIMIT %s""",
             (
@@ -91,6 +94,7 @@ def authorized_observations(
                     "BRENT_YAHOO_FUTURES_HISTORY",
                 },
                 row[9],
+                series_id == "US_FED_RATE_PROBABILITY",
                 series_id
                 in {"NVDA_DAILY_OHLCV", "QLD_DAILY_OHLCV", "US_FED_RATE_PROBABILITY_ARCHIVE"},
                 limit,

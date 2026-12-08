@@ -103,6 +103,13 @@ def test_only_broker_claim_heartbeat_quarantine_and_no_retry():
     ]
     assert broker.requests[-1][1]["candidates"] == [sample]
     assert broker.requests[-1][1]["source_id"] == importer.SOURCE
+    stamped = Broker("quarantined")
+    original = {**sample, "details": {}}
+    assert importer.stage_once(stamped, original, captured=now)[0] == "quarantined"
+    assert stamped.requests[-1][1]["candidates"][0]["details"]["captured_at"] == now.isoformat()
+    assert original["details"] == {}
+    with pytest.raises(ValueError, match="expired or future"):
+        importer.stage_once(stamped, original, captured=now - timedelta(days=2))
     assert importer.stage_once(Broker("duplicate"), sample)[0] == "duplicate"
     with pytest.raises(RuntimeError, match="quarantine"):
         importer.stage_once(Broker("promoted"), sample)

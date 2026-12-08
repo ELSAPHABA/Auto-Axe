@@ -11,7 +11,7 @@ from autoaxe.adapters.authorized_cnn import CnnGraphPage, read_cnn_graphs
 from autoaxe.adapters.contracts import Contract, Identifier, Money, UtcTime
 from autoaxe.domain.catalog import catalog
 from autoaxe.domain.equity_cache import displayable_daily
-from autoaxe.domain.fedwatch import ARCHIVE_SID, archive_details, validate_details
+from autoaxe.domain.fedwatch import ARCHIVE_SID, archive_details, direct_capture, validate_details
 from autoaxe.domain.fedwatch import SID as FEDWATCH_SID
 from autoaxe.domain.owner_access import is_configured_owner
 from autoaxe.entrypoints.auth import SESSION_COOKIE
@@ -101,14 +101,18 @@ class FedWatchDistribution(Contract):
     meetings: list[FedWatchMeeting]
     snapshot_date: date | None = None
     archive_format: str | None = None
+    captured_at: UtcTime | None = None
 
 
 def fedwatch_view(row: dict[str, Any]) -> FedWatchDistribution:
     details = row["metadata"]["fedwatch"]
     snapshot = None
     archive_format = None
+    captured = None
     if "snapshot_date" in details:
         snapshot, archive_format, details = archive_details(details)
+    else:
+        captured, details = direct_capture(details, row["received_at"])
     return FedWatchDistribution(
         current_lower_bp=details["current_lower_bp"],
         current_upper_bp=details["current_upper_bp"],
@@ -118,6 +122,7 @@ def fedwatch_view(row: dict[str, Any]) -> FedWatchDistribution:
         ],
         snapshot_date=snapshot,
         archive_format=archive_format,
+        captured_at=captured,
     )
 
 
@@ -132,6 +137,8 @@ class AuthorizedPoint(Contract):
     bar: DailyBar | None = None
     fundamentals: dict[str, Money | None] | None = None
     fedwatch: FedWatchDistribution | None = None
+    unit_basis: str | None = None
+    source_unit_verified: bool | None = None
 
 
 class AuthorizedMeta(Contract):
@@ -253,6 +260,12 @@ def list_authorized_market_observations(
                 if series_id in {"NVDA_FUNDAMENTALS", "QLD_FUNDAMENTALS"}
                 else None,
                 fedwatch=fedwatch_view(row) if series_id in {FEDWATCH_SID, ARCHIVE_SID} else None,
+                unit_basis=row["metadata"].get("unit_basis")
+                if series_id.startswith("DRAM_")
+                else None,
+                source_unit_verified=row["metadata"].get("source_unit_verified")
+                if series_id.startswith("DRAM_")
+                else None,
             )
             for row in rows
         ],

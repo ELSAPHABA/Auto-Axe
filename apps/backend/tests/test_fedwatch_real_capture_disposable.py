@@ -142,7 +142,7 @@ def test_real_cme_capture_via_broker_review_and_owner_api(tmp_path, monkeypatch)
             )
             # Actual operator importer uses the existing identity-pinned mTLS
             # claim/heartbeat/result workflow; no additional CME request.
-            state, job_id = importer.stage_once(broker, candidate)
+            state, job_id = importer.stage_once(broker, candidate, captured=captured)
             assert state == "quarantined" and job_id
             assert importer.stage_once(broker, candidate) == (
                 "no_scheduled_approved_job",
@@ -164,7 +164,12 @@ def test_real_cme_capture_via_broker_review_and_owner_api(tmp_path, monkeypatch)
             assert payload == {
                 "source_id": SOURCE,
                 "adapter_version": 1,
-                "candidates": [candidate],
+                "candidates": [
+                    {
+                        **candidate,
+                        "details": {**candidate["details"], "captured_at": captured.isoformat()},
+                    }
+                ],
             }
             assert canonical_sha256(payload) == digest
             with psycopg.connect(admin, dbname="autoaxe_market") as conn:
@@ -198,7 +203,10 @@ def test_real_cme_capture_via_broker_review_and_owner_api(tmp_path, monkeypatch)
                 assert value == Decimal(candidate["value"])
                 assert event is None and quality == "manual_checked"
                 assert received >= submitted
-                assert metadata["fedwatch"] == candidate["details"]
+                assert metadata["fedwatch"] == {
+                    **candidate["details"],
+                    "captured_at": captured.isoformat(),
+                }
                 assert metadata["automated_trading_allowed"] is False
                 assert metadata["source_time_verified"] is False
                 assert conn.execute(
@@ -241,6 +249,7 @@ def test_real_cme_capture_via_broker_review_and_owner_api(tmp_path, monkeypatch)
                 assert points[0]["source_event_at"] is None
                 assert Decimal(points[0]["value"]) == Decimal(candidate["value"])
                 assert points[0]["quality"] == "manual_checked"
+                assert datetime.fromisoformat(points[0]["fedwatch"]["captured_at"]) == captured
                 meetings = points[0]["fedwatch"]["meetings"]
                 assert len(meetings) == 8
                 assert [m["meeting_date"] for m in meetings] == [

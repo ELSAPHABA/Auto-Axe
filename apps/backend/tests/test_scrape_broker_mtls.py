@@ -546,6 +546,10 @@ def test_fedwatch_archive_real_mtls_to_disposable_db(tmp_path, monkeypatch, brow
                     direct_point = direct.json()["data"][0]
                     assert direct_point["source_event_at"] is None
                     assert direct_point["fedwatch"]["snapshot_date"] is None
+                    assert direct_point["fedwatch"]["captured_at"] is not None
+                    assert datetime.fromisoformat(
+                        direct_point["fedwatch"]["captured_at"]
+                    ) <= datetime.fromisoformat(direct_point["received_at"])
                     assert len(direct_point["fedwatch"]["meetings"]) == 8
                     assert direct_point["fedwatch"]["meetings"][0]["hike"] == "7"
                 with psycopg.connect(app_dsn) as conn:

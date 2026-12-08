@@ -1,7 +1,7 @@
 """Validate displayed meeting distributions independently of the scraper."""
 
 import re
-from datetime import date
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -11,6 +11,24 @@ ARCHIVE_SID = "US_FED_RATE_PROBABILITY_ARCHIVE"
 ARCHIVE_SOURCE = "cme_fedwatch_archive"
 ARCHIVE_URL = "https://github.com/zuowood1234/cme-fedwatch-tracker"
 URL = "https://www.cmegroup.cn/fed-watch/"
+
+
+def direct_capture(details: Any, received: datetime | None = None) -> tuple[datetime | None, Any]:
+    """Worker observation completion, not a CME publication timestamp.
+
+    Legacy captures have no such evidence; never backfill from broker receipt.
+    """
+    if not isinstance(details, dict) or "captured_at" not in details:
+        return None, details
+    raw = details["captured_at"]
+    if not isinstance(raw, str) or len(raw) > 40:
+        raise ValueError("invalid FedWatch capture time")
+    captured = datetime.fromisoformat(raw)
+    if captured.utcoffset() != timedelta(0):
+        raise ValueError("FedWatch capture time must be UTC")
+    if received is not None and not timedelta() <= received - captured <= timedelta(hours=24):
+        raise ValueError("FedWatch capture outside receipt window")
+    return captured.astimezone(UTC), {k: v for k, v in details.items() if k != "captured_at"}
 
 
 def validate_details(details: Any, today: date) -> list[dict[str, Any]]:
@@ -108,7 +126,9 @@ def archive_details(details: Any) -> tuple[date, str, dict[str, Any]]:
     )
 
 
-def validate_candidate(item: Any, today: date, *, archive: bool = False) -> None:
+def validate_candidate(
+    item: Any, today: date, *, archive: bool = False, received: datetime | None = None
+) -> None:
     if (
         not isinstance(item, dict)
         or set(item)
@@ -134,6 +154,10 @@ def validate_candidate(item: Any, today: date, *, archive: bool = False) -> None
         if not 0 <= (today - snapshot).days <= 7:
             raise ValueError("archive snapshot outside accepted age")
         today = snapshot
+    else:
+        captured, details = direct_capture(details, received)
+        if captured is not None and captured.date() > today:
+            raise ValueError("future FedWatch capture day")
     meetings = validate_details(details, today)
     value = item["value"]
     if (

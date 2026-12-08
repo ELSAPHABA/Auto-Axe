@@ -221,6 +221,7 @@ def ingest(conn: Connection[Any], item: Candidate) -> tuple[str, int, bool]:
             },
             item.received_at.date(),
             archive=item.series_id == ARCHIVE_SID,
+            received=item.received_at,
         )
         if item.series_id == ARCHIVE_SID:
             snapshot, _, _ = archive_details(item.metadata.get("fedwatch"))

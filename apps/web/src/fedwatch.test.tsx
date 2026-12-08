@@ -26,6 +26,7 @@ function setup(
   asOf = "2026-11-28T00:00:00Z",
   primaryFailed = false,
   archiveDay?: string,
+  capturedAt?: string,
 ) {
   const fetcher = vi.fn(async (url: string) => {
     if (url.includes("/auth/session"))
@@ -46,6 +47,7 @@ function setup(
             {
               received_at: "2026-11-28T00:00:00Z",
               fedwatch: {
+                captured_at: capturedAt,
                 current_lower_bp: 375,
                 current_upper_bp: 400,
                 meetings: [
@@ -142,4 +144,16 @@ test("FedWatch never replaces a newer direct capture with an older archive", asy
   expect(await screen.findByText(/직접 수집 실패/)).toBeInTheDocument();
   expect(screen.getByText("인하 45% · 동결 48% · 인상 7%")).toBeInTheDocument();
   expect(screen.queryByText(/GitHub fallback/)).not.toBeInTheDocument();
+});
+
+test("FedWatch compares actual capture day, not delayed broker receipt day", async () => {
+  setup(
+    true,
+    "2026-11-28T00:00:00Z",
+    false,
+    "2026-11-28",
+    "2026-11-27T23:50:00Z",
+  );
+  expect(await screen.findByText(/GitHub fallback/)).toBeInTheDocument();
+  expect(screen.getByText(/기준일 2026-11-28/)).toBeInTheDocument();
 });

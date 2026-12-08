@@ -574,12 +574,20 @@ def complete(
     return "quarantined"
 
 
-def validate_candidates(source: str, candidates: list[dict[str, Any]]) -> None:
+def validate_candidates(
+    source: str, candidates: list[dict[str, Any]], *, received: datetime | None = None
+) -> None:
     """Constrain quarantined candidate schema even if a trusted worker is compromised."""
     if source in {"cme_fedwatch", ARCHIVE_SOURCE}:
         if len(candidates) != 1:
             raise ValueError("expected one FedWatch snapshot")
-        validate_fedwatch(candidates[0], datetime.now(UTC).date(), archive=source == ARCHIVE_SOURCE)
+        clock = datetime.now(UTC)
+        validate_fedwatch(
+            candidates[0],
+            clock.date(),
+            archive=source == ARCHIVE_SOURCE,
+            received=received or clock,
+        )
         return
     common = {"series_id", "value", "source_event_at", "quality"}
     dram_items = {
@@ -769,7 +777,7 @@ def promote_reviewed(conn: Connection[Any], job_id: str) -> str:
     ):
         raise ValueError("invalid reviewed payload scope")
     candidates = payload["candidates"]
-    validate_candidates(source, candidates)
+    validate_candidates(source, candidates, received=row["submitted_at"])
     ids: list[str] = []
     if row["decision"] == "checked":
         reviewed = row["reviewed_at"]

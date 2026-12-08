@@ -254,6 +254,7 @@ def test_generic_scheduler_and_review_fences(monkeypatch, cnn_details):
             "quality": "manual_review_required",
             "automated_trading_allowed": False,
             "details": {
+                "captured_at": (datetime.now(UTC) - timedelta(minutes=1)).isoformat(),
                 "current_lower_bp": 375,
                 "current_upper_bp": 400,
                 "meetings": [
@@ -327,6 +328,10 @@ def test_generic_scheduler_and_review_fences(monkeypatch, cnn_details):
             )
             assert len(rows) == 1
             assert fedwatch_view(rows[0]).meetings[0].hike == "7"
+            assert fedwatch_view(rows[0]).captured_at == datetime.fromisoformat(
+                candidate["details"]["captured_at"]
+            )
+            assert rows[0]["source_event_at"] is None
         # Exercise actual failure reporting, not merely unavailable permission.
         reset_due("cme_fedwatch")
         assert tick("cme_fedwatch") == "scheduled"
@@ -359,7 +364,7 @@ def test_generic_scheduler_and_review_fences(monkeypatch, cnn_details):
             **candidate,
             "series_id": archive_sid,
             "details": {
-                **candidate["details"],
+                **{k: v for k, v in candidate["details"].items() if k != "captured_at"},
                 "snapshot_date": snapshot,
                 "archive_format": "csv",
             },
@@ -424,7 +429,17 @@ def test_generic_scheduler_and_review_fences(monkeypatch, cnn_details):
         recovered_fw = lease("cme_fedwatch")
         with psycopg.connect(market) as conn:
             assert archive_needed(conn)
-        quarantine(recovered_fw, [candidate])
+        older = {
+            **candidate,
+            "details": {
+                **candidate["details"],
+                "captured_at": (
+                    datetime.fromisoformat(candidate["details"]["captured_at"])
+                    - timedelta(minutes=5)
+                ).isoformat(),
+            },
+        }
+        quarantine(recovered_fw, [older])
         with psycopg.connect(market) as conn:
             assert archive_needed(conn)
             assert conn.execute(
@@ -437,6 +452,17 @@ def test_generic_scheduler_and_review_fences(monkeypatch, cnn_details):
         review(recovered_fw, {candidate["series_id"]: "percent"})
         with psycopg.connect(market) as conn:
             assert promote_reviewed(conn, recovered_fw.job_id) == "promoted"
+        with psycopg.connect(read_dsn) as conn:
+            rows = authorized_observations(
+                conn,
+                series_id=candidate["series_id"],
+                cutoff=conn.execute("SELECT clock_timestamp()").fetchone()[0],
+                private_use=True,
+            )
+            assert len(rows) == 2
+            assert rows[0]["metadata"]["fedwatch"] == candidate["details"]
+            assert rows[1]["metadata"]["fedwatch"] == older["details"]
+            assert rows[0]["received_at"] < rows[1]["received_at"]
         with psycopg.connect(market) as conn:
             with pytest.raises(PermissionDenied, match="primary FedWatch recovered"):
                 complete(

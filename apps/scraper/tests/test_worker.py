@@ -80,10 +80,12 @@ def test_fedwatch_long_render_keeps_broker_lease_alive(monkeypatch):
     def slow_capture(_contract, *, permit):
         time.sleep(0.11)
         permit()
-        return {"series_id": "US_FED_RATE_PROBABILITY", "value": "7"}
+        return {"series_id": "US_FED_RATE_PROBABILITY", "value": "7", "details": {}}
 
     monkeypatch.setattr(fedwatch, "fetch_fedwatch", slow_capture)
     assert worker.run_once(broker, "cme_fedwatch", contract=contract) == "quarantined"
+    candidate = broker.calls[-1][1]["candidates"][0]
+    assert datetime.fromisoformat(candidate["details"]["captured_at"]).utcoffset() == timedelta(0)
     assert sum(path.endswith("/heartbeat") for path, _ in broker.calls) >= 3
     assert worker.FEDWATCH_JOB_BUDGET_SECONDS >= 180 + 8 * 30
 

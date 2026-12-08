@@ -242,6 +242,10 @@ def run_once(
             keepalive.start()
             try:
                 parsed = fetch_fedwatch(contract, permit=permit)
+                parsed = {
+                    **parsed,
+                    "details": {**parsed["details"], "captured_at": datetime.now(UTC).isoformat()},
+                }
             finally:
                 stop_heartbeat.set()
                 keepalive.join(5)
