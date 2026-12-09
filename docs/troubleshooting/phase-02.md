@@ -1,5 +1,10 @@
 # Phase 2 트러블슈팅
 
+## TS-02-102 — R14 WSL2 Linux client-path comparison (2026-12-10)
+
+- Existing Ubuntu WSL2 NAT, same Docker Desktop engine/pinned PG17, separate clean Linux-filesystem checkout, locked isolated environment. WSL Python3.12.3/psycopg3.3.9/libpq180006 vs Windows3.12.10/3.3.9/180004. Direct mounted Windows checkout reports line-ending differences; do not normalize or reset it. Initial shell quoting failed, corrected with separate WSL commands. Linux diagnostics29 passed. No production code, OS/network or global environment change.
+- Same backend and server-only420s options as Windows: WSL exit0 smoke_passed423.81s/84 cycles/28 SSE, both restarts,429 recovery+5.014133s, ratio2/PizzINT2/Toss1, final59 originals/56 proofs/1 promotion. Server tail received/authenticated/authorized/disconnected1169 each; recent93 events truncated to80. Windows prior422.67s also passed. WSL REST mean65.83ms/SSE70.80ms vs Windows225.46/212.54ms; not causal or controlled throughput proof (single runs, different client/runtime/network paths, shared Docker engine, log I/O). Prior Windows uninstrumented failures remain unresolved, no platform-cause claim. No uninstrumented960s Linux or formal acceptance yet. Safe evidence copied with matching hashes, no owned containers left; existing16 containers/58 images retained. [Session](../../.ai-context/phases/phase-02/2026-12-10-P2-R14-linux-comparison.md).
+
 ## TS-02-101 — R14 server-side connection evidence (2026-12-10)
 
 - Prior uninstrumented960s failure at resources() and previous Worker failures remain unresolved. Test-only c851dce adds mutually exclusive smoke-only `--server-connection-evidence`: enable connection/disconnection logs only on the owned pinned fixture DB, no client wrapper, read bounded10000-line tail at failure before post-failure probes or at success, parse fixed timestamps/PIDs/connection stages/allowed roles and last10s up to80 events. No raw logs, credentials, addresses, SQL or unrestricted identities stored. First Ruff E501 on fixture strings corrected; focused29/Ruff/diff pass. No production behavior or timeout/retry/pool changes.
