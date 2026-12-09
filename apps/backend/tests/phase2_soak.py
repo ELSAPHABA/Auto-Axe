@@ -223,6 +223,80 @@ def postgres_login_probe(dsn):
     return result
 
 
+def summarize_server_connections(raw, observed_at):
+    """Parse only fixed PostgreSQL connection events; never retain raw log lines."""
+    prefix = re.compile(
+        r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{3}) UTC \[(\d+)\] (LOG|FATAL):\s+(.*)$"
+    )
+    stages = {
+        "connection received:": "received",
+        "connection authenticated:": "authenticated",
+        "connection authorized:": "authorized",
+        "disconnection:": "disconnected",
+        "password authentication failed for user ": "auth_rejected",
+        "the database system is starting up": "starting_up",
+        "the database system is shutting down": "shutting_down",
+    }
+    roles = {
+        "fixture_admin",
+        "autoaxe_market_runtime",
+        "autoaxe_market_read",
+        "autoaxe_app_runtime",
+    }
+    counts = Counter()
+    role_counts = Counter()
+    recent = []
+    for line in raw.splitlines():
+        match = prefix.fullmatch(line)
+        if match is None:
+            continue
+        stamp, pid, level, message = match.groups()
+        stage = next(
+            (s for prefix_text, s in stages.items() if message.startswith(prefix_text)), None
+        )
+        if stage is None:
+            continue
+        if (level == "FATAL") != (stage in {"auth_rejected", "starting_up", "shutting_down"}):
+            continue
+        try:
+            when = datetime.fromisoformat(stamp).replace(tzinfo=UTC)
+        except ValueError:
+            continue
+        if when > observed_at:
+            continue
+        counts[stage] += 1
+        role = None
+        if stage == "authorized":
+            candidate = re.match(r"connection authorized: user=([a-z_]+) database=", message)
+            role = candidate[1] if candidate and candidate[1] in roles else "other"
+            role_counts[role] += 1
+        if observed_at - when <= timedelta(seconds=10):
+            event = {"utc": when.isoformat(), "backend_pid": int(pid), "stage": stage}
+            if role is not None:
+                event["role"] = role
+            recent.append(event)
+    return {
+        "observed_at": observed_at.isoformat(),
+        "counts_in_tail": dict(counts),
+        "authorized_roles_in_tail": dict(role_counts),
+        "recent_10s_count": len(recent),
+        "recent_10s_events": recent[-80:],
+        "recent_10s_truncated": len(recent) > 80,
+    }
+
+
+def server_connection_evidence(container, observed_at):
+    # The owned fixture container's logs are inspected in memory only, after
+    # the run result is fixed; cap retrieval and never export their raw content.
+    try:
+        raw = container.logs(stdout=True, stderr=True, tail=10000)
+        evidence = summarize_server_connections(raw.decode("utf-8", errors="replace"), observed_at)
+        evidence["tail_limit"] = 10000
+        return evidence
+    except Exception:
+        return {"diagnostic": "unavailable"}
+
+
 def failure_probe_targets(admin, market, *, worker_failure):
     """Known disposable roles only; a supervisor failure need not use either role."""
     if market is not None and (worker_failure or admin is None):
@@ -668,6 +742,14 @@ def run(args):
     require(30 <= args.seconds <= 90000, "duration must be 30..90000 seconds")
     require(args.seconds >= 86400 or args.smoke, "short duration requires --smoke")
     require(not args.trace_connections or args.smoke, "connection trace is smoke only")
+    require(
+        not args.server_connection_evidence or args.smoke,
+        "server connection evidence is smoke only",
+    )
+    require(
+        not (args.server_connection_evidence and args.trace_connections),
+        "choose one connection diagnostic",
+    )
     output = ROOT / ".phase2-soak" / args.run_id
     output.mkdir(parents=True, exist_ok=False)
     state = {
@@ -677,6 +759,7 @@ def run(args):
         "deadline": deadline.isoformat() if deadline else None,
         "smoke": args.smoke,
         "trace_connections": args.trace_connections,
+        "server_connection_evidence_enabled": args.server_connection_evidence,
         "scope": list(SERIES),
         "elapsed_seconds": 0,
         "cycles": 0,
@@ -729,7 +812,7 @@ def run(args):
             restore_trace = install_connection_trace(output, "supervisor")
 
         def check_code():
-            if not args.smoke or args.trace_connections:
+            if not args.smoke or args.trace_connections or args.server_connection_evidence:
                 require(
                     subprocess.run(
                         ["git", "diff", "--quiet", state["code_commit"], "--", "apps/backend"],
@@ -762,6 +845,23 @@ def run(args):
             db_port = port_probe.getsockname()[1]
         container = engine.containers.create(
             IMAGE,
+            **(
+                {
+                    "command": [
+                        "postgres",
+                        "-c",
+                        "log_connections=on",
+                        "-c",
+                        "log_disconnections=on",
+                        "-c",
+                        "log_timezone=UTC",
+                        "-c",
+                        "log_line_prefix=%m [%p] ",
+                    ]
+                }
+                if args.server_connection_evidence
+                else {}
+            ),
             name="autoaxe-r14-" + args.run_id,
             labels={"autoaxe.disposable": "phase2-r14", "autoaxe.soak.run": args.run_id},
             environment={
@@ -1176,6 +1276,7 @@ def run(args):
             state["final_ledger"] = final
             state["elapsed_seconds"] = round(time.monotonic() - started, 2)
     except (Exception, KeyboardInterrupt) as exc:
+        failure_observed_at = datetime.now(UTC)
         # Never persist exception text containing a DSN, provider response or token.
         state["error"] = type(exc).__name__
         if isinstance(exc, SoakFailure):
@@ -1185,6 +1286,10 @@ def run(args):
             state["database_failure_site"] = failure_site(exc)
             state["database_failure_detail"] = failure_detail(exc)
         outcome = "failed"
+        if container is not None and args.server_connection_evidence:
+            state["server_connection_evidence"] = server_connection_evidence(
+                container, failure_observed_at
+            )
         if (
             container is not None
             and db_port is not None
@@ -1206,6 +1311,14 @@ def run(args):
             except Exception:
                 state["connection_failure_probe"] = {"diagnostic": "unavailable"}
     finally:
+        if (
+            container is not None
+            and args.server_connection_evidence
+            and "server_connection_evidence" not in state
+        ):
+            state["server_connection_evidence"] = server_connection_evidence(
+                container, datetime.now(UTC)
+            )
         cleanup_errors = []
         for name, action in (
             ("worker", lambda: active.close() if active else None),
@@ -1244,6 +1357,7 @@ if __name__ == "__main__":
     parser.add_argument("--until", help="ISO-8601 deadline with timezone; shortened acceptance")
     parser.add_argument("--smoke", action="store_true")
     parser.add_argument("--trace-connections", action="store_true")
+    parser.add_argument("--server-connection-evidence", action="store_true")
     options = parser.parse_args()
     if options.worker:
         clean_environment()

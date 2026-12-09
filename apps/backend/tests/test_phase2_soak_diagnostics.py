@@ -3,12 +3,66 @@
 import json
 import queue
 from contextlib import nullcontext
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import phase2_soak as soak
 import psycopg
 import pytest
+
+
+def test_server_connection_summary_excludes_raw_fields_and_future_events():
+    raw = "\n".join(
+        [
+            "2026-12-09 00:00:00.000 UTC [11] LOG:  connection received: "
+            "host=private-host port=12345",
+            "2026-12-09 00:00:00.010 UTC [11] LOG:  connection authenticated: "
+            'identity="private-identity"',
+            "2026-12-09 00:00:00.020 UTC [11] LOG:  connection authorized: "
+            "user=fixture_admin database=private-db",
+            "2026-12-09 00:00:01.000 UTC [11] LOG:  disconnection: "
+            "session time: 0:00:01 user=fixture_admin",
+            "2026-12-09 00:00:02.000 UTC [12] FATAL:  "
+            'password authentication failed for user "private-identity"',
+            "2026-12-09 00:00:03.000 UTC [13] LOG:  connection authorized: "
+            "user=private_identity database=private-db",
+            "2026-12-09 00:00:04.000 UTC [14] LOG:  statement: private statement",
+            "2026-12-09 00:00:06.000 UTC [15] LOG:  connection received: host=private-host",
+        ]
+    )
+    evidence = soak.summarize_server_connections(raw, datetime(2026, 12, 9, 0, 0, 5, tzinfo=UTC))
+    assert evidence["counts_in_tail"] == {
+        "received": 1,
+        "authenticated": 1,
+        "authorized": 2,
+        "disconnected": 1,
+        "auth_rejected": 1,
+    }
+    assert evidence["authorized_roles_in_tail"] == {"fixture_admin": 1, "other": 1}
+    assert evidence["recent_10s_count"] == 6
+    assert not evidence["recent_10s_truncated"]
+    assert "private" not in json.dumps(evidence)
+
+
+def test_server_connection_summary_bounds_recent_events():
+    line = "2026-12-09 00:00:00.000 UTC [11] LOG:  connection received: host=private-host"
+    evidence = soak.summarize_server_connections(
+        "\n".join([line] * 100), datetime(2026, 12, 9, 0, 0, 5, tzinfo=UTC)
+    )
+    assert evidence["recent_10s_count"] == 100
+    assert len(evidence["recent_10s_events"]) == 80
+    assert evidence["recent_10s_truncated"]
+    assert "private" not in json.dumps(evidence)
+
+
+def test_server_connection_evidence_handles_unavailable_logs():
+    container = Mock()
+    container.logs.side_effect = RuntimeError("private error")
+    assert soak.server_connection_evidence(container, datetime.now(UTC)) == {
+        "diagnostic": "unavailable"
+    }
+    container.logs.assert_called_once_with(stdout=True, stderr=True, tail=10000)
 
 
 @pytest.mark.parametrize(
