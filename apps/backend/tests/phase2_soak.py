@@ -114,6 +114,67 @@ def failure_detail(error):
     return "other_operational"
 
 
+def connection_failure_probe(container, db_port, dsn):
+    """Post-failure diagnostics on the owned disposable DB, never a collection retry."""
+    evidence = {"observed_at": datetime.now(UTC).isoformat()}
+    try:
+        container.reload()
+        state = container.attrs["State"]
+        evidence["container_running"] = state.get("Running") is True
+        evidence["container_oom_killed"] = state.get("OOMKilled") is True
+        count = container.attrs.get("RestartCount")
+        if type(count) is int and count >= 0:
+            evidence["container_restart_count"] = count
+        bindings = container.attrs["NetworkSettings"]["Ports"].get("5432/tcp")
+        evidence["binding_matches"] = bindings == [
+            {"HostIp": "127.0.0.1", "HostPort": str(db_port)}
+        ]
+    except Exception:
+        evidence["container_inspection"] = "unavailable"
+        return evidence
+
+    if evidence["binding_matches"] and evidence["container_running"]:
+        started = time.monotonic()
+        try:
+            with socket.create_connection(("127.0.0.1", db_port), timeout=2):
+                evidence["host_tcp"] = "connected"
+        except TimeoutError:
+            evidence["host_tcp"] = "timeout"
+        except ConnectionRefusedError:
+            evidence["host_tcp"] = "refused"
+        except OSError:
+            evidence["host_tcp"] = "socket_error"
+        evidence["host_tcp_ms"] = round((time.monotonic() - started) * 1000)
+        if dsn is not None:
+            started = time.monotonic()
+            try:
+                with psycopg.connect(dsn, connect_timeout=3):
+                    evidence["host_postgres"] = "connected"
+            except psycopg.Error as exc:
+                evidence["host_postgres"] = failure_detail(exc)
+                evidence["host_postgres_code"] = database_failure_code(exc)
+            evidence["host_postgres_ms"] = round((time.monotonic() - started) * 1000)
+
+    if evidence["container_running"]:
+        started = time.monotonic()
+        try:
+            result = container.exec_run(
+                ["pg_isready", "-q", "-h", "127.0.0.1", "-p", "5432", "-t", "2"],
+                stdout=True,
+                stderr=True,
+            )
+            evidence["internal_pg_ready"] = {
+                0: "accepting",
+                1: "rejecting",
+                2: "no_response",
+                3: "invalid_probe",
+            }.get(result.exit_code, "unavailable")
+        except Exception:
+            evidence["internal_pg_ready"] = "unavailable"
+        evidence["internal_pg_ready_ms"] = round((time.monotonic() - started) * 1000)
+    return evidence
+
+
 def clean_environment():
     for key in tuple(os.environ):
         if key.startswith("AUTOAXE_"):
@@ -510,6 +571,9 @@ def run(args):
     sock = None
     client = None
     engine = None
+    db_port = None
+    admin = None
+    market = None
     outcome = "failed"
     try:
 
@@ -970,6 +1034,22 @@ def run(args):
             state["database_failure_site"] = failure_site(exc)
             state["database_failure_detail"] = failure_detail(exc)
         outcome = "failed"
+        if (
+            container is not None
+            and db_port is not None
+            and (
+                isinstance(exc, psycopg.Error)
+                or (isinstance(exc, SoakFailure) and str(exc).startswith("worker failure stage="))
+            )
+        ):
+            # Retain original failure; a subsequent successful probe does not
+            # turn the run into a pass or prove the connection was healthy earlier.
+            try:
+                state["connection_failure_probe"] = connection_failure_probe(
+                    container, db_port, market or admin
+                )
+            except Exception:
+                state["connection_failure_probe"] = {"diagnostic": "unavailable"}
     finally:
         cleanup_errors = []
         for name, action in (
