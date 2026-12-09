@@ -55,3 +55,5 @@ New-Item -ItemType File .phase2-soak/soak-001/STOP -Force
 종료 후 R15 검토 전 실제 상태, 표본 누락/추세, 최소 호출 간격, 최종 원장과 실패 이력을 읽고 Phase log에 secret-free 요약을 남긴다. 실측 결과는 [진화적 아키텍처 기준](../tech-stack/architecture.md#11-진화적-아키텍처와-서비스-분리-기준)의 병목·장애 전파 판단에 활용하되 결과 없이 서비스 추출을 결정하지 않는다.
 
 2026-12-09 SSE 수정: 커밋된 head의 replay identity와 PIT-visible 값을 분리한다(contracts §8). resync 발생 시 status.json에 allowlist 기반 sse_resync_reason을 저장하고 실패 처리한다. Backend 로그는 DB stage/SQLSTATE 또는 인식된 Winsock 코드와 HTTP 상태, replay count를 기록한다. Worker 실패는 정해진 stage/code만 pipe로 전달하고 비밀 원문을 남기지 않는다. 기존 자정 시험의 정확한 resync 원인은 미확정이며 별도 진단의 worker exit/초기 연결 시간 초과도 남아 있다. 새 시험은 사용자 승인 시간에만 실행한다.
+
+2026-12-09 재진단: Worker의 generic operational 오류 재발로 기존 stage/code에 고정 allowlist의 프로젝트 파일 별칭:줄번호(site)와 연결 오류 분류(detail)를 추가했다. 부모의 DB 오류에도 database_failure_site/detail을 남긴다. 원본 예외·절대 경로·DSN·SQL 인자를 저장하지 않으며 상세 분류는 원인 확정이 아니다. 실패는 기존과 같이 시험 중단 및 정리, 자동 재시도 없음. `--smoke`의 성공은 정식 경과시간 gate와 구분한다. [재검증 기록](../../.ai-context/phases/phase-02/2026-12-09-P2-R14-reentry-regression.md).
