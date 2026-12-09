@@ -212,7 +212,43 @@ def install_connection_trace(output, role):
     return restore
 
 
-def connection_failure_probe(container, db_port, dsn):
+def postgres_login_probe(dsn):
+    started = time.monotonic()
+    try:
+        with psycopg.connect(dsn, connect_timeout=3):
+            result = {"status": "connected"}
+    except psycopg.Error as exc:
+        result = {"status": failure_detail(exc), "code": database_failure_code(exc)}
+    result["elapsed_ms"] = round((time.monotonic() - started) * 1000)
+    return result
+
+
+def failure_probe_targets(admin, market, *, worker_failure):
+    """Known disposable roles only; a supervisor failure need not use either role."""
+    if market is not None and (worker_failure or admin is None):
+        return {
+            "dsn": market,
+            "role": "market_runtime",
+            "comparison_dsn": admin,
+            "comparison_role": "fixture_admin",
+        }
+    return {
+        "dsn": admin,
+        "role": "fixture_admin",
+        "comparison_dsn": market,
+        "comparison_role": "market_runtime",
+    }
+
+
+def connection_failure_probe(
+    container,
+    db_port,
+    dsn,
+    *,
+    role="unspecified",
+    comparison_dsn=None,
+    comparison_role="unspecified",
+):
     """Post-failure diagnostics on the owned disposable DB, never a collection retry."""
     evidence = {"observed_at": datetime.now(UTC).isoformat()}
     try:
@@ -243,15 +279,23 @@ def connection_failure_probe(container, db_port, dsn):
         except OSError:
             evidence["host_tcp"] = "socket_error"
         evidence["host_tcp_ms"] = round((time.monotonic() - started) * 1000)
+        allowed_roles = {"fixture_admin", "market_runtime"}
         if dsn is not None:
-            started = time.monotonic()
-            try:
-                with psycopg.connect(dsn, connect_timeout=3):
-                    evidence["host_postgres"] = "connected"
-            except psycopg.Error as exc:
-                evidence["host_postgres"] = failure_detail(exc)
-                evidence["host_postgres_code"] = database_failure_code(exc)
-            evidence["host_postgres_ms"] = round((time.monotonic() - started) * 1000)
+            result = postgres_login_probe(dsn)
+            evidence["host_postgres_role"] = role if role in allowed_roles else "unspecified"
+            evidence["host_postgres"] = result["status"]
+            if "code" in result:
+                evidence["host_postgres_code"] = result["code"]
+            evidence["host_postgres_ms"] = result["elapsed_ms"]
+        if (
+            comparison_dsn is not None
+            and comparison_role in allowed_roles
+            and comparison_role != role
+        ):
+            evidence["host_postgres_comparison"] = {
+                "role": comparison_role,
+                **postgres_login_probe(comparison_dsn),
+            }
 
     if evidence["container_running"]:
         started = time.monotonic()
@@ -1153,7 +1197,11 @@ def run(args):
             # turn the run into a pass or prove the connection was healthy earlier.
             try:
                 state["connection_failure_probe"] = connection_failure_probe(
-                    container, db_port, market or admin
+                    container,
+                    db_port,
+                    **failure_probe_targets(
+                        admin, market, worker_failure=isinstance(exc, SoakFailure)
+                    ),
                 )
             except Exception:
                 state["connection_failure_probe"] = {"diagnostic": "unavailable"}

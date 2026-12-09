@@ -155,6 +155,49 @@ def test_failure_probe_distinguishes_listener_refusal(monkeypatch):
     assert "secret" not in json.dumps(result)
 
 
+@pytest.mark.parametrize("worker_failure", [False, True])
+def test_failure_probe_targets_distinguish_disposable_roles(worker_failure):
+    targets = soak.failure_probe_targets("admin dsn", "market dsn", worker_failure=worker_failure)
+    assert targets["role"] == ("market_runtime" if worker_failure else "fixture_admin")
+    assert targets["dsn"] == ("market dsn" if worker_failure else "admin dsn")
+    assert targets["comparison_role"] == ("fixture_admin" if worker_failure else "market_runtime")
+    assert targets["comparison_dsn"] == ("admin dsn" if worker_failure else "market dsn")
+
+
+def test_failure_probe_separates_admin_and_runtime_outcomes(monkeypatch):
+    container = probe_container()
+    monkeypatch.setattr(soak.socket, "create_connection", Mock(return_value=nullcontext()))
+    connect = Mock(side_effect=[psycopg.errors.ConnectionTimeout("admin secret"), nullcontext()])
+    monkeypatch.setattr(soak.psycopg, "connect", connect)
+    result = soak.connection_failure_probe(
+        container,
+        54321,
+        **soak.failure_probe_targets("admin secret", "market secret", worker_failure=False),
+    )
+    assert result["host_postgres_role"] == "fixture_admin"
+    assert result["host_postgres"] == "connection_timeout"
+    assert result["host_postgres_comparison"]["role"] == "market_runtime"
+    assert result["host_postgres_comparison"]["status"] == "connected"
+    assert connect.call_count == 2
+    assert "secret" not in json.dumps(result)
+
+
+def test_failure_probe_comparison_is_blocked_on_binding_mismatch(monkeypatch):
+    container = probe_container(port=54322)
+    tcp, connect = Mock(), Mock()
+    monkeypatch.setattr(soak.socket, "create_connection", tcp)
+    monkeypatch.setattr(soak.psycopg, "connect", connect)
+    result = soak.connection_failure_probe(
+        container,
+        54321,
+        **soak.failure_probe_targets("admin secret", "market secret", worker_failure=False),
+    )
+    assert not result["binding_matches"]
+    assert "host_postgres_comparison" not in result
+    tcp.assert_not_called()
+    connect.assert_not_called()
+
+
 def test_connection_trace_records_wait_direction_and_preserves_failure(monkeypatch, tmp_path):
     def generator():
         yield (123456, 2)
