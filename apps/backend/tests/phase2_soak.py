@@ -14,12 +14,15 @@ import threading
 import time
 import traceback
 from collections import Counter
+from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta
+from functools import lru_cache
 from pathlib import Path
 
 import docker
 import httpx
 import psycopg
+import psycopg.waiting
 import uvicorn
 from psycopg.types.json import Jsonb
 
@@ -75,6 +78,18 @@ def sse_reason(payload):
 
 def failure_site(error):
     """Record the deepest allowlisted project source location, never exception text."""
+    site = "unknown"
+    for frame, lineno in traceback.walk_tb(error.__traceback__):
+        if frame.f_code.co_name == "traced_connect":
+            continue
+        name = source_alias(frame.f_code.co_filename)
+        if name is not None:
+            site = f"{name}:{lineno}"
+    return site
+
+
+@lru_cache(maxsize=128)
+def source_alias(filename):
     src = ROOT / "apps/backend/src/autoaxe"
     paths = {
         Path(__file__).resolve(): "soak",
@@ -83,15 +98,12 @@ def failure_site(error):
             for name in ("polling", "market_worker", "pizzint_poll", "scrape_broker")
         },
         **{
-            (src / f"infrastructure/{name}.py").resolve(): name for name in ("market_store", "jobs")
+            (src / f"infrastructure/{name}.py").resolve(): name
+            for name in ("market_store", "jobs", "db_bootstrap", "sessions")
         },
+        (src / "adapters/authorized_dashboard.py").resolve(): "authorized_dashboard",
     }
-    site = "unknown"
-    for frame, lineno in traceback.walk_tb(error.__traceback__):
-        name = paths.get(Path(frame.f_code.co_filename).resolve())
-        if name is not None:
-            site = f"{name}:{lineno}"
-    return site
+    return paths.get(Path(filename).resolve())
 
 
 def failure_detail(error):
@@ -112,6 +124,92 @@ def failure_detail(error):
         if any(pattern in message for pattern in patterns):
             return detail
     return "other_operational"
+
+
+def install_connection_trace(output, role):
+    """Opt-in smoke-only timing, with no DSN, socket address, SQL or payload logging."""
+    path = output / f"connections-{role}-{os.getpid()}.jsonl"
+    original_connect = psycopg.connect
+    original_wait = psycopg.waiting.wait_conn
+    current = ContextVar("r14_connect_trace", default=None)
+    lock = threading.Lock()
+    sequence = 0
+
+    def traced_wait(gen, interval=0.0, timeout=None):
+        record = current.get()
+        if record is None:
+            return original_wait(gen, interval=interval, timeout=timeout)
+
+        def relay():
+            try:
+                item = next(gen)
+                while True:
+                    # Only the enum is recorded; never the socket descriptor.
+                    direction = {1: "read", 2: "write", 3: "read_write"}.get(
+                        int(item[1]), "unknown"
+                    )
+                    record["last_wait"] = direction
+                    record["wait_steps"] += 1
+                    ready = yield item
+                    if not ready:
+                        record["empty_wakes"] += 1
+                    item = gen.send(ready)
+            except StopIteration as done:
+                return done.value
+
+        return original_wait(relay(), interval=interval, timeout=timeout)
+
+    def traced_connect(*args, **kwargs):
+        nonlocal sequence
+        frame = sys._getframe(1)
+        alias = source_alias(frame.f_code.co_filename)
+        line = frame.f_lineno
+        del frame
+        # No stack locals, connection arguments or exception messages retained.
+        with lock:
+            sequence += 1
+            attempt = sequence
+        record = {
+            "attempt": attempt,
+            "role": role,
+            "pid": os.getpid(),
+            "site": f"{alias}:{line}" if alias else "other",
+            "started_at": datetime.now(UTC).isoformat(),
+            "wait_steps": 0,
+            "empty_wakes": 0,
+            "last_wait": None,
+        }
+        token = current.set(record)
+        start = time.monotonic()
+        try:
+            conn = original_connect(*args, **kwargs)
+            record["outcome"] = "connected"
+            return conn
+        except psycopg.Error as exc:
+            record.update(
+                outcome="failed", code=database_failure_code(exc), detail=failure_detail(exc)
+            )
+            raise
+        finally:
+            record["elapsed_ms"] = round((time.monotonic() - start) * 1000, 2)
+            current.reset(token)
+            # A diagnostic write must not change a connection outcome. Bound the
+            # trace even for a mistakenly prolonged run; retain failures regardless.
+            if attempt <= 20000 or record.get("outcome") == "failed":
+                try:
+                    with lock, path.open("a", encoding="utf-8") as file:
+                        file.write(json.dumps(record) + "\n")
+                except OSError:
+                    pass
+
+    psycopg.connect = traced_connect
+    psycopg.waiting.wait_conn = traced_wait
+
+    def restore():
+        psycopg.connect = original_connect
+        psycopg.waiting.wait_conn = original_wait
+
+    return restore
 
 
 def connection_failure_probe(container, db_port, dsn):
@@ -301,11 +399,14 @@ def worker_main():
 
 
 class Worker:
-    def __init__(self, dsn):
+    def __init__(self, dsn, trace_run_id=None):
         env = {k: v for k, v in os.environ.items() if not k.startswith("AUTOAXE_")}
         env["PYTHONPATH"] = str(ROOT / "apps/backend/src")
+        command = [sys.executable, str(Path(__file__).resolve()), "--worker"]
+        if trace_run_id is not None:
+            command += ["--trace-connections", "--run-id", trace_run_id]
         self.process = subprocess.Popen(
-            [sys.executable, str(Path(__file__).resolve()), "--worker"],
+            command,
             env=env,
             text=True,
             encoding="utf-8",
@@ -361,7 +462,8 @@ class Worker:
                 }
                 and isinstance(site, str)
                 and re.fullmatch(
-                    r"(?:soak|polling|market_worker|pizzint_poll|scrape_broker|market_store|jobs)"
+                    r"(?:soak|polling|market_worker|pizzint_poll|scrape_broker|market_store|jobs|"
+                    r"db_bootstrap|sessions|authorized_dashboard)"
                     r":[1-9][0-9]{0,5}|unknown",
                     site,
                 )
@@ -521,6 +623,7 @@ def run(args):
     require(deadline is None or deadline.utcoffset() is not None, "deadline timezone required")
     require(30 <= args.seconds <= 90000, "duration must be 30..90000 seconds")
     require(args.seconds >= 86400 or args.smoke, "short duration requires --smoke")
+    require(not args.trace_connections or args.smoke, "connection trace is smoke only")
     output = ROOT / ".phase2-soak" / args.run_id
     output.mkdir(parents=True, exist_ok=False)
     state = {
@@ -529,6 +632,7 @@ def run(args):
         "target_seconds": args.seconds,
         "deadline": deadline.isoformat() if deadline else None,
         "smoke": args.smoke,
+        "trace_connections": args.trace_connections,
         "scope": list(SERIES),
         "elapsed_seconds": 0,
         "cycles": 0,
@@ -575,10 +679,13 @@ def run(args):
     admin = None
     market = None
     outcome = "failed"
+    restore_trace = None
     try:
+        if args.trace_connections:
+            restore_trace = install_connection_trace(output, "supervisor")
 
         def check_code():
-            if not args.smoke:
+            if not args.smoke or args.trace_connections:
                 require(
                     subprocess.run(
                         ["git", "diff", "--quiet", state["code_commit"], "--", "apps/backend"],
@@ -729,7 +836,7 @@ def run(args):
             httpx.get(origin + PATH + "snapshot", trust_env=False, timeout=5).status_code == 401,
             "anonymous snapshot must fail",
         )
-        active = Worker(market)
+        active = Worker(market, args.run_id if args.trace_connections else None)
         calls = Counter()
         started = time.monotonic()
         last_cycle = started
@@ -782,7 +889,7 @@ def run(args):
             if not restarted and elapsed >= duration / 3:
                 check_code()
                 active.close()
-                active = Worker(market)
+                active = Worker(market, args.run_id if args.trace_connections else None)
                 state["worker_restarts"] += 1
                 restarted = True
             if not db_restarted and elapsed >= duration * 2 / 3:
@@ -1073,6 +1180,8 @@ def run(args):
             finished_at=datetime.now(UTC).isoformat(),
         )
         save()
+        if restore_trace is not None:
+            restore_trace()
     print(json.dumps(state), flush=True)
     return (
         0 if state["status"] in ("smoke_passed", "soak_passed", "deadline_passed", "stopped") else 1
@@ -1086,9 +1195,23 @@ if __name__ == "__main__":
     parser.add_argument("--seconds", type=int, default=86400)
     parser.add_argument("--until", help="ISO-8601 deadline with timezone; shortened acceptance")
     parser.add_argument("--smoke", action="store_true")
+    parser.add_argument("--trace-connections", action="store_true")
     options = parser.parse_args()
     if options.worker:
         clean_environment()
+        if options.trace_connections:
+            require(
+                isinstance(options.run_id, str)
+                and re.fullmatch(r"[a-z0-9][a-z0-9-]{0,39}", options.run_id),
+                "invalid trace run ID",
+            )
+            output = ROOT / ".phase2-soak" / options.run_id
+            require(output.is_dir(), "trace run directory missing")
+            restore = install_connection_trace(output, "worker")
+            try:
+                sys.exit(worker_main())
+            finally:
+                restore()
         sys.exit(worker_main())
     else:
         parser.error("--run-id required") if not options.run_id else sys.exit(run(options))

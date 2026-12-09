@@ -153,3 +153,61 @@ def test_failure_probe_distinguishes_listener_refusal(monkeypatch):
     assert result["internal_pg_ready"] == "no_response"
     assert "host_postgres" not in result
     assert "secret" not in json.dumps(result)
+
+
+def test_connection_trace_records_wait_direction_and_preserves_failure(monkeypatch, tmp_path):
+    def generator():
+        yield (123456, 2)
+        yield (123456, 1)
+        yield (123456, 1)
+        return "connection"
+
+    def wait(gen, interval=0.0, timeout=None):
+        assert next(gen) == (123456, 2)
+        assert gen.send(2) == (123456, 1)
+        assert gen.send(0) == (123456, 1)
+        with pytest.raises(StopIteration) as end:
+            gen.send(1)
+        assert end.value.value == "connection"
+        return end.value.value
+
+    def connect(dsn, **kwargs):
+        assert dsn == "private DSN"
+        soak.psycopg.waiting.wait_conn(generator(), interval=0.1, timeout=3)
+        raise psycopg.errors.ConnectionTimeout("private DSN")
+
+    monkeypatch.setattr(soak.psycopg, "connect", connect)
+    monkeypatch.setattr(soak.psycopg.waiting, "wait_conn", wait)
+    restore = soak.install_connection_trace(tmp_path, "worker")
+    try:
+        with pytest.raises(psycopg.errors.ConnectionTimeout):
+            soak.psycopg.connect("private DSN", connect_timeout=3)
+    finally:
+        restore()
+    assert soak.psycopg.connect is connect
+    assert soak.psycopg.waiting.wait_conn is wait
+    raw = next(tmp_path.glob("connections-*.jsonl")).read_text()
+    record = json.loads(raw)
+    assert record["attempt"] == 1
+    assert record["role"] == "worker"
+    assert record["outcome"] == "failed"
+    assert record["detail"] == "connection_timeout"
+    assert record["last_wait"] == "read"
+    assert record["wait_steps"] == 3
+    assert record["empty_wakes"] == 1
+    assert "private DSN" not in raw and "123456" not in raw
+
+
+def test_connection_trace_returns_original_connection(monkeypatch, tmp_path):
+    conn = object()
+    connect = Mock(return_value=conn)
+    monkeypatch.setattr(soak.psycopg, "connect", connect)
+    restore = soak.install_connection_trace(tmp_path, "supervisor")
+    try:
+        assert soak.psycopg.connect("private DSN", autocommit=True) is conn
+    finally:
+        restore()
+    connect.assert_called_once_with("private DSN", autocommit=True)
+    record = json.loads(next(tmp_path.glob("connections-*.jsonl")).read_text())
+    assert record["outcome"] == "connected"
+    assert record["wait_steps"] == 0
