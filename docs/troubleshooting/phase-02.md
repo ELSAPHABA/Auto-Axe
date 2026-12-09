@@ -1,5 +1,9 @@
 # Phase 2 트러블슈팅
 
+## TS-02-99 — R14 instrumented 960s cadence regression passes; timeout cause still open (2026-12-09)
+
+- Opt-in smoke-only per-process connection timing and final psycopg selector wait direction/step/empty-wake evidence, allowlisted file/line; no DSN, SQL, descriptor or raw exception. 22 focused tests, Ruff/diff checks pass; no production changes. On e5b1e0c actual964.19s/189 cycles/63 successful SSE probes, worker and DB restarts1 each, 429 recovery+4.381936s, ratio4/PizzINT4/Toss2 and final121 originals/115 proofs/2 promotions; exit0 smoke_passed/cleanup[]. Worker1788/1788 connections succeeded, supervisor740/743 (3 expected readiness connection_lost on controlled startup/restart), leader189/189 min15/mean32.47/max172ms. No prior timeout or SSE resync reproduced. Trace may perturb timing; does not identify cause or prove fix. Windows Proactor WinError10022 and graceful shutdown warning (0 running tasks) observed despite clean exit; causal relation unknown. Default local PowerShell7 spawn ENOENT, recovered via explicit Windows PowerShell; no OS settings changed. Existing16 containers/58 images retained, dangling prune0B. Formal elapsed acceptance remains pending; no timeout/pool/retry change. [Session](../../.ai-context/phases/phase-02/2026-12-09-P2-R14-connection-trace.md).
+
 ## TS-02-98 — R14 repeated leader connection timeout after 78 cycles (2026-12-09)
 
 - Two independent 960s smoke attempts on 082d690 and 4cc4d9d failed at last recorded397.06s and388.17s, both after78 completed cycles/26 successful SSE probes/one Worker restart, before DB restart/Toss second900s call/final audit. Both ratio/PizzINT second300s calls passed interval checks. Exact `polling:167 detail=connection_timeout`, initial `psycopg.connect(dsn, autocommit=True)` before leader advisory lock/schedule/claim. Disposable DSN connect_timeout3. Failure is not SSE resync or verified data loss.
