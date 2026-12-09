@@ -98,13 +98,41 @@ test("authorized fixture daily chart, period controls and denied refresh", async
   await expect(page.getByText("표시 2 / 조회 3건")).toBeVisible();
   await page.getByRole("button", { name: "조회 전체" }).click();
   await expect(page.getByText("표시 3 / 조회 3건")).toBeVisible();
+  // A layout container may resize independently of the browser viewport.
+  const svgFits = () =>
+    chart.evaluate((host) => {
+      const svg = host.querySelector("svg");
+      return (
+        !!svg &&
+        Math.abs(svg.getBoundingClientRect().width - host.clientWidth) <= 1
+      );
+    });
+  await chart.evaluate((host) => {
+    host.style.width = "180px";
+  });
+  await expect
+    .poll(
+      async () =>
+        (await chart.evaluate((host) => host.clientWidth)) === 180 &&
+        (await svgFits()),
+    )
+    .toBe(true);
+  await chart.evaluate((host) => {
+    host.style.width = "100%";
+  });
+  await expect.poll(svgFits).toBe(true);
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(chart.locator("svg")).toBeVisible();
-  const extent = await page.evaluate(() => ({
-    scroll: document.documentElement.scrollWidth,
-    screen: document.documentElement.clientWidth,
-  }));
-  expect(extent.scroll).toBeLessThanOrEqual(extent.screen);
+  await expect.poll(svgFits).toBe(true);
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          document.documentElement.scrollWidth <=
+          document.documentElement.clientWidth,
+      ),
+    )
+    .toBe(true);
   denied = true;
   const before = requests;
   await page.getByRole("button", { name: "저장 이력 새로고침" }).click();

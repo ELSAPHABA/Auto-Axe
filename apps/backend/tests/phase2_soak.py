@@ -12,6 +12,7 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 from collections import Counter
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -70,6 +71,47 @@ def sse_reason(payload):
         "authority_unavailable",
     }
     return reason if isinstance(reason, str) and reason in allowed else "unknown"
+
+
+def failure_site(error):
+    """Record the deepest allowlisted project source location, never exception text."""
+    src = ROOT / "apps/backend/src/autoaxe"
+    paths = {
+        Path(__file__).resolve(): "soak",
+        **{
+            (src / f"application/{name}.py").resolve(): name
+            for name in ("polling", "market_worker", "pizzint_poll", "scrape_broker")
+        },
+        **{
+            (src / f"infrastructure/{name}.py").resolve(): name for name in ("market_store", "jobs")
+        },
+    }
+    site = "unknown"
+    for frame, lineno in traceback.walk_tb(error.__traceback__):
+        name = paths.get(Path(frame.f_code.co_filename).resolve())
+        if name is not None:
+            site = f"{name}:{lineno}"
+    return site
+
+
+def failure_detail(error):
+    """Fixed diagnostic categories; do not persist raw libpq messages."""
+    if isinstance(error, psycopg.errors.ConnectionTimeout):
+        return "connection_timeout"
+    if not isinstance(error, psycopg.OperationalError):
+        return "database" if isinstance(error, psycopg.Error) else "internal"
+    message = str(error).lower()
+    for detail, patterns in (
+        ("connection_timeout", ("timeout expired", "connection timed out")),
+        ("connection_refused", ("connection refused",)),
+        ("connection_lost", ("server closed the connection", "connection reset", "broken pipe")),
+        ("connection_closed", ("connection is closed", "no connection to the server")),
+        ("receive_failed", ("could not receive data",)),
+        ("send_failed", ("could not send data",)),
+    ):
+        if any(pattern in message for pattern in patterns):
+            return detail
+    return "other_operational"
 
 
 def clean_environment():
@@ -182,7 +224,17 @@ def worker_main():
         worker(diagnostic)
     except Exception as exc:
         code = database_failure_code(exc) if isinstance(exc, psycopg.Error) else "worker_internal"
-        print(json.dumps({"worker_error": code, "worker_stage": diagnostic["stage"]}), flush=True)
+        print(
+            json.dumps(
+                {
+                    "worker_error": code,
+                    "worker_stage": diagnostic["stage"],
+                    "worker_site": failure_site(exc),
+                    "worker_detail": failure_detail(exc),
+                }
+            ),
+            flush=True,
+        )
         return 1
     return 0
 
@@ -227,6 +279,8 @@ class Worker:
         if "worker_error" in result:
             code = result["worker_error"]
             stage = result.get("worker_stage")
+            site = result.get("worker_site")
+            detail = result.get("worker_detail")
             require(
                 isinstance(code, str)
                 and re.fullmatch(
@@ -243,10 +297,31 @@ class Worker:
                     "scrape_schedule",
                     "scrape_claim",
                     "scrape_complete",
+                }
+                and isinstance(site, str)
+                and re.fullmatch(
+                    r"(?:soak|polling|market_worker|pizzint_poll|scrape_broker|market_store|jobs)"
+                    r":[1-9][0-9]{0,5}|unknown",
+                    site,
+                )
+                and isinstance(detail, str)
+                and detail
+                in {
+                    "connection_timeout",
+                    "connection_refused",
+                    "connection_lost",
+                    "connection_closed",
+                    "receive_failed",
+                    "send_failed",
+                    "other_operational",
+                    "database",
+                    "internal",
                 },
                 "invalid worker error envelope",
             )
-            raise SoakFailure(f"worker failure stage={stage} code={code}")
+            raise SoakFailure(
+                f"worker failure stage={stage} code={code} site={site} detail={detail}"
+            )
         return result
 
     def close(self):
@@ -892,6 +967,8 @@ def run(args):
             state["failure_stage"] = str(exc)
         elif isinstance(exc, psycopg.Error):
             state["database_failure_code"] = database_failure_code(exc)
+            state["database_failure_site"] = failure_site(exc)
+            state["database_failure_detail"] = failure_detail(exc)
         outcome = "failed"
     finally:
         cleanup_errors = []

@@ -190,12 +190,13 @@ function DailyChart({
   const [mode, setMode] = useState<"candlestick" | "line">("candlestick");
   const [overlays, setOverlays] = useState<string[]>([]);
   useEffect(() => {
-    if (!root.current || !root.current.clientWidth) return;
-    const chart = echarts.init(root.current, undefined, { renderer: "svg" });
+    const host = root.current;
+    if (!host || !host.clientWidth) return;
+    const chart = echarts.init(host, undefined, { renderer: "svg" });
     const dates = rows.map((row) => row.date);
     chart.setOption({
       animation: false,
-      tooltip: { trigger: "axis" },
+      tooltip: { trigger: "axis", confine: true },
       legend: { show: overlays.length > 0, textStyle: { color: "#96aec8" } },
       grid: [
         { left: 65, right: 18, top: overlays.length ? 40 : 12, height: "54%" },
@@ -260,9 +261,14 @@ function DailyChart({
       ],
     });
     const resize = () => chart.resize();
-    window.addEventListener("resize", resize);
+    // A container can change size without a window resize (responsive layout).
+    const observer =
+      typeof ResizeObserver !== "undefined" ? new ResizeObserver(resize) : null;
+    if (observer) observer.observe(host);
+    else window.addEventListener("resize", resize);
     return () => {
-      window.removeEventListener("resize", resize);
+      observer?.disconnect();
+      if (!observer) window.removeEventListener("resize", resize);
       chart.dispose();
     };
   }, [rows, mode, overlays]);
@@ -315,7 +321,7 @@ function DailyChart({
         ref={root}
         role="img"
         aria-label="조정 일봉 및 거래량"
-        style={{ height: 380, width: "100%" }}
+        style={{ height: 380, width: "100%", overflow: "hidden" }}
       />
       <dl>
         {Object.entries(latestFeatures ?? {}).map(([key, value]) => (
