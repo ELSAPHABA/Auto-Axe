@@ -1,5 +1,9 @@
 # Phase 2 트러블슈팅
 
+## TS-02-104 — R14 formal elapsed-clock failure (2026-12-11)
+
+- Approved midnight WSL2 run ended exit1 on `deadline monotonic gate`. Actual UTC elapsed9748.43s versus last recorded monotonic9095.86s; planned9747.12s. Across152 samples the difference grew nearly linearly. Both controlled restarts, 429 recovery and source counts exceeded required coverage; no timeout/resync recorded. Final ledger assignment was not reached. Post-run clock comparison does not prove root cause. Preserve dual-clock acceptance, investigate clock rates and discipline without system changes before any fresh approved run. [Result record](../../.ai-context/phases/phase-02/2026-12-11-P2-R14-formal-result.md).
+
 ## TS-02-103 — R14 WSL2 uninstrumented 960s control passes (2026-12-10)
 
 - Existing isolated WSL2 checkout06b00531 and locked venv, same backend as previous WSL420s; both additional connection diagnostics disabled. `r14-linux-control-20261210` actual962.22s exit0 smoke_passed,192 cycles/64 successful SSE/64 samples, worker and DB restart1 each,429 recovery+6.373867s, ratio4/PizzINT4/Toss2, final144 originals/138 proofs/2 promotions, cleanup[]. Original session exit0 and durable status verified after stalled response; no rerun. No prior timeout or resync reproduced. REST/SSE mean54.91/56.10ms, sampled connections1/idle_tx0/locks0; not long-run proof. Existing16 containers/58 images retained, no test running. Sanitized evidence copied with matching SHA256. WSL is candidate for formal standard run, not causal OS proof: previous Windows failures remain, shared engine and differing runtime/client paths/harness revisions. No production changes, no formal elapsed acceptance, R15 unstarted. [Session](../../.ai-context/phases/phase-02/2026-12-10-P2-R14-linux-control.md).

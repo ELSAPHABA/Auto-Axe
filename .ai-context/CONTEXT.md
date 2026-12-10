@@ -1,5 +1,8 @@
 # Auto-Axe operational context — authoritative re-entry index
 
+## R14 formal result — 2026-12-11 (current local checkpoint)
+- User approved the Dec11 00:00 KST shortened deadline and requested the result after midnight. [Result record](phases/phase-02/2026-12-11-P2-R14-formal-result.md). Actual session9836 exit1, failure_stage `deadline monotonic gate`; R14 remains failed/pending, Phase2 VALIDATION_PENDING13/15 scoped, R15 not started. No new run or code changes. Clock divergence root cause not established. Preserve all prior requirements and evidence. Remote result publication blocked by safety check; do not retransmit blocked payload. Remote still751c6e4, local result preserved separately. Reconcile histories non-destructively later.
+
 ## CURRENT RE-ENTRY AUDIT — 2026-12-10 (supersedes entry Git/CI state below)
 - User requests renewed inheritance, actual Phase2 audit and ongoing persistent evidence logs. [Re-entry audit](phases/phase-02/2026-12-10-reentry-audit.md). Documentation-only remote publication; no new formal elapsed window, operating/provider/trading/deployment or pending source publication inferred. Previous context-only stop applied to prior session; current audit authorized.
 - Verified actual remote main f9ea99dbc29409c498088271571331508cf55d37 context-only after89ac37e. Local clean main80022aca4d81a8e396c14d2caeb486f2b6c713fe; git fetch succeeded, origin/main f9ea99d, diverged9 ahead/1 behind. Only four content differences (two diagnostic test files and two docs), no production backend diff. Local history retained; no reset/merge/push. Audit commit in Git history; re-fetch before reviewed reconciliation. Pending development publication still separate; do not bypass earlier warning.
