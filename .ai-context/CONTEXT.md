@@ -1,5 +1,8 @@
 # Auto-Axe operational context — authoritative re-entry index
 
+## R14 independent clock diagnosis — 2026-12-11 (latest local checkpoint)
+- User authorized continuation of read-only clock investigation, not system changes. [Clock diagnosis](phases/phase-02/2026-12-11-P2-R14-clock-diagnosis.md). Independent Windows/WSL comparison reproduces WSL monotonic 0.930693 of Windows QPC, WSL RAW0.999296. Guest time discipline tick9231–9471 vs nominal10000 (USER_HZ100); 61 samples mono/raw0.935267, periodic realtime-minus-mono steps; historical systemd-resolved336 clock-change events. Strong evidence of guest kernel rate correction, not Auto-Axe; writer/underlying cause not proven. Windows UTC source not independently synchronized at inspection. No configuration, code or service changes; no new soak. R14 FAILED/pending, R15 not started. Prior remote safety block remains unresolved; local-only record, no repeat or bypass.
+
 ## R14 formal result — 2026-12-11 (current local checkpoint)
 - User approved the Dec11 00:00 KST shortened deadline and requested the result after midnight. [Result record](phases/phase-02/2026-12-11-P2-R14-formal-result.md). Actual session9836 exit1, failure_stage `deadline monotonic gate`; R14 remains failed/pending, Phase2 VALIDATION_PENDING13/15 scoped, R15 not started. No new run or code changes. Clock divergence root cause not established. Preserve all prior requirements and evidence. Remote result publication blocked by safety check; do not retransmit blocked payload. Remote still751c6e4, local result preserved separately. Reconcile histories non-destructively later.
 

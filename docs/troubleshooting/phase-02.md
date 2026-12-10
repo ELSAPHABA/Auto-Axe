@@ -1,5 +1,9 @@
 # Phase 2 트러블슈팅
 
+## TS-02-105 — R14 WSL time discipline drift reproduced independently (2026-12-11)
+
+- Read-only Windows/WSL37 samples over179.887764s Windows QPC: WSL RAW179.761067s, MONOTONIC167.420302s, BOOTTIME167.420303s; guest rate correction reproducible without application workload. Independent61-sample guest query modes=0: tick9231–9471 (nominal10000, USER_HZ100), mono/raw0.935267; two realtime-minus-mono steps2.246/1.897s. Historical systemd-resolved336 clock changes; active guest timesyncd, Windows w32tm unsynchronized/Local CMOS. Evidence localizes current rate discrepancy to kernel clock discipline; responsible writer or original trigger not verified. No system edits. See [clock diagnosis](../../.ai-context/phases/phase-02/2026-12-11-P2-R14-clock-diagnosis.md). No gate relaxation or new formal trial.
+
 ## TS-02-104 — R14 formal elapsed-clock failure (2026-12-11)
 
 - Approved midnight WSL2 run ended exit1 on `deadline monotonic gate`. Actual UTC elapsed9748.43s versus last recorded monotonic9095.86s; planned9747.12s. Across152 samples the difference grew nearly linearly. Both controlled restarts, 429 recovery and source counts exceeded required coverage; no timeout/resync recorded. Final ledger assignment was not reached. Post-run clock comparison does not prove root cause. Preserve dual-clock acceptance, investigate clock rates and discipline without system changes before any fresh approved run. [Result record](../../.ai-context/phases/phase-02/2026-12-11-P2-R14-formal-result.md).
