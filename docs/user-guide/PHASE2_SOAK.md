@@ -17,6 +17,26 @@ apps/backend/.venv/Scripts/python.exe apps/backend/tests/phase2_soak.py --run-id
 
 run-id는 소문자/숫자/하이픈 1~40자이며 매번 고유해야 한다. 기존 R14 label 컨테이너가 있으면 새 실행은 거부된다. 결과 디렉터리는 Git에 포함하지 않는다. 장시간 시험은 커밋된 backend 코드로 시작하고 매 표본 및 Worker 재시작 전 코드 변경을 검사한다. 시험 중 backend 파일을 수정하지 않는다. 짧은 실행은 `--smoke`를 명시해야 하며 성공 상태가 `smoke_passed`로 분리된다. 실제 24시간은 `soak_passed`와 최소 경과/수집/표본 기준을 모두 충족할 때만 검증된 것으로 간주한다.
 
+## 플랫폼 공통 시계 사전 진단 (2026-12-11)
+
+사용자 요구에 따라 Windows 네이티브, Linux 컨테이너(Docker Desktop/일반 Linux 포함), EC2 Linux를 모두 고려한다. R14의 UTC/monotonic 이중 수용 기준과 생산 코드의 시계 의미는 그대로 유지한다. 장시간 시험 전 아래 독립 진단을 운영자 관리 범위 안에서 실시한다. 이는 gross drift를 찾는 별도 진단이지 정식 수용 시험, 실제 호스트 UTC 동기화 검증 또는 배포 권한이 아니다.
+
+```powershell
+# Windows native / 기존 Python 환경
+apps/backend/.venv/Scripts/python.exe apps/backend/tests/phase2_clock_preflight.py --seconds 120
+```
+
+```bash
+# Linux host (WSL2 또는 승인된 EC2 Linux 포함), Python 3.12
+python3 apps/backend/tests/phase2_clock_preflight.py --seconds 120
+```
+
+컨테이너는 승인·고정된 기존 backend 이미지와 읽기 전용으로 전달한 진단 스크립트를 사용한다. 이미지 기본 사용자, `--network none --read-only --cap-drop ALL --security-opt no-new-privileges`, 시험 전용 고유 이름/label/자원 제한 및 종료 정리를 유지한다. Docker socket, 운영 환경변수, 운영 볼륨, 비밀, `CAP_SYS_TIME`, privileged 실행이나 이미지 다운로드를 요구하지 않는다. Docker Desktop은 Windows host와 WSL guest/컨테이너를 구별해 각각 확인한다. EC2는 실제 인스턴스의 호스트 및 그 위 컨테이너를 구별하며 로컬 테스트 통과를 EC2 실측으로 간주하지 않는다.
+
+진단은 Windows Python 3.12의 `perf_counter_ns`(QPC), Linux의 `CLOCK_MONOTONIC_RAW`와 기존 `monotonic_ns`/UTC를 비교한다. 10~300초의 표본 횟수, gross rate 오차 0.5%, 인접 표본 wall-minus-monotonic 변화 0.25초, 표본 간 기준 시계 간격 최대 5초 및 읽기 span 최대 0.1초를 고정 진단 기준으로 둔다. 이는 장시간 정확도 보증이나 허용 운영 clock skew가 아니다. exit 0 `relative_clock_passed`, exit 1 `relative_clock_failed`, exit 2 `inconclusive`; 절대 UTC 검증은 항상 별도이다. 결과가 실패/불확실하거나 시계 변경이 발견되면 새 장시간 시험을 시작하지 말고 원인을 확인한다. 성공도 기존 R14/SEC/PIT/수집 주기 gate를 대체하지 않는다. 새 formal 시험은 기존 승인 절차와 고정된 시험 코드에 따른다.
+
+Windows는 `Get-Service W32Time` 및 `w32tm /query /status`, WSL2/Linux 호스트는 `timedatectl`, `chronyc tracking`/`chronyc sources -v`(chrony 사용 시), `adjtimex --print`(설치된 경우) 및 읽기 전용 clocksource 조회를 운영자가 확인한다. EC2 Linux의 시간 원천은 AWS의 [Amazon Time Sync Service](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/configure-ec2-ntp.html) 등 해당 AMI의 검증된 호스트 설정을 사용한다. 컨테이너 내부의 독립 NTP/시간 수정으로 호스트 문제를 우회하지 않는다. 시계 보정 설정, WSL/서비스 재시작·정지, 시스템 동기화 변경은 별도 영향 검토 및 승인 후 수행한다. 실제 대상의 절대 UTC 정확도, DB와 공급원 타임스탬프 및 장시간 안정성은 별도로 검증한다.
+
 ## 시험 범위 및 수용 조건
 
 | 항목 | 경로/조건 |

@@ -1,5 +1,9 @@
 # Phase 2 트러블슈팅
 
+## TS-02-106 — Cross-platform clock screening; WSL rate recovered without intervention (2026-12-11)
+
+- User requires EC2/Linux containers/Windows compatibility. Read-only standalone test probe chooses QPC or Linux RAW, retains UTC/monotonic contracts, distinguishes relative pass/fail/inconclusive from absolute UTC. Windows focused tests40, WSL11, Ruff checks pass. Actual Windows/WSL/isolated Linux container 30s and90s all pass; WSL90s rate error -0.000005%, tick10000, earlier 7% loss not reproduced. Windows W32Time stopped/manual; Hyper-V implicit timesync and guest timesyncd enabled; last resolver clock-change log01:00:46 KST. No system settings changed, causal writer and recurrence unresolved. EC2 actual host untested. No new R14 acceptance, no production change. [Detailed record](../../.ai-context/phases/phase-02/2026-12-11-P2-R14-portable-clock-preflight.md).
+
 ## TS-02-105 — R14 WSL time discipline drift reproduced independently (2026-12-11)
 
 - Read-only Windows/WSL37 samples over179.887764s Windows QPC: WSL RAW179.761067s, MONOTONIC167.420302s, BOOTTIME167.420303s; guest rate correction reproducible without application workload. Independent61-sample guest query modes=0: tick9231–9471 (nominal10000, USER_HZ100), mono/raw0.935267; two realtime-minus-mono steps2.246/1.897s. Historical systemd-resolved336 clock changes; active guest timesyncd, Windows w32tm unsynchronized/Local CMOS. Evidence localizes current rate discrepancy to kernel clock discipline; responsible writer or original trigger not verified. No system edits. See [clock diagnosis](../../.ai-context/phases/phase-02/2026-12-11-P2-R14-clock-diagnosis.md). No gate relaxation or new formal trial.
