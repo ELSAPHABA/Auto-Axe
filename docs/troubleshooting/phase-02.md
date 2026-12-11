@@ -1,5 +1,9 @@
 # Phase 2 트러블슈팅
 
+## TS-02-108 — Windows NTP synchronized; WSL guest time-service controlled comparison (2026-12-11)
+
+- Started W32Time; original peer resync twice failed despite intermittent NTP response, switched to verified responsive time.cloudflare.com,0x8 (Manual retained); sync reported leap0/stratum4/error0. Absolute UTC accuracy not certified. WSL and Docker still failed after host synchronization (+1.71%/+1.73%, wall step~0.54s). Ubuntu24.04 systemd-timesyncd temporary stop with Hyper-V implicit sync active: both Linux90s probes pass; restored service active/enabled, both Linux60s probes also pass. Suggests competing time correction or transient recovery; no definitive causal isolation or lasting fix. No guest permanent changes. WSL monitored smoke75.53s passed/cleanup[], not formal acceptance. [Session and rollback](../../.ai-context/phases/phase-02/2026-12-11-P2-R14-clock-remediation.md).
+
 ## TS-02-107 — WSL/Docker time drift recurs; in-run early detection (2026-12-11)
 
 - Previous apparent recovery not durable: fresh30s WSL2 mono/RAW +1.765420%, wall step0.541417s; Docker Linux +1.758882%, wall step0.555190s; native Windows +0.001357%, step0.014747s. Guest tick10073, freq17.545ppm,68 resolver clock-change events since14:00. W32Time stopped/manual, query fails0x80070426. Relative clocks only, causal actor and absolute UTC unresolved; Docker Desktop and WSL correlated, EC2 not measured. No OS edits. Added test-only monitor at completed-cycle boundaries with 60s rate comparison/0.5%, step0.25s, read span0.1s/gap90s; no weakening of old gates, no source or cadence changes. Both focused suites47 pass. Windows isolated smoke78.83s passed; injected wall step rejected with cleanup[] and no final_ledger. Actual Linux preflight failed; formal run withheld. [Session](../../.ai-context/phases/phase-02/2026-12-11-P2-R14-clock-monitor.md).
