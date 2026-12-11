@@ -37,6 +37,12 @@ python3 apps/backend/tests/phase2_clock_preflight.py --seconds 120
 
 Windows는 `Get-Service W32Time` 및 `w32tm /query /status`, WSL2/Linux 호스트는 `timedatectl`, `chronyc tracking`/`chronyc sources -v`(chrony 사용 시), `adjtimex --print`(설치된 경우) 및 읽기 전용 clocksource 조회를 운영자가 확인한다. EC2 Linux의 시간 원천은 AWS의 [Amazon Time Sync Service](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/configure-ec2-ntp.html) 등 해당 AMI의 검증된 호스트 설정을 사용한다. 컨테이너 내부의 독립 NTP/시간 수정으로 호스트 문제를 우회하지 않는다. 시계 보정 설정, WSL/서비스 재시작·정지, 시스템 동기화 변경은 별도 영향 검토 및 승인 후 수행한다. 실제 대상의 절대 UTC 정확도, DB와 공급원 타임스탬프 및 장시간 안정성은 별도로 검증한다.
 
+### R14 실행 중 시계 이상 탐지 (2026-12-11)
+
+기존 시험 Runner는 완료된 cycle 경계와 최종 검수에서 `SoakClockMonitor`로 감독 프로세스의 QPC(Windows)/RAW(Linux), 기존 monotonic 및 UTC를 비교한다. 60초 이상 비교 구간의 상대 rate 오차 0.5% 초과, 인접 표본의 UTC-minus-monotonic 변화 0.25초 초과, 시계 역행, 읽기 span 0.1초 초과, 기준 간격 90초 초과 또는 독립 기준 읽기 불가 시 시험을 실패로 종료하고 기존 cleanup을 수행한다. 독립 기준 시계는 진단 전용이며 수집/timeout/수용 시간을 대체하지 않는다. 기존 모든 elapsed/UTC, cadence, SSE/PIT, 원장 및 정리 조건은 유지한다. `clock_monitor`에는 마지막 비교 및 실패 근거가 기록된다. 마지막 원장 검사까지 도달한 경우 `pre_acceptance_ledger`와 `acceptance_monotonic_seconds`/`acceptance_utc_seconds`를 따로 남기며, 전체 수용 조건 통과 전 `final_ledger`로 표시하지 않는다.
+
+이 모니터는 감독 프로세스가 실행되는 환경의 시계를 검사하는 것이며 다른 호스트/DB 컨테이너의 절대 UTC까지 보증하지 않는다. WSL2/Docker Desktop의 동기화 장애가 재발한 경우 Windows native 상대 시계 통과만으로 Linux 컨테이너가 포함된 formal 시험을 시작하지 않는다. 각 관련 환경의 사전 진단과 실제 호스트의 시간 동기화 상태를 별도로 확인한다. 진단 목적의 짧은 격리 smoke는 정식 시험과 별개이며 운영 승인이나 환경 이상 해소를 의미하지 않는다.
+
 ## 시험 범위 및 수용 조건
 
 | 항목 | 경로/조건 |

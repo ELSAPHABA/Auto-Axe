@@ -1,5 +1,9 @@
 # Phase 2 트러블슈팅
 
+## TS-02-107 — WSL/Docker time drift recurs; in-run early detection (2026-12-11)
+
+- Previous apparent recovery not durable: fresh30s WSL2 mono/RAW +1.765420%, wall step0.541417s; Docker Linux +1.758882%, wall step0.555190s; native Windows +0.001357%, step0.014747s. Guest tick10073, freq17.545ppm,68 resolver clock-change events since14:00. W32Time stopped/manual, query fails0x80070426. Relative clocks only, causal actor and absolute UTC unresolved; Docker Desktop and WSL correlated, EC2 not measured. No OS edits. Added test-only monitor at completed-cycle boundaries with 60s rate comparison/0.5%, step0.25s, read span0.1s/gap90s; no weakening of old gates, no source or cadence changes. Both focused suites47 pass. Windows isolated smoke78.83s passed; injected wall step rejected with cleanup[] and no final_ledger. Actual Linux preflight failed; formal run withheld. [Session](../../.ai-context/phases/phase-02/2026-12-11-P2-R14-clock-monitor.md).
+
 ## TS-02-106 — Cross-platform clock screening; WSL rate recovered without intervention (2026-12-11)
 
 - User requires EC2/Linux containers/Windows compatibility. Read-only standalone test probe chooses QPC or Linux RAW, retains UTC/monotonic contracts, distinguishes relative pass/fail/inconclusive from absolute UTC. Windows focused tests40, WSL11, Ruff checks pass. Actual Windows/WSL/isolated Linux container 30s and90s all pass; WSL90s rate error -0.000005%, tick10000, earlier 7% loss not reproduced. Windows W32Time stopped/manual; Hyper-V implicit timesync and guest timesyncd enabled; last resolver clock-change log01:00:46 KST. No system settings changed, causal writer and recurrence unresolved. EC2 actual host untested. No new R14 acceptance, no production change. [Detailed record](../../.ai-context/phases/phase-02/2026-12-11-P2-R14-portable-clock-preflight.md).
