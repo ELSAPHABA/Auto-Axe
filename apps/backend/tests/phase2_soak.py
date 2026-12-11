@@ -24,6 +24,7 @@ import httpx
 import psycopg
 import psycopg.waiting
 import uvicorn
+from phase2_clock_preflight import SoakClockMonitor, read_clocks, reference_clock
 from psycopg.types.json import Jsonb
 
 from autoaxe.adapters.authorized_dashboard import database_failure_code
@@ -1003,6 +1004,19 @@ def run(args):
         injected = False
         cooldown = None
         last_calls = {}
+        clock_source, clock_reference = reference_clock()
+        require(clock_reference is not None, "clock monitor unsupported reference")
+        clock_monitor = SoakClockMonitor()
+
+        def check_clock():
+            try:
+                evidence = clock_monitor.observe(read_clocks(clock_reference))
+            except (OSError, ValueError):
+                evidence = {"status": "inconclusive", "reason": "clock_read_failed"}
+            state["clock_monitor"] = evidence | {"reference": clock_source}
+            require(evidence["status"] == "monitoring", "clock monitor detected anomaly")
+
+        check_clock()
         state.update(status="running", started_at=datetime.now(UTC).isoformat())
         save()
         while True:
@@ -1018,6 +1032,7 @@ def run(args):
             if (output / "STOP").exists():
                 outcome = "stopped"
                 break
+            check_clock()
             if (deadline and wall >= deadline) or (not deadline and elapsed >= duration):
                 outcome = (
                     "smoke_passed"
@@ -1250,6 +1265,13 @@ def run(args):
                 final["versions"][FIXTURE] == calls[FIXTURE] - 1,
                 "fixture count vs calls and injected failure",
             )
+            # Preserve the verified audit separately even if an elapsed-time gate fails.
+            state["pre_acceptance_ledger"] = final
+            state["acceptance_monotonic_seconds"] = round(time.monotonic() - started, 6)
+            state["acceptance_utc_seconds"] = (
+                datetime.now(UTC) - datetime.fromisoformat(state["started_at"])
+            ).total_seconds()
+            check_clock()
             if outcome == "deadline_passed":
                 require(time.monotonic() - started >= duration - 2, "deadline monotonic gate")
                 require(

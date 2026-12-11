@@ -11,6 +11,8 @@ RATE_LIMIT = 0.005  # Gross rate error screening, not an absolute UTC accuracy S
 STEP_LIMIT_NS = 250_000_000
 MAX_READ_SPAN_NS = 100_000_000
 MAX_GAP_NS = 5 * NS
+SOAK_WINDOW_NS = 60 * NS
+SOAK_GAP_NS = 90 * NS
 
 
 @dataclass(frozen=True)
@@ -35,6 +37,62 @@ def read_clocks(reference):
     utc = time.time_ns()
     after = reference()
     return Reading((before + after) // 2, mono, utc, after - before)
+
+
+class SoakClockMonitor:
+    """Bounded, read-only screening at completed-cycle boundaries."""
+
+    def __init__(self):
+        self.first = None
+        self.previous = None
+        self.anchor = None
+        self.checks = 0
+
+    def observe(self, reading: Reading) -> dict:
+        self.checks += 1
+        result = {"checks": self.checks, "absolute_utc_verified": False}
+        if not 0 <= reading.read_span_ns <= MAX_READ_SPAN_NS:
+            return result | {"status": "inconclusive", "reason": "read_span"}
+        if self.first is None:
+            self.first = self.previous = self.anchor = reading
+            return result | {"status": "monitoring"}
+        prev = self.previous
+        self.previous = reading
+        ref = reading.reference_ns - prev.reference_ns
+        mono = reading.monotonic_ns - prev.monotonic_ns
+        utc = reading.utc_ns - prev.utc_ns
+        result |= {
+            "reference_gap_seconds": round(ref / NS, 6),
+            "wall_monotonic_step_seconds": round((utc - mono) / NS, 6),
+            "reference_elapsed_seconds": round(
+                (reading.reference_ns - self.first.reference_ns) / NS, 6
+            ),
+            "monotonic_elapsed_seconds": round(
+                (reading.monotonic_ns - self.first.monotonic_ns) / NS, 6
+            ),
+            "utc_elapsed_seconds": round((reading.utc_ns - self.first.utc_ns) / NS, 6),
+        }
+        if not 0 < ref <= SOAK_GAP_NS:
+            return result | {"status": "inconclusive", "reason": "reference_gap"}
+        if mono < 0 or utc < 0:
+            return result | {"status": "relative_clock_failed", "reason": "backward_clock"}
+        if abs(utc - mono) > STEP_LIMIT_NS:
+            return result | {"status": "relative_clock_failed", "reason": "wall_step"}
+        window = reading.reference_ns - self.anchor.reference_ns
+        if window >= SOAK_WINDOW_NS:
+            mono_rate = (reading.monotonic_ns - self.anchor.monotonic_ns) / window - 1
+            utc_rate = (reading.utc_ns - self.anchor.utc_ns) / window - 1
+            result |= {
+                "window_seconds": round(window / NS, 6),
+                "monotonic_rate_error_percent": round(mono_rate * 100, 6),
+                "utc_rate_error_percent": round(utc_rate * 100, 6),
+            }
+            if abs(mono_rate) > RATE_LIMIT:
+                return result | {"status": "relative_clock_failed", "reason": "monotonic_rate"}
+            if abs(utc_rate) > RATE_LIMIT:
+                return result | {"status": "relative_clock_failed", "reason": "utc_rate"}
+            self.anchor = reading
+        return result | {"status": "monitoring"}
 
 
 def summarize(readings: list[Reading], expected_seconds: int) -> dict:
