@@ -1,5 +1,9 @@
 # Phase 2 트러블슈팅
 
+## TS-02-109 — R14 approved shortened retest passes (2026-12-11)
+
+- Actual deadline23:00 KST, exit0/deadline_passed, elapsed4485.084158s monotonic/4485.084102s UTC,900 clock checks,897 cycles,75 samples/75 SSE, both controlled restarts,429 recovery, final620 originals/600 jobs and proofs/5 promotions, cleanup[]. All offline sample/ledger assertions pass; no previous time or DB fault reproduced in this run. Prior intermittent clock/Windows timeout causal mechanisms still unresolved; not full24h or actual EC2/production acceptance. [Final evidence](../../.ai-context/phases/phase-02/2026-12-11-P2-R14-formal-retest-result.md). R14 shortened scope verified, R15 next.
+
 ## TS-02-108 — Windows NTP synchronized; WSL guest time-service controlled comparison (2026-12-11)
 
 - Started W32Time; original peer resync twice failed despite intermittent NTP response, switched to verified responsive time.cloudflare.com,0x8 (Manual retained); sync reported leap0/stratum4/error0. Absolute UTC accuracy not certified. WSL and Docker still failed after host synchronization (+1.71%/+1.73%, wall step~0.54s). Ubuntu24.04 systemd-timesyncd temporary stop with Hyper-V implicit sync active: both Linux90s probes pass; restored service active/enabled, both Linux60s probes also pass. Suggests competing time correction or transient recovery; no definitive causal isolation or lasting fix. No guest permanent changes. WSL monitored smoke75.53s passed/cleanup[], not formal acceptance. [Session and rollback](../../.ai-context/phases/phase-02/2026-12-11-P2-R14-clock-remediation.md).

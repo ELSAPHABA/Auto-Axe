@@ -64,6 +64,8 @@ Windows는 `Get-Service W32Time` 및 `w32tm /query /status`, WSL2/Linux 호스�
 
 단축 본시험의 표본/공급원별 최소 호출 횟수는 준비 이후 계획 시간에 대해 floor(0.9 × 계획 초 / 각 주기 초)로 시작 시 확정하고 status에 기록한다. 최종 결과 `deadline_passed`는 단축 범위만 의미하며 `soak_passed`(24h 이상)와 다르다. 24시간 누수·일주기·운영 소스 검증은 추후 운영 검증 gate로 이관한다. 실패/중단된 이전 실행의 시간을 합산하지 않는다.
 
+2026-12-11 승인된 23:00 KST 종료 재시험은 실제 4485.084158초 monotonic/4485.084102초 UTC, 75 표본 및 SSE, 양쪽 재시작, 최종 원장과 900회 시계 비교를 충족하여 `deadline_passed`/exit0으로 종료되었다. 단축 범위 R14 검증 완료이며 R15 최종 증거 검수가 남았다. 앞선 실패 이력 및 실제24시간/운영 환경 검증 gate는 유지한다. [결과 및 자원 추세](../../.ai-context/phases/phase-02/2026-12-11-P2-R14-formal-retest-result.md).
+
 Snapshot 값이 누락된 경우 최신 실제 원장의 available_at/ingested_at이 snapshot as_of보다 늦다는 명시적 근거를 visibility.jsonl에 남긴 경우에만 최대 5초간 재조회한다. 버전 불일치, 근거 없는 누락 또는 재조회 실패는 실패 처리한다. PIT guard, 운영 코드, 생산 시각 및 수집 주기는 변경하지 않는다. 장시간 검증 결과에서 이런 지연 횟수/원인을 별도로 검토한다.
 
 ## 상태 확인 및 정리
