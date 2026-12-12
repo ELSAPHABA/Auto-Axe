@@ -1,6 +1,7 @@
 """DRAM transport tests; never contact the real provider."""
 
 import os
+import shutil
 import socket
 import ssl
 import subprocess
@@ -89,10 +90,12 @@ def test_missing_private_client_contract_fails_closed(monkeypatch):
     reason="requires isolated unmodified loopback HTTPS and openssl",
 )
 def test_actual_scrapling_pinned_tls(tmp_path, monkeypatch):
+    openssl = shutil.which("openssl")
+    assert openssl is not None, "loopback TLS fixture requires OpenSSL on the test process PATH"
     cert, key = tmp_path / "cert.pem", tmp_path / "key.pem"
     subprocess.run(
         [
-            "openssl",
+            openssl,
             "req",
             "-x509",
             "-newkey",

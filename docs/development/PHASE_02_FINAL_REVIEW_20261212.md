@@ -1,5 +1,7 @@
 # Phase 2 최종 검수 — P2-R15 (2026-12-12 KST)
 
+**R15-D 회귀 후속(2026-12-12):** NQ 포함 최신 Backend 비통합738/20.75s, QQQ 집중45 Windows 및 Linux, Linux 실제 DRAM/Toss2 통과. 최초 정체 재현 실패, 정확한 원인은 미확정. Windows 실제 TLS/HTTP는 DRAM 간헐 curl56 및 Toss curl56/HTML 무결성 실패가 재현되어 미수용. 시험 진단만 보강했고 운영 코드/보안설정은 변경하지 않았다. [상세](../../.ai-context/phases/phase-02/2026-12-12-P2-R15-D-regression-followup.md). Phase2 수용/실제 공급원·EC2·전체 populated SSE 등 기존 gate 유지.
+
 **R15-D 후속 판정(2026-12-12):** [최종 검수 및 NQ/전송 후속 기록](../../.ai-context/phases/phase-02/2026-12-12-P2-R15-D.md). NQ 지연 비교 수집 경로 migration0075/독립 비활성 소스/격리 PG 검증을 추가했으므로 이전 reference-only 표기는 역사적 상태다. 논리104/물리91(합성 포함). Windows Toss 실제 loopback 수신본의 AdGuard 스크립트 삽입 확인, DRAM OpenSSL 경로 해결 후 curl56 reset 잔존; Linux network-none actual loopback 2개 통과. 실제 EC2, Windows 직접 전송, A/B 실제 공급원/공개·발효/계약 근거, 전체 관측값 UI/SSE, 원격 발행은 미검증. NVDA/QLD 정규장 price transport는 Phase3 요구사항으로 중복 계산하지 않는다. R15-D 증거 검수 완료, R15 수용/Phase2 exit는 VALIDATION_PENDING. 기존 예외만 유지하며 운영 활성화 또는 LIVE 승인 없음.
 
 **R15-C 후속(2026-12-12):** Owner/current-grant 정규장 주가 조회 fence, Yahoo 국채 미확정 1분봉 품질(900s/300s 유지), 19개 전용 패널 및 NQ reference-only 표시를 구현했다. 104 logical catalog DOM, 89 nonfixture physical/30 source 권한 및 빈 조회, Yahoo 국채4 fixture ledger/invalidation, 기존6 populated SSE, Backend738/Web54/HTTPS Chromium1/Linux domain smoke 통과. 최초17-item 회귀 묶음 중단 기록 보존, 독립 collector/recovery 각1 통과(시험 프로세스 PGCONNECT_TIMEOUT5), 실제 원인 미확정. [상세 및 공급원별 매트릭스](../../.ai-context/phases/phase-02/2026-12-12-P2-R15-C.md). 실제 공급원 권한/원본·전체 populated UI/SSE·EC2는 미검증; R15-D 판단 전 Phase2 VALIDATION_PENDING 유지.

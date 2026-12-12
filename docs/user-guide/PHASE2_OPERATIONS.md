@@ -1,5 +1,9 @@
 # Phase 2 운영 환경 통합
 
+### R15-D 회귀 시험 후속 (2026-12-12)
+
+최신 NQ 포함 Windows 비통합 738개는 `pytest apps/backend/tests -m "not integration" -vv --tb=short -o faulthandler_timeout=25 --durations=10`로 통과했다. 시험 프로세스의 PGCONNECT_TIMEOUT=5는 진단용이며 운영 설정이 아니다. 이전 정체 원인은 미확정이다. DRAM/Toss 실제 loopback 시험은 `AUTOAXE_TEST_LOOPBACK_HTTP=1` 및 시험 프로세스 PATH의 OpenSSL, 변형 없는 로컬 HTTP/TLS가 필요하다. Windows에서 curl56 및 HTML 무결성 오류가 간헐적으로 재현되었다. 운영 필터/CA/보안 정책을 임의 변경하지 않는다. 독립적으로 검수된 Windows 환경 또는 명시적으로 승인된 제한적 loopback 비교가 필요하며, Windows host의 Linux 컨테이너 개발 검증은 native Windows 수집 검증과 별개다. EC2 실제 운영 검증 역시 별도다.
+
 ## R15-D NQ 지연 비교 및 loopback 환경 (2026-12-12)
 
 Migration0075는 독립 미승인 yfinance_nq를 추가한다. 별도 해당 소스의 승인 및 정확한 Chart HTTP 계약(기존 digest-pinned manifest, 실제 NQ 요청 권한 근거)이 있어야 `python -m autoaxe.entrypoints.market_poll_cli --scope yahoo-nq --execute-approved` (선택적 --daemon)를 실행할 수 있다. 기본 운영 활성화는 없다. 300초 수집 주기/TTL, 1분봉 USD/index_point, 미확정 UNKNOWN/STALE/NO_DATA, 계약월·롤 미확인, Owner 전용·비거래·재배포 금지. MEXC 또는 QQQ 가격 대체가 아니다. Windows/Linux/EC2 동일 계약; 실제 EC2와 공급원 접근 미검증.

@@ -364,7 +364,25 @@ def test_actual_fetcher_loopback_stream_and_no_redirect(monkeypatch):
         root = f"http://127.0.0.1:{server.server_port}"
         try:
             monkeypatch.setattr(browser, "URL", root + "/quote")
-            assert browser.fetch_static()["value"] == "4.70"
+            # The known fixture has no scripts or styles. Compare the exact
+            # decoded response delivered to the production parser, without
+            # recording injected content, changing it, or bypassing filtering.
+            selector = browser.Selector
+
+            def checked_selector(text):
+                if text.encode("utf-8") != STATIC.encode("utf-8"):
+                    pytest.fail(
+                        "loopback HTML differs from the server fixture; "
+                        "check local HTTP filtering or transport modification",
+                        pytrace=False,
+                    )
+                return selector(text)
+
+            with monkeypatch.context() as inspect:
+                inspect.setattr(browser, "Selector", checked_selector)
+                result = browser.fetch_static()
+            assert result is not None, "unmodified static fixture must not require rendering"
+            assert result["value"] == "4.70"
             monkeypatch.setattr(browser, "URL", root + "/redirect")
             with pytest.raises(browser.ProviderHTTPError) as error:
                 browser.fetch_static()

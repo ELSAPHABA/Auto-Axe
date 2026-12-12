@@ -1,5 +1,10 @@
 # Phase 2 트러블슈팅
 
+## TS-02-115 — R15-D interrupted regression and native loopback integrity (2026-12-12)
+
+- 738개 비통합 node ID 수집으로 이전 정체 의심 QQQ 구간 선정, 집중45 Windows/Linux 통과. 최신 전체738/20.75s exit0 (verbose/25s faulthandler/test-only PGCONNECT_TIMEOUT5). 정체 재현 안 됨, 정확한 원인 미확정. 이전 실패 삭제 또는 운영 연결 조건 변경 없음.
+- DRAM OpenSSL PATH 명시/정적 Toss 원본 fixture exact bytes 진단 추가(고정 실패 메시지, 삽입 본문 출력하지 않음). Windows DRAM 일시 통과 후 curl56 재발, Toss curl56 및 200 body mismatch 재현. Linux 격리 실제2/20.14s 통과. 운영 파서/TLS/필터 설정 변경 없음. Windows native 재검증에는 별도 승인된 제한적 loopback 환경 비교 또는 변형 없는 Windows 환경이 필요; EC2는 별도. [기록](../../.ai-context/phases/phase-02/2026-12-12-P2-R15-D-regression-followup.md).
+
 ## TS-02-114 — R15-D real loopback environment and NQ reference gap (2026-12-12)
 
 - Windows opt-in DRAM/Toss loopback initially failed; process-only Git OpenSSL PATH fixed missing executable, then DRAM curl56 reset. Toss actual callback body differed from server and contained AdGuard injected scripts; parser correctly required rendering, no weakening of HTML/TLS guard. No proof DRAM same cause. Isolated existing Linux network-none image actual loopback2/3.30s pass. No system/filter changes. NQ reference-only gap implemented with independent disabled grant, migration0075, bounded exact HTTP, nominal bar quality and private/nontrading rule; focused10 and web54 pass, Linux smoke pass. Actual operating source/Windows/EC2 not certified. [Detail](../../.ai-context/phases/phase-02/2026-12-12-P2-R15-D.md).
