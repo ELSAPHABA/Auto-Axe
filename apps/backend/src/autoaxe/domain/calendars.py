@@ -7,6 +7,7 @@ from decimal import Decimal
 from enum import StrEnum
 from typing import Literal
 
+from autoaxe.domain.policy_decision_scope import METRICS
 from autoaxe.domain.types import decimal_string, utc_datetime
 
 FAMILIES = ("EQUITY_OPTION", "INDEX_OPTION", "INDEX_FUTURE", "SINGLE_STOCK_FUTURE")
@@ -135,10 +136,8 @@ class EventRevision:
         if self.revision <= 0 or not self.event_key or not self.source_url.startswith("https://"):
             raise ValueError("invalid event evidence")
         if self.policy_review is not None and (
-            self.source_id != "boj"
-            or self.calendar is not None
-            or self.event_key.partition(":")[0]
-            not in ("BOJ_POLICY_TARGET_LOWER", "BOJ_POLICY_TARGET_UPPER")
+            self.calendar is not None
+            or self.event_key.partition(":")[0] not in METRICS.get(self.source_id, {})
         ):
             raise ValueError("invalid policy review scope")
         if self.calendar is not None and (

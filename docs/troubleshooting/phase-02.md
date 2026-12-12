@@ -1,5 +1,9 @@
 # Phase 2 트러블슈팅
 
+## TS-02-111 — R15-A official decision document scope and review linkage (2026-12-12)
+
+- Existing official document inbox/review/cursor CHECK and event proof were BOJ/SEC-only; Fed/BoE/ECB daily observations must not masquerade as decisions. Extended by additive migration0072, exact source/date URL, source-fenced explicit capture + reviewed-plan scheduler, mandatory current-version capture ID/rendered hash + independent review and separate decision IDs. Legacy BOJ/SEC hash preserved. First Ruff import/E501 and mypy selected variable shadowing corrected (renamed due_plan). Final focused17 incl PG17/Owner/PIT/legacy and nonintegration735 pass, static pass; Linux image domain/plan smoke pass. Old WSL temp venv absent (exit127), no reinstalls; actual EC2 not tested. No new live source/operating access or automatic discovery claim. [Detailed record](../../.ai-context/phases/phase-02/2026-12-12-P2-R15-A.md).
+
 ## TS-02-110 — R15 최종 검수에서 명세 잔여 및 기록 분기 확인 (2026-12-12)
 
 - 신규 로컬 회귀는 731 backend 비통합/54 web/3 실제 격리 R11–R13 integration 모두 통과. 새 런타임 실패가 아니라, R05 및 원문 FR-303/305/306 직접 결정문·공개/발효 증거 미완료, R06 IR 및 R07 계약/상품별 근거, R12 여섯 시계열 외 전체 UI/SSE 미완결을 검수에서 재확인. 승인 dummy-first/VIX/R14 단축 예외 이외 신규 면제 없음. Phase2 `VALIDATION_PENDING`, R15 검수 완료/exit 미충족. [전체 판정 및 후속 계획](../development/PHASE_02_FINAL_REVIEW_20261212.md). 원격 기록 2개가 local divergence로 누락되어 원격 원본 Git blob과 일치하도록 복원, 원격 안전 경고는 미해결이라 push/merge/우회 없음. [세션 기록](../../.ai-context/phases/phase-02/2026-12-12-P2-R15.md).

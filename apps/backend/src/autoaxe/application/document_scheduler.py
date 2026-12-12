@@ -1,10 +1,10 @@
-"""Approved BOJ/SEC periodic capture into an immutable review inbox."""
+"""Approved periodic document capture into an immutable review inbox."""
 
 import hashlib
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from uuid import uuid4
 
@@ -16,12 +16,14 @@ from psycopg.types.json import Jsonb
 from autoaxe.adapters.official_documents import (
     DocumentCapture,
     capture_boj,
+    capture_policy_document,
     capture_sec_ref,
     discover_boj,
     discover_sec,
 )
 from autoaxe.application.document_fetch import capture_once
 from autoaxe.domain.canonical import canonical_sha256
+from autoaxe.domain.policy_decision_scope import NEW_SOURCES, validate_decision_url
 from autoaxe.domain.reviewed_documents import CompanyGuidance, boj_date
 from autoaxe.infrastructure.document_store import candidate_payload, source_of
 from autoaxe.infrastructure.event_store import require_event_permission
@@ -32,6 +34,30 @@ from autoaxe.infrastructure.market_store import PermissionDenied, verify_connect
 class Scan:
     scope: str
     capture: DocumentCapture | None
+
+
+def parse_policy_plan(payload: object) -> dict[str, tuple[tuple[date, str], ...]]:
+    """Operator-reviewed exact document identities, not inferred release calendars."""
+    if not isinstance(payload, list) or not 1 <= len(payload) <= 96:
+        raise ValueError("invalid policy document plan size")
+    entries: dict[str, list[tuple[date, str]]] = {}
+    for item in payload:
+        if not isinstance(item, dict) or set(item) != {"source", "decision_date", "url"}:
+            raise ValueError("invalid policy document plan entry")
+        source, raw_day, url = item["source"], item["decision_date"], item["url"]
+        if not all(isinstance(value, str) for value in (source, raw_day, url)):
+            raise ValueError("invalid policy document plan entry")
+        if source not in NEW_SOURCES:
+            raise ValueError("unsupported policy document source")
+        day = date.fromisoformat(raw_day)
+        if day.isoformat() != raw_day:
+            raise ValueError("noncanonical decision date")
+        validate_decision_url(source, url, day)
+        group = entries.setdefault(source, [])
+        if len(group) >= 32 or any(day == old_day or url == old_url for old_day, old_url in group):
+            raise ValueError("duplicate or oversized policy document scope")
+        group.append((day, url))
+    return {source: tuple(sorted(group, reverse=True)) for source, group in entries.items()}
 
 
 def next_scope(scopes: tuple[str, ...], previous: str | None) -> str:
@@ -59,6 +85,13 @@ def save_scan(conn: Connection[Any], source: str, scan: Scan, version: int) -> N
     if item is not None:
         if item.source_id != source or not re.fullmatch(r"[a-f0-9]{64}", item.raw_sha256):
             raise ValueError("invalid document capture")
+        if source in NEW_SOURCES:
+            day = date.fromisoformat(item.document_key)
+            validate_decision_url(source, item.source_url, day)
+            if day.isoformat() != item.document_key or day > item.captured_at.date():
+                raise ValueError("invalid decision capture date")
+            if item.candidate is not None or item.parse_status != "review_required":
+                raise ValueError("policy capture requires independent review")
         payload = candidate_payload(item.candidate) if item.candidate else None
         if item.candidate is not None and (
             source_of(item.candidate) != source
@@ -101,6 +134,29 @@ def save_scan(conn: Connection[Any], source: str, scan: Scan, version: int) -> N
     )
 
 
+def capture_policy_once(
+    dsn: str,
+    client: httpx.Client,
+    source: str,
+    url: str,
+    day: date,
+    *,
+    clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+) -> Scan:
+    """Explicit approved one-shot intake; same durable slot and inbox as BOJ."""
+    validate_decision_url(source, url, day)
+    if day > clock().date():
+        raise ValueError("future policy decision")
+    return capture_once(
+        dsn,
+        source,
+        lambda permit: Scan(
+            str(day.year), capture_policy_document(client, source, url, day, permit, clock=clock)
+        ),
+        persist=lambda conn, result, version: save_scan(conn, source, result, version),
+    )
+
+
 def scan_once(
     dsn: str,
     client: httpx.Client,
@@ -108,11 +164,21 @@ def scan_once(
     *,
     ciks: tuple[str, ...] = (),
     contact: str = "",
+    policy_plan: tuple[tuple[date, str], ...] = (),
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
 ) -> Scan:
     """One bounded scan per reserved source slot, rotating SEC issuers durably."""
-    if source not in ("boj", "sec_edgar"):
+    if source not in ("boj", "sec_edgar", *NEW_SOURCES):
         raise ValueError("unsupported document source")
+    if source in NEW_SOURCES:
+        policy_plan = parse_policy_plan(
+            [
+                {"source": source, "decision_date": day.isoformat(), "url": url}
+                for day, url in policy_plan
+            ]
+        )[source]
+    elif policy_plan:
+        raise ValueError("policy plan not applicable")
     if source == "sec_edgar" and (
         not 1 <= len(ciks) <= 32
         or len(set(ciks)) != len(ciks)
@@ -126,6 +192,21 @@ def scan_once(
             verify_connection(conn, write=True)
             version = require_event_permission(conn, source)
             now = clock()
+            if source in NEW_SOURCES:
+                due_plan = [(day, url) for day, url in policy_plan if day <= now.date()]
+                rows = conn.execute(
+                    """SELECT DISTINCT document_key,source_url FROM ops.official_document_inbox
+                       WHERE source_id=%s AND permission_version=%s AND document_key=ANY(%s)""",
+                    (source, version, [day.isoformat() for day, _ in due_plan]),
+                ).fetchall()
+                seen_pairs = {(row[0], row[1]) for row in rows}
+                for day, url in due_plan:
+                    if (day.isoformat(), url) not in seen_pairs:
+                        return Scan(
+                            str(day.year),
+                            capture_policy_document(client, source, url, day, permit, clock=clock),
+                        )
+                return Scan(str(now.year), None)
             if source == "boj":
                 year = now.year
                 links = discover_boj(client, year, permit, clock=clock)

@@ -15,6 +15,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
+from autoaxe.domain.policy_decision_scope import KINDS, validate_decision_url
 from autoaxe.domain.types import decimal_string, utc_datetime
 
 Hash = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
@@ -169,17 +170,21 @@ class CapturedDocument(BaseModel):
 
 
 class PolicyDecision(CapturedDocument):
-    kind: Literal["boj_policy"] = "boj_policy"
+    kind: Literal["boj_policy", "fed_policy", "boe_policy", "ecb_policy"] = "boj_policy"
     decision_date: date
     low: str
     high: str
     # Only an independently reviewed explicit date, never inferred from the URL.
     effective_date: date | None = None
+    capture_id: UUID | None = None
 
     @model_validator(mode="after")
     def valid_policy(self) -> "PolicyDecision":
-        if self.decision_date != boj_date(self.source_url):
-            raise ValueError("BOJ document/date mismatch")
+        if self.kind == "boj_policy":
+            if self.decision_date != boj_date(self.source_url) or self.capture_id is not None:
+                raise ValueError("BOJ document/date mismatch or unsupported capture link")
+        else:
+            validate_decision_url(KINDS[self.kind], self.source_url, self.decision_date)
         if self.decision_date > self.first_seen_at.date():
             raise ValueError("future decision")
         if self.effective_date is not None and self.effective_date < self.decision_date:
@@ -187,6 +192,8 @@ class PolicyDecision(CapturedDocument):
         low, high = Decimal(decimal_string(self.low)), Decimal(decimal_string(self.high))
         if not Decimal("-10") <= low <= high <= Decimal("100"):
             raise ValueError("invalid policy rate bounds")
+        if self.kind in ("boe_policy", "ecb_policy") and low != high:
+            raise ValueError("single policy rate required")
         return self
 
 

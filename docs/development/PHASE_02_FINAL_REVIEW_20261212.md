@@ -1,5 +1,7 @@
 # Phase 2 최종 검수 — P2-R15 (2026-12-12 KST)
 
+**R15-A 후속(2026-12-12):** Fed/BoE/ECB의 명시적 공식 문서 intake 및 검수한 URL/date 목록 기반 durable scheduler, 독립 capture-bound review/promotion, 결정문별 event identity/PIT 및 migration0072를 구현하여 격리 검증했다. Backend 735 nonintegration 및 관련17 테스트 통과, Linux 이미지 domain/plan smoke 통과. 실제 원문 자동 발견·공급원 수집 및 독립 공개/발효 근거는 남았으며, 새 운영 승인은 없다. 아래의 A 미구현 판정은 초기 검수 이력으로 유지하되 현재는 구현/fixture verified 범위로 읽는다. [후속 기록](../../.ai-context/phases/phase-02/2026-12-12-P2-R15-A.md). 다음 R15-B/C/D와 운영 gate를 별도 유지한다.
+
 ## 1. 판정 및 범위
 
 **R15 검수 수행 완료 / Phase 2 exit: `VALIDATION_PENDING`.** R01–R14는 각 승인된 세션 범위 내 검증 완료(14/15), R15는 최종 증거 대조를 완료했으나 종료 게이트가 열려 있다. 15개 세션을 모두 검토했다는 사실과 모든 요구사항 완료는 다르다. R14의 승인 단축 시험은 다시 반복할 필요가 없다. 원래 [Phase 계획 §5](PHASE_PLAN.md), [기능 명세](../function/specification.md), [SEC](../tech-stack/security.md), [contracts §6–8](../tech-stack/contracts.md)를 그대로 적용한다. 본 검수는 최신 로컬 `98b459bd9e3172e1661972f897c09d416438f697`에서 수행했으며, 실제 운영·공급원 이용 허가·LIVE 승인과 구분한다. [R15 세션 기록](../../.ai-context/phases/phase-02/2026-12-12-P2-R15.md), [R01 상세 공급원 매트릭스](../../.ai-context/phases/phase-02/2026-12-08-P2-R01.md), [이전 현황](PHASE_02_STATUS_20261206.md). 공급원별 과거 실측은 해당 날짜와 범위에 한정한다.

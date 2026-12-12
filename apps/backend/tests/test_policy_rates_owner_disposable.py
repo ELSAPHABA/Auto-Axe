@@ -144,6 +144,7 @@ def test_policy_rates_review_and_owner_pit(monkeypatch):
         assert candidate.effective_date is None
         legacy = candidate.model_dump(mode="json")
         legacy.pop("effective_date")
+        legacy.pop("capture_id")
         assert candidate_payload(candidate) == legacy
         candidate = PolicyDecision.model_validate(
             candidate.model_dump() | {"effective_date": "2026-11-27"}

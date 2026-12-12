@@ -22,6 +22,7 @@ from autoaxe.domain.calendars import (
 )
 from autoaxe.domain.canonical import canonical_sha256
 from autoaxe.domain.economic_linkage import LinkResult, actual_identity, link_actuals
+from autoaxe.domain.policy_decision_scope import KINDS, METRICS
 from autoaxe.domain.types import utc_datetime
 from autoaxe.infrastructure.market_store import PermissionDenied, verify_connection
 
@@ -77,18 +78,20 @@ def persist_event(
         and expected_permission_version != permission_version
     ):
         raise PermissionDenied("official source approval changed during collection")
-    if event.source_id == "boj" and event.event_key.partition(":")[0] in (
-        "BOJ_POLICY_TARGET_LOWER",
-        "BOJ_POLICY_TARGET_UPPER",
+    metric = event.event_key.partition(":")[0]
+    if any(metric in metrics for metrics in METRICS.values()) and metric not in METRICS.get(
+        event.source_id, {}
     ):
+        raise PermissionDenied("policy decision source mismatch")
+    if metric in METRICS.get(event.source_id, {}):
         proof = event.policy_review
         if proof is None:
             raise PermissionDenied("independent policy review required")
         review = conn.execute(
             """SELECT candidate,candidate_hash,reviewed_at
                FROM ops.official_document_reviews
-               WHERE id=%s AND source_id='boj' AND permission_version=%s""",
-            (proof.review_id, permission_version),
+               WHERE id=%s AND source_id=%s AND permission_version=%s""",
+            (proof.review_id, event.source_id, permission_version),
         ).fetchone()
         if (
             not review
@@ -98,9 +101,9 @@ def persist_event(
             raise PermissionDenied("policy review evidence mismatch")
         candidate = review[0]
         endpoint, _, day = event.event_key.partition(":")
-        bound = "low" if endpoint.endswith("_LOWER") else "high"
+        bound = METRICS[event.source_id][endpoint]
         if (
-            candidate.get("kind") != "boj_policy"
+            KINDS.get(candidate.get("kind")) != event.source_id
             or candidate.get("decision_date") != day
             or candidate.get("source_url") != event.source_url
             or candidate.get("document_sha256") != proof.document_sha256

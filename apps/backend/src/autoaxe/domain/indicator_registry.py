@@ -169,7 +169,7 @@ STATIC = (
         "fed",
         "percent",
         "decision",
-        "FRED 일별 상·하한과 FOMC 일정 별개; 실제 결정문·발효일 미검증",
+        "FRED 일별 상·하한과 독립 검수 FOMC 결정문 별개; 실제 결정문·발효일 미검증",
     ),
     IndicatorDefinition(
         "BOJ_POLICY_TARGET",
@@ -187,7 +187,7 @@ STATIC = (
         "boe",
         "percent",
         "6h",
-        "공식 일별 관측; MPC 결정·발효일 별도 미검증",
+        "공식 일별 관측과 독립 검수 MPC 결정문 별개; 실제 결정·발효일 미검증",
     ),
     IndicatorDefinition(
         "BOJ_EFFECTIVE_CALL_RATE",
@@ -205,7 +205,7 @@ STATIC = (
         "ecb",
         "percent",
         "6h",
-        "공식 일별 관측; 결정·발효일 별도 미검증",
+        "공식 일별 관측과 독립 검수 ECB 결정문 별개; 실제 결정·발효일 미검증",
     ),
     IndicatorDefinition(
         "US_ECONOMIC_CALENDAR",

@@ -170,6 +170,16 @@ through `expiry_cli --permission-version VERSION submit-calendar FILE` and
 separately reviewed with `review-calendar`. Missing verified coverage gives null,
 not a weekday approximation. Direct OCC/CME/Cboe automated access requires source-specific operational checks; the original specification allows manual fallback.
 
+R15-A (`0072_policy_decision_sources`): the same opt-in `official-documents`
+service supports `--sources fed boe ecb --policy-plan /review/policy-plan.json`
+after actual source/egress/DB approval. Mount only the reviewed published-document
+plan read-only with Compose `run -v <absolute-plan-path>:/review/policy-plan.json:ro`;
+never mount the admin review DSN or credentials. The default remains `--help`.
+Explicit `document_fetch_cli --execute-approved capture-policy` uses the same
+durable per-source slot. Actual discovery and operating approval are not implied.
+See [Phase 2 operations](../../docs/user-guide/PHASE2_OPERATIONS.md) for schema,
+independent review/approval/promotion and scope limits.
+
 `equity_calendar_cli --root PATH refresh --symbol NVDA|QLD --allow-official-refresh`
 stages official reference evidence under a durable 24-hour reservation and
 generates an unapproved calendar draft when the explicit table grammar matches.

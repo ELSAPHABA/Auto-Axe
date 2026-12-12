@@ -12,7 +12,7 @@ from autoaxe.infrastructure.event_store import require_event_permission
 from autoaxe.infrastructure.jobs import retry_after
 from autoaxe.infrastructure.market_store import PermissionDenied, verify_connection
 
-CADENCE = {"boj": 3600, "sec_edgar": 900}
+CADENCE = {"boj": 3600, "sec_edgar": 900, "fed": 21600, "boe": 21600, "ecb": 21600}
 
 
 def _grant(conn: Connection[Any], source: str) -> int:

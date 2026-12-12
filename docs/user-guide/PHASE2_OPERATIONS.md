@@ -1,5 +1,17 @@
 # Phase 2 운영 환경 통합
 
+## 중앙은행 결정문 승인형 직접 수집·검수 (R15-A, 2026-12-12)
+
+`0072_policy_decision_sources` 이후 Fed/BoE/ECB는 기존 BOJ/SEC의 문서 inbox, source leader, durable reservation, permission version, independent review 및 PIT 저장 구조를 사용한다. 기존 일별 FRED/BoE/ECB 관측값과 별도 이벤트이다. 실제 운영 DB migration·소스 승인·egress는 운영자가 별도 검증하며 이번 작업에서 실행하지 않았다. 명시적으로 검수된 공식 URL만 사용하고 proxy/redirect 비허용, 4MB 원본·1MB 렌더링·기존 전송 deadline을 유지한다. 결정일은 URL 날짜 및 독립 원문 확인으로 검증하되 BoE 월별 URL은 일자를 입증하지 못한다. Fed 발표문과 별도 implementation note, BoE 회의 종료일과 공개일, ECB 기존 금리 유지와 신규 발효일을 혼동하지 않는다. 원문 미확인 공개·발효시점은 null로 둔다. HTML 텍스트 후보는 자동 금리 파싱/승격을 하지 않고 `review_required`로 저장한다.
+
+네트워크 접근과 운영 DB 권한이 별도로 승인되고 migration이 완료된 경우에만, 운영자 환경에서 `python -m autoaxe.entrypoints.document_fetch_cli --execute-approved capture-policy fed <공식_결정문_URL> --decision-date YYYY-MM-DD`를 사용한다. `boe`/`ecb`도 동일하다. 명시 수집은 정정된 원본 재수집에도 사용 가능하며 동일 원본/권한 버전은 inbox 중복 저장되지 않는다. 신규 결정문 source별 최소 21600초 예약은 기존 6h 공식 금리 수집과 동일한 보수적 진단/운영 기본값으로 선정했으며, 기존 BOJ 3600초·SEC 900초를 변경하지 않는다. 실제 공급원 제한이 더 엄격하면 그 제한을 우선 적용한다.
+
+선택적인 반복 수집은 운영자가 이미 공개되었음을 확인한 공식 URL과 실제 결정일만 넣은 64KiB 이하 JSON 배열(소스별 최대32개)을 읽기 전용으로 제공한다. 각 원소는 `source`, `decision_date`, `url` 세 키만 허용하며, 동일 날짜/URL 중복은 거부한다. `python -m autoaxe.entrypoints.document_scheduler_cli --execute-approved --sources fed boe ecb --policy-plan <읽기전용_JSON> --daemon`은 각 source의 영속 예약마다 최신 미수집 1건만 처리하고, 현재 permission의 동일 날짜/URL을 다시 요청하지 않는다. 미래 날짜는 건너뛰며 새 URL 자동 발견·문서 수정 자동 탐지는 미구현이다. 목록은 실행 시작 시 읽으며 갱신은 별도 검수 및 재시작으로 수행한다. Windows native에서는 해당 Python venv, Linux/EC2는 해당 venv 또는 기존 approved `official-documents` container에서 동일 CLI를 사용한다. 컨테이너는 계획 파일만 read-only bind하고 관리자 DSN/운영 비밀을 추가로 주입하지 않는다. 기존 Compose 기본값 `--help` 유지, 자동 활성화 금지.
+
+독립 관리자(기존 `AUTOAXE_DOCUMENT_REVIEW_ADMIN_DSN`, collector에 제공 금지)는 `document_review_cli inbox-list`, `inbox-export <capture_id> --text`로 원본 렌더링/메타데이터를 확인하고, 실제 원본 및 정정 여부를 별도로 검수한다. `python -m autoaxe.entrypoints.document_review_cli prepare-policy <capture_id> --low <검수값> --high <검수값> [--issued-at <UTC ISO timestamp>] [--effective-date YYYY-MM-DD]`로 후보 JSON을 생성한다. BoE/ECB는 low=high, Fed는 범위 양쪽을 명시한다. 생성은 승인 아님; 기존 `inspect`로 후보 hash, `approve`로 reviewer/evidence/hash의 독립 승인, runtime `promote <review_id>`로 별도 게시한다. 동일/잘못된 capture, 현재 권한 변경, 검수 미완료, 변조된 후보는 차단한다. 실제 원문 확인 없이 예시 값 또는 수집시각을 결정·공개·발효값으로 입력하지 않는다. API에는 기존 `rate_date_role`, `policy_review_id`, `policy_document_sha256` 등 필드를 재사용한다.
+
+이번 검증은 합성 HTTP→실제 폐기 PG17→독립 review→Owner API/PIT까지이며 실제 중앙은행 문서 수집·검수와 자동 발견 완료를 주장하지 않는다. EC2 운영 실측은 별도이며 FRED/SEC 등 기존 dummy-first 예외와 R14 단축 수용을 유지한다.
+
 **FedWatch 직접 수집은 중국어 공식 포털 `https://www.cmegroup.cn/fed-watch/` 전용**이다. 한국어 포털 옵션과 자동 전환은 제거됐으며 운영 DOM 계약/egress 검증은 중국어 URL과 현재 허가된 QuikStrike iframe만 수용한다. 기존 `AUTOAXE_FEDWATCH_EGRESS_VERIFIED`와 `AUTOAXE_FEDWATCH_CN_EGRESS_VERIFIED` 두 검증 플래그는 안전을 위해 모두 유지하며, 운영 검증 없이 단순 활성화하지 않는다. 별도 `fedwatch-archive` 대체 소스는 유지한다.
 
 ### CME FedWatch 기존 실수집 8회의를 운영형 브로커로 반입 (2026-12-08)

@@ -1,15 +1,17 @@
 """Offline official document candidate and explicit admin review/promote commands."""
 
 import argparse
+import hashlib
 import json
 import os
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from uuid import UUID
 
 import psycopg
 
 from autoaxe.domain.canonical import canonical_sha256, strict_json
+from autoaxe.domain.policy_decision_scope import NEW_SOURCES
 from autoaxe.domain.reviewed_documents import (
     CompanyGuidance,
     PolicyDecision,
@@ -43,6 +45,12 @@ def main() -> None:
     export = commands.add_parser("inbox-export")
     export.add_argument("capture_id", type=UUID)
     export.add_argument("--text", action="store_true")
+    prepare = commands.add_parser("prepare-policy")
+    prepare.add_argument("capture_id", type=UUID)
+    prepare.add_argument("--low", required=True)
+    prepare.add_argument("--high", required=True)
+    prepare.add_argument("--issued-at", type=datetime.fromisoformat)
+    prepare.add_argument("--effective-date", type=date.fromisoformat)
     discover = commands.add_parser("discover-sec")
     discover.add_argument("submissions_file", type=Path)
     discover.add_argument("--cik", required=True)
@@ -71,7 +79,7 @@ def main() -> None:
     args = parser.parse_args()
     candidate: PolicyDecision | CompanyGuidance
     try:
-        if args.command in ("inbox-list", "inbox-export"):
+        if args.command in ("inbox-list", "inbox-export", "prepare-policy"):
             from psycopg.rows import dict_row
 
             with psycopg.connect(
@@ -90,6 +98,37 @@ def main() -> None:
                         (args.limit,),
                     ).fetchall()
                     print(json.dumps(rows, default=str, ensure_ascii=False, indent=2))
+                elif args.command == "prepare-policy":
+                    row = conn.execute(
+                        """SELECT source_id,document_key,source_url,captured_at,
+                                  rendered_text,parse_status
+                           FROM ops.official_document_inbox WHERE id=%s""",
+                        (args.capture_id,),
+                    ).fetchone()
+                    if (
+                        row is None
+                        or row["source_id"] not in NEW_SOURCES
+                        or row["parse_status"] != "review_required"
+                        or not row["rendered_text"].strip()
+                    ):
+                        raise ValueError("usable policy capture required")
+                    candidate = PolicyDecision.model_validate(
+                        {
+                            "kind": row["source_id"] + "_policy",
+                            "capture_id": args.capture_id,
+                            "source_url": row["source_url"],
+                            "decision_date": row["document_key"],
+                            "first_seen_at": row["captured_at"],
+                            "issued_at": args.issued_at,
+                            "effective_date": args.effective_date,
+                            "document_sha256": hashlib.sha256(
+                                row["rendered_text"].encode()
+                            ).hexdigest(),
+                            "low": args.low,
+                            "high": args.high,
+                        }
+                    )
+                    print(json.dumps(candidate_payload(candidate), ensure_ascii=False, indent=2))
                 else:
                     row = conn.execute(
                         """SELECT rendered_text,candidate FROM ops.official_document_inbox

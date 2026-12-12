@@ -10,7 +10,7 @@ import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from html.parser import HTMLParser
 from urllib.parse import urljoin
 
@@ -20,6 +20,7 @@ from pypdf.errors import PdfReadError
 
 from autoaxe.application.official_macro import OfficialSourceError
 from autoaxe.domain.canonical import strict_json
+from autoaxe.domain.policy_decision_scope import validate_decision_url
 from autoaxe.domain.reviewed_documents import (
     BOJ_PATH,
     SEC_PATH,
@@ -263,6 +264,40 @@ def capture_boj(
         received,
         candidate,
         "parsed",
+    )
+
+
+def capture_policy_document(
+    client: httpx.Client,
+    source: str,
+    url: str,
+    day: date,
+    permit: Callable[[], None],
+    *,
+    clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+) -> DocumentCapture:
+    """Capture only; human review must establish the adopted rate and dates."""
+    validate_decision_url(source, url, day)
+    if day > utc_datetime(clock()).date():
+        raise ValueError("future policy decision")
+    raw = _get_bytes(client, url, HTML, permit, "Auto-Axe/0.1 educational collector")
+    received = utc_datetime(clock())
+    text = ""
+    try:
+        text = render_html(raw.decode("utf-8"))
+        if not text.strip() or len(text.encode()) > MAX_RENDERED_BYTES:
+            text = ""
+    except (ValueError, UnicodeError):
+        text = ""
+    return DocumentCapture(
+        source,
+        day.isoformat(),
+        url,
+        hashlib.sha256(raw).hexdigest(),
+        text,
+        received,
+        None,
+        "review_required",
     )
 
 

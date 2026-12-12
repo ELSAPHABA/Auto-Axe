@@ -16,6 +16,10 @@ DateRole = Literal["decision_date", "observation_date"]
 CONTRACTS: dict[tuple[str, str], tuple[RateKind, DateRole, str]] = {
     ("fred", "FED_TARGET_LOWER"): ("target_lower", "observation_date", "percent"),
     ("fred", "FED_TARGET_UPPER"): ("target_upper", "observation_date", "percent"),
+    ("fed", "FED_DECISION_TARGET_LOWER"): ("target_lower", "decision_date", "percent"),
+    ("fed", "FED_DECISION_TARGET_UPPER"): ("target_upper", "decision_date", "percent"),
+    ("boe", "BOE_DECISION_BANK_RATE"): ("policy_rate", "decision_date", "percent"),
+    ("ecb", "ECB_DECISION_DFR"): ("policy_rate", "decision_date", "percent"),
     ("boj", "BOJ_POLICY_TARGET_LOWER"): ("target_lower", "decision_date", "percent"),
     ("boj", "BOJ_POLICY_TARGET_UPPER"): ("target_upper", "decision_date", "percent"),
     ("boj", "BOJ_EFFECTIVE_CALL_RATE"): (

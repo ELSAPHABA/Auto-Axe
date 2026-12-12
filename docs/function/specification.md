@@ -93,7 +93,7 @@ SEIBro는 국가·기간별 매수/매도/순매수 결제금액 USD를 수집�
 
 발표 예정·실제 공개·최초 수집·수정 시각과 actual/previous/consensus를 구분한다. 컨센서스가 확인되지 않으면 결측 또는 근거 있는 수동 입력. 정책 목표금리와 시장 실효금리, 결정일과 발효일을 분리한다. 만기는 명목 만기·최종 거래·처리·정산 시각을 분리하고 휴장 예외를 검증한다.
 
-FR-303~306의 현재 구현에서 FRED DFEDTARL/U, BoE IUDBEDR, ECB DFR 및 BOJ 실효 콜금리의 날짜는 원본 관측일이며 정책 변경의 결정일·발효일로 추정하지 않는다. BOJ 목표금리 결정문은 상·하단을 별도 저장하며 독립 검수 ID/후보 해시/문서 해시와 연결한다. 발효일은 검수된 명시 근거가 있을 때만 기록하고, 실제 공개 시각도 별개 결측 허용 필드로 유지한다. 기존 FR 요구사항은 변경하지 않는다. Fed/FOMC·BoE/MPC·ECB 결정문 직접 수집 및 실제 공개·발효 근거의 통합은 별도 미완료 검증 항목이다.
+FR-303~306의 현재 구현에서 FRED DFEDTARL/U, BoE IUDBEDR, ECB DFR 및 BOJ 실효 콜금리의 날짜는 원본 관측일이며 정책 변경의 결정일·발효일로 추정하지 않는다. BOJ 목표금리 결정문은 상·하단을 별도 저장하며 독립 검수 ID/후보 해시/문서 해시와 연결한다. 발효일은 검수된 명시 근거가 있을 때만 기록하고, 실제 공개 시각도 별개 결측 허용 필드로 유지한다. R15-A(2026-12-12): Fed/FOMC·BoE/MPC·ECB 결정문은 명시적으로 검수한 공식 URL·결정일을 통해 독립적인 inbox 수집 및 승인/승격 경로를 구현하였다. `FED_DECISION_TARGET_LOWER/UPPER`, `BOE_DECISION_BANK_RATE`, `ECB_DECISION_DFR`는 일별 관측과 다른 event identity이며, 신규 정책 후보는 current-permission inbox capture ID와 렌더링 SHA256 일치 및 독립 관리자 검수를 요구한다. 기존 BOJ/SEC candidate hash는 보존한다. 실제 공급자 수집, 실제 결정일·공개·발효 근거 검수, 자동 신규 문서 발견 및 운영 권한은 아직 미검증이며, 기존 FR 요구사항과 BEA/Census/FRED/SEC dummy-first 예외는 변경하지 않는다. [운영 절차](../user-guide/PHASE2_OPERATIONS.md).
 
 위칭 기본 예상 일정은 분기 셋째 금요일 후보를 검수된 미국 주식시장 거래일 달력으로 휴장일 자동 보정하여 생성한다(2026-11-27 사용자 변경). 예상일과 달력/주식시장 DTE는 실제 계약 근거 및 확정 지표와 분리한다. 실제 계약을 확인한 4개 상품군 YES/NO/UNKNOWN을 기록하고 CME 개별주식 선물 재도입 이후에도 실제 계약 기준으로 판정한다. TRIPLE_WITCHING과 QUADRUPLE_WITCHING은 상호 배타적이며 미확인은 PENDING_VERIFICATION. IS_TRIPLE_WITCHING_DAY, IS_QUADRUPLE_WITCHING_DAY, IS_WITCHING_DAY, DTE_TRIPLE_WITCHING, DTE_QUADRUPLE_WITCHING, TRADING_DAYS_TO_WITCHING은 해당 확정 근거에 따라 산출한다. [위칭 상세](../indicator-collection/US_Equity_Witching_Calendar.md).
 

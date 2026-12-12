@@ -13,6 +13,7 @@ from pydantic import TypeAdapter
 
 from autoaxe.domain.calendars import EventRevision, PolicyReviewEvidence
 from autoaxe.domain.canonical import canonical_sha256
+from autoaxe.domain.policy_decision_scope import KINDS, METRICS
 from autoaxe.domain.reviewed_documents import CompanyGuidance, PolicyDecision, ReviewedDocument
 from autoaxe.domain.types import utc_datetime
 from autoaxe.infrastructure.event_store import persist_event, require_event_permission
@@ -26,13 +27,38 @@ def candidate_payload(candidate: PolicyDecision | CompanyGuidance) -> dict[str, 
     # Preserve all historical candidate hashes when the new field is unknown.
     if isinstance(candidate, PolicyDecision) and candidate.effective_date is None:
         payload.pop("effective_date", None)
+    if isinstance(candidate, PolicyDecision) and candidate.capture_id is None:
+        payload.pop("capture_id", None)
     if isinstance(candidate, CompanyGuidance) and candidate.capture_id is None:
         payload.pop("capture_id", None)
     return payload
 
 
 def source_of(candidate: PolicyDecision | CompanyGuidance) -> str:
-    return "boj" if isinstance(candidate, PolicyDecision) else "sec_edgar"
+    return KINDS[candidate.kind] if isinstance(candidate, PolicyDecision) else "sec_edgar"
+
+
+def verify_policy_capture(conn: Connection[Any], candidate: PolicyDecision, version: int) -> None:
+    """New decision paths require the exact current-permission inbox rendering."""
+    if candidate.kind == "boj_policy":
+        return  # Legacy independently reviewed BOJ documents retain their hashes.
+    if candidate.capture_id is None:
+        raise PermissionDenied("policy capture evidence required")
+    row = conn.execute(
+        """SELECT document_key,source_url,captured_at,rendered_text,parse_status
+           FROM ops.official_document_inbox
+           WHERE id=%s AND source_id=%s AND permission_version=%s""",
+        (candidate.capture_id, source_of(candidate), version),
+    ).fetchone()
+    if (
+        row is None
+        or row[:3]
+        != (candidate.decision_date.isoformat(), candidate.source_url, candidate.first_seen_at)
+        or not row[3].strip()
+        or hashlib.sha256(row[3].encode()).hexdigest() != candidate.document_sha256
+        or row[4] != "review_required"
+    ):
+        raise PermissionDenied("policy capture evidence mismatch")
 
 
 def guidance_capture_evidence(
@@ -101,6 +127,7 @@ def record_review(
     digest = canonical_sha256(payload)
     if expected_hash != digest:
         raise ValueError("candidate hash changed")
+    ADAPTER.validate_python(payload)  # Do not trust an unchecked model_copy from a caller.
     if not 1 <= len(reviewer_ref.strip()) <= 256 or not 1 <= len(evidence_ref.strip()) <= 512:
         raise ValueError("reviewer and source evidence required")
     conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("source:" + source,))
@@ -115,6 +142,8 @@ def record_review(
         raise PermissionDenied("source permission or capture time invalid")
     if isinstance(candidate, CompanyGuidance):
         guidance_capture_evidence(conn, candidate, row[0])
+    else:
+        verify_policy_capture(conn, candidate, row[0])
     result = conn.execute(
         """INSERT INTO ops.official_document_reviews
            (id,source_id,permission_version,candidate,candidate_hash,reviewer_ref,evidence_ref)
@@ -163,13 +192,15 @@ def promote_review(conn: Connection[Any], review_id: str) -> str:
     if not candidate.first_seen_at <= review["reviewed_at"] <= now:
         raise PermissionDenied("document review time invalid")
     if isinstance(candidate, PolicyDecision):
-        # Keep ranges as independent endpoints; never collapse into a midpoint.
-        for name, value in (("LOWER", candidate.low), ("UPPER", candidate.high)):
+        verify_policy_capture(conn, candidate, version)
+        # Range endpoints remain independent; single rates have a separate identity.
+        for metric, bound in METRICS[source].items():
+            value = candidate.low if bound == "low" else candidate.high
             persist_event(
                 conn,
                 EventRevision(
-                    f"BOJ_POLICY_TARGET_{name}:{candidate.decision_date.isoformat()}",
-                    "boj",
+                    f"{metric}:{candidate.decision_date.isoformat()}",
+                    source,
                     None,
                     candidate.issued_at,
                     candidate.first_seen_at,
