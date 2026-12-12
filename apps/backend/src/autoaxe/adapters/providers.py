@@ -7,7 +7,12 @@ from typing import Any
 from xml.etree import ElementTree
 
 from autoaxe.domain.catalog import FUTURES, RATIOS, TREASURY, YAHOO, catalog
-from autoaxe.domain.market import Candidate, Quality
+from autoaxe.domain.market import (
+    YAHOO_TREASURY_BAR_IDS,
+    Candidate,
+    Quality,
+    yahoo_treasury_display_quality,
+)
 from autoaxe.domain.types import decimal_string, utc_string
 
 SPOT_WS = "wss://data-stream.binance.vision/stream?streams=btcusdt@trade"
@@ -159,6 +164,8 @@ def normalize_yahoo(
     quality = (
         Quality.NO_DATA if value is None else (Quality.UNKNOWN if stamp is None else Quality.VALID)
     )
+    if sid in YAHOO_TREASURY_BAR_IDS and value is not None:
+        quality = Quality(yahoo_treasury_display_quality(quality, stamp, received))
     if sid == "VIX" and value is not None and stamp is not None:
         # A minute-bar label is not an event timestamp. Never mark a VIX
         # history response as a verified live quote even inside its TTL.

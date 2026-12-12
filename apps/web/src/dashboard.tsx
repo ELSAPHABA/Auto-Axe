@@ -152,6 +152,32 @@ function DataStatus({ row }: { row: IndicatorView }) {
   );
 }
 
+// Typed ledgers are not scalar market series. Keep their status and value
+// authority in the existing authenticated panels rather than fake quotes.
+const TYPED_INDICATORS: Readonly<Record<string, string>> = {
+  BINANCE_OPTIONS_EXPIRATION: "binance-options",
+  CME_INDEX_EXPIRATION: "expiry",
+  US_CORPORATE_GUIDANCE: "guidance",
+  US_ECONOMIC_CALENDAR: "official-events",
+  US_OPTIONS_EXPIRATION: "expiry",
+  US_SINGLE_STOCK_FUTURE_EXPIRATION: "expiry",
+  US_WITCHING: "expiry",
+  SEIBRO_TOP50_USD: "seibro",
+  US_CPI: "official-events",
+  US_GDP: "official-events",
+  US_NONFARM_PAYROLL: "official-events",
+  US_PCE: "official-events",
+  US_RETAIL_SALES: "official-events",
+  US_UNEMPLOYMENT: "official-events",
+  BOE_BANK_RATE: "official-events",
+  BOJ_EFFECTIVE_CALL_RATE: "official-events",
+  BOJ_POLICY_TARGET: "official-events",
+  ECB_DFR: "official-events",
+  US_FED_TARGET_RANGE: "official-events",
+};
+
+const YAHOO_TREASURY = new Set(["UST_3M", "UST_5Y", "UST_10Y", "UST_30Y"]);
+
 function DoughconCard({ row }: { row: IndicatorView }) {
   const session = useQuery({
     queryKey: ["auth", "session"],
@@ -186,7 +212,11 @@ function DoughconCard({ row }: { row: IndicatorView }) {
       : "이전 저장값 · 수집 상태 확인 필요"
     : "조회 가능한 데이터 없음";
   return (
-    <article className="indicator-card" aria-label={row.label}>
+    <article
+      className="indicator-card"
+      aria-label={row.label}
+      data-indicator-id={row.indicator_id}
+    >
       <div className="indicator-card-top">
         <span className="indicator-source">pizzint</span>
         <span className="data-status">{statusText}</span>
@@ -236,8 +266,38 @@ function IndicatorCard({ row }: { row: IndicatorView }) {
   if (row.indicator_id === "PENTAGON_PIZZA_PIZZINT")
     return <DoughconCard row={row} />;
   if (row.indicator_id === "US_FED_RATE_PROBABILITY") return <FedWatchCard />;
+  const typed = TYPED_INDICATORS[row.indicator_id];
+  if (typed || row.cadence === "reference_only") {
+    return (
+      <article
+        className="indicator-card"
+        aria-label={row.label}
+        data-indicator-id={row.indicator_id}
+      >
+        <div className="indicator-card-top">
+          <span className="indicator-source">{row.source_id}</span>
+          <span className="data-status">
+            {typed ? "전용 데이터 조회" : "참고용 등록"}
+          </span>
+        </div>
+        <h3>{row.label}</h3>
+        <p className="indicator-note">{row.source_note || row.cadence}</p>
+        {typed ? (
+          <Link className="indicator-detail-link" to={"/data/" + typed}>
+            전용 패널 조회
+          </Link>
+        ) : (
+          <p className="indicator-note">운영 수집 미구현 · 데이터 없음</p>
+        )}
+      </article>
+    );
+  }
   return (
-    <article className="indicator-card" aria-label={label}>
+    <article
+      className="indicator-card"
+      aria-label={label}
+      data-indicator-id={row.indicator_id}
+    >
       <div className="indicator-card-top">
         <span className="indicator-source">
           {point?.source_id ?? row.source_id}
@@ -285,11 +345,15 @@ function IndicatorCard({ row }: { row: IndicatorView }) {
                 ? "미 재무부 공식 일별값 · 장중 실시간 아님"
                 : twoYear && selected === null
                   ? "승인된 2년물 관측값 없음"
-                  : point?.source_event_at
-                    ? "원본 시각 (UTC): " + point.source_event_at
-                    : selected === null
-                      ? "활성 원유 공급원 없음"
-                      : row.source_note || row.cadence}
+                  : YAHOO_TREASURY.has(row.indicator_id) && point
+                    ? "Yahoo 1분봉 기준 시각 (UTC): " +
+                      (point.source_event_at ?? "—") +
+                      " · 지연 가능 · 확정/실시간 미검증"
+                    : point?.source_event_at
+                      ? "원본 시각 (UTC): " + point.source_event_at
+                      : selected === null
+                        ? "활성 원유 공급원 없음"
+                        : row.source_note || row.cadence}
       </p>
       <span className="indicator-frequency">
         {twoYear && selected === "UST_2Y_TREASURY" ? "1d" : row.cadence}
@@ -375,7 +439,11 @@ export function FedWatchCard() {
   const range = (low: number, high: number) =>
     `${(low / 100).toFixed(2)}–${(high / 100).toFixed(2)}%`;
   return (
-    <article className="indicator-card" aria-label="미국 금리 인상 확률">
+    <article
+      className="indicator-card"
+      aria-label="미국 금리 인상 확률"
+      data-indicator-id="US_FED_RATE_PROBABILITY"
+    >
       <div className="indicator-card-top">
         <span className="indicator-source">
           {useArchive ? "FedWatch Tracker · GitHub fallback" : "CME FedWatch"}
@@ -860,6 +928,36 @@ function OfficialEventsPanel() {
         </>
       )}
     </section>
+  );
+}
+
+export function TypedDataPage() {
+  const { panel } = useParams();
+  return (
+    <div className="dashboard-view">
+      <div className="page-heading">
+        <div>
+          <p className="eyebrow">AUTHORIZED DATA</p>
+          <h1>전용 데이터 조회</h1>
+        </div>
+        <Link className="outline-button" to="/indicators">
+          전체 지표
+        </Link>
+      </div>
+      {panel === "official-events" ? (
+        <OfficialEventsPanel />
+      ) : panel === "guidance" ? (
+        <CorporateGuidancePanel />
+      ) : panel === "expiry" ? (
+        <ExpiryCalendarPanel />
+      ) : panel === "binance-options" ? (
+        <BinanceOptionsPanel />
+      ) : panel === "seibro" ? (
+        <SeibroPanel />
+      ) : (
+        <p>지원하지 않는 데이터 패널입니다.</p>
+      )}
+    </div>
   );
 }
 

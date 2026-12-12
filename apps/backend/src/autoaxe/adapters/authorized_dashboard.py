@@ -26,7 +26,8 @@ from starlette.types import Receive, Scope, Send
 from autoaxe.adapters.contracts import Contract, Identifier, UtcTime
 from autoaxe.domain.catalog import catalog
 from autoaxe.domain.equity_cache import displayable_daily
-from autoaxe.domain.owner_access import is_configured_owner
+from autoaxe.domain.market import YAHOO_TREASURY_BAR_IDS, yahoo_treasury_display_quality
+from autoaxe.domain.owner_access import PRIVATE_MARKET_SOURCES, is_configured_owner
 from autoaxe.entrypoints.auth import SESSION_COOKIE
 from autoaxe.entrypoints.auth import _dsn as identity_dsn
 from autoaxe.infrastructure.market_store import PermissionDenied, two_year_usable, verify_connection
@@ -124,23 +125,31 @@ def read_snapshot(
                        LEFT JOIN market.observations o ON o.partition_at=l.partition_at
                          AND o.observation_id=l.observation_id
                          AND o.mapping_version=s.mapping_version
-                         AND (s.series_id NOT IN
+                         AND ((s.series_id NOT IN
                               ('UST_2Y_TOSS','UST_2Y_TREASURY','US_FED_RATE_PROBABILITY',
                                'US_FED_RATE_PROBABILITY_ARCHIVE','VIX_YAHOO_WS','VIX_YAHOO_HISTORY',
                                'WTI_YAHOO_FUTURES_WS','BRENT_YAHOO_FUTURES_WS',
                                'WTI_YAHOO_FUTURES_HISTORY','BRENT_YAHOO_FUTURES_HISTORY')
+                              AND NOT (s.source_id=ANY(%s)))
                               OR o.permission_version=r.permission_version)
                          AND o.available_at<=%s AND o.ingested_at<=%s
                        LEFT JOIN ops.collector_health h ON h.series_id=s.series_id
                        WHERE r.permission_status='approved' AND r.enabled AND r.free_only
                          AND r.allow_fetch AND r.allow_storage
                          AND (r.allow_redistribution OR %s::boolean)
-                         AND (s.source_id NOT IN ('toss','cme_fedwatch','cme_fedwatch_archive')
+                         AND (NOT (s.source_id=ANY(%s))
                               OR %s::boolean)
                          AND r.verified_at IS NOT NULL AND r.evidence_ref <> ''
                          AND s.source_id <> 'fixture'
                        ORDER BY s.series_id""",
-                    (as_of, as_of, private, private),
+                    (
+                        sorted(PRIVATE_MARKET_SOURCES),
+                        as_of,
+                        as_of,
+                        private,
+                        sorted(PRIVATE_MARKET_SOURCES),
+                        private,
+                    ),
                 ).fetchall()
                 oil_selections = cur.execute(
                     """SELECT DISTINCT ON(indicator_id) indicator_id,series_id
@@ -219,6 +228,8 @@ def read_snapshot(
                 value = None
                 quality = "unknown"
             stamp = row["source_event_at"]
+            if series_id in YAHOO_TREASURY_BAR_IDS:
+                quality = yahoo_treasury_display_quality(quality, stamp, as_of)
             if (
                 series_id
                 in {

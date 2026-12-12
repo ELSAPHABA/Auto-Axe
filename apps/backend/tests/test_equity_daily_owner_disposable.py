@@ -233,6 +233,11 @@ def test_equity_daily_volume_and_regular_price_owner_e2e(monkeypatch):
                 assert api.get(prefix + "NVDA_DAILY_OHLCV").status_code == 401
                 api.cookies.set("__Host-autoaxe-sid", other_session)
                 assert api.get(prefix + "NVDA_DAILY_OHLCV").status_code == 403
+                assert api.get(prefix + "NVDA_REGULAR_PRICE").status_code == 403
+                assert not any(
+                    p["series_id"].endswith("_REGULAR_PRICE")
+                    for p in api.get("/api/v1/dashboard/authorized/snapshot").json()["data"]
+                )
                 api.cookies.set("__Host-autoaxe-sid", session)
 
                 def read(sid, **params):
@@ -309,6 +314,25 @@ def test_equity_daily_volume_and_regular_price_owner_e2e(monkeypatch):
                 assert current["value"] is None and current["quality"] == "unknown"
                 prior = read("NVDA_DAILY_OHLCV", as_of=utc_string(cutoff))[0]
                 assert prior["revision"] == 1 and prior["bar"]["close"] == "299"
+                # Rotating the private quote grant cannot expose older versions.
+                with psycopg.connect(admin, dbname="autoaxe_market") as conn:
+                    set_permission(
+                        conn,
+                        "yfinance_equity_price",
+                        approved=True,
+                        fetch=True,
+                        storage=True,
+                        trading=False,
+                        redistribution=False,
+                        evidence=EVIDENCE,
+                    )
+                for symbol in SYMBOLS:
+                    sid = symbol + "_REGULAR_PRICE"
+                    assert read(sid) == []
+                    response = api.get("/api/v1/dashboard/authorized/snapshot")
+                    assert response.status_code == 200
+                    point = next(p for p in response.json()["data"] if p["series_id"] == sid)
+                    assert point["value"] is None and point["quality"] == "no_data"
             print(
                 "R03_EQUITY_FIXTURE_E2E 400 bars; 3 HTTP fixtures; cache zero-fetch; owner API",
                 flush=True,

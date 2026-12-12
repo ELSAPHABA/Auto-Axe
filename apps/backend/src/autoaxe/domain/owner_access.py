@@ -7,6 +7,10 @@ Only authenticated private BFF routes may use this owner check.
 import hmac
 import os
 
+PRIVATE_MARKET_SOURCES = frozenset(
+    {"toss", "cme_fedwatch", "cme_fedwatch_archive", "yfinance_equity_price"}
+)
+
 
 def is_configured_owner(subject_ref: str | None) -> bool:
     """Grant private owner viewing only to a matching configured OIDC subject."""

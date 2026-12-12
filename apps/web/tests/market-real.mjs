@@ -1,4 +1,4 @@
-/* global fetch */ // fetch is evaluated inside the Chromium page.
+/* global fetch, URLSearchParams */ // These are evaluated inside the Chromium page.
 // Opt-in local acceptance: real HTTPS, native EventSource, no response mocks.
 import console from "node:console";
 import process from "node:process";
@@ -60,6 +60,71 @@ try {
       base + "cnn",
     );
     expect(status).toBe(token ? 403 : 401);
+    if (!token) {
+      // Compare every card with the actual paginated backend catalog. This is
+      // display/routing coverage, not evidence of an active data provider.
+      const expected = await page.evaluate(async () => {
+        const ids = [];
+        let cursor = null;
+        do {
+          const params = new URLSearchParams({ limit: "17" });
+          if (cursor) params.set("cursor", cursor);
+          const response = await fetch(
+            "/api/v1/dashboard/indicators?" + params,
+          );
+          if (!response.ok) throw Error("catalog page unavailable");
+          const body = await response.json();
+          ids.push(...body.data.map((r) => r.indicator_id));
+          cursor = body.meta.next_cursor;
+        } while (cursor);
+        return ids.sort();
+      });
+      await page.getByRole("link", { name: "전체 지표", exact: true }).click();
+      const cards = page.locator("[data-indicator-id]");
+      await expect(cards.first()).toBeVisible({ timeout });
+      const more = page.getByRole("button", { name: "더 보기", exact: true });
+      for (let i = 0; i < 10 && (await more.isVisible()); i++) {
+        const before = await cards.count();
+        await more.click();
+        await expect
+          .poll(() => cards.count(), { timeout })
+          .toBeGreaterThan(before);
+      }
+      expect(
+        (
+          await cards.evaluateAll((items) =>
+            items.map((item) => item.dataset.indicatorId),
+          )
+        ).sort(),
+      ).toEqual(expected);
+      await expect(
+        page.locator('[data-indicator-id="NASDAQ100_CME_NQ_YAHOO_DELAYED"]'),
+      ).toContainText("운영 수집 미구현");
+      for (const [id, region] of [
+        ["US_CPI", "경제지표 발표·수정 이력"],
+        ["US_CORPORATE_GUIDANCE", "기업 실적 가이던스"],
+        ["US_WITCHING", "파생상품 만기 일정"],
+        ["BINANCE_OPTIONS_EXPIRATION", "Binance 옵션 계약 만기"],
+        ["SEIBRO_TOP50_USD", "해외주식 결제 TOP50"],
+      ]) {
+        const category =
+          id === "US_CPI"
+            ? "경제 지표"
+            : id === "SEIBRO_TOP50_USD"
+              ? "산업"
+              : "일정 / 공시";
+        await page.getByRole("button", { name: category, exact: true }).click();
+        await page
+          .locator('[data-indicator-id="' + id + '"]')
+          .getByRole("link", { name: "전용 패널 조회" })
+          .click();
+        await expect(page.getByRole("region", { name: region })).toBeVisible();
+        await page
+          .getByRole("main")
+          .getByRole("link", { name: "전체 지표", exact: true })
+          .click();
+      }
+    }
     await ctx.close();
   }
   const context = await contextFor(sid);

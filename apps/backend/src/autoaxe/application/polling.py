@@ -11,7 +11,7 @@ from psycopg import Connection
 from autoaxe.application.collection import FetchError
 from autoaxe.application.market_worker import run_one, submit_collection
 from autoaxe.domain.catalog import catalog
-from autoaxe.domain.market import Candidate
+from autoaxe.domain.market import YAHOO_TREASURY_BAR_IDS, Candidate
 from autoaxe.infrastructure.jobs import retry_after
 from autoaxe.infrastructure.market_store import PermissionDenied, gate, verify_connection
 
@@ -32,7 +32,7 @@ CADENCE = {
     and (s.source_id in {"yfinance", "treasury"} or s.interval == "5m")
 }
 CADENCE["FIXTURE_PRICE"] = 5
-YAHOO_TREASURY_SERIES = frozenset({"UST_3M", "UST_5Y", "UST_10Y", "UST_30Y"})
+YAHOO_TREASURY_SERIES = YAHOO_TREASURY_BAR_IDS
 CADENCE.update(dict.fromkeys(YAHOO_TREASURY_SERIES, 900))
 
 

@@ -1,5 +1,10 @@
 import { Link, NavLink, Route, Routes } from "react-router";
-import { DashboardHome, IndicatorsPage, MarketDetailPage } from "./dashboard";
+import {
+  DashboardHome,
+  IndicatorsPage,
+  MarketDetailPage,
+  TypedDataPage,
+} from "./dashboard";
 import { useAuthorizedStream, useAuthorizedSnapshot } from "./authorized-live";
 import { GroupsPage, WorkflowsPage } from "./strategy";
 import { WorkflowCount } from "./strategy-monitor";
@@ -94,6 +99,7 @@ function Shell() {
           <Routes>
             <Route path="/" element={<DashboardHome />} />
             <Route path="/indicators" element={<IndicatorsPage />} />
+            <Route path="/data/:panel" element={<TypedDataPage />} />
             <Route
               path="/market/:instrumentId"
               element={<MarketDetailPage />}

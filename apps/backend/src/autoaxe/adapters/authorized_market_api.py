@@ -13,6 +13,7 @@ from autoaxe.domain.catalog import catalog
 from autoaxe.domain.equity_cache import displayable_daily
 from autoaxe.domain.fedwatch import ARCHIVE_SID, archive_details, direct_capture, validate_details
 from autoaxe.domain.fedwatch import SID as FEDWATCH_SID
+from autoaxe.domain.market import YAHOO_TREASURY_BAR_IDS, yahoo_treasury_display_quality
 from autoaxe.domain.owner_access import is_configured_owner
 from autoaxe.entrypoints.auth import SESSION_COOKIE
 from autoaxe.entrypoints.auth import _dsn as identity_dsn
@@ -182,7 +183,9 @@ def list_authorized_market_observations(
             grant = authorize(app, session_id, required_scope="indicators:read")
         private_use = is_configured_owner(grant.subject_ref)
         with psycopg.connect(dsn, connect_timeout=3) as market:
-            clock = market.execute("SELECT clock_timestamp()").fetchone()
+            market.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            market.execute("SET LOCAL statement_timeout = '5s'")
+            clock = market.execute("SELECT transaction_timestamp()").fetchone()
             assert clock is not None
             cutoff = as_of or clock[0]
             if cutoff > clock[0]:
@@ -234,6 +237,10 @@ def list_authorized_market_observations(
                 quality=(
                     "unknown"
                     if series_id.endswith("_DAILY_OHLCV") and daily_bar_view(row) is None
+                    else yahoo_treasury_display_quality(
+                        row["quality"], row["source_event_at"], cutoff
+                    )
+                    if series_id in YAHOO_TREASURY_BAR_IDS
                     else "stale"
                     if series_id
                     in {

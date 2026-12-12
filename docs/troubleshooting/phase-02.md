@@ -1,5 +1,11 @@
 # Phase 2 트러블슈팅
 
+## TS-02-113 — R15-C snapshot/history authority and unverified Treasury bars (2026-12-12)
+
+- Snapshot SQL에서 yfinance_equity_price의 독립 Owner-only/current permission fence 누락 발견(기존 관리자 권한 자체는 재배포 금지; 실제 유출 확인 아님). 공통 PRIVATE_MARKET_SOURCES 적용. Yahoo 1분봉이 valid로 기록될 수 있어 shared quality projection을 intake/history/snapshot에 적용: TTL300 이내 UNKNOWN, 초과 STALE, NO_DATA 유지. 기존 기록을 재작성하지 않음. History transaction cutoff와 read-only repeatable read 일관성 보강.
+- Typed logical 지표가 scalar card로만 표시되던 문제: 19개 전용 패널 연결, NQ reference-only 명시, 실제 Chromium 전체104 DOM 검사. 최초 ESLint URLSearchParams no-undef 실패는 browser global 명시로 해결. Backend738 nonintegration, 신규2, Web54/build, HTTPS Chromium1 및 Linux domain smoke 통과. Browser shutdown Cancel 0 running task(s) 경고는 보존. [상세 및 범위](../../.ai-context/phases/phase-02/2026-12-12-P2-R15-C.md).
+- 17-item 회귀 묶음은 수분간 정체되어 중단(exit1), 시험 전용 컨테이너만 session label 확인 후 제거했다. 독립 실행(시험 프로세스 PGCONNECT_TIMEOUT5) collector1/31.14s, recovery1/77.19s exit0; recovery60s diagnostic dump 및 shutdown 경고 발생. 초기 정체 원인은 미확정이며 운영 설정 변경/시험 조건 완화 없음. Windows native 장시간 안정성 증거로 확대 해석하지 않는다.
+
 ## TS-02-112 — R15-B independent document/expiry scope and migration placeholder (2026-12-12)
 
 - SEC-only accession 및 OCC-only option evidence를 새 IR/Cboe 출처로 오인하지 않도록 migration0073에 독립 identity/grant, capture-bound review와 product calendar를 추가했다. 최초 PG17 회귀4 실패는 exec_driver_sql의 LIKE percent placeholder 처리 때문으로 strpos 변경 후 통과. Binance Options migration0074와 별도 nominal expiry inventory, current permission/PIT 및 418/long Retry-After fence 추가. Related13, final options2, nonintegration737, web54/static/Linux domain smoke pass. 실제 공급원 호출/실계약/운영·EC2 미검증. [상세](../../.ai-context/phases/phase-02/2026-12-12-P2-R15-B.md).

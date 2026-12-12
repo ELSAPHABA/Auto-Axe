@@ -12,6 +12,7 @@ from psycopg import Connection
 from psycopg.rows import dict_row
 
 from autoaxe.domain.catalog import catalog
+from autoaxe.domain.owner_access import PRIVATE_MARKET_SOURCES
 from autoaxe.domain.types import utc_datetime
 from autoaxe.infrastructure.market_store import PermissionDenied, verify_connection
 
@@ -48,11 +49,7 @@ def authorized_observations(
         or row[4] is not True
         or row[5] is not True
         or (row[6] is not True and not private_use)
-        or (
-            series.source_id
-            in {"toss", "cme_fedwatch", "cme_fedwatch_archive", "yfinance_equity_price"}
-            and not private_use
-        )
+        or (series.source_id in PRIVATE_MARKET_SOURCES and not private_use)
         or row[7] is None
         or not row[8]
     ):
@@ -82,8 +79,7 @@ def authorized_observations(
                 cutoff,
                 cutoff,
                 series.mapping_version,
-                series.source_id
-                in {"toss", "cme_fedwatch", "cme_fedwatch_archive", "yfinance_equity_price"}
+                series.source_id in PRIVATE_MARKET_SOURCES
                 or series_id
                 in {
                     "VIX_YAHOO_WS",

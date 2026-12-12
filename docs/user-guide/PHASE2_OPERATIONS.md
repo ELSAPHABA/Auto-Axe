@@ -1,5 +1,12 @@
 # Phase 2 운영 환경 통합
 
+## R15-C 전체 지표 조회 및 국채 품질 (2026-12-12)
+
+- 전체 지표 탐색에서 경제 발표/정책금리, 기업 가이던스, 미국 계약·위칭, Binance Options, SEIBro는 전용 인증 패널로 이동한다. 단일 수치로 표현하지 않으며, NQ 지연 비교는 수집 미구현 참고용 등록이다. 104개 논리 지표의 표시가 104개 공급원 활성화를 뜻하지 않는다.
+- Yahoo 국채 3M/5Y/10Y/30Y는 기존 900s poll/300s TTL을 유지한다. 1분봉 시작 라벨은 verified quote time이 아니므로 TTL 이내 UNKNOWN, 이후 STALE, 결측 NO_DATA로 표시한다. 공식 미 재무부 일별 par yield 및 Toss 2Y 경로와 구분한다. 기존 ledger는 변경하지 않는다. 실제 Yahoo HTTP 계약 승인 없이 수집하지 않는다.
+- 정규장 주가의 Owner-only 및 현재 permission version 제한은 history/snapshot 모두 적용한다. 이전 권한 버전의 주가가 다시 승인된 것처럼 표시되지 않는다. 권한 회전 이후 새로 검증된 값이 없으면 no_data; 거래용 가격 또는 실제 공급원 수집을 보장하지 않는다.
+- Windows native/폐기형 PG17/HTTPS Chromium과 Linux read-only domain smoke 검증이며 실제 EC2/운영 egress 및 all-populated browser/SSE는 별도다. [R15-C](../../.ai-context/phases/phase-02/2026-12-12-P2-R15-C.md).
+
 ## 기업 IR·거래소별 만기 근거 (R15-B, 2026-12-12)
 
 Migration0073/0074는 별도 미승인·비활성 nvda_ir, cboe_expiry, binance_options 출처를 추가한다. 기존 SEC/OCC/Cboe VIX/Binance spot/futures 승인으로 대체하지 않는다. 실제 운영 migration, 공급원 이용권한, egress 및 운영자 독립 검수는 별도 승인·검증 후에만 실행한다. Windows venv와 Linux/EC2 backend 환경에서 동일 CLI를 사용하며 관리자 DSN을 수집 서비스에 전달하지 않는다.

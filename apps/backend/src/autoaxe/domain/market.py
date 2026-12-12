@@ -21,6 +21,18 @@ class Quality(StrEnum):
     MANUAL_CHECKED = "manual_checked"
 
 
+YAHOO_TREASURY_BAR_IDS = frozenset({"UST_3M", "UST_5Y", "UST_10Y", "UST_30Y"})
+
+
+def yahoo_treasury_display_quality(quality: str, stamp: datetime | None, cutoff: datetime) -> str:
+    """Minute-bar labels are not verified quote event times, even inside TTL."""
+    if quality not in (Quality.VALID, Quality.UNKNOWN):
+        return quality
+    if stamp is not None and (cutoff - stamp).total_seconds() > 300:
+        return Quality.STALE
+    return Quality.UNKNOWN
+
+
 @dataclass(frozen=True)
 class Series:
     id: str

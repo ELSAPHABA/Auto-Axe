@@ -2,6 +2,8 @@
 
 > 기능 요구사항 기준선. 수집 예제와 운영 기능 구현 상태를 구분한다.
 
+R15-C 구현 범위 참고(2026-12-12, 요구사항 변경 아님): 전체 논리 지표104의 카탈로그 표시 및 전용 패널 연결, 물리 시계열89(합성 제외)의 권한/빈 조회 계약, Yahoo 국채 3M/5Y/10Y/30Y 900s/TTL300s 및 미확정 bar UNKNOWN/STALE, 정규장 주가 Owner/current-grant fence를 격리 검증했다. 실제 원본 수신 및 전체 관측값 UI/SSE와 운영 권한은 별도다. [검증 범위](../development/PHASE_02_FINAL_REVIEW_20261212.md).
+
 R15-B 구현 범위 참고(2026-12-12, 요구사항 변경 아님): FR-211 NVIDIA IR 독립 문서 검수, FR-307–310 Cboe 수동 독립 계약·세션 근거 및 별도 Binance Options nominal expiry inventory를 격리 검증했다. 실제 원문·공개시각·활성 계약 및 거래소별 세션/정산·권한은 별도 검증 필요. 다른 거래소 자료나 암호화폐 옵션으로 미국 위칭 상품군 존재/부재를 대체하지 않는다. [검증 범위](../development/PHASE_02_FINAL_REVIEW_20261212.md).
 
 ## 1. 목적 및 범위
