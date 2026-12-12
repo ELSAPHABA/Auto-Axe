@@ -1,5 +1,11 @@
 # Auto-Axe operational context — authoritative re-entry index
 
+## CURRENT FOLLOW-UP — 2026-12-12 21:15 KST, AdGuard stopped native Windows check
+
+- User newly reported **terminating AdGuard** and explicitly requested verification. [Phase 2 stopped-service verification log](phases/phase-02/2026-12-12-P2-R15-D-adguard-stopped-validation.md) records read-only `Adguard Service=Stopped`, one residual `Adguard.BrowserExtensionHost.exe` process, process-only Git OpenSSL PATH, and **three independent DRAM pinned TLS + Toss exact-HTML local loopback pairs, 6/6 passed, 0 failures, exit0** (2.27/1.71/2.09s). Historical disabled-condition 12/12 comparison remains separate. No system/CA/filter/code/provider change, active-filter or real-provider validation.
+- An optional full scraper suite exceeded a 25s Playwright diagnostic threshold while still incrementally progressing, then was manually interrupted (exit1, no complete aggregate summary); **full-suite result is UNVERIFIED**, not a demonstrated assertion failure or provider problem. No owned pytest/browser test process remained after interrupt. Existing full backend738/web54 and GitHub CI evidence from earlier re-entry are separate.
+- Phase2 **VALIDATION_PENDING**, R15 acceptance and all-populated source UI/SSE, actual original/provider rights, EC2, operations and full24h requirements still open. Old transient Windows curl56/HTML injection and DB/clock causal uncertainty retained. See [troubleshooting TS-02-117](../docs/troubleshooting/phase-02.md) and prior comparison records. Next substantive task unchanged; do not repeat identical loopback tests without a newly different condition.
+
 ## CURRENT RE-ENTRY AUDIT — 2026-12-12 20:59 KST (supersedes older handoff's Git/CI status)
 
 - [2026-12-12 Phase 2 re-entry audit](phases/phase-02/2026-12-12-reentry-phase2-audit.md): the user has explicitly resumed inheritance and future logged work, superseding the previous turn's context-only stop. The prior handoff and every linked historical record remain preserved. Read the audit for actual scope, tools and exact fresh evidence.

@@ -1,5 +1,7 @@
 # Phase 2 최종 검수 — P2-R15 (2026-12-12 KST)
 
+**AdGuard 서비스 종료 후 Windows 재검증(2026-12-12):** 사용자 종료 보고 후 실제 서비스 `Stopped`를 확인하고 DRAM pinned TLS/Toss 원본 HTML 로컬 전송 검증을 각 3회 독립 실행(합계 6/6 통과, 실패0)했다. 기존 BrowserExtensionHost 잔존 및 필터 활성 상태·실제 공급원 검증 미완료. 선택적 스크래퍼 전체 회귀는 Playwright 25초 진단 구간 이후 사용자가 요청한 전송 범위 밖의 장시간 대기를 중단해 exit1/최종 총계 없음; 전체 suite 합격이나 실패 assert로 판정하지 않는다. [세부 증거](../../.ai-context/phases/phase-02/2026-12-12-P2-R15-D-adguard-stopped-validation.md). Phase2 `VALIDATION_PENDING` 유지, 이전 증거·남은 기능/운영 게이트 보존.
+
 **R15-D Windows 비교 후속(2026-12-12):** 사용자가 AdGuard 비활성화 후 재검증을 요청했다. 동일 코드에서 실제 DRAM TLS/Toss HTTP·원본 무결성 시험 최초2개 및 독립 반복5쌍(총12회 통과/실패0)으로 Windows native loopback 호환성을 해당 시험 조건에서 검증했다. 기존 활성 필터 상태 실패는 이력 보존; 필터 간섭의 강한 정황이나 모든 오류의 유일 원인 확정 또는 보호 활성 상태 운영 인증은 아니다. [상세](../../.ai-context/phases/phase-02/2026-12-12-P2-R15-D-adguard-comparison.md). 실제 공급원/EC2/전체 populated UI/SSE 및 원격 발행 gate와 Phase2 VALIDATION_PENDING 유지.
 
 **R15-D 회귀 후속(2026-12-12):** NQ 포함 최신 Backend 비통합738/20.75s, QQQ 집중45 Windows 및 Linux, Linux 실제 DRAM/Toss2 통과. 최초 정체 재현 실패, 정확한 원인은 미확정. Windows 실제 TLS/HTTP는 DRAM 간헐 curl56 및 Toss curl56/HTML 무결성 실패가 재현되어 미수용. 시험 진단만 보강했고 운영 코드/보안설정은 변경하지 않았다. [상세](../../.ai-context/phases/phase-02/2026-12-12-P2-R15-D-regression-followup.md). Phase2 수용/실제 공급원·EC2·전체 populated SSE 등 기존 gate 유지.
