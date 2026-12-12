@@ -1,5 +1,11 @@
 # Phase 2 운영 환경 통합
 
+## R15-D NQ 지연 비교 및 loopback 환경 (2026-12-12)
+
+Migration0075는 독립 미승인 yfinance_nq를 추가한다. 별도 해당 소스의 승인 및 정확한 Chart HTTP 계약(기존 digest-pinned manifest, 실제 NQ 요청 권한 근거)이 있어야 `python -m autoaxe.entrypoints.market_poll_cli --scope yahoo-nq --execute-approved` (선택적 --daemon)를 실행할 수 있다. 기본 운영 활성화는 없다. 300초 수집 주기/TTL, 1분봉 USD/index_point, 미확정 UNKNOWN/STALE/NO_DATA, 계약월·롤 미확인, Owner 전용·비거래·재배포 금지. MEXC 또는 QQQ 가격 대체가 아니다. Windows/Linux/EC2 동일 계약; 실제 EC2와 공급원 접근 미검증.
+
+실제 전송 loopback 시험은 unmodified HTTP/TLS 환경과 OpenSSL이 필요하다. Windows에서 기존 Git OpenSSL을 시험 프로세스 PATH에 제공했으나 DRAM curl56 reset 발생; Toss 수신 HTML에 AdGuard 스크립트 삽입 확인. 보안 설정을 끄거나 파서를 우회하지 않는다. 네트워크 차단 Linux 격리 컨테이너의 실제 loopback 2시험은 통과. Windows 직접 실행 환경은 별도 검증한다.
+
 ## R15-C 전체 지표 조회 및 국채 품질 (2026-12-12)
 
 - 전체 지표 탐색에서 경제 발표/정책금리, 기업 가이던스, 미국 계약·위칭, Binance Options, SEIBro는 전용 인증 패널로 이동한다. 단일 수치로 표현하지 않으며, NQ 지연 비교는 수집 미구현 참고용 등록이다. 104개 논리 지표의 표시가 104개 공급원 활성화를 뜻하지 않는다.

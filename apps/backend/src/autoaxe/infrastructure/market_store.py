@@ -104,6 +104,8 @@ def gate(conn: Connection[Any], series_id: str, action: str = "storage") -> dict
         raise PermissionDenied("observations are private only")
     if series_id == "PENTAGON_PIZZA_PIZZINT" and action == "trading":
         raise PermissionDenied("DOUGHCON is informational only")
+    if series_id == "NASDAQ100_CME_NQ_YAHOO_DELAYED" and action in {"trading", "redistribution"}:
+        raise PermissionDenied("NQ delayed reference is private and nontrading")
     if action == "trading" and series_id in {
         "NVDA_REGULAR_PRICE",
         "QLD_REGULAR_PRICE",

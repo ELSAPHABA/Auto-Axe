@@ -8,7 +8,7 @@ import hmac
 import os
 
 PRIVATE_MARKET_SOURCES = frozenset(
-    {"toss", "cme_fedwatch", "cme_fedwatch_archive", "yfinance_equity_price"}
+    {"toss", "cme_fedwatch", "cme_fedwatch_archive", "yfinance_equity_price", "yfinance_nq"}
 )
 
 

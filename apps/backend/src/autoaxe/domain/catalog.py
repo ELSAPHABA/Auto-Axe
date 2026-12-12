@@ -1,6 +1,6 @@
 """Fixed source definitions from Market_Source_Policy_20261123; no implicit permission."""
 
-from autoaxe.domain.market import Series
+from autoaxe.domain.market import YAHOO_NQ_ID, Series
 
 FUTURES = {
     "XAUUSDT": ("GOLD_BINANCE_PERP", "gold", "gold"),
@@ -15,7 +15,14 @@ RATIOS = {
     "top_positions": ("topLongShortPositionRatio", "longShortRatio"),
     "taker_volume": ("takerlongshortRatio", "buySellRatio"),
 }
-YAHOO = {"VIX": "^VIX", "UST_3M": "^IRX", "UST_5Y": "^FVX", "UST_10Y": "^TNX", "UST_30Y": "^TYX"}
+YAHOO = {
+    "VIX": "^VIX",
+    "UST_3M": "^IRX",
+    "UST_5Y": "^FVX",
+    "UST_10Y": "^TNX",
+    "UST_30Y": "^TYX",
+    YAHOO_NQ_ID: "NQ=F",
+}
 TREASURY = {
     "3M": "BC_3MONTH",
     "2Y": "BC_2YEAR",
@@ -31,6 +38,7 @@ SOURCE_URLS = {
     "binance_futures": "https://developers.binance.com/en/docs/products/derivatives-trading-usds-futures/Introduction",
     "yfinance": "https://finance.yahoo.com/",
     "yfinance_equity_price": "https://finance.yahoo.com/",
+    "yfinance_nq": "https://finance.yahoo.com/quote/NQ=F/",
     "toss": "https://corp.tossinvest.com/en/terms/v2?id=35",
     "treasury": "https://home.treasury.gov/treasury-daily-interest-rate-xml-feed",
     "gold_reference": "https://gold-api.com/docs",
@@ -259,6 +267,21 @@ def catalog() -> dict[str, Series]:
                 )
             )
     for sid, sym in YAHOO.items():
+        if sid == YAHOO_NQ_ID:
+            rows.append(
+                Series(
+                    sid,
+                    sid,
+                    "yfinance_nq",
+                    sym,
+                    "delayed_continuous_future",
+                    "USD/index_point",
+                    "USD",
+                    "1m",
+                    300,
+                )
+            )
+            continue
         rows.append(
             Series(
                 sid,

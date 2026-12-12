@@ -345,15 +345,19 @@ function IndicatorCard({ row }: { row: IndicatorView }) {
                 ? "미 재무부 공식 일별값 · 장중 실시간 아님"
                 : twoYear && selected === null
                   ? "승인된 2년물 관측값 없음"
-                  : YAHOO_TREASURY.has(row.indicator_id) && point
-                    ? "Yahoo 1분봉 기준 시각 (UTC): " +
-                      (point.source_event_at ?? "—") +
-                      " · 지연 가능 · 확정/실시간 미검증"
-                    : point?.source_event_at
-                      ? "원본 시각 (UTC): " + point.source_event_at
-                      : selected === null
-                        ? "활성 원유 공급원 없음"
-                        : row.source_note || row.cadence}
+                  : row.indicator_id === "NASDAQ100_CME_NQ_YAHOO_DELAYED" &&
+                      point
+                    ? "Yahoo NQ=F 지연 비교 · 월물·롤 미검증 · 비거래 · 1분봉 기준 시각 (UTC): " +
+                      (point.source_event_at ?? "—")
+                    : YAHOO_TREASURY.has(row.indicator_id) && point
+                      ? "Yahoo 1분봉 기준 시각 (UTC): " +
+                        (point.source_event_at ?? "—") +
+                        " · 지연 가능 · 확정/실시간 미검증"
+                      : point?.source_event_at
+                        ? "원본 시각 (UTC): " + point.source_event_at
+                        : selected === null
+                          ? "활성 원유 공급원 없음"
+                          : row.source_note || row.cadence}
       </p>
       <span className="indicator-frequency">
         {twoYear && selected === "UST_2Y_TREASURY" ? "1d" : row.cadence}

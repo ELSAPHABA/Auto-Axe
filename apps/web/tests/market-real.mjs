@@ -99,7 +99,7 @@ try {
       ).toEqual(expected);
       await expect(
         page.locator('[data-indicator-id="NASDAQ100_CME_NQ_YAHOO_DELAYED"]'),
-      ).toContainText("운영 수집 미구현");
+      ).toContainText("월물·롤 미검증");
       for (const [id, region] of [
         ["US_CPI", "경제지표 발표·수정 이력"],
         ["US_CORPORATE_GUIDANCE", "기업 실적 가이던스"],

@@ -13,7 +13,7 @@ from autoaxe.domain.catalog import catalog
 from autoaxe.domain.equity_cache import displayable_daily
 from autoaxe.domain.fedwatch import ARCHIVE_SID, archive_details, direct_capture, validate_details
 from autoaxe.domain.fedwatch import SID as FEDWATCH_SID
-from autoaxe.domain.market import YAHOO_TREASURY_BAR_IDS, yahoo_treasury_display_quality
+from autoaxe.domain.market import YAHOO_DELAYED_BAR_IDS, yahoo_treasury_display_quality
 from autoaxe.domain.owner_access import is_configured_owner
 from autoaxe.entrypoints.auth import SESSION_COOKIE
 from autoaxe.entrypoints.auth import _dsn as identity_dsn
@@ -240,7 +240,7 @@ def list_authorized_market_observations(
                     else yahoo_treasury_display_quality(
                         row["quality"], row["source_event_at"], cutoff
                     )
-                    if series_id in YAHOO_TREASURY_BAR_IDS
+                    if series_id in YAHOO_DELAYED_BAR_IDS
                     else "stale"
                     if series_id
                     in {

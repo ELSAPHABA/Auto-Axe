@@ -22,7 +22,7 @@ import httpx
 
 from autoaxe.application.collection import FetchError
 from autoaxe.domain.catalog import YAHOO
-from autoaxe.domain.market import Candidate
+from autoaxe.domain.market import YAHOO_NQ_ID, Candidate
 from autoaxe.domain.types import decimal_string, utc_datetime
 from autoaxe.domain.volume import NEW_YORK, SYMBOLS
 
@@ -309,6 +309,10 @@ def fetch_market_bar(
     meta = row["meta"]
     if meta["symbol"] != symbol or meta["dataGranularity"] != "1m":
         raise ValueError("Yahoo market chart identity mismatch")
+    if sid == YAHOO_NQ_ID and (
+        meta.get("currency") != "USD" or meta.get("instrumentType") != "FUTURE"
+    ):
+        raise ValueError("Yahoo NQ currency or instrument mismatch")
     stamps = row.get("timestamp", [])
     values = row["indicators"]["quote"]
     if len(values) != 1 or len(stamps) > 2000:

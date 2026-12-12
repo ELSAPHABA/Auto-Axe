@@ -1,5 +1,10 @@
 # Phase 2 트러블슈팅
 
+## TS-02-114 — R15-D real loopback environment and NQ reference gap (2026-12-12)
+
+- Windows opt-in DRAM/Toss loopback initially failed; process-only Git OpenSSL PATH fixed missing executable, then DRAM curl56 reset. Toss actual callback body differed from server and contained AdGuard injected scripts; parser correctly required rendering, no weakening of HTML/TLS guard. No proof DRAM same cause. Isolated existing Linux network-none image actual loopback2/3.30s pass. No system/filter changes. NQ reference-only gap implemented with independent disabled grant, migration0075, bounded exact HTTP, nominal bar quality and private/nontrading rule; focused10 and web54 pass, Linux smoke pass. Actual operating source/Windows/EC2 not certified. [Detail](../../.ai-context/phases/phase-02/2026-12-12-P2-R15-D.md).
+- NQ actual browser1/49.60s, Ruff402/schema pass; final Backend nonintegration rerun stalled near29% and was interrupted exit1. Prior pre-NQ738 result is not current full regression proof. Root cause unconfirmed; no test policy relaxation.
+
 ## TS-02-113 — R15-C snapshot/history authority and unverified Treasury bars (2026-12-12)
 
 - Snapshot SQL에서 yfinance_equity_price의 독립 Owner-only/current permission fence 누락 발견(기존 관리자 권한 자체는 재배포 금지; 실제 유출 확인 아님). 공통 PRIVATE_MARKET_SOURCES 적용. Yahoo 1분봉이 valid로 기록될 수 있어 shared quality projection을 intake/history/snapshot에 적용: TTL300 이내 UNKNOWN, 초과 STALE, NO_DATA 유지. 기존 기록을 재작성하지 않음. History transaction cutoff와 read-only repeatable read 일관성 보강.

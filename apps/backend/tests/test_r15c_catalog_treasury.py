@@ -16,6 +16,7 @@ from autoaxe.adapters.authorized_dashboard import changes, read_snapshot
 from autoaxe.domain.catalog import YAHOO, catalog
 from autoaxe.domain.indicator_registry import all_indicators
 from autoaxe.domain.market import (
+    YAHOO_NQ_ID,
     YAHOO_TREASURY_BAR_IDS,
     Candidate,
     yahoo_treasury_display_quality,
@@ -23,7 +24,7 @@ from autoaxe.domain.market import (
 from autoaxe.entrypoints.api import create_app
 from autoaxe.entrypoints.market_poll_cli import poll_once
 from autoaxe.infrastructure.db_bootstrap import provision
-from autoaxe.infrastructure.market_store import ingest, set_permission
+from autoaxe.infrastructure.market_store import PermissionDenied, gate, ingest, set_permission
 from autoaxe.infrastructure.sessions import create_session
 
 IMAGE = "postgres:17@sha256:87c8b42f423b45d5247e6aa8fdb2e7762fec164c68a50fe3eb07e7bfcaf4dbcf"
@@ -135,6 +136,9 @@ def test_catalog_owner_snapshot_and_yahoo_treasury_worker(monkeypatch):
             for series in physical:
                 assert api.get(path + "market/" + series).status_code == 403, series
             assert poll_once(writer, "yahoo-treasury") == {"scheduled": 0, "processed": 0}
+            grant("yfinance")
+            assert poll_once(writer, "yahoo-nq") == {"scheduled": 0, "processed": 0}
+            assert api.get(path + "market/" + YAHOO_NQ_ID).status_code == 403
 
             # All registered physical source grants in this disposable DB test only
             # permission/read paths, not collection or provider rights.
@@ -235,6 +239,68 @@ def test_catalog_owner_snapshot_and_yahoo_treasury_worker(monkeypatch):
             assert not any(p.source_id == "yfinance" for p in revoked.snapshot.data)
             for series in values:
                 assert api.get(path + "market/" + series).status_code == 403
+            nq_calls = []
+
+            def nq_response(req):
+                assert req.url.host == "query2.finance.yahoo.com"
+                assert req.url.path == "/v8/finance/chart/NQ=F"
+                assert req.url.params["interval"] == "1m"
+                nq_calls.append(1)
+                return httpx.Response(
+                    200,
+                    json={
+                        "chart": {
+                            "error": None,
+                            "result": [
+                                {
+                                    "meta": {
+                                        "symbol": "NQ=F",
+                                        "dataGranularity": "1m",
+                                        "currency": "USD",
+                                        "instrumentType": "FUTURE",
+                                        "exchangeDataDelayedBy": 10,
+                                    },
+                                    "timestamp": [int((stamp - timedelta(minutes=10)).timestamp())],
+                                    "indicators": {"quote": [{"close": ["25000"]}]},
+                                }
+                            ],
+                        }
+                    },
+                )
+
+            with httpx.Client(transport=httpx.MockTransport(nq_response), trust_env=False) as http:
+                monkeypatch.setattr(
+                    equity_http, "fetch_market_bar", lambda _client, *args: original(http, *args)
+                )
+                before = now()
+                assert poll_once(writer, "yahoo-nq") == {"scheduled": 1, "processed": 1}
+                assert poll_once(writer, "yahoo-nq") == {"scheduled": 0, "processed": 0}
+                assert nq_calls == [1]
+            nq = api.get(path + "market/" + YAHOO_NQ_ID).json()["data"][0]
+            assert nq["value"] == "25000" and nq["quality"] == "stale"
+            assert (
+                api.get(
+                    path + "market/" + YAHOO_NQ_ID, params={"as_of": before.isoformat()}
+                ).json()["data"]
+                == []
+            )
+            snap = read_snapshot(sid, "fixture", touch=False, previous=revoked)
+            assert snap.replay == ((YAHOO_NQ_ID, 1),)
+            assert (
+                next(p for p in snap.snapshot.data if p.series_id == YAHOO_NQ_ID).quality == "stale"
+            )
+            with psycopg.connect(writer) as conn:
+                for action in ("trading", "redistribution"):
+                    with pytest.raises(PermissionDenied):
+                        gate(conn, YAHOO_NQ_ID, action)
+            api.cookies.set("__Host-autoaxe-sid", other_sid)
+            assert api.get(path + "market/" + YAHOO_NQ_ID).status_code == 403
+            assert not any(
+                p["series_id"] == YAHOO_NQ_ID for p in api.get(path + "snapshot").json()["data"]
+            )
+            api.cookies.set("__Host-autoaxe-sid", sid)
+            grant("yfinance_nq", False)
+            assert api.get(path + "market/" + YAHOO_NQ_ID).status_code == 403
             print(
                 f"R15C_CATALOG physical={len(physical)} sources={len(sources)} "
                 f"logical={len(all_indicators())} yahoo_calls={len(calls)}",

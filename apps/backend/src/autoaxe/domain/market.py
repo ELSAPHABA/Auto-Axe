@@ -22,6 +22,8 @@ class Quality(StrEnum):
 
 
 YAHOO_TREASURY_BAR_IDS = frozenset({"UST_3M", "UST_5Y", "UST_10Y", "UST_30Y"})
+YAHOO_NQ_ID = "NASDAQ100_CME_NQ_YAHOO_DELAYED"
+YAHOO_DELAYED_BAR_IDS = YAHOO_TREASURY_BAR_IDS | {YAHOO_NQ_ID}
 
 
 def yahoo_treasury_display_quality(quality: str, stamp: datetime | None, cutoff: datetime) -> str:

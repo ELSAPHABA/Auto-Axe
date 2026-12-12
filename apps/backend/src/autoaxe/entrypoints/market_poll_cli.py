@@ -16,7 +16,7 @@ from autoaxe.adapters.transport import ProviderTransport, fetch_yahoo
 from autoaxe.application.market_worker import require_open_circuit
 from autoaxe.application.polling import YAHOO_TREASURY_SERIES, tick
 from autoaxe.domain.catalog import FUTURES, RATIOS, TREASURY
-from autoaxe.domain.market import Candidate
+from autoaxe.domain.market import YAHOO_NQ_ID, Candidate
 from autoaxe.infrastructure.market_store import (
     PermissionDenied,
     gate,
@@ -35,6 +35,7 @@ TREASURY_SERIES = tuple(
 SCOPES = {
     "ratios": tuple(sorted(RATIO_SERIES)),
     "yahoo-treasury": tuple(sorted(YAHOO_TREASURY_SERIES)),
+    "yahoo-nq": (YAHOO_NQ_ID,),
     "treasury-fallback": ("UST_2Y_TREASURY",),
     "treasury-official": TREASURY_SERIES,
 }
@@ -70,7 +71,7 @@ def collect(
                     permit, network_opt_in=True, **(transport_options or {})
                 )
                 return asyncio.run(transport.ratios(symbol, kind))
-            if sid in YAHOO_TREASURY_SERIES:
+            if sid in YAHOO_TREASURY_SERIES or sid == YAHOO_NQ_ID:
                 return [fetch_yahoo(sid, permit, network_opt_in=True)]
             if sid in TREASURY_SERIES:
                 month = datetime.now(UTC).strftime("%Y%m")
@@ -118,7 +119,7 @@ def main() -> None:
     dsn = os.getenv("AUTOAXE_MARKET_RUNTIME_DSN")
     if not dsn:
         parser.error("existing runtime DB required")
-    if args.scope == "yahoo-treasury" and load_approved_http() is None:
+    if args.scope in {"yahoo-treasury", "yahoo-nq"} and load_approved_http() is None:
         parser.error("reviewed Yahoo HTTP contract required")
     stopped = Event()
     for sig in (signal.SIGINT, signal.SIGTERM):

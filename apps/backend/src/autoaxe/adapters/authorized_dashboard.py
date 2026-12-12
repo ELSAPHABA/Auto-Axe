@@ -26,7 +26,7 @@ from starlette.types import Receive, Scope, Send
 from autoaxe.adapters.contracts import Contract, Identifier, UtcTime
 from autoaxe.domain.catalog import catalog
 from autoaxe.domain.equity_cache import displayable_daily
-from autoaxe.domain.market import YAHOO_TREASURY_BAR_IDS, yahoo_treasury_display_quality
+from autoaxe.domain.market import YAHOO_DELAYED_BAR_IDS, yahoo_treasury_display_quality
 from autoaxe.domain.owner_access import PRIVATE_MARKET_SOURCES, is_configured_owner
 from autoaxe.entrypoints.auth import SESSION_COOKIE
 from autoaxe.entrypoints.auth import _dsn as identity_dsn
@@ -228,7 +228,7 @@ def read_snapshot(
                 value = None
                 quality = "unknown"
             stamp = row["source_event_at"]
-            if series_id in YAHOO_TREASURY_BAR_IDS:
+            if series_id in YAHOO_DELAYED_BAR_IDS:
                 quality = yahoo_treasury_display_quality(quality, stamp, as_of)
             if (
                 series_id

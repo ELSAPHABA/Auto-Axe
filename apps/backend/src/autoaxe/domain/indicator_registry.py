@@ -93,10 +93,10 @@ STATIC = (
         "NASDAQ100_CME_NQ_YAHOO_DELAYED",
         "CME NQ 비교 (지연)",
         "market",
-        "yfinance",
+        "yfinance_nq",
         "USD/index_point",
-        "reference_only",
-        "지연 비교용 등록만 완료; 운영 수집 미구현·미승인",
+        "5m",
+        "지연 1분봉 비교 전용; 월물·롤 미검증; 별도 수집 승인 필요·비거래",
     ),
     IndicatorDefinition(
         "US_STOCK_DAILY_CUM_VOLUME_1S_NVDA",

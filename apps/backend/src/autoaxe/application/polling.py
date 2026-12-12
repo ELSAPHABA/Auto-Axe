@@ -11,7 +11,7 @@ from psycopg import Connection
 from autoaxe.application.collection import FetchError
 from autoaxe.application.market_worker import run_one, submit_collection
 from autoaxe.domain.catalog import catalog
-from autoaxe.domain.market import YAHOO_TREASURY_BAR_IDS, Candidate
+from autoaxe.domain.market import YAHOO_NQ_ID, YAHOO_TREASURY_BAR_IDS, Candidate
 from autoaxe.infrastructure.jobs import retry_after
 from autoaxe.infrastructure.market_store import PermissionDenied, gate, verify_connection
 
@@ -34,6 +34,7 @@ CADENCE = {
 CADENCE["FIXTURE_PRICE"] = 5
 YAHOO_TREASURY_SERIES = YAHOO_TREASURY_BAR_IDS
 CADENCE.update(dict.fromkeys(YAHOO_TREASURY_SERIES, 900))
+CADENCE[YAHOO_NQ_ID] = 300
 
 
 def _open(conn: Connection[Any], sid: str, now: datetime) -> bool:

@@ -64,7 +64,8 @@ def test_current_indicator_policy_preserves_retired_physical_series():
     for sid in ("UST_3M", "UST_5Y", "UST_10Y", "UST_30Y"):
         assert rows[sid].cadence == "15m"
         assert physical[sid].ttl == 300
-    assert rows["NASDAQ100_CME_NQ_YAHOO_DELAYED"].cadence == "reference_only"
+    assert rows["NASDAQ100_CME_NQ_YAHOO_DELAYED"].cadence == "5m"
+    assert physical["NASDAQ100_CME_NQ_YAHOO_DELAYED"].source_id == "yfinance_nq"
     for sid in ("DRAM_DDR5_UDIMM_AUTO", "DRAM_DDR5_RDIMM_AUTO"):
         assert rows[sid].unit == physical[sid].unit == "USD/module"
         assert "수집 간격 최소 1일" in rows[sid].note
