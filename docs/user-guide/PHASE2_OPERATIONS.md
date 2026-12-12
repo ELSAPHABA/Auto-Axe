@@ -1,5 +1,9 @@
 # Phase 2 운영 환경 통합
 
+### R15-D Windows 필터 비교 후속 (2026-12-12)
+
+사용자가 AdGuard를 비활성화했다고 보고한 시험 조건에서 동일 Windows 실제 DRAM/Toss loopback 시험을 6쌍(12회) 모두 통과했다. 기존 활성 필터 상태의 연결 재설정 및 HTML 변형 이력은 보존한다. 이는 해당 시험 조건에서의 호환성 검증이며 보호 기능을 상시 비활성화할 운영 요구사항이 아니다. 시험 종료 후 보호 기능 복원을 권장하며 실제 운영 필터 호환성 및 공급원/EC2 검증은 별도다. TLS/파서 제한을 완화하지 않는다.
+
 ### R15-D 회귀 시험 후속 (2026-12-12)
 
 최신 NQ 포함 Windows 비통합 738개는 `pytest apps/backend/tests -m "not integration" -vv --tb=short -o faulthandler_timeout=25 --durations=10`로 통과했다. 시험 프로세스의 PGCONNECT_TIMEOUT=5는 진단용이며 운영 설정이 아니다. 이전 정체 원인은 미확정이다. DRAM/Toss 실제 loopback 시험은 `AUTOAXE_TEST_LOOPBACK_HTTP=1` 및 시험 프로세스 PATH의 OpenSSL, 변형 없는 로컬 HTTP/TLS가 필요하다. Windows에서 curl56 및 HTML 무결성 오류가 간헐적으로 재현되었다. 운영 필터/CA/보안 정책을 임의 변경하지 않는다. 독립적으로 검수된 Windows 환경 또는 명시적으로 승인된 제한적 loopback 비교가 필요하며, Windows host의 Linux 컨테이너 개발 검증은 native Windows 수집 검증과 별개다. EC2 실제 운영 검증 역시 별도다.

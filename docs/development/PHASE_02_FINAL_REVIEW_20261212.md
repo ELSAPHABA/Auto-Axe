@@ -1,5 +1,7 @@
 # Phase 2 최종 검수 — P2-R15 (2026-12-12 KST)
 
+**R15-D Windows 비교 후속(2026-12-12):** 사용자가 AdGuard 비활성화 후 재검증을 요청했다. 동일 코드에서 실제 DRAM TLS/Toss HTTP·원본 무결성 시험 최초2개 및 독립 반복5쌍(총12회 통과/실패0)으로 Windows native loopback 호환성을 해당 시험 조건에서 검증했다. 기존 활성 필터 상태 실패는 이력 보존; 필터 간섭의 강한 정황이나 모든 오류의 유일 원인 확정 또는 보호 활성 상태 운영 인증은 아니다. [상세](../../.ai-context/phases/phase-02/2026-12-12-P2-R15-D-adguard-comparison.md). 실제 공급원/EC2/전체 populated UI/SSE 및 원격 발행 gate와 Phase2 VALIDATION_PENDING 유지.
+
 **R15-D 회귀 후속(2026-12-12):** NQ 포함 최신 Backend 비통합738/20.75s, QQQ 집중45 Windows 및 Linux, Linux 실제 DRAM/Toss2 통과. 최초 정체 재현 실패, 정확한 원인은 미확정. Windows 실제 TLS/HTTP는 DRAM 간헐 curl56 및 Toss curl56/HTML 무결성 실패가 재현되어 미수용. 시험 진단만 보강했고 운영 코드/보안설정은 변경하지 않았다. [상세](../../.ai-context/phases/phase-02/2026-12-12-P2-R15-D-regression-followup.md). Phase2 수용/실제 공급원·EC2·전체 populated SSE 등 기존 gate 유지.
 
 **R15-D 후속 판정(2026-12-12):** [최종 검수 및 NQ/전송 후속 기록](../../.ai-context/phases/phase-02/2026-12-12-P2-R15-D.md). NQ 지연 비교 수집 경로 migration0075/독립 비활성 소스/격리 PG 검증을 추가했으므로 이전 reference-only 표기는 역사적 상태다. 논리104/물리91(합성 포함). Windows Toss 실제 loopback 수신본의 AdGuard 스크립트 삽입 확인, DRAM OpenSSL 경로 해결 후 curl56 reset 잔존; Linux network-none actual loopback 2개 통과. 실제 EC2, Windows 직접 전송, A/B 실제 공급원/공개·발효/계약 근거, 전체 관측값 UI/SSE, 원격 발행은 미검증. NVDA/QLD 정규장 price transport는 Phase3 요구사항으로 중복 계산하지 않는다. R15-D 증거 검수 완료, R15 수용/Phase2 exit는 VALIDATION_PENDING. 기존 예외만 유지하며 운영 활성화 또는 LIVE 승인 없음.

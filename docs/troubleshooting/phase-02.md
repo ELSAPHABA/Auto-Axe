@@ -1,5 +1,9 @@
 # Phase 2 트러블슈팅
 
+## TS-02-116 — R15-D user-disabled AdGuard loopback comparison (2026-12-12)
+
+- User reported disabling AdGuard, same native Windows test/code, existing OpenSSL process PATH. Real DRAM pinned TLS/Toss exact fixture HTTP initial2/2.28s and five independent repeats all pass (12 executions,0 failures). Earlier curl56 and HTML injection/mismatch retained. Strong evidence of filtering contribution but no unique causality or active-filter certification. No assistant filter/OS changes, no external traffic; comparison complete, protection may be restored. No global disable or parser/TLS bypass requirement. [Detailed evidence](../../.ai-context/phases/phase-02/2026-12-12-P2-R15-D-adguard-comparison.md).
+
 ## TS-02-115 — R15-D interrupted regression and native loopback integrity (2026-12-12)
 
 - 738개 비통합 node ID 수집으로 이전 정체 의심 QQQ 구간 선정, 집중45 Windows/Linux 통과. 최신 전체738/20.75s exit0 (verbose/25s faulthandler/test-only PGCONNECT_TIMEOUT5). 정체 재현 안 됨, 정확한 원인 미확정. 이전 실패 삭제 또는 운영 연결 조건 변경 없음.
