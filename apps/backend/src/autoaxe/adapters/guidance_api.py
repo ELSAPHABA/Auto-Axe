@@ -19,7 +19,9 @@ router = APIRouter(prefix="/api/v1/dashboard", tags=["dashboard-guidance"])
 
 class GuidanceView(Contract):
     cik: str
-    accession: str
+    accession: str | None
+    source_id: Literal["sec_edgar", "nvda_ir"] = "sec_edgar"
+    document_ref: str | None = None
     fiscal_period: str
     metric: str
     basis: Literal["GAAP", "ADJUSTED"]

@@ -33,7 +33,7 @@ def submit_calendar(
     verify_connection(conn, write=True)
     url = urlsplit(source_url)
     if (
-        SOURCES.get(family) != source_id
+        source_id not in SOURCES.get(family, ())
         or url.scheme != "https"
         or url.hostname not in HOSTS[source_id]
         or url.username

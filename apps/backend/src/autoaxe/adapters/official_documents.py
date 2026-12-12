@@ -31,6 +31,7 @@ from autoaxe.domain.reviewed_documents import (
     extract_guidance,
     sec_filing_refs,
     select_sec_exhibit,
+    validate_ir_url,
 )
 from autoaxe.domain.types import utc_datetime
 
@@ -292,6 +293,36 @@ def capture_policy_document(
     return DocumentCapture(
         source,
         day.isoformat(),
+        url,
+        hashlib.sha256(raw).hexdigest(),
+        text,
+        received,
+        None,
+        "review_required",
+    )
+
+
+def capture_nvda_ir(
+    client: httpx.Client,
+    url: str,
+    permit: Callable[[], None],
+    *,
+    clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+) -> DocumentCapture:
+    """Explicit issuer earnings release intake; no automatic value or time inference."""
+    validate_ir_url(url)
+    raw = _get_bytes(client, url, HTML, permit, "Auto-Axe/0.1 educational collector")
+    received = utc_datetime(clock())
+    text = ""
+    try:
+        text = render_html(raw.decode("utf-8"))
+        if not text.strip() or len(text.encode()) > MAX_RENDERED_BYTES:
+            text = ""
+    except (ValueError, UnicodeError):
+        text = ""
+    return DocumentCapture(
+        "nvda_ir",
+        hashlib.sha256(url.encode()).hexdigest(),
         url,
         hashlib.sha256(raw).hexdigest(),
         text,

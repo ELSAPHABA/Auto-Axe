@@ -2190,7 +2190,8 @@
           "source_id": {
             "enum": [
               "occ",
-              "cme"
+              "cme",
+              "cboe_expiry"
             ],
             "title": "Source Id",
             "type": "string"
@@ -4279,8 +4280,15 @@
         "additionalProperties": false,
         "properties": {
           "accession": {
-            "title": "Accession",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Accession"
           },
           "available_at": {
             "format": "date-time",
@@ -4321,6 +4329,17 @@
           "cik": {
             "title": "Cik",
             "type": "string"
+          },
+          "document_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Document Ref"
           },
           "document_sha256": {
             "anyOf": [
@@ -4410,6 +4429,15 @@
               }
             ],
             "title": "Sec Accepted At"
+          },
+          "source_id": {
+            "default": "sec_edgar",
+            "enum": [
+              "sec_edgar",
+              "nvda_ir"
+            ],
+            "title": "Source Id",
+            "type": "string"
           },
           "source_url": {
             "title": "Source Url",
@@ -7240,6 +7268,201 @@
           "source_url"
         ],
         "title": "OfficialPeriodMatch",
+        "type": "object"
+      },
+      "OptionContractView": {
+        "additionalProperties": false,
+        "properties": {
+          "calendar_days_to_expiry": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Calendar Days To Expiry"
+          },
+          "expiry_at": {
+            "format": "date-time",
+            "pattern": "Z$",
+            "title": "Expiry At",
+            "type": "string"
+          },
+          "quote_asset": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Quote Asset",
+            "type": "string"
+          },
+          "side": {
+            "enum": [
+              "CALL",
+              "PUT"
+            ],
+            "title": "Side",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "strike_price": {
+            "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$",
+            "title": "Strike Price",
+            "type": "string"
+          },
+          "symbol": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Symbol",
+            "type": "string"
+          },
+          "underlying": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Underlying",
+            "type": "string"
+          }
+        },
+        "required": [
+          "symbol",
+          "underlying",
+          "side",
+          "status",
+          "strike_price",
+          "quote_asset",
+          "expiry_at",
+          "calendar_days_to_expiry"
+        ],
+        "title": "OptionContractView",
+        "type": "object"
+      },
+      "OptionsMeta": {
+        "additionalProperties": false,
+        "properties": {
+          "as_of": {
+            "format": "date-time",
+            "pattern": "Z$",
+            "title": "As Of",
+            "type": "string"
+          },
+          "limit": {
+            "title": "Limit",
+            "type": "integer"
+          },
+          "offset": {
+            "title": "Offset",
+            "type": "integer"
+          },
+          "request_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Request Id",
+            "type": "string"
+          },
+          "source_id": {
+            "const": "binance_options",
+            "default": "binance_options",
+            "title": "Source Id",
+            "type": "string"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "request_id",
+          "as_of",
+          "total",
+          "offset",
+          "limit"
+        ],
+        "title": "OptionsMeta",
+        "type": "object"
+      },
+      "OptionsPage": {
+        "additionalProperties": false,
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/OptionContractView"
+            },
+            "title": "Data",
+            "type": "array"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/OptionsMeta"
+          },
+          "snapshot": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OptionsSnapshotView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "snapshot",
+          "data",
+          "meta"
+        ],
+        "title": "OptionsPage",
+        "type": "object"
+      },
+      "OptionsSnapshotView": {
+        "additionalProperties": false,
+        "properties": {
+          "available_at": {
+            "format": "date-time",
+            "pattern": "Z$",
+            "title": "Available At",
+            "type": "string"
+          },
+          "captured_at": {
+            "format": "date-time",
+            "pattern": "Z$",
+            "title": "Captured At",
+            "type": "string"
+          },
+          "content_hash": {
+            "title": "Content Hash",
+            "type": "string"
+          },
+          "contract_count": {
+            "title": "Contract Count",
+            "type": "integer"
+          },
+          "raw_sha256": {
+            "title": "Raw Sha256",
+            "type": "string"
+          },
+          "server_at": {
+            "format": "date-time",
+            "pattern": "Z$",
+            "title": "Server At",
+            "type": "string"
+          },
+          "snapshot_id": {
+            "title": "Snapshot Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "snapshot_id",
+          "server_at",
+          "captured_at",
+          "available_at",
+          "raw_sha256",
+          "content_hash",
+          "contract_count"
+        ],
+        "title": "OptionsSnapshotView",
         "type": "object"
       },
       "PinnedPolicy": {
@@ -10668,6 +10891,113 @@
         "summary": "Snapshot",
         "tags": [
           "dashboard-authorized"
+        ]
+      }
+    },
+    "/api/v1/dashboard/binance-options-expirations": {
+      "get": {
+        "operationId": "listAuthorizedBinanceOptionsExpirations",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "as_of",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "As Of"
+            }
+          },
+          {
+            "in": "query",
+            "name": "underlying",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "pattern": "^[A-Z0-9_.-]{1,64}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Underlying"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "maximum": 10000,
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 100,
+              "maximum": 200,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "cookie",
+            "name": "__Host-autoaxe-sid",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "  Host-Autoaxe-Sid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OptionsPage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Options Expirations",
+        "tags": [
+          "dashboard-options"
         ]
       }
     },

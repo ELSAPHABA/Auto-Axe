@@ -14,15 +14,24 @@ from pydantic import TypeAdapter
 from autoaxe.domain.calendars import EventRevision, PolicyReviewEvidence
 from autoaxe.domain.canonical import canonical_sha256
 from autoaxe.domain.policy_decision_scope import KINDS, METRICS
-from autoaxe.domain.reviewed_documents import CompanyGuidance, PolicyDecision, ReviewedDocument
+from autoaxe.domain.reviewed_documents import (
+    CompanyGuidance,
+    IssuerGuidance,
+    PolicyDecision,
+    ReviewedDocument,
+)
 from autoaxe.domain.types import utc_datetime
 from autoaxe.infrastructure.event_store import persist_event, require_event_permission
 from autoaxe.infrastructure.market_store import PermissionDenied, verify_connection
 
-ADAPTER: TypeAdapter[PolicyDecision | CompanyGuidance] = TypeAdapter(ReviewedDocument)
+ADAPTER: TypeAdapter[PolicyDecision | CompanyGuidance | IssuerGuidance] = TypeAdapter(
+    ReviewedDocument
+)
 
 
-def candidate_payload(candidate: PolicyDecision | CompanyGuidance) -> dict[str, Any]:
+def candidate_payload(
+    candidate: PolicyDecision | CompanyGuidance | IssuerGuidance,
+) -> dict[str, Any]:
     payload = candidate.model_dump(mode="json")
     # Preserve all historical candidate hashes when the new field is unknown.
     if isinstance(candidate, PolicyDecision) and candidate.effective_date is None:
@@ -34,8 +43,39 @@ def candidate_payload(candidate: PolicyDecision | CompanyGuidance) -> dict[str, 
     return payload
 
 
-def source_of(candidate: PolicyDecision | CompanyGuidance) -> str:
-    return KINDS[candidate.kind] if isinstance(candidate, PolicyDecision) else "sec_edgar"
+def source_of(candidate: PolicyDecision | CompanyGuidance | IssuerGuidance) -> str:
+    if isinstance(candidate, PolicyDecision):
+        return KINDS[candidate.kind]
+    return "nvda_ir" if isinstance(candidate, IssuerGuidance) else "sec_edgar"
+
+
+def issuer_capture_evidence(
+    conn: Connection[Any], candidate: IssuerGuidance, version: int
+) -> dict[str, Any]:
+    row = conn.execute(
+        """SELECT document_key,source_url,captured_at,rendered_text,raw_sha256,parse_status
+           FROM ops.official_document_inbox WHERE id=%s AND source_id='nvda_ir'
+           AND permission_version=%s""",
+        (candidate.capture_id, version),
+    ).fetchone()
+    if (
+        row is None
+        or row[:3]
+        != (
+            hashlib.sha256(candidate.source_url.encode()).hexdigest(),
+            candidate.source_url,
+            candidate.first_seen_at,
+        )
+        or not row[3].strip()
+        or hashlib.sha256(row[3].encode()).hexdigest() != candidate.document_sha256
+        or row[5] != "review_required"
+    ):
+        raise PermissionDenied("issuer capture evidence mismatch")
+    return {
+        "capture_id": str(candidate.capture_id),
+        "raw_sha256": row[4],
+        "document_ref": canonical_sha256([candidate.source_url, row[4]]),
+    }
 
 
 def verify_policy_capture(conn: Connection[Any], candidate: PolicyDecision, version: int) -> None:
@@ -111,7 +151,7 @@ def guidance_capture_evidence(
 
 def record_review(
     conn: Connection[Any],
-    candidate: PolicyDecision | CompanyGuidance,
+    candidate: PolicyDecision | CompanyGuidance | IssuerGuidance,
     *,
     expected_hash: str,
     reviewer_ref: str,
@@ -142,6 +182,8 @@ def record_review(
         raise PermissionDenied("source permission or capture time invalid")
     if isinstance(candidate, CompanyGuidance):
         guidance_capture_evidence(conn, candidate, row[0])
+    elif isinstance(candidate, IssuerGuidance):
+        issuer_capture_evidence(conn, candidate, row[0])
     else:
         verify_policy_capture(conn, candidate, row[0])
     result = conn.execute(
@@ -220,6 +262,67 @@ def promote_review(conn: Connection[Any], review_id: str) -> str:
                 ),
                 expected_permission_version=version,
             )
+    elif isinstance(candidate, IssuerGuidance):
+        capture = issuer_capture_evidence(conn, candidate, version)
+        document_ref = capture["document_ref"]
+        for item in candidate.values:
+            evidence = {
+                "document_sha256": candidate.document_sha256,
+                "candidate_hash": review["candidate_hash"],
+                "source_kind": "issuer_direct_guidance",
+                **capture,
+            }
+            inserted = conn.execute(
+                """INSERT INTO indicators.corporate_guidance
+                   (id,cik,source_id,document_ref,fiscal_period,metric,basis,low,high,unit,
+                    first_seen_at,review_status,source_url,evidence,available_at,
+                    issued_at,permission_version,review_id)
+                   VALUES (%s,%s,'nvda_ir',%s,%s,%s,%s,%s,%s,%s,%s,'checked',%s,%s,%s,%s,%s,%s)
+                   ON CONFLICT ON CONSTRAINT guidance_ir_identity DO NOTHING
+                   RETURNING id""",
+                (
+                    str(uuid4()),
+                    candidate.cik,
+                    document_ref,
+                    item.fiscal_period,
+                    item.metric,
+                    item.basis,
+                    Decimal(item.low),
+                    Decimal(item.high),
+                    item.unit,
+                    candidate.first_seen_at,
+                    candidate.source_url,
+                    Jsonb(evidence),
+                    now,
+                    candidate.issued_at,
+                    version,
+                    review_id,
+                ),
+            ).fetchone()
+            if inserted is None:
+                prior = conn.execute(
+                    """SELECT low,high,unit,source_url,evidence,issued_at,permission_version
+                       FROM indicators.corporate_guidance WHERE source_id='nvda_ir'
+                       AND cik=%s AND document_ref=%s AND fiscal_period=%s
+                       AND metric=%s AND basis=%s AND permission_version=%s""",
+                    (
+                        candidate.cik,
+                        document_ref,
+                        item.fiscal_period,
+                        item.metric,
+                        item.basis,
+                        version,
+                    ),
+                ).fetchone()
+                if (
+                    prior is None
+                    or prior[:4]
+                    != (Decimal(item.low), Decimal(item.high), item.unit, candidate.source_url)
+                    or prior[4].get("document_sha256") != candidate.document_sha256
+                    or prior[5] != candidate.issued_at
+                    or prior[6] != version
+                ):
+                    raise ValueError("conflicting or differently authorized immutable IR document")
     else:
         capture_evidence = guidance_capture_evidence(conn, candidate, version)
         for item in candidate.values:
@@ -301,7 +404,8 @@ def query_guidance(
         raise ValueError("invalid guidance limit")
     with conn.cursor(row_factory=dict_row) as cur:
         rows = cur.execute(
-            """SELECT g.cik,g.accession,g.fiscal_period,g.metric,g.basis,g.low,g.high,g.unit,
+            """SELECT g.cik,g.accession,g.source_id,g.document_ref,g.fiscal_period,
+                      g.metric,g.basis,g.low,g.high,g.unit,
                       g.source_url,g.issued_at,g.first_seen_at,g.available_at,
                       g.review_id::text AS review_id,
                       g.evidence->>'document_sha256' AS document_sha256,
@@ -310,14 +414,16 @@ def query_guidance(
                       g.evidence->>'raw_sha256' AS raw_sha256,
                       g.evidence->>'sec_accepted_at' AS sec_accepted_at
                FROM indicators.corporate_guidance g
-               JOIN catalog.source_registry r ON r.source_id='sec_edgar'
+               JOIN catalog.source_registry r ON r.source_id=g.source_id
                WHERE g.review_id IS NOT NULL AND g.review_status='checked'
                  AND g.available_at<=%s AND r.permission_status='approved' AND r.enabled
                  AND r.free_only AND r.allow_fetch AND r.allow_storage
                  AND (r.allow_redistribution OR %s::boolean)
                  AND r.verified_at IS NOT NULL AND length(trim(r.evidence_ref))>0
+                 AND (g.source_id='sec_edgar' OR r.permission_version=g.permission_version)
                  AND (%s::text IS NULL OR g.cik=%s)
-               ORDER BY g.available_at DESC,g.cik,g.accession,g.metric,g.basis LIMIT %s""",
+               ORDER BY g.available_at DESC,g.cik,g.source_id,g.accession,
+                        g.document_ref,g.metric,g.basis LIMIT %s""",
             (cutoff, private_use, cik, cik, limit),
         ).fetchall()
     return rows

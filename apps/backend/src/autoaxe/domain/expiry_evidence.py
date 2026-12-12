@@ -31,18 +31,19 @@ from autoaxe.domain.calendars import (
 from autoaxe.domain.types import utc_datetime
 
 Family = Literal["EQUITY_OPTION", "INDEX_OPTION", "INDEX_FUTURE", "SINGLE_STOCK_FUTURE"]
-Source = Literal["occ", "cme"]
+Source = Literal["occ", "cme", "cboe_expiry"]
 Decision = Literal["checked", "rejected"]
 ET = ZoneInfo("America/New_York")
 SOURCES = {
-    "EQUITY_OPTION": "occ",
-    "INDEX_OPTION": "occ",
-    "INDEX_FUTURE": "cme",
-    "SINGLE_STOCK_FUTURE": "cme",
+    "EQUITY_OPTION": ("occ", "cboe_expiry"),
+    "INDEX_OPTION": ("occ", "cboe_expiry"),
+    "INDEX_FUTURE": ("cme",),
+    "SINGLE_STOCK_FUTURE": ("cme",),
 }
 HOSTS = {
     "occ": {"www.theocc.com", "theocc.com", "infomemo.theocc.com", "www.optionseducation.org"},
     "cme": {"www.cmegroup.com", "cmegroup.com"},
+    "cboe_expiry": {"www.cboe.com", "cdn.cboe.com"},
 }
 
 
@@ -74,8 +75,12 @@ class ExpiryClaim:
 
     def __post_init__(self) -> None:
         check_candidate(self.candidate_date)
-        if SOURCES.get(self.family) != self.source_id:
+        if self.source_id not in SOURCES.get(self.family, ()):
             raise ValueError("wrong official source for family")
+        if self.source_id == "cboe_expiry" and (
+            self.family_coverage or self.status == FamilyState.NO
+        ):
+            raise ValueError("Cboe product evidence cannot establish market-wide absence")
         url = urlsplit(self.source_url)
         if (
             url.scheme != "https"

@@ -14,6 +14,7 @@ from autoaxe.domain.canonical import canonical_sha256, strict_json
 from autoaxe.domain.policy_decision_scope import NEW_SOURCES
 from autoaxe.domain.reviewed_documents import (
     CompanyGuidance,
+    IssuerGuidance,
     PolicyDecision,
     extract_boj_policy,
     extract_guidance,
@@ -51,6 +52,10 @@ def main() -> None:
     prepare.add_argument("--high", required=True)
     prepare.add_argument("--issued-at", type=datetime.fromisoformat)
     prepare.add_argument("--effective-date", type=date.fromisoformat)
+    prepare_ir = commands.add_parser("prepare-ir")
+    prepare_ir.add_argument("capture_id", type=UUID)
+    prepare_ir.add_argument("values_file", type=Path)
+    prepare_ir.add_argument("--issued-at", type=datetime.fromisoformat)
     discover = commands.add_parser("discover-sec")
     discover.add_argument("submissions_file", type=Path)
     discover.add_argument("--cik", required=True)
@@ -77,9 +82,9 @@ def main() -> None:
     promote = commands.add_parser("promote")
     promote.add_argument("review_id", type=UUID)
     args = parser.parse_args()
-    candidate: PolicyDecision | CompanyGuidance
+    candidate: PolicyDecision | CompanyGuidance | IssuerGuidance
     try:
-        if args.command in ("inbox-list", "inbox-export", "prepare-policy"):
+        if args.command in ("inbox-list", "inbox-export", "prepare-policy", "prepare-ir"):
             from psycopg.rows import dict_row
 
             with psycopg.connect(
@@ -126,6 +131,32 @@ def main() -> None:
                             ).hexdigest(),
                             "low": args.low,
                             "high": args.high,
+                        }
+                    )
+                    print(json.dumps(candidate_payload(candidate), ensure_ascii=False, indent=2))
+                elif args.command == "prepare-ir":
+                    row = conn.execute(
+                        """SELECT source_id,source_url,captured_at,rendered_text,parse_status
+                           FROM ops.official_document_inbox WHERE id=%s""",
+                        (args.capture_id,),
+                    ).fetchone()
+                    if (
+                        row is None
+                        or row["source_id"] != "nvda_ir"
+                        or row["parse_status"] != "review_required"
+                        or not row["rendered_text"].strip()
+                    ):
+                        raise ValueError("usable issuer capture required")
+                    candidate = IssuerGuidance.model_validate(
+                        {
+                            "capture_id": args.capture_id,
+                            "source_url": row["source_url"],
+                            "first_seen_at": row["captured_at"],
+                            "issued_at": args.issued_at,
+                            "document_sha256": hashlib.sha256(
+                                row["rendered_text"].encode()
+                            ).hexdigest(),
+                            "values": strict_json(read_text(args.values_file)),
                         }
                     )
                     print(json.dumps(candidate_payload(candidate), ensure_ascii=False, indent=2))

@@ -1,6 +1,11 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { getCorporateGuidance, getExpiryCalendar, getSeibroTop50 } from "./api";
+import {
+  getBinanceOptions,
+  getCorporateGuidance,
+  getExpiryCalendar,
+  getSeibroTop50,
+} from "./api";
 import { useAuthorizedSession } from "./authorized-live";
 
 export function SeibroPanel() {
@@ -189,12 +194,12 @@ export function CorporateGuidancePanel() {
               <tr>
                 {[
                   "CIK",
-                  "공시 번호",
+                  "공시 / IR 문서",
                   "회계기간",
                   "지표",
                   "회계 기준",
                   "전망 범위",
-                  "SEC 접수 (UTC)",
+                  "공개·접수 (UTC)",
                   "최초 확인 (UTC)",
                   "검수 공개 (UTC)",
                   "원본",
@@ -210,14 +215,19 @@ export function CorporateGuidancePanel() {
                 <tr
                   key={[
                     row.cik,
+                    row.source_id,
                     row.accession,
+                    row.document_ref,
                     row.fiscal_period,
                     row.metric,
                     row.basis,
                   ].join(":")}
                 >
                   <td>{row.cik}</td>
-                  <td>{row.accession}</td>
+                  <td>
+                    {row.accession ??
+                      `IR ${row.document_ref?.slice(0, 12) ?? "미확인"}`}
+                  </td>
                   <td>{row.fiscal_period}</td>
                   <td>{row.metric}</td>
                   <td>{row.basis}</td>
@@ -225,11 +235,15 @@ export function CorporateGuidancePanel() {
                     {row.low} ~ {row.high} {row.unit}
                   </td>
                   <td>
-                    {row.sec_accepted_at ?? "미확인"}
+                    {row.source_id === "nvda_ir"
+                      ? (row.issued_at ?? "미확인")
+                      : (row.sec_accepted_at ?? "미확인")}
                     {row.sec_accepted_at && <div>기업 IR 발표 시각 아님</div>}
-                    {!row.sec_accepted_at && row.issued_at && (
-                      <div>기존 기록 시각: {row.issued_at}</div>
-                    )}
+                    {row.source_id !== "nvda_ir" &&
+                      !row.sec_accepted_at &&
+                      row.issued_at && (
+                        <div>기존 기록 시각: {row.issued_at}</div>
+                      )}
                   </td>
                   <td>{row.first_seen_at}</td>
                   <td>{row.available_at}</td>
@@ -239,7 +253,9 @@ export function CorporateGuidancePanel() {
                       target="_blank"
                       rel="noopener noreferrer"
                     >
-                      SEC 원문
+                      {row.source_id === "nvda_ir"
+                        ? "기업 IR 원문"
+                        : "SEC 원문"}
                     </a>
                     <div>
                       {row.capture_id ? "수집 기록 연결" : "수집 기록 미연결"}
@@ -255,6 +271,103 @@ export function CorporateGuidancePanel() {
             </tbody>
           </table>
         </div>
+      )}
+    </section>
+  );
+}
+
+export function BinanceOptionsPanel() {
+  const session = useAuthorizedSession();
+  const allowed = session.data === true && !session.isError;
+  const [underlying, setUnderlying] = useState("");
+  const [selected, setSelected] = useState("");
+  const result = useQuery({
+    queryKey: ["authorized", "binance-options", selected],
+    queryFn: () => getBinanceOptions(selected),
+    enabled: allowed,
+    retry: false,
+    refetchInterval: 60_000,
+  });
+  return (
+    <section className="panel" aria-label="Binance 옵션 계약 만기">
+      <p className="eyebrow">BINANCE OPTIONS / CONTRACT SNAPSHOT</p>
+      <h2>Binance 옵션 계약 만기</h2>
+      <p className="subline">
+        별도 공식 계약 스냅샷 · UTC 명목 만기 · 수집 당시 상태이며 실시간 거래
+        가능 여부 또는 미국 위칭 근거가 아님
+      </p>
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          setSelected(underlying.trim().toUpperCase());
+        }}
+      >
+        <label>
+          기초자산{" "}
+          <input
+            value={underlying}
+            maxLength={64}
+            placeholder="예: BTCUSDT"
+            onChange={(event) => setUnderlying(event.target.value)}
+          />
+        </label>
+        <button type="submit">조회</button>
+      </form>
+      {!allowed ? (
+        <p className="panel-empty">인증된 조회 권한이 필요합니다.</p>
+      ) : result.isError ? (
+        <p role="status" className="panel-empty">
+          옵션 계약 연결 또는 권한 확인 필요
+        </p>
+      ) : result.isPending ? (
+        <p className="panel-empty">계약 스냅샷 조회 중…</p>
+      ) : !result.data.snapshot ? (
+        <p className="panel-empty">승인된 옵션 계약 스냅샷이 없습니다.</p>
+      ) : (
+        <>
+          <p className="subline">
+            수집: {result.data.snapshot.captured_at} · 공급원 서버:{" "}
+            {result.data.snapshot.server_at} · 전체{" "}
+            {result.data.snapshot.contract_count}개 · 조회{" "}
+            {result.data.data.length}/{result.data.meta.total}개
+          </p>
+          <div className="official-events-table-wrap">
+            <table className="official-events-table">
+              <thead>
+                <tr>
+                  {[
+                    "계약",
+                    "기초자산",
+                    "행사가",
+                    "방향",
+                    "수집 당시 상태",
+                    "명목 만기 (UTC)",
+                    "달력 DTE",
+                  ].map((text) => (
+                    <th key={text} scope="col">
+                      {text}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {result.data.data.map((row) => (
+                  <tr key={row.symbol}>
+                    <td>{row.symbol}</td>
+                    <td>{row.underlying}</td>
+                    <td>
+                      {row.strike_price} {row.quote_asset}
+                    </td>
+                    <td>{row.side}</td>
+                    <td>{row.status}</td>
+                    <td>{row.expiry_at}</td>
+                    <td>{row.calendar_days_to_expiry ?? "—"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
       )}
     </section>
   );

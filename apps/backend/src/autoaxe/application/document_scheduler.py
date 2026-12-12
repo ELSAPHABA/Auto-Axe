@@ -16,6 +16,7 @@ from psycopg.types.json import Jsonb
 from autoaxe.adapters.official_documents import (
     DocumentCapture,
     capture_boj,
+    capture_nvda_ir,
     capture_policy_document,
     capture_sec_ref,
     discover_boj,
@@ -24,7 +25,7 @@ from autoaxe.adapters.official_documents import (
 from autoaxe.application.document_fetch import capture_once
 from autoaxe.domain.canonical import canonical_sha256
 from autoaxe.domain.policy_decision_scope import NEW_SOURCES, validate_decision_url
-from autoaxe.domain.reviewed_documents import CompanyGuidance, boj_date
+from autoaxe.domain.reviewed_documents import CompanyGuidance, boj_date, validate_ir_url
 from autoaxe.infrastructure.document_store import candidate_payload, source_of
 from autoaxe.infrastructure.event_store import require_event_permission
 from autoaxe.infrastructure.market_store import PermissionDenied, verify_connection
@@ -68,6 +69,19 @@ def next_scope(scopes: tuple[str, ...], previous: str | None) -> str:
     return scopes[(scopes.index(previous) + 1) % len(scopes)]
 
 
+def parse_ir_plan(payload: object) -> tuple[str, ...]:
+    """A reviewed, ordered list of already published exact issuer URLs."""
+    if not isinstance(payload, list) or not 1 <= len(payload) <= 32:
+        raise ValueError("invalid issuer plan size")
+    urls: list[str] = []
+    for url in payload:
+        if not isinstance(url, str) or url in urls:
+            raise ValueError("invalid or duplicate issuer URL")
+        validate_ir_url(url)
+        urls.append(url)
+    return tuple(urls)
+
+
 def _seen(conn: Connection[Any], source: str, version: int, keys: list[str]) -> set[str]:
     rows = conn.execute(
         """SELECT DISTINCT document_key FROM ops.official_document_inbox
@@ -92,6 +106,14 @@ def save_scan(conn: Connection[Any], source: str, scan: Scan, version: int) -> N
                 raise ValueError("invalid decision capture date")
             if item.candidate is not None or item.parse_status != "review_required":
                 raise ValueError("policy capture requires independent review")
+        if source == "nvda_ir":
+            validate_ir_url(item.source_url)
+            if (
+                item.document_key != hashlib.sha256(item.source_url.encode()).hexdigest()
+                or item.candidate is not None
+                or item.parse_status != "review_required"
+            ):
+                raise ValueError("invalid issuer capture")
         payload = candidate_payload(item.candidate) if item.candidate else None
         if item.candidate is not None and (
             source_of(item.candidate) != source
@@ -157,6 +179,22 @@ def capture_policy_once(
     )
 
 
+def capture_ir_once(
+    dsn: str,
+    client: httpx.Client,
+    url: str,
+    *,
+    clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+) -> Scan:
+    validate_ir_url(url)
+    return capture_once(
+        dsn,
+        "nvda_ir",
+        lambda permit: Scan("NVDA", capture_nvda_ir(client, url, permit, clock=clock)),
+        persist=lambda conn, result, version: save_scan(conn, "nvda_ir", result, version),
+    )
+
+
 def scan_once(
     dsn: str,
     client: httpx.Client,
@@ -165,11 +203,16 @@ def scan_once(
     ciks: tuple[str, ...] = (),
     contact: str = "",
     policy_plan: tuple[tuple[date, str], ...] = (),
+    ir_plan: tuple[str, ...] = (),
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
 ) -> Scan:
     """One bounded scan per reserved source slot, rotating SEC issuers durably."""
-    if source not in ("boj", "sec_edgar", *NEW_SOURCES):
+    if source not in ("boj", "sec_edgar", "nvda_ir", *NEW_SOURCES):
         raise ValueError("unsupported document source")
+    if source == "nvda_ir":
+        ir_plan = parse_ir_plan(list(ir_plan))
+    elif ir_plan:
+        raise ValueError("issuer plan not applicable")
     if source in NEW_SOURCES:
         policy_plan = parse_policy_plan(
             [
@@ -192,6 +235,13 @@ def scan_once(
             verify_connection(conn, write=True)
             version = require_event_permission(conn, source)
             now = clock()
+            if source == "nvda_ir":
+                keys = {hashlib.sha256(url.encode()).hexdigest(): url for url in ir_plan}
+                seen = _seen(conn, source, version, list(keys))
+                for key, url in keys.items():
+                    if key not in seen:
+                        return Scan("NVDA", capture_nvda_ir(client, url, permit, clock=clock))
+                return Scan("NVDA", None)
             if source in NEW_SOURCES:
                 due_plan = [(day, url) for day, url in policy_plan if day <= now.date()]
                 rows = conn.execute(

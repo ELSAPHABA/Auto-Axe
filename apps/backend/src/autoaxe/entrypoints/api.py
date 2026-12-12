@@ -13,6 +13,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from autoaxe.adapters.authorized_dashboard import router as authorized_dashboard_router
 from autoaxe.adapters.authorized_market_api import router as authorized_market_router
 from autoaxe.adapters.authorized_seibro import router as authorized_seibro_router
+from autoaxe.adapters.binance_options_api import router as options_router
 from autoaxe.adapters.contracts import (
     ErrorDetail,
     ErrorEnvelope,
@@ -173,6 +174,7 @@ def create_app() -> FastAPI:
     api.include_router(official_events_router)
     api.include_router(guidance_router)
     api.include_router(expiry_router)
+    api.include_router(options_router)
     api.include_router(authorized_market_router)
     api.include_router(authorized_seibro_router)
     api.include_router(authorized_dashboard_router)

@@ -10,7 +10,7 @@ import psycopg
 
 from autoaxe.adapters.official_documents import discover_boj, discover_sec, fetch_boj, fetch_sec
 from autoaxe.application.document_fetch import capture_once
-from autoaxe.application.document_scheduler import capture_policy_once
+from autoaxe.application.document_scheduler import capture_ir_once, capture_policy_once
 from autoaxe.application.official_macro import OfficialSourceError
 from autoaxe.domain.policy_decision_scope import NEW_SOURCES
 from autoaxe.infrastructure.market_store import PermissionDenied
@@ -28,6 +28,8 @@ def main() -> None:
     policy.add_argument("source", choices=NEW_SOURCES)
     policy.add_argument("url")
     policy.add_argument("--decision-date", required=True, type=date.fromisoformat)
+    ir = commands.add_parser("capture-ir")
+    ir.add_argument("url")
     sec_list = commands.add_parser("discover-sec")
     sec_list.add_argument("cik")
     sec = commands.add_parser("fetch-sec")
@@ -48,6 +50,15 @@ def main() -> None:
                 output = capture_once(
                     dsn, "boj", lambda permit: fetch_boj(client, args.url, permit)
                 ).model_dump(mode="json")
+            elif args.command == "capture-ir":
+                scan = capture_ir_once(dsn, client, args.url)
+                assert scan.capture is not None
+                output = {
+                    "source": "nvda_ir",
+                    "document_key": scan.capture.document_key,
+                    "status": scan.capture.parse_status,
+                    "raw_sha256": scan.capture.raw_sha256,
+                }
             elif args.command == "capture-policy":
                 scan = capture_policy_once(dsn, client, args.source, args.url, args.decision_date)
                 assert scan.capture is not None

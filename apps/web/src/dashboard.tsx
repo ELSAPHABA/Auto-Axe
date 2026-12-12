@@ -17,6 +17,7 @@ import {
 import { useAuthorizedSession, useAuthorizedSnapshot } from "./authorized-live";
 import { SnapshotGate, type Delta, type LiveStatus } from "./live";
 import {
+  BinanceOptionsPanel,
   CorporateGuidancePanel,
   ExpiryCalendarPanel,
   SeibroPanel,
@@ -962,6 +963,7 @@ export function DashboardHome() {
       <OfficialEventsPanel />
       <CorporateGuidancePanel />
       <ExpiryCalendarPanel />
+      <BinanceOptionsPanel />
       <SeibroPanel />
       <section className="section-block">
         <div className="section-title">

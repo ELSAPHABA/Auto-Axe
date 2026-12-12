@@ -1,5 +1,9 @@
 # Phase 2 트러블슈팅
 
+## TS-02-112 — R15-B independent document/expiry scope and migration placeholder (2026-12-12)
+
+- SEC-only accession 및 OCC-only option evidence를 새 IR/Cboe 출처로 오인하지 않도록 migration0073에 독립 identity/grant, capture-bound review와 product calendar를 추가했다. 최초 PG17 회귀4 실패는 exec_driver_sql의 LIKE percent placeholder 처리 때문으로 strpos 변경 후 통과. Binance Options migration0074와 별도 nominal expiry inventory, current permission/PIT 및 418/long Retry-After fence 추가. Related13, final options2, nonintegration737, web54/static/Linux domain smoke pass. 실제 공급원 호출/실계약/운영·EC2 미검증. [상세](../../.ai-context/phases/phase-02/2026-12-12-P2-R15-B.md).
+
 ## TS-02-111 — R15-A official decision document scope and review linkage (2026-12-12)
 
 - Existing official document inbox/review/cursor CHECK and event proof were BOJ/SEC-only; Fed/BoE/ECB daily observations must not masquerade as decisions. Extended by additive migration0072, exact source/date URL, source-fenced explicit capture + reviewed-plan scheduler, mandatory current-version capture ID/rendered hash + independent review and separate decision IDs. Legacy BOJ/SEC hash preserved. First Ruff import/E501 and mypy selected variable shadowing corrected (renamed due_plan). Final focused17 incl PG17/Owner/PIT/legacy and nonintegration735 pass, static pass; Linux image domain/plan smoke pass. Old WSL temp venv absent (exit127), no reinstalls; actual EC2 not tested. No new live source/operating access or automatic discovery claim. [Detailed record](../../.ai-context/phases/phase-02/2026-12-12-P2-R15-A.md).

@@ -11,7 +11,14 @@ from dataclasses import dataclass
 from datetime import date, datetime
 
 from autoaxe.domain.calendars import FamilyState, Witching
-from autoaxe.domain.expiry_evidence import ET, ExpiryClassification, Family, ReviewedExpiry, Source
+from autoaxe.domain.expiry_evidence import (
+    ET,
+    SOURCES,
+    ExpiryClassification,
+    Family,
+    ReviewedExpiry,
+    Source,
+)
 from autoaxe.domain.types import utc_datetime
 
 
@@ -37,6 +44,7 @@ class ProductSessionCalendar:
         utc_datetime(self.available_at)
         if (
             self.permission_version < 1
+            or self.source_id not in SOURCES.get(self.family, ())
             or not self.contract_ref.strip()
             or not self.evidence_ref.strip()
             or self.coverage_end < self.coverage_start

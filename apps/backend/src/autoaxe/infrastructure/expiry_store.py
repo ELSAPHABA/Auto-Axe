@@ -26,7 +26,7 @@ from autoaxe.infrastructure.market_store import PermissionDenied, verify_connect
 
 
 def _permit(conn: Connection[Any], source: str, expected: int) -> None:
-    if source not in ("occ", "cme") or expected < 1:
+    if source not in ("occ", "cme", "cboe_expiry") or expected < 1:
         raise PermissionDenied("invalid expiry source grant")
     conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (f"source:{source}",))
     row = conn.execute(

@@ -278,7 +278,37 @@ class CompanyGuidance(CapturedDocument):
         return self
 
 
-ReviewedDocument = Annotated[PolicyDecision | CompanyGuidance, Field(discriminator="kind")]
+NVDA_IR_PATH = re.compile(
+    r"https://nvidianews\.nvidia\.com/news/nvidia-announces-financial-results-for-"
+    r"(?:first|second|third|fourth)-quarter-fiscal-20\d{2}"
+)
+
+
+def validate_ir_url(url: str) -> None:
+    if not NVDA_IR_PATH.fullmatch(url):
+        raise ValueError("unsupported NVIDIA official earnings release URL")
+
+
+class IssuerGuidance(CapturedDocument):
+    """Direct issuer release, never an SEC accession or SEC acceptance time."""
+
+    kind: Literal["nvda_ir_guidance"] = "nvda_ir_guidance"
+    cik: Literal["0001045810"] = "0001045810"
+    capture_id: UUID
+    values: list[GuidanceValue] = Field(min_length=1, max_length=32)
+
+    @model_validator(mode="after")
+    def valid_issuer(self) -> "IssuerGuidance":
+        validate_ir_url(self.source_url)
+        keys = {(v.fiscal_period, v.metric, v.basis) for v in self.values}
+        if len(keys) != len(self.values):
+            raise ValueError("duplicate guidance scope")
+        return self
+
+
+ReviewedDocument = Annotated[
+    PolicyDecision | CompanyGuidance | IssuerGuidance, Field(discriminator="kind")
+]
 
 # Explicit outlook sentence only: no inferred fiscal period, accounting basis,
 # analyst consensus, or past reported actual. Operators can supply a reviewed

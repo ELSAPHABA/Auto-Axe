@@ -34,7 +34,7 @@ OFFICIAL_EVENT_SOURCES = frozenset(
 def require_event_permission(conn: Connection[Any], source_id: str) -> int:
     """Official release persistence is allowed only by a versioned admin grant."""
     verify_connection(conn, write=True)
-    if source_id not in OFFICIAL_EVENT_SOURCES:
+    if source_id not in OFFICIAL_EVENT_SOURCES and source_id not in ("nvda_ir", "binance_options"):
         raise PermissionDenied("unrecognized official event source")
     row = conn.execute(
         """SELECT permission_status,enabled,free_only,allow_fetch,allow_storage,
@@ -64,6 +64,8 @@ def persist_event(
     receives its own observed first_seen_at, never the original release date.
     """
     verify_connection(conn, write=True)
+    if event.source_id not in OFFICIAL_EVENT_SOURCES:
+        raise PermissionDenied("unrecognized official event source")
     conn.execute(
         "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))",
         (f"source:{event.source_id}",),

@@ -1,5 +1,7 @@
 # Phase 2 최종 검수 — P2-R15 (2026-12-12 KST)
 
+**R15-B 후속(2026-12-12):** FR-211 NVIDIA IR 직접 capture/검수/독립 문서 identity, FR-307–310 Cboe 독립 수동 계약·세션 근거, 별도 Binance Options nominal UTC expiry snapshot/Owner UI/API 및 migrations0073/0074를 구현했다. Backend737 비통합, 관련13 격리 PG17 시험, 추가 ban2, web54 및 정적 검증, Linux domain smoke 통과. 실제 공급원 이용 허가/원문 수집·공개시각/실제 활성 계약·정산·SSF 및 전체 공급원 UI/SSE는 미완료. 아래 B 미구현 표기는 초기 검수 이력이며 현재 fixture-scoped 구현 검증 범위와 구분한다. [후속 기록](../../.ai-context/phases/phase-02/2026-12-12-P2-R15-B.md). R15-C/D 및 운영 gate 별도, exit VALIDATION_PENDING 유지.
+
 **R15-A 후속(2026-12-12):** Fed/BoE/ECB의 명시적 공식 문서 intake 및 검수한 URL/date 목록 기반 durable scheduler, 독립 capture-bound review/promotion, 결정문별 event identity/PIT 및 migration0072를 구현하여 격리 검증했다. Backend 735 nonintegration 및 관련17 테스트 통과, Linux 이미지 domain/plan smoke 통과. 실제 원문 자동 발견·공급원 수집 및 독립 공개/발효 근거는 남았으며, 새 운영 승인은 없다. 아래의 A 미구현 판정은 초기 검수 이력으로 유지하되 현재는 구현/fixture verified 범위로 읽는다. [후속 기록](../../.ai-context/phases/phase-02/2026-12-12-P2-R15-A.md). 다음 R15-B/C/D와 운영 gate를 별도 유지한다.
 
 ## 1. 판정 및 범위

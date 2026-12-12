@@ -1,5 +1,15 @@
 # Phase 2 운영 환경 통합
 
+## 기업 IR·거래소별 만기 근거 (R15-B, 2026-12-12)
+
+Migration0073/0074는 별도 미승인·비활성 nvda_ir, cboe_expiry, binance_options 출처를 추가한다. 기존 SEC/OCC/Cboe VIX/Binance spot/futures 승인으로 대체하지 않는다. 실제 운영 migration, 공급원 이용권한, egress 및 운영자 독립 검수는 별도 승인·검증 후에만 실행한다. Windows venv와 Linux/EC2 backend 환경에서 동일 CLI를 사용하며 관리자 DSN을 수집 서비스에 전달하지 않는다.
+
+- NVIDIA: `python -m autoaxe.entrypoints.document_fetch_cli --execute-approved capture-ir <공식_실적발표_URL>` 또는 `python -m autoaxe.entrypoints.document_scheduler_cli --execute-approved --sources nvda_ir --ir-plan <검수한_JSON_URL_배열> --daemon`. 계획 최대64KiB/32개 공식 URL, 6h durable reservation, 시작 시 읽기 및 명시적 변경·재시작. 신규 URL/수정 자동 발견은 미구현. 독립 관리자는 inbox를 확인하고 `document_review_cli prepare-ir <capture_id> <검수값_JSON> [--issued-at <확인된_UTC>]`, inspect/approve/promote 절차를 수행한다. 원문 공개시각 미확인은 null, SEC accession/접수시각을 만들어 넣지 않는다.
+- Cboe: 기존 `expiry_cli --permission-version <현재버전> submit/review/submit-calendar/review-calendar`의 독립 Cboe 근거를 이용한다. 실제 계약·상품군·거래소·세션을 검수한 데이터만 허용하며 하나의 거래소 자료로 미국 전체 옵션 부재(NO)를 단정하지 않는다. 실제 거래일 캘린더 부재 시 trading DTE는 null, 충돌 근거는 미확정이다. 상품 명세만으로 특정 날짜의 실제 계약 존재를 단정하지 않는다.
+- Binance Options: `python -m autoaxe.entrypoints.binance_options_cli --execute-approved`는 명시적 1회 수집으로 public exchangeInfo만 요청한다. 별도 승인 및 6h source slot, 4MB/10000 계약 상한, no proxy/redirect, 원본/정규화 hash, PIT, 418 및 비정상 장기 Retry-After 차단을 유지한다. 강제 해제/우회 금지. Owner API /api/v1/dashboard/binance-options-expirations 및 독립 패널(첫50건, underlying filter)은 스냅샷에 기록된 nominal UTC expiry만 표시한다. 실시간 거래 여부, 마지막 거래일·결제일 또는 미국 witching 근거가 아니다.
+
+이번 검증은 합성 HTTP/검수값 및 폐기형 실제 PG17, Windows 및 Linux domain smoke에 한정한다. 실제 공급원 요청/권한, 전체 거래소·상품 계약과 SSF 및 운영 EC2는 검증하지 않았다. [R15-B 상세](../../.ai-context/phases/phase-02/2026-12-12-P2-R15-B.md).
+
 ## 중앙은행 결정문 승인형 직접 수집·검수 (R15-A, 2026-12-12)
 
 `0072_policy_decision_sources` 이후 Fed/BoE/ECB는 기존 BOJ/SEC의 문서 inbox, source leader, durable reservation, permission version, independent review 및 PIT 저장 구조를 사용한다. 기존 일별 FRED/BoE/ECB 관측값과 별도 이벤트이다. 실제 운영 DB migration·소스 승인·egress는 운영자가 별도 검증하며 이번 작업에서 실행하지 않았다. 명시적으로 검수된 공식 URL만 사용하고 proxy/redirect 비허용, 4MB 원본·1MB 렌더링·기존 전송 deadline을 유지한다. 결정일은 URL 날짜 및 독립 원문 확인으로 검증하되 BoE 월별 URL은 일자를 입증하지 못한다. Fed 발표문과 별도 implementation note, BoE 회의 종료일과 공개일, ECB 기존 금리 유지와 신규 발효일을 혼동하지 않는다. 원문 미확인 공개·발효시점은 null로 둔다. HTML 텍스트 후보는 자동 금리 파싱/승격을 하지 않고 `review_required`로 저장한다.

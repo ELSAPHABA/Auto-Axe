@@ -229,6 +229,15 @@ STATIC = (
         "US_OPTIONS_EXPIRATION", "OCC 옵션 만기", "calendar", "occ", "session", "schedule"
     ),
     IndicatorDefinition(
+        "BINANCE_OPTIONS_EXPIRATION",
+        "Binance 옵션 계약 만기",
+        "calendar",
+        "binance_options",
+        "UTC",
+        "6h",
+        "공식 계약 스냅샷; 미국 위칭 및 실시간 거래 상태와 별개",
+    ),
+    IndicatorDefinition(
         "CME_INDEX_EXPIRATION", "CME 지수 선물 만기", "calendar", "cme", "session", "schedule"
     ),
     IndicatorDefinition(

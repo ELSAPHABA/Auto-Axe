@@ -106,6 +106,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/dashboard/binance-options-expirations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Options Expirations */
+        get: operations["listAuthorizedBinanceOptionsExpirations"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/dashboard/corporate-guidance": {
         parameters: {
             query?: never;
@@ -1676,7 +1693,7 @@ export interface components {
              * Source Id
              * @enum {string}
              */
-            source_id: "occ" | "cme";
+            source_id: "occ" | "cme" | "cboe_expiry";
             /** Source Url */
             source_url: string;
             status: components["schemas"]["FamilyState"];
@@ -2454,7 +2471,7 @@ export interface components {
         /** GuidanceView */
         GuidanceView: {
             /** Accession */
-            accession: string;
+            accession: string | null;
             /**
              * Available At
              * Format: date-time
@@ -2471,6 +2488,8 @@ export interface components {
             capture_id?: string | null;
             /** Cik */
             cik: string;
+            /** Document Ref */
+            document_ref?: string | null;
             /** Document Sha256 */
             document_sha256?: string | null;
             /**
@@ -2500,6 +2519,12 @@ export interface components {
             review_id?: string | null;
             /** Sec Accepted At */
             sec_accepted_at?: string | null;
+            /**
+             * Source Id
+             * @default sec_edgar
+             * @enum {string}
+             */
+            source_id: "sec_edgar" | "nvda_ir";
             /** Source Url */
             source_url: string;
             /** Unit */
@@ -3508,6 +3533,86 @@ export interface components {
             source_url: string;
             /** Title */
             title: string | null;
+        };
+        /** OptionContractView */
+        OptionContractView: {
+            /** Calendar Days To Expiry */
+            calendar_days_to_expiry: number | null;
+            /**
+             * Expiry At
+             * Format: date-time
+             */
+            expiry_at: string;
+            /** Quote Asset */
+            quote_asset: string;
+            /**
+             * Side
+             * @enum {string}
+             */
+            side: "CALL" | "PUT";
+            /** Status */
+            status: string;
+            /** Strike Price */
+            strike_price: string;
+            /** Symbol */
+            symbol: string;
+            /** Underlying */
+            underlying: string;
+        };
+        /** OptionsMeta */
+        OptionsMeta: {
+            /**
+             * As Of
+             * Format: date-time
+             */
+            as_of: string;
+            /** Limit */
+            limit: number;
+            /** Offset */
+            offset: number;
+            /** Request Id */
+            request_id: string;
+            /**
+             * Source Id
+             * @default binance_options
+             * @constant
+             */
+            source_id: "binance_options";
+            /** Total */
+            total: number;
+        };
+        /** OptionsPage */
+        OptionsPage: {
+            /** Data */
+            data: components["schemas"]["OptionContractView"][];
+            meta: components["schemas"]["OptionsMeta"];
+            snapshot: components["schemas"]["OptionsSnapshotView"] | null;
+        };
+        /** OptionsSnapshotView */
+        OptionsSnapshotView: {
+            /**
+             * Available At
+             * Format: date-time
+             */
+            available_at: string;
+            /**
+             * Captured At
+             * Format: date-time
+             */
+            captured_at: string;
+            /** Content Hash */
+            content_hash: string;
+            /** Contract Count */
+            contract_count: number;
+            /** Raw Sha256 */
+            raw_sha256: string;
+            /**
+             * Server At
+             * Format: date-time
+             */
+            server_at: string;
+            /** Snapshot Id */
+            snapshot_id: string;
         };
         /** PinnedPolicy */
         PinnedPolicy: {
@@ -4749,6 +4854,42 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AuthorizedSnapshot"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    listAuthorizedBinanceOptionsExpirations: {
+        parameters: {
+            query?: {
+                as_of?: string | null;
+                underlying?: string | null;
+                offset?: number;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: {
+                "__Host-autoaxe-sid"?: string | null;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OptionsPage"];
                 };
             };
             /** @description Validation Error */

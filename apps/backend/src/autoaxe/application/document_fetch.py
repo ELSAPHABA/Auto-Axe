@@ -1,7 +1,8 @@
 """One-shot approved document capture; never inserts reviewed financial values."""
 
+import math
 from collections.abc import Callable
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import psycopg
@@ -12,7 +13,15 @@ from autoaxe.infrastructure.event_store import require_event_permission
 from autoaxe.infrastructure.jobs import retry_after
 from autoaxe.infrastructure.market_store import PermissionDenied, verify_connection
 
-CADENCE = {"boj": 3600, "sec_edgar": 900, "fed": 21600, "boe": 21600, "ecb": 21600}
+CADENCE = {
+    "boj": 3600,
+    "sec_edgar": 900,
+    "fed": 21600,
+    "boe": 21600,
+    "ecb": 21600,
+    "nvda_ir": 21600,
+    "binance_options": 21600,
+}
 
 
 def _grant(conn: Connection[Any], source: str) -> int:
@@ -94,6 +103,25 @@ def capture_once[T](
                 assert now is not None
                 delay = max(seconds, retry_after(1, exc.retry_header, now[0]))
                 blocked = exc.status in (401, 403) or delay > 604800
+                retry_at = None if blocked else now[0] + timedelta(seconds=delay)
+                if source == "binance_options":
+                    # A provider ban or unsupported response is not a transient retry.
+                    blocked = blocked or exc.status not in (429, 500, 502, 503, 504, None)
+                    invalid_retry = False
+                    if exc.retry_header is not None:
+                        try:
+                            invalid_retry = not math.isfinite(float(exc.retry_header))
+                        except ValueError:
+                            pass  # HTTP-date headers are handled by retry_after.
+                    if invalid_retry or delay > 604800:
+                        # Require an explicit operator resolution; a grant rotation alone
+                        # must not shorten a ban with unusable/very long Retry-After.
+                        blocked = True
+                        retry_at = datetime(9999, 1, 1, tzinfo=UTC)
+                    elif exc.status == 418:
+                        retry_at = now[0] + timedelta(seconds=max(delay, 259200))
+                    elif blocked:
+                        retry_at = None
                 conn.execute(
                     """INSERT INTO ops.poll_circuits VALUES (%s,%s,%s,%s,%s)
                     ON CONFLICT(source_id) DO UPDATE SET
@@ -104,7 +132,7 @@ def capture_once[T](
                         source,
                         version,
                         blocked,
-                        None if blocked else now[0] + timedelta(seconds=delay),
+                        retry_at,
                         "document_http_" + str(exc.status or "error"),
                     ),
                 )

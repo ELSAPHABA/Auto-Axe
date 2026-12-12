@@ -19,6 +19,8 @@ export type GuidancePage =
   paths["/api/v1/dashboard/corporate-guidance"]["get"]["responses"][200]["content"]["application/json"];
 export type ExpiryPage =
   paths["/api/v1/dashboard/expiry-calendar"]["get"]["responses"][200]["content"]["application/json"];
+export type BinanceOptionsPage =
+  paths["/api/v1/dashboard/binance-options-expirations"]["get"]["responses"][200]["content"]["application/json"];
 export type SeibroPage =
   paths["/api/v1/dashboard/authorized/seibro"]["get"]["responses"][200]["content"]["application/json"];
 export type CnnGraphPage =
@@ -80,6 +82,29 @@ export async function getExpiryCalendar(date?: string): Promise<ExpiryPage> {
   const result = (await response.json()) as ExpiryPage;
   if (!Array.isArray(result.sessions) || !Array.isArray(result.evidence))
     throw new Error("만기 일정 계약 불일치");
+  return result;
+}
+
+export async function getBinanceOptions(
+  underlying: string,
+): Promise<BinanceOptionsPage> {
+  const params = new URLSearchParams({ limit: "50" });
+  if (underlying) params.set("underlying", underlying);
+  const response = await fetch(
+    "/api/v1/dashboard/binance-options-expirations?" + params,
+    {
+      credentials: "same-origin",
+      cache: "no-store",
+    },
+  );
+  if (!response.ok) throw new Error("Binance 옵션 만기 조회 실패");
+  const result = (await response.json()) as BinanceOptionsPage;
+  if (
+    !Array.isArray(result.data) ||
+    result.meta?.source_id !== "binance_options" ||
+    (result.data.length > 0 && !result.snapshot)
+  )
+    throw new Error("옵션 계약 불일치");
   return result;
 }
 

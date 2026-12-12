@@ -8,7 +8,7 @@ from pathlib import Path
 import httpx
 import psycopg
 
-from autoaxe.application.document_scheduler import parse_policy_plan, scan_once
+from autoaxe.application.document_scheduler import parse_ir_plan, parse_policy_plan, scan_once
 from autoaxe.application.official_macro import OfficialSourceError
 from autoaxe.domain.canonical import strict_json
 from autoaxe.domain.policy_decision_scope import NEW_SOURCES
@@ -20,10 +20,11 @@ def main() -> None:
     parser.add_argument("--execute-approved", action="store_true")
     parser.add_argument("--daemon", action="store_true")
     parser.add_argument(
-        "--sources", nargs="+", choices=("boj", "sec_edgar", *NEW_SOURCES), required=True
+        "--sources", nargs="+", choices=("boj", "sec_edgar", "nvda_ir", *NEW_SOURCES), required=True
     )
     parser.add_argument("--ciks", nargs="*", default=[])
     parser.add_argument("--policy-plan", type=Path)
+    parser.add_argument("--ir-plan", type=Path)
     args = parser.parse_args()
     dsn = os.getenv("AUTOAXE_MARKET_RUNTIME_DSN")
     if not args.execute_approved or not dsn:
@@ -45,6 +46,18 @@ def main() -> None:
                 raise ValueError("policy plan must match selected sources")
         except (OSError, ValueError):
             parser.error("valid reviewed policy plan required for selected sources")
+    ir_plan: tuple[str, ...] = ()
+    if "nvda_ir" in args.sources or args.ir_plan:
+        try:
+            if args.ir_plan is None or "nvda_ir" not in args.sources:
+                raise ValueError("issuer plan and source required")
+            with args.ir_plan.open("rb") as stream:
+                raw = stream.read(65537)
+            if len(raw) > 65536:
+                raise ValueError("issuer plan too large")
+            ir_plan = parse_ir_plan(strict_json(raw.decode("utf-8")))
+        except (OSError, ValueError):
+            parser.error("valid reviewed issuer plan required")
     with httpx.Client(trust_env=False, follow_redirects=False, timeout=5) as client:
         while True:
             for source in sorted(set(args.sources)):
@@ -56,6 +69,7 @@ def main() -> None:
                         ciks=tuple(args.ciks),
                         contact=os.environ.get("AUTOAXE_SEC_CONTACT", ""),
                         policy_plan=plan.get(source, ()),
+                        ir_plan=ir_plan if source == "nvda_ir" else (),
                     )
                     status = result.capture.parse_status if result.capture else "no_new_document"
                     print(f"{source}: {status}", flush=True)

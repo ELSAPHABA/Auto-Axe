@@ -253,6 +253,7 @@ function setup(
                           {
                             cik: "0001045810",
                             accession: "0001045810-24-000113",
+                            source_id: "sec_edgar",
                             fiscal_period: "FY2027Q2",
                             metric: "gross_margin",
                             basis: "ADJUSTED",
@@ -268,145 +269,201 @@ function setup(
                             source_url:
                               "https://www.sec.gov/Archives/edgar/data/1045810/000104581024000113/exhibit.htm",
                           },
+                          {
+                            cik: "0001045810",
+                            accession: null,
+                            source_id: "nvda_ir",
+                            document_ref: "b".repeat(64),
+                            fiscal_period: "FY2027Q2",
+                            metric: "revenue",
+                            basis: "GAAP",
+                            low: "10",
+                            high: "20",
+                            unit: "USD",
+                            issued_at: "2026-11-26T20:00:00Z",
+                            sec_accepted_at: null,
+                            capture_id: "fixture-ir-capture",
+                            document_sha256: "c".repeat(64),
+                            first_seen_at: "2026-11-27T02:00:00Z",
+                            available_at: "2026-11-27T02:00:00Z",
+                            source_url:
+                              "https://nvidianews.nvidia.com/news/nvidia-announces-financial-results-for-third-quarter-fiscal-2026",
+                          },
                         ],
                       }
-                    : String(url).includes("dashboard/expiry-calendar")
+                    : String(url).includes(
+                          "dashboard/binance-options-expirations",
+                        )
                       ? {
-                          projection: {
-                            nominal_date: "2027-06-18",
-                            estimated_date: "2027-06-17",
-                            calendar_days: 1,
-                            equity_session_days: 1,
-                            calendar_version: "fixture",
-                            rule_version:
-                              "us_equity_quarterly_previous_session_v1",
+                          snapshot: {
+                            snapshot_id: "fixture-options",
+                            server_at: "2026-11-27T02:00:00Z",
+                            captured_at: "2026-11-27T02:00:01Z",
+                            available_at: "2026-11-27T02:00:02Z",
+                            raw_sha256: "d".repeat(64),
+                            content_hash: "e".repeat(64),
+                            contract_count: 1,
                           },
-                          evidence: [],
-                          sessions: [
+                          data: [
                             {
-                              session_date: null,
-                              event_type: "PENDING_VERIFICATION",
-                              family_status: {
-                                EQUITY_OPTION: "UNKNOWN",
-                                INDEX_OPTION: "UNKNOWN",
-                                INDEX_FUTURE: "UNKNOWN",
-                                SINGLE_STOCK_FUTURE: "UNKNOWN",
-                              },
-                              conflicted: false,
-                              calendar_days_to_session: null,
-                              trading_days_to_session: null,
+                              symbol: "BTC-FIXTURE-C",
+                              underlying: "BTCUSDT",
+                              strike_price: "100",
+                              quote_asset: "USDT",
+                              side: "CALL",
+                              status: "TRADING",
+                              expiry_at: "2026-12-25T08:00:00Z",
+                              calendar_days_to_expiry: 28,
                             },
                           ],
+                          meta: {
+                            source_id: "binance_options",
+                            total: 1,
+                            offset: 0,
+                            limit: 50,
+                            as_of: "2026-11-27T02:00:03Z",
+                            request_id: "fixture",
+                          },
                         }
-                      : String(url).includes("dashboard/official-events")
+                      : String(url).includes("dashboard/expiry-calendar")
                         ? {
-                            data: [
+                            projection: {
+                              nominal_date: "2027-06-18",
+                              estimated_date: "2027-06-17",
+                              calendar_days: 1,
+                              equity_session_days: 1,
+                              calendar_version: "fixture",
+                              rule_version:
+                                "us_equity_quarterly_previous_session_v1",
+                            },
+                            evidence: [],
+                            sessions: [
                               {
-                                event_key: "US_CPI:2026-10",
-                                source_id: "bls",
-                                revision: 2,
-                                actual: "321.75",
-                                forecast: null,
-                                previous: null,
-                                unit: "index",
-                                scheduled_at: null,
-                                released_at: null,
-                                first_seen_at: "2026-11-27T02:00:00Z",
-                                available_at: "2026-11-27T02:00:00Z",
-                                source_url: "https://www.bls.gov/developers/",
-                              },
-                              {
-                                event_key: "FED_TARGET_LOWER:2026-11-26",
-                                source_id: "fred",
-                                revision: 1,
-                                actual: "3.5",
-                                forecast: null,
-                                previous: null,
-                                unit: "percent",
-                                scheduled_at: null,
-                                released_at: null,
-                                first_seen_at: "2026-11-27T02:00:00Z",
-                                available_at: "2026-11-27T02:00:00Z",
-                                source_url:
-                                  "https://fred.stlouisfed.org/series/DFEDTARL",
-                                fred_realtime_start: "2026-11-27",
-                                fred_realtime_end: "2026-11-27",
-                                rate_kind: "target_lower",
-                                rate_date_role: "observation_date",
-                                rate_reference_date: "2026-11-26",
-                                rate_effective_date: null,
+                                session_date: null,
+                                event_type: "PENDING_VERIFICATION",
+                                family_status: {
+                                  EQUITY_OPTION: "UNKNOWN",
+                                  INDEX_OPTION: "UNKNOWN",
+                                  INDEX_FUTURE: "UNKNOWN",
+                                  SINGLE_STOCK_FUTURE: "UNKNOWN",
+                                },
+                                conflicted: false,
+                                calendar_days_to_session: null,
+                                trading_days_to_session: null,
                               },
                             ],
-                            meta: {
-                              request_id: "test",
-                              as_of: "2026-11-27T02:00:00Z",
-                              source_scope: null,
-                              available_count: 2,
-                            },
                           }
-                        : String(url).includes(
-                              "/dashboard/authorized/market/PENTAGON_PIZZA_PIZZINT",
-                            )
+                        : String(url).includes("dashboard/official-events")
                           ? {
                               data: [
                                 {
-                                  value: "5",
-                                  source_event_at: "2026-11-27T04:00:00Z",
+                                  event_key: "US_CPI:2026-10",
+                                  source_id: "bls",
+                                  revision: 2,
+                                  actual: "321.75",
+                                  forecast: null,
+                                  previous: null,
+                                  unit: "index",
+                                  scheduled_at: null,
+                                  released_at: null,
+                                  first_seen_at: "2026-11-27T02:00:00Z",
+                                  available_at: "2026-11-27T02:00:00Z",
+                                  source_url: "https://www.bls.gov/developers/",
+                                },
+                                {
+                                  event_key: "FED_TARGET_LOWER:2026-11-26",
+                                  source_id: "fred",
+                                  revision: 1,
+                                  actual: "3.5",
+                                  forecast: null,
+                                  previous: null,
+                                  unit: "percent",
+                                  scheduled_at: null,
+                                  released_at: null,
+                                  first_seen_at: "2026-11-27T02:00:00Z",
+                                  available_at: "2026-11-27T02:00:00Z",
+                                  source_url:
+                                    "https://fred.stlouisfed.org/series/DFEDTARL",
+                                  fred_realtime_start: "2026-11-27",
+                                  fred_realtime_end: "2026-11-27",
+                                  rate_kind: "target_lower",
+                                  rate_date_role: "observation_date",
+                                  rate_reference_date: "2026-11-26",
+                                  rate_effective_date: null,
                                 },
                               ],
                               meta: {
-                                unit: "level",
-                                collector_status: "healthy",
-                                collector_checked_at: "2026-11-27T04:01:00Z",
-                                as_of: "2026-11-27T04:01:10Z",
+                                request_id: "test",
+                                as_of: "2026-11-27T02:00:00Z",
+                                source_scope: null,
+                                available_count: 2,
                               },
                             }
-                          : String(url).includes("/auth/session")
-                            ? { meta: { authenticated: authorized } }
-                            : String(url).includes("dashboard/indicators")
-                              ? {
-                                  data: paginated
-                                    ? String(url).includes("category=sentiment")
-                                      ? [fake[0]]
-                                      : fake.slice(1)
-                                    : oilHistory
-                                      ? [
-                                          ...fake,
-                                          ...mexcRows,
-                                          ...qqqRows,
-                                          {
-                                            ...fake[2],
-                                            indicator_id: "WTI_BINANCE_PERP",
-                                            label: "WTI Binance",
-                                            source_id: "binance_futures",
-                                            unit: "USDT/bbl",
-                                          },
-                                        ]
-                                      : [...fake, ...mexcRows, ...qqqRows],
-                                  meta: {
-                                    next_cursor:
-                                      paginated &&
-                                      !String(url).includes("category=")
-                                        ? "next-fixture-page"
-                                        : null,
-                                    environment: "fixture",
-                                    schema_version: 1,
-                                    as_of: "2026-11-27T00:00:00Z",
-                                    version: 0,
-                                    request_id: "test",
-                                    live_enabled: false,
-                                    external_mcp_enabled: false,
+                          : String(url).includes(
+                                "/dashboard/authorized/market/PENTAGON_PIZZA_PIZZINT",
+                              )
+                            ? {
+                                data: [
+                                  {
+                                    value: "5",
+                                    source_event_at: "2026-11-27T04:00:00Z",
                                   },
-                                }
-                              : {
-                                  data: {
-                                    status: "ok",
-                                    environment: "fixture",
-                                    live_enabled: false,
-                                    external_mcp_enabled: false,
-                                  },
-                                  meta: { request_id: "test" },
+                                ],
+                                meta: {
+                                  unit: "level",
+                                  collector_status: "healthy",
+                                  collector_checked_at: "2026-11-27T04:01:00Z",
+                                  as_of: "2026-11-27T04:01:10Z",
                                 },
+                              }
+                            : String(url).includes("/auth/session")
+                              ? { meta: { authenticated: authorized } }
+                              : String(url).includes("dashboard/indicators")
+                                ? {
+                                    data: paginated
+                                      ? String(url).includes(
+                                          "category=sentiment",
+                                        )
+                                        ? [fake[0]]
+                                        : fake.slice(1)
+                                      : oilHistory
+                                        ? [
+                                            ...fake,
+                                            ...mexcRows,
+                                            ...qqqRows,
+                                            {
+                                              ...fake[2],
+                                              indicator_id: "WTI_BINANCE_PERP",
+                                              label: "WTI Binance",
+                                              source_id: "binance_futures",
+                                              unit: "USDT/bbl",
+                                            },
+                                          ]
+                                        : [...fake, ...mexcRows, ...qqqRows],
+                                    meta: {
+                                      next_cursor:
+                                        paginated &&
+                                        !String(url).includes("category=")
+                                          ? "next-fixture-page"
+                                          : null,
+                                      environment: "fixture",
+                                      schema_version: 1,
+                                      as_of: "2026-11-27T00:00:00Z",
+                                      version: 0,
+                                      request_id: "test",
+                                      live_enabled: false,
+                                      external_mcp_enabled: false,
+                                    },
+                                  }
+                                : {
+                                    data: {
+                                      status: "ok",
+                                      environment: "fixture",
+                                      live_enabled: false,
+                                      external_mcp_enabled: false,
+                                    },
+                                    meta: { request_id: "test" },
+                                  },
           }),
     ),
   );
@@ -557,7 +614,12 @@ test("reviewed guidance, expiry uncertainty and SEIBro empty state stay separate
   expect(within(guidance).getByText("72 ~ 73 percent")).toBeVisible();
   expect(within(guidance).getByText("0001045810-24-000113")).toBeVisible();
   expect(within(guidance).getByText("기업 IR 발표 시각 아님")).toBeVisible();
-  expect(within(guidance).getByText("수집 기록 연결")).toBeVisible();
+  expect(within(guidance).getAllByText("수집 기록 연결")).toHaveLength(2);
+  expect(within(guidance).getByText("IR bbbbbbbbbbbb")).toBeVisible();
+  expect(
+    within(guidance).getByRole("link", { name: "기업 IR 원문" }),
+  ).toBeVisible();
+  expect(within(guidance).getByText("2026-11-26T20:00:00Z")).toBeVisible();
   expect(
     within(guidance).getByRole("columnheader", { name: "검수 공개 (UTC)" }),
   ).toBeVisible();
@@ -568,6 +630,12 @@ test("reviewed guidance, expiry uncertainty and SEIBro empty state stay separate
   ).toBeVisible();
   expect(within(expiry).getByText(/휴장일 보정/)).toBeVisible();
   expect(within(expiry).getByText("미확정")).toBeVisible();
+  const options = screen.getByRole("region", {
+    name: "Binance 옵션 계약 만기",
+  });
+  expect(await within(options).findByText("BTC-FIXTURE-C")).toBeVisible();
+  expect(within(options).getByText("2026-12-25T08:00:00Z")).toBeVisible();
+  expect(within(options).getByText(/미국 위칭 근거가 아님/)).toBeVisible();
   const seibro = screen.getByRole("region", { name: "해외주식 결제 TOP50" });
   expect(
     await within(seibro).findByText("검수된 결제 자료가 없습니다."),
