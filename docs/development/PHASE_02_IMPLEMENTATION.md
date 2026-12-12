@@ -1,5 +1,7 @@
 # Phase 2 — 지표·격리 스크래퍼·대시보드 개발 결과
 
+**최신 R15 최종 검수(2026-12-12):** [FR·SEC·소스별 수용/예외 매트릭스](PHASE_02_FINAL_REVIEW_20261212.md). R14 승인 단축 formal `deadline_passed`, R15 증거 검수 완료, Phase2 exit `VALIDATION_PENDING` 유지. 최신 로컬 회귀 731 backend 비통합, 54 web, 3 실제 격리 통합 모두 통과. 직접 결정문/실제 계약 근거/전 지표 통합 검증 등 명세 잔여는 면제하지 않는다. 공급원 운영 권한·실제24h·EC2 검증은 별도다. 아래 기록의 날짜별 판정은 역사적 상태로 보존한다.
+
 **2026-12-06 현재 기준 문서:** [Phase 2 전체 진행 현황·실측/E2E 근거·잔여 게이트](PHASE_02_STATUS_20261206.md)를 먼저 참조한다. 이 문서의 **아래 날짜별 기록과 초기 상태표는 당시의 역사적 기준**이므로 최신 구현/운영 판정으로 읽지 않는다. Phase 2 전체 종료는 `VALIDATION_PENDING`, 공급자별 실제 운영 허가는 별도다. 원본 [Phase 계획](PHASE_PLAN.md) §5의 P2.1~P2.8을 변경하지 않는다. [상세 세션 기록](../../.ai-context/phases/phase-02/2026-11-27-01.md) · [별도 트러블슈팅](../troubleshooting/phase-02.md) · [전체 운영 맥락](../../.ai-context/CONTEXT.md).
 
 ## 2026-12-08 원유 Yahoo Chart HTTP 전용·Binance 장애 시에만 보조 사용 (최신)

@@ -1,5 +1,9 @@
 # Phase 2 트러블슈팅
 
+## TS-02-110 — R15 최종 검수에서 명세 잔여 및 기록 분기 확인 (2026-12-12)
+
+- 신규 로컬 회귀는 731 backend 비통합/54 web/3 실제 격리 R11–R13 integration 모두 통과. 새 런타임 실패가 아니라, R05 및 원문 FR-303/305/306 직접 결정문·공개/발효 증거 미완료, R06 IR 및 R07 계약/상품별 근거, R12 여섯 시계열 외 전체 UI/SSE 미완결을 검수에서 재확인. 승인 dummy-first/VIX/R14 단축 예외 이외 신규 면제 없음. Phase2 `VALIDATION_PENDING`, R15 검수 완료/exit 미충족. [전체 판정 및 후속 계획](../development/PHASE_02_FINAL_REVIEW_20261212.md). 원격 기록 2개가 local divergence로 누락되어 원격 원본 Git blob과 일치하도록 복원, 원격 안전 경고는 미해결이라 push/merge/우회 없음. [세션 기록](../../.ai-context/phases/phase-02/2026-12-12-P2-R15.md).
+
 ## TS-02-109 — R14 approved shortened retest passes (2026-12-11)
 
 - Actual deadline23:00 KST, exit0/deadline_passed, elapsed4485.084158s monotonic/4485.084102s UTC,900 clock checks,897 cycles,75 samples/75 SSE, both controlled restarts,429 recovery, final620 originals/600 jobs and proofs/5 promotions, cleanup[]. All offline sample/ledger assertions pass; no previous time or DB fault reproduced in this run. Prior intermittent clock/Windows timeout causal mechanisms still unresolved; not full24h or actual EC2/production acceptance. [Final evidence](../../.ai-context/phases/phase-02/2026-12-11-P2-R14-formal-retest-result.md). R14 shortened scope verified, R15 next.
