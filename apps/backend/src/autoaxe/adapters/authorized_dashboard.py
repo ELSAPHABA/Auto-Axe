@@ -11,7 +11,7 @@ import logging
 import os
 import re
 from collections.abc import AsyncIterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from threading import BoundedSemaphore
 from typing import Annotated
 
@@ -31,6 +31,7 @@ from autoaxe.domain.market import YAHOO_DELAYED_BAR_IDS, yahoo_treasury_display_
 from autoaxe.domain.owner_access import PRIVATE_MARKET_SOURCES, is_configured_owner
 from autoaxe.entrypoints.auth import SESSION_COOKIE
 from autoaxe.entrypoints.auth import _dsn as identity_dsn
+from autoaxe.infrastructure.event_store import OFFICIAL_EVENT_SOURCES
 from autoaxe.infrastructure.market_store import PermissionDenied, two_year_usable, verify_connection
 from autoaxe.infrastructure.sessions import authorize
 
@@ -89,6 +90,8 @@ class SnapshotState:
     permissions: dict[str, int]
     replay: tuple[tuple[str, int], ...] | None = None
     manual_review_count: int = 0
+    official_permissions: dict[str, int] = field(default_factory=dict)
+    official_revision_counts: dict[str, int] = field(default_factory=dict)
 
 
 def read_snapshot(
@@ -226,6 +229,21 @@ def read_snapshot(
                     ).fetchone()
                     assert review_count is not None
                     manual_review_count = review_count[0]
+                # Official event revisions live outside market.observations.
+                # Use the same current audience gate as query_events, and count
+                # only PIT-visible append-only revisions. No values enter SSE.
+                official_rows = cur.execute(
+                    """SELECT r.source_id,r.permission_version,count(e.id) AS revision_count
+                       FROM catalog.source_registry r
+                       LEFT JOIN indicators.event_calendar e
+                         ON e.source_id=r.source_id AND e.available_at<=%s
+                       WHERE r.source_id=ANY(%s) AND r.permission_status='approved'
+                         AND r.enabled AND r.free_only AND r.allow_storage
+                         AND (r.allow_redistribution OR %s::boolean)
+                         AND r.verified_at IS NOT NULL AND r.evidence_ref IS NOT NULL
+                       GROUP BY r.source_id,r.permission_version""",
+                    (as_of, sorted(OFFICIAL_EVENT_SOURCES), private),
+                ).fetchall()
         points: list[SnapshotPoint] = []
         permissions: dict[str, int] = {}
         for row in rows:
@@ -346,6 +364,8 @@ def read_snapshot(
             permissions,
             replay,
             manual_review_count,
+            {r["source_id"]: r["permission_version"] for r in official_rows},
+            {r["source_id"]: r["revision_count"] for r in official_rows},
         )
     except (PermissionError, UnicodeError) as exc:
         raise HTTPException(401, "session invalid or insufficient scope") from exc
@@ -363,7 +383,11 @@ def sse_event(name: str, data: dict[str, object]) -> str:
 
 
 def changes(old: SnapshotState, new: SnapshotState) -> list[str]:
-    if old.authority != new.authority or old.permissions != new.permissions:
+    if (
+        old.authority != new.authority
+        or old.permissions != new.permissions
+        or old.official_permissions != new.official_permissions
+    ):
         return [sse_event("resync", {"reason": "authorization_changed"})]
     before, after = old.snapshot.meta.versions, new.snapshot.meta.versions
     if before.keys() != after.keys() or any(after[k] < v for k, v in before.items()):
@@ -398,6 +422,7 @@ def changes(old: SnapshotState, new: SnapshotState) -> list[str]:
         or old.snapshot.meta.oil_selected != new.snapshot.meta.oil_selected
         or old.snapshot.meta.two_year_selected != new.snapshot.meta.two_year_selected
         or old.manual_review_count != new.manual_review_count
+        or old.official_revision_counts != new.official_revision_counts
     ):
         events.append(sse_event("market.refresh", {"schema_version": 1, "mode": "market_read"}))
     return events

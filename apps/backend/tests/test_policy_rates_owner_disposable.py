@@ -1,6 +1,8 @@
 """R05: source-bound policy rates and reviewed decisions in disposable PG17."""
 
+import os
 import secrets
+from contextlib import ExitStack
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -9,8 +11,10 @@ import httpx
 import psycopg
 import pytest
 from fastapi.testclient import TestClient
+from r15_selection_browser import selection_browser
 from testcontainers.postgres import PostgresContainer
 
+from autoaxe.adapters.authorized_dashboard import changes, read_snapshot
 from autoaxe.adapters.official_documents import capture_boj
 from autoaxe.adapters.official_releases import ECB_KEY
 from autoaxe.application.document_scheduler import Scan, save_scan
@@ -33,8 +37,13 @@ EVIDENCE = "R05 synthetic isolated fixture only"
 
 
 @pytest.mark.integration
-def test_policy_rates_review_and_owner_pit(monkeypatch):
+def test_policy_rates_review_and_owner_pit(monkeypatch, tmp_path):
+    browser_enabled = os.getenv("AUTOAXE_R15_OFFICIAL_BROWSER") == "1"
+    for key in tuple(os.environ):
+        if key.startswith("AUTOAXE_"):
+            monkeypatch.delenv(key)
     monkeypatch.setenv("AUTOAXE_DISPOSABLE_DB", "true")
+    monkeypatch.setenv("PGCONNECT_TIMEOUT", "5")
     monkeypatch.setenv("AUTOAXE_FRED_API_KEY", "fixture-only-not-a-real-credential")
     with PostgresContainer(
         IMAGE, username="fixture_admin", password=secrets.token_urlsafe(24), dbname="postgres"
@@ -184,34 +193,34 @@ def test_policy_rates_review_and_owner_pit(monkeypatch):
                 assert promote_review(conn, rid) == "duplicate"
             return rid
 
-        rid = review_and_promote(candidate)
-        with psycopg.connect(writer) as conn:
-            proof = PolicyReviewEvidence(
-                rid,
-                canonical_sha256(candidate_payload(candidate)),
-                candidate.document_sha256,
-                candidate.effective_date,
-            )
-            with pytest.raises(PermissionDenied, match="policy review candidate mismatch"):
-                persist_event(
-                    conn,
-                    EventRevision(
-                        "BOJ_POLICY_TARGET_LOWER:2026-11-26",
-                        "boj",
-                        None,
-                        None,
-                        candidate.first_seen_at,
-                        now(),
-                        "99",
-                        None,
-                        None,
-                        "percent",
-                        1,
-                        BOJ,
-                        policy_review=proof,
-                    ),
+        def reject_conflicting_proof(rid):
+            with psycopg.connect(writer) as conn:
+                proof = PolicyReviewEvidence(
+                    rid,
+                    canonical_sha256(candidate_payload(candidate)),
+                    candidate.document_sha256,
+                    candidate.effective_date,
                 )
-        first_cutoff = now()
+                with pytest.raises(PermissionDenied, match="policy review candidate mismatch"):
+                    persist_event(
+                        conn,
+                        EventRevision(
+                            "BOJ_POLICY_TARGET_LOWER:2026-11-26",
+                            "boj",
+                            None,
+                            None,
+                            candidate.first_seen_at,
+                            now(),
+                            "99",
+                            None,
+                            None,
+                            "percent",
+                            1,
+                            BOJ,
+                            policy_review=proof,
+                        ),
+                    )
+
         issuer = "https://idp.example.test/realms/fixture"
         owner = issuer + "|r05-owner"
         with psycopg.connect(admin, dbname="autoaxe_app") as conn:
@@ -225,7 +234,7 @@ def test_policy_rates_review_and_owner_pit(monkeypatch):
         monkeypatch.setenv("AUTOAXE_OWNER_SUBJECT_REF", owner)
         monkeypatch.setenv("AUTOAXE_APP_RUNTIME_DSN", app)
         monkeypatch.setenv("AUTOAXE_MARKET_READ_DSN", reader)
-        with TestClient(create_app(), base_url="https://testserver") as api:
+        with TestClient(create_app(), base_url="https://testserver") as api, ExitStack() as stack:
             path = "/api/v1/dashboard/official-events"
             assert api.get(path).status_code == 401
             api.cookies.set("__Host-autoaxe-sid", session)
@@ -235,6 +244,47 @@ def test_policy_rates_review_and_owner_pit(monkeypatch):
                 assert result.status_code == 200, result.text
                 return {row["event_key"]: row for row in result.json()["data"]}
 
+            check = (
+                stack.enter_context(
+                    selection_browser(
+                        monkeypatch,
+                        tmp_path,
+                        session,
+                        label="OFFICIAL_RATES",
+                        script="r15-official.mjs",
+                        stage_timeout=100,
+                    )
+                )
+                if browser_enabled
+                else lambda *a, **kw: None
+            )
+            ids = ["BOE_BANK_RATE", "BOJ_EFFECTIVE_CALL_RATE", "BOJ_POLICY_TARGET", "ECB_DFR"]
+
+            def snapshot(previous=None):
+                return read_snapshot(
+                    session, "official-rates-fixture", touch=False, previous=previous
+                )
+
+            def stage(name, data, **kwargs):
+                check(
+                    name,
+                    [
+                        {
+                            "expected": list(data.values()),
+                            "ids": ids if name == "OBSERVATIONS" else [],
+                        }
+                    ],
+                    **kwargs,
+                )
+
+            observations = read()
+            assert len(observations) == 5
+            assert not any("BOJ_POLICY_TARGET" in key for key in observations)
+            before = snapshot()
+            stage("OBSERVATIONS", observations)
+            rid = review_and_promote(candidate)
+            reject_conflicting_proof(rid)
+            first_cutoff = now()
             first = read()
             assert len(first) == 7
             assert len(read(as_of=before_review.isoformat())) == 5
@@ -260,6 +310,9 @@ def test_policy_rates_review_and_owner_pit(monkeypatch):
                 first["BOJ_EFFECTIVE_CALL_RATE:2026-11-26"]["rate_kind"] == "market_effective_rate"
             )
             assert first["BOJ_EFFECTIVE_CALL_RATE:2026-11-26"]["actual"] == "0.72"
+            reviewed = snapshot(before)
+            assert changes(before, reviewed)[0].startswith("event: market.refresh")
+            stage("REVIEWED", first, refresh=True)
             corrected = capture("0.5", "0.8")
             correction_id = review_and_promote(corrected)
             revised = read()
@@ -270,8 +323,14 @@ def test_policy_rates_review_and_owner_pit(monkeypatch):
             )
             assert revised["BOJ_POLICY_TARGET_LOWER:2026-11-26"]["rate_effective_date"] is None
             assert read(as_of=first_cutoff.isoformat()) == first
+            latest = snapshot(reviewed)
+            assert changes(reviewed, latest)[0].startswith("event: market.refresh")
+            stage("REVISED", revised, refresh=True)
             grant("boj", False)
             assert read(source_id="boj") == {}
+            assert read(source_id="boj", as_of=first_cutoff.isoformat()) == {}
+            assert "authorization_changed" in changes(latest, snapshot(latest))[0]
+            stage("BOJ_REVOKED", read(), resync="authorization_changed")
 
         with psycopg.connect(reader) as conn:
             assert conn.execute("SELECT count(*) FROM indicators.event_calendar").fetchone()[0] == 9

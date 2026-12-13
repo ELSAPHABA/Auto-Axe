@@ -1,5 +1,10 @@
 # Phase 2 트러블슈팅
 
+## TS-02-125 — official event ledger omitted from market SSE change detection (2026-12-13)
+
+- Code audit found official event revisions outside market.observations not tracked by SSE. Add internal PIT-visible per-source revision counts and current audience permission fingerprint, existing metadata-only refresh/terminal auth resync. No values or new versions in SSE, no schema or grant policy changes. Actual R04/R05 first run3 pass/61.00s nine browser stages, backend741/26.19s pass, no new network/shutdown error reported. Long-history count-query load not measured; separate typed ledgers not covered. [Reproduction](../../.ai-context/phases/phase-02/2026-12-13-P2-R15-official-logical-browser.md).
+- AdGuard Running unchanged,16 containers/58 unique image IDs/0 dangling after. Previous intermittent shutdown/Win10022/10054/503 root causes open; no causal proof. Entry local44475ff ahead1 of remote6150a82, prior authentication issue current. No external source or phase-exit certification.
+
 ## TS-02-124 — missing typed manual read contract and browser harness navigation (2026-12-13)
 
 - Catalog registered five typed manual IDs but CSV saved reported_value opaque string; no dedicated reviewed typed query. Implement strict discriminator/Decimal/date/family/URL validation, existing immutable review and private current-grant PIT read, five panels, review-only refresh; preserve official ledgers, deny trading/redistribution and legacy unstructured auto-promotion. New contract documented; no migration/deployment. Run1 1 fail/1 pass/40.82s at EMPTY, likely loading-versus-pagination assumption (initial error head truncated); wait actual card. Run2 1 fail/1 pass/23.13s duplicate navigation link strict mode; scope to nav and separate loading from empty. Final2 pass/59.31s eight stages. Full backend nonintegration741/web54, build/lint/schema/mypy/ruff pass. [Reproduction](../../.ai-context/phases/phase-02/2026-12-13-P2-R15-typed-manual-browser.md).

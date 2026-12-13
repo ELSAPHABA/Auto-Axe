@@ -1,6 +1,8 @@
 """R04: real disposable PostgreSQL revision ledger with fixture-only official HTTP."""
 
+import os
 import secrets
+from contextlib import ExitStack
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -8,8 +10,10 @@ import httpx
 import psycopg
 import pytest
 from fastapi.testclient import TestClient
+from r15_selection_browser import selection_browser
 from testcontainers.postgres import PostgresContainer
 
+from autoaxe.adapters.authorized_dashboard import changes, read_snapshot
 from autoaxe.adapters.macro_sources import BLS_IDS
 from autoaxe.application.official_poll import TASKS, fetch_release, poll_once
 from autoaxe.entrypoints.api import create_app
@@ -23,8 +27,13 @@ EVIDENCE = "R04 disposable synthetic official HTTP; not a provider entitlement"
 
 
 @pytest.mark.integration
-def test_official_revisions_owner_pit(monkeypatch):
+def test_official_revisions_owner_pit(monkeypatch, tmp_path):
+    browser_enabled = os.getenv("AUTOAXE_R15_OFFICIAL_BROWSER") == "1"
+    for key in tuple(os.environ):
+        if key.startswith("AUTOAXE_"):
+            monkeypatch.delenv(key)
     monkeypatch.setenv("AUTOAXE_DISPOSABLE_DB", "true")
+    monkeypatch.setenv("PGCONNECT_TIMEOUT", "5")
     for key in ("AUTOAXE_BEA_API_KEY", "AUTOAXE_CENSUS_API_KEY", "AUTOAXE_FRED_API_KEY"):
         monkeypatch.setenv(key, "fixture-only-not-a-real-credential")
 
@@ -191,12 +200,6 @@ def test_official_revisions_owner_pit(monkeypatch):
             b"DTSTART:20261117T133000Z\r\nSUMMARY:Consumer Price Index for October 2026\r\n"
             b"STATUS:CONFIRMED\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
         )
-        assert run("bls_calendar", calendar) == "stored"
-        for task, payload in payloads().items():
-            assert run(task, payload) == "stored"
-            assert run(task, payload) == "not_due"
-        first_cutoff = now()
-
         issuer = "https://idp.example.test/realms/fixture"
         owner, other = issuer + "|r04-owner", issuer + "|r04-other"
         with psycopg.connect(admin, dbname="autoaxe_app") as conn:
@@ -215,7 +218,7 @@ def test_official_revisions_owner_pit(monkeypatch):
         monkeypatch.setenv("AUTOAXE_APP_RUNTIME_DSN", app)
         monkeypatch.setenv("AUTOAXE_MARKET_READ_DSN", reader)
         path = "/api/v1/dashboard/official-events"
-        with TestClient(create_app(), base_url="https://testserver") as api:
+        with TestClient(create_app(), base_url="https://testserver") as api, ExitStack() as stack:
             assert api.get(path).status_code == 401
             api.cookies.set("__Host-autoaxe-sid", other_session)
             assert api.get(path).json()["data"] == []
@@ -226,6 +229,51 @@ def test_official_revisions_owner_pit(monkeypatch):
                 assert response.status_code == 200, response.text
                 return {row["event_key"]: row for row in response.json()["data"]}
 
+            check = (
+                stack.enter_context(
+                    selection_browser(
+                        monkeypatch,
+                        tmp_path,
+                        session,
+                        label="OFFICIAL_MACRO",
+                        script="r15-official.mjs",
+                        stage_timeout=100,
+                    )
+                )
+                if browser_enabled
+                else lambda *a, **kw: None
+            )
+            ids = [
+                "US_ECONOMIC_CALENDAR",
+                "US_CPI",
+                "US_GDP",
+                "US_NONFARM_PAYROLL",
+                "US_PCE",
+                "US_RETAIL_SALES",
+                "US_UNEMPLOYMENT",
+                "US_FED_TARGET_RANGE",
+            ]
+
+            def snapshot(previous=None):
+                return read_snapshot(
+                    session, "official-macro-fixture", touch=False, previous=previous
+                )
+
+            def stage(name, data, **kwargs):
+                check(
+                    name,
+                    [{"expected": list(data.values()), "ids": ids if name == "EMPTY" else []}],
+                    **kwargs,
+                )
+
+            empty = snapshot()
+            assert read() == {}
+            stage("EMPTY", {})
+            assert run("bls_calendar", calendar) == "stored"
+            for task, payload in payloads().items():
+                assert run(task, payload) == "stored"
+                assert run(task, payload) == "not_due"
+            first_cutoff = now()
             first = read()
             assert len(first) == 9
             assert first["US_CPI:2026-10"]["period_match"]["event_key"] == "r04-cpi"
@@ -234,10 +282,17 @@ def test_official_revisions_owner_pit(monkeypatch):
             assert all(row["released_at"] is None for row in first.values())
             assert first["FED_TARGET_LOWER:2026-11-26"]["fred_realtime_start"] == "2026-11-27"
             assert first["FED_TARGET_LOWER:2026-11-26"]["link_status"] == "not_applicable"
+            assert all(row["forecast"] is None for row in first.values())
+            initial = snapshot(empty)
+            assert initial.official_revision_counts == {"bls": 4, "bea": 2, "census": 1, "fred": 2}
+            assert initial.snapshot.meta.versions == empty.snapshot.meta.versions
+            assert changes(empty, initial)[0].startswith("event: market.refresh")
+            stage("INITIAL", first, refresh=True)
             for task, payload in payloads().items():
                 due(task)
                 assert run(task, payload) == "stored"
             assert read() == first, "identical response must not change PIT timestamps"
+            assert changes(initial, snapshot(initial)) == []
             for task, payload in payloads(True).items():
                 due(task)
                 assert run(task, payload) == "stored"
@@ -255,6 +310,10 @@ def test_official_revisions_owner_pit(monkeypatch):
                 assert revised[key]["first_seen_at"] > first[key]["first_seen_at"]
                 assert revised[key]["released_at"] is None
             assert read(as_of=first_cutoff.isoformat()) == first
+            latest = snapshot(initial)
+            assert sum(latest.official_revision_counts.values()) == 15
+            assert changes(initial, latest)[0].startswith("event: market.refresh")
+            stage("REVISED", revised, refresh=True)
             # A delayed, older observation cannot overwrite the latest revision.
             due("bea_gdp")
             assert run("bea_gdp", payloads()["bea_gdp"], captured=first_cutoff) == "failed"
@@ -262,6 +321,15 @@ def test_official_revisions_owner_pit(monkeypatch):
             grant("fred", False)
             assert read(source_id="fred") == {}
             assert run("fred_lower", payloads()["fred_lower"]) == "blocked"
+            assert "authorization_changed" in changes(latest, snapshot(latest))[0]
+            stage("FRED_REVOKED", read(), resync="authorization_changed")
+            api.cookies.set("__Host-autoaxe-sid", other_session)
+            assert read() == {}
+            api.cookies.set("__Host-autoaxe-sid", session)
+            for source in ("bls", "bea", "census"):
+                grant(source, False)
+            assert read(as_of=first_cutoff.isoformat()) == {}
+            stage("ALL_REVOKED", {}, resync="authorization_changed")
 
         with psycopg.connect(reader) as conn:
             assert (
