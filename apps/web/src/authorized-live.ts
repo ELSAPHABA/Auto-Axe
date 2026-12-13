@@ -52,17 +52,6 @@ export function useAuthorizedStream(): LiveStatus {
       void client.resetQueries({ queryKey: ["authorized"] });
       void client.resetQueries({ queryKey: ["official-events"] });
     };
-    const refresh = () => {
-      // Coalesced display refresh must not cancel an in-flight REST snapshot.
-      void client.invalidateQueries(
-        { queryKey: ["authorized"] },
-        { cancelRefetch: false },
-      );
-      void client.invalidateQueries(
-        { queryKey: ["official-events"] },
-        { cancelRefetch: false },
-      );
-    };
     if (!authenticated) {
       client.removeQueries({ queryKey: ["authorized"] });
       client.removeQueries({ queryKey: ["official-events"] });
@@ -76,6 +65,46 @@ export function useAuthorizedStream(): LiveStatus {
     let heartbeatTimer: number | undefined;
     let failures = 0;
     let synchronized = false;
+    let refreshing = false;
+    let refreshPending = false;
+    const refresh = (checkExisting = true) => {
+      if (disposed || client.getQueryData(["auth", "session"]) !== true) return;
+      if (refreshing) {
+        refreshPending = true;
+        return;
+      }
+      // A coalesced invalidation can join an older REST request (including a
+      // route mount or poll). Its response need not include the latest commit.
+      // Preserve that request, but run one trailing refresh once it settles.
+      refreshing = true;
+      const refreshGeneration = generation;
+      const joinedExisting =
+        checkExisting &&
+        (client.isFetching({ queryKey: ["authorized"], type: "active" }) > 0 ||
+          client.isFetching({ queryKey: ["official-events"], type: "active" }) >
+            0);
+      const finish = () => {
+        refreshing = false;
+        if (refreshPending) {
+          refreshPending = false;
+          // A new signal arrived; a route may also have mounted meanwhile.
+          refresh();
+        } else if (joinedExisting && refreshGeneration === generation) {
+          // One bounded retry for an older joined request, not a retry loop.
+          refresh(false);
+        }
+      };
+      void Promise.all([
+        client.invalidateQueries(
+          { queryKey: ["authorized"] },
+          { cancelRefetch: false },
+        ),
+        client.invalidateQueries(
+          { queryKey: ["official-events"] },
+          { cancelRefetch: false },
+        ),
+      ]).then(finish, finish);
+    };
     const coalesce = () => {
       if (refreshTimer !== undefined) return;
       refreshTimer = window.setTimeout(() => {
@@ -129,6 +158,7 @@ export function useAuthorizedStream(): LiveStatus {
         window.clearTimeout(refreshTimer);
         refreshTimer = undefined;
       }
+      refreshPending = false;
       setStatus("reconnecting");
       purge();
       void client.invalidateQueries({ queryKey: ["auth", "session"] });

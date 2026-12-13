@@ -1,5 +1,9 @@
 import { act, cleanup, renderHook } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  QueryClient,
+  QueryClientProvider,
+  useQuery,
+} from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { afterEach, expect, test, vi } from "vitest";
 import { marketEvent, useAuthorizedStream } from "./authorized-live";
@@ -199,4 +203,129 @@ test("terminal authority resync immediately denies cached session and purges pro
   expect(SyntheticStream.instances).toHaveLength(1);
   hook.unmount();
   client.clear();
+});
+
+test("mixed scalar and review invalidations during slow REST refresh are not lost", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("EventSource", SyntheticStream);
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string) => ({
+      ok: true,
+      json: async () =>
+        url.includes("/auth/session")
+          ? { meta: { authenticated: true } }
+          : { data: [], meta: { ...envelope, versions: { VIX: 1 } } },
+    })),
+  );
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  client.setQueryData(["auth", "session"], true);
+  let revision = 1;
+  let hold = false;
+  const releases: (() => void)[] = [];
+  const load = vi.fn(async () => {
+    const captured = revision;
+    if (hold) await new Promise<void>((resolve) => releases.push(resolve));
+    return captured;
+  });
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+  );
+  const hook = renderHook(
+    () => {
+      const status = useAuthorizedStream();
+      const manual = useQuery({
+        queryKey: ["authorized", "manual", "EARNINGS_CONSENSUS"],
+        queryFn: load,
+      });
+      const official = useQuery({
+        queryKey: ["official-events", "approved"],
+        queryFn: load,
+      });
+      return { status, manual: manual.data, official: official.data };
+    },
+    { wrapper },
+  );
+  const advance = async (ms: number) =>
+    act(async () => {
+      await vi.advanceTimersByTimeAsync(ms);
+    });
+  const delta = (version: number) => ({
+    ...envelope,
+    aggregate_id: "VIX",
+    aggregate_version: version,
+    event_type: "market.observation.recorded",
+  });
+  try {
+    await advance(1);
+    const stream = SyntheticStream.instances[0]!;
+    await act(async () => stream.emit("ready"));
+    await advance(200);
+    expect(hook.result.current).toEqual({
+      status: "ready",
+      manual: 1,
+      official: 1,
+    });
+    revision = 2;
+    hold = true;
+    await act(async () => stream.emit("market.invalidate", delta(2)));
+    await advance(150);
+    expect(releases).toHaveLength(2);
+    revision = 3;
+    await act(async () => {
+      stream.emit("market.invalidate", delta(3));
+      stream.emit("market.refresh");
+    });
+    await advance(150);
+    // Do not cancel/restart an in-flight fetch, but do not treat its old
+    // response as satisfying a subsequent invalidation either.
+    expect(releases).toHaveLength(2);
+    hold = false;
+    await act(async () => releases.splice(0).forEach((release) => release()));
+    await advance(200);
+    expect(hook.result.current).toEqual({
+      status: "ready",
+      manual: 3,
+      official: 3,
+    });
+    // A route/poll can already be fetching when the first SSE signal arrives.
+    revision = 4;
+    hold = true;
+    await act(async () => {
+      void client.refetchQueries({ queryKey: ["authorized", "manual"] });
+      void client.refetchQueries({ queryKey: ["official-events"] });
+    });
+    await advance(10);
+    expect(releases).toHaveLength(2);
+    revision = 5;
+    await act(async () => stream.emit("market.refresh"));
+    await advance(150);
+    expect(releases).toHaveLength(2);
+    hold = false;
+    await act(async () => releases.splice(0).forEach((release) => release()));
+    await advance(200);
+    expect(hook.result.current).toEqual({
+      status: "ready",
+      manual: 5,
+      official: 5,
+    });
+    // An obsolete effect must not run its queued refresh after unmount.
+    hold = true;
+    await act(async () => stream.emit("market.refresh"));
+    await advance(150);
+    expect(releases).toHaveLength(2);
+    await act(async () => stream.emit("market.refresh"));
+    await advance(150);
+    hook.unmount();
+    const calls = load.mock.calls.length;
+    hold = false;
+    await act(async () => releases.splice(0).forEach((release) => release()));
+    await advance(200);
+    expect(load.mock.calls).toHaveLength(calls);
+  } finally {
+    hook.unmount();
+    client.clear();
+  }
 });

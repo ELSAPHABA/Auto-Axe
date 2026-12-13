@@ -1,6 +1,12 @@
 # Phase 2 트러블슈팅
 
+## TS-02-132 — coalesced SSE invalidation lost during in-flight REST refresh (2026-12-13)
+
+- Deterministic active React Query manual/official observers with slow v2 response and new v3 scalar/review signal reproduced old result v2 instead of v3 (session51918 1 fail/4 pass). Backend atomic mixed commit real PG17 socket two-client scenario passed; server metadata only, no extra refresh event necessary when scalar invalidation triggers both query families. Fix `authorized-live.ts` pending trailing refresh after current settles, bounded additional pass for joined existing active fetch, current auth/disposed/generation guard, clear pending on disconnect, retain cancelRefetch:false and existing coalescing/fallback. Final Vitest55/11, build/E2E4 pass; real PG SSE whole14 pass, no schema/security changes. New hosted CI pending. [Detailed evidence](../../.ai-context/phases/phase-02/2026-12-13-P2-R15-sse-mixed-reconnect.md).
+
 ## TS-02-131 — hosted CI job timeout during isolated scraper regression (2026-12-13)
+
+- Verified resolution on exact remote `2141dcf`: [#188](https://github.com/ELSAPHABA/Auto-Axe/actions/runs/49112082474) all four jobs success; backend797/22 skipped/453.80s, scraper296/2 skipped/135.25s, executor3, NHPLUG six tools, frontend54/E2E4. CI normalization gate VERIFIED on this base (not blanket Phase2 acceptance).
 
 - #187 exact `2f4891b` frontend/fixture-compose/secret-scan pass; contracts-backend backend797/22 skipped/634.49s, executor3, scraper static pass, Chromium build complete12:48:23Z, scraper progress48%12:50:22Z, cancelled12:50:23Z at 15min job budget, NHPLUG skipped. #182/184/186 same cancellation stage; #180 completed backend522.84s and scraper135.39s. Timing strongly supports job timeout, not confirmed scraper defect or known cancellation actor. Increase only contracts-backend job budget from15 to30min, unchanged security/test gates. Exact new hosted result pending; [details](../../.ai-context/phases/phase-02/2026-12-13-P2-R15-ci-timeout.md). Phase2 VALIDATION_PENDING.
 

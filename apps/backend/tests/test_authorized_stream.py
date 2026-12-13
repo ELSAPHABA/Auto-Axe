@@ -6,6 +6,7 @@ No provider, production DB, or public listener is involved.
 
 import asyncio
 import json
+import os
 import secrets
 import socket
 from contextlib import AsyncExitStack
@@ -20,15 +21,17 @@ import psycopg
 import pytest
 import uvicorn
 from fastapi import HTTPException
+from test_r15_typed_manual import csv_text, records
 from testcontainers.postgres import PostgresContainer
 
 from autoaxe.adapters import authorized_dashboard as live
+from autoaxe.adapters.manual import manual_candidates
 from autoaxe.domain.market import Candidate
 from autoaxe.entrypoints.api import create_app
 from autoaxe.infrastructure import market_store
 from autoaxe.infrastructure.db_bootstrap import provision
-from autoaxe.infrastructure.market_store import ingest, set_permission
-from autoaxe.infrastructure.sessions import create_session, revoke
+from autoaxe.infrastructure.market_store import ingest, review_manual, set_permission
+from autoaxe.infrastructure.sessions import create_session, digest, revoke
 
 
 def state(version=0, *, replay=None, permission=1):
@@ -66,6 +69,38 @@ class Request:
 )
 def test_database_diagnostic_does_not_return_raw_error(error, expected):
     assert live.database_failure_code(error) == expected
+
+
+def test_replay_boundary_and_mixed_ledger_metadata_contract():
+    old = state()
+    exact = replace(
+        state(live.MAX_REPLAY, replay=tuple(("VIX", n) for n in range(1, live.MAX_REPLAY + 1))),
+        manual_review_count=1,
+    )
+    events = live.changes(old, exact)
+    assert len(events) == live.MAX_REPLAY
+    for version, chunk in enumerate(events, 1):
+        assert chunk == live.sse_event(
+            "market.invalidate",
+            {
+                "schema_version": 1,
+                "mode": "market_read",
+                "aggregate_id": "VIX",
+                "aggregate_version": version,
+                "event_type": "market.observation.recorded",
+            },
+        )
+    assert live.changes(old, state(live.MAX_REPLAY + 1)) == [
+        live.sse_event("resync", {"reason": "replay_overflow"})
+    ]
+    assert live.changes(exact, replace(exact, manual_review_count=2)) == [
+        live.sse_event("market.refresh", {"schema_version": 1, "mode": "market_read"})
+    ]
+    assert live.changes(exact, old) == [live.sse_event("resync", {"reason": "version_reset"})]
+    for replay in (exact.replay[:-1], (*exact.replay, ("VIX", 256)), tuple(reversed(exact.replay))):
+        assert live.changes(old, replace(exact, replay=replay)) == [
+            live.sse_event("resync", {"reason": "version_gap"})
+        ]
 
 
 @pytest.mark.asyncio
@@ -375,6 +410,261 @@ async def test_committed_pg17_http_replay_reconnect_source_and_session_revocatio
                     assert [line async for line in lines] == [""]
                 assert (await client.get(path + "snapshot")).status_code == 401
                 assert (await client.get(path + "stream")).status_code == 401
+        finally:
+            server.should_exit = True
+            await asyncio.wait_for(task, timeout=5)
+            sock.close()
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_pg17_multi_client_mixed_review_reconnect_and_replay_limits(monkeypatch):
+    """Independent HTTP clients, real committed replay and private review ledger."""
+    for key in tuple(os.environ):
+        if key.startswith("AUTOAXE_"):
+            monkeypatch.delenv(key)
+    monkeypatch.setenv("AUTOAXE_DISPOSABLE_DB", "true")
+    monkeypatch.setenv("PGCONNECT_TIMEOUT", "5")
+    issuer = "https://idp.example.test/realms/fixture"
+    owner = issuer + "|mixed-stream-owner"
+    monkeypatch.setenv("AUTOAXE_OWNER_SUBJECT_REF", owner)
+    monkeypatch.setattr(live, "_connections", BoundedSemaphore(8))
+    image = "postgres:17@sha256:87c8b42f423b45d5247e6aa8fdb2e7762fec164c68a50fe3eb07e7bfcaf4dbcf"
+    with PostgresContainer(
+        image, username="fixture_admin", password=secrets.token_urlsafe(24), dbname="postgres"
+    ) as pg:
+        opts = dict(host=pg.get_container_host_ip(), port=pg.get_exposed_port(5432))
+        admin = psycopg.conninfo.make_conninfo(
+            **opts, dbname="postgres", user=pg.username, password=pg.password
+        )
+        passwords = provision(admin, Path(__file__).resolve().parents[1] / "alembic.ini")
+
+        def dsn(db, suffix):
+            role = f"{db}_{suffix}"
+            return psycopg.conninfo.make_conninfo(
+                **opts, dbname=db, user=role, password=passwords[role]
+            )
+
+        app = dsn("autoaxe_app", "runtime")
+        market = dsn("autoaxe_market", "runtime")
+        monkeypatch.setenv("AUTOAXE_APP_RUNTIME_DSN", app)
+        monkeypatch.setenv("AUTOAXE_MARKET_READ_DSN", dsn("autoaxe_market", "read"))
+        manual_id = "EARNINGS_CONSENSUS"
+        manual = records()[manual_id]
+        with psycopg.connect(admin, dbname="autoaxe_market") as conn:
+            for source in ("yfinance", "manual:" + manual_id):
+                set_permission(
+                    conn,
+                    source,
+                    approved=True,
+                    evidence="disposable mixed fixture",
+                    fetch=True,
+                    storage=True,
+                    redistribution=False,
+                )
+        with psycopg.connect(admin, dbname="autoaxe_app") as conn:
+            conn.execute(
+                "INSERT INTO identity.user_grants(subject_ref,role,scopes) "
+                "VALUES (%s,'viewer','[\"indicators:read\"]'::jsonb)",
+                (owner,),
+            )
+        with psycopg.connect(app) as conn:
+            expires = conn.execute("SELECT clock_timestamp()").fetchone()[0] + timedelta(hours=1)
+            sid_a, _ = create_session(conn, owner, issuer, expires)
+            sid_b, _ = create_session(conn, owner, issuer, expires)
+
+        def now(conn):
+            return min(
+                datetime.now(UTC), conn.execute("SELECT clock_timestamp()").fetchone()[0]
+            ) - timedelta(seconds=1)
+
+        def append_ticks(conn, lo, hi):
+            stamp = now(conn)
+            for n in range(lo, hi + 1):
+                assert ingest(conn, Candidate("VIX", f"mixed-{n}", str(n), stamp, stamp, stamp))[2]
+
+        with psycopg.connect(market) as conn:
+            append_ticks(conn, 1, 1)
+            candidate = manual_candidates(csv_text({manual_id: manual}, now(conn)))[0]
+            oid, _, inserted = ingest(conn, candidate)
+            assert inserted
+
+        def batch(lo, hi, *, review=None):
+            with psycopg.connect(market) as conn:
+                if review:
+                    review_manual(
+                        conn, oid, "fixture-independent-reviewer", review, "mixed fixture"
+                    )
+                append_ticks(conn, lo, hi)
+
+        sock = socket.socket()
+        sock.bind(("127.0.0.1", 0))
+        sock.listen()
+        origin = f"http://127.0.0.1:{sock.getsockname()[1]}"
+        server = uvicorn.Server(
+            uvicorn.Config(
+                create_app(), log_level="error", lifespan="off", timeout_graceful_shutdown=2
+            )
+        )
+        task = asyncio.create_task(server.serve(sockets=[sock]))
+        path = "/api/v1/dashboard/authorized/"
+
+        async def receive(lines, name):
+            async with asyncio.timeout(20):
+                async for line in lines:
+                    assert not line.startswith("id:")  # no global cursor
+                    if line == f"event: {name}":
+                        data = await anext(lines)
+                        assert data.startswith("data: ")
+                        return json.loads(data[6:])
+                    assert line != "event: resync", "unexpected terminal resync"
+            raise AssertionError(f"missing {name}")
+
+        async def snapshot(client, version, *, reviewed):
+            async with asyncio.timeout(12):
+                while True:
+                    result = await client.get(path + "snapshot")
+                    assert result.status_code == 200
+                    body = result.json()
+                    assert body["meta"]["versions"]["VIX"] == version
+                    assert body["meta"]["versions"][manual_id] == 1
+                    value = next(p["value"] for p in body["data"] if p["series_id"] == "VIX")
+                    response = await client.get(path + "manual/" + manual_id)
+                    assert response.status_code == 200
+                    rows = response.json()["data"]
+                    if value == str(version) and bool(rows) == reviewed:
+                        if reviewed:
+                            assert len(rows) == 1 and rows[0]["details"] == manual
+                        return
+                    # A committed head can precede PIT visibility under clock skew.
+                    await asyncio.sleep(0.1)
+
+        async def deltas(lines, lo, hi):
+            async with asyncio.timeout(25):
+                for n in range(lo, hi + 1):
+                    assert await receive(lines, "market.invalidate") == {
+                        "schema_version": 1,
+                        "mode": "market_read",
+                        "aggregate_id": "VIX",
+                        "aggregate_version": n,
+                        "event_type": "market.observation.recorded",
+                    }
+
+        async def idle_heartbeat(lines):
+            async with asyncio.timeout(12):
+                async for line in lines:
+                    assert not line.startswith("id:")
+                    assert line not in ("event: market.invalidate", "event: resync")
+                    if line == "event: heartbeat":
+                        assert json.loads((await anext(lines))[6:]) == {
+                            "schema_version": 1,
+                            "mode": "market_read",
+                        }
+                        return
+            raise AssertionError("missing idle heartbeat")
+
+        try:
+            async with asyncio.timeout(10):
+                while not server.started:
+                    if task.done():
+                        task.result()
+                        raise AssertionError("loopback startup failed")
+                    await asyncio.sleep(0.01)
+            async with (
+                httpx.AsyncClient(
+                    base_url=origin,
+                    trust_env=False,
+                    timeout=20,
+                    cookies={"__Host-autoaxe-sid": sid_a},
+                ) as a,
+                httpx.AsyncClient(
+                    base_url=origin,
+                    trust_env=False,
+                    timeout=20,
+                    cookies={"__Host-autoaxe-sid": sid_b},
+                ) as b,
+                a.stream("GET", path + "stream") as first,
+            ):
+                assert first.status_code == 200
+                lines_a = first.aiter_lines()
+                assert (await receive(lines_a, "ready"))["mode"] == "market_read"
+                await snapshot(a, 1, reviewed=False)
+                async with b.stream("GET", path + "stream") as second:
+                    assert second.status_code == 200
+                    lines_b = second.aiter_lines()
+                    await receive(lines_b, "ready")
+                    await snapshot(b, 1, reviewed=False)
+                    # One atomic commit changes scalar and reviewed manual data.
+                    await asyncio.to_thread(batch, 2, 3, review="checked")
+                    await asyncio.gather(deltas(lines_a, 2, 3), deltas(lines_b, 2, 3))
+                    await asyncio.gather(
+                        snapshot(a, 3, reviewed=True), snapshot(b, 3, reviewed=True)
+                    )
+                # B disconnected; commit new versions and a review rejection.
+                await asyncio.to_thread(batch, 4, 5, review="rejected")
+                await deltas(lines_a, 4, 5)
+                await snapshot(a, 5, reviewed=False)
+                async with b.stream(
+                    "GET", path + "stream", headers={"Last-Event-ID": "obsolete-fixture-cursor"}
+                ) as reopened:
+                    assert reopened.status_code == 200
+                    lines_b = reopened.aiter_lines()
+                    await receive(lines_b, "ready")
+                    await snapshot(b, 5, reviewed=False)
+                    await idle_heartbeat(lines_b)
+                    # Exact replay budget in one committed transaction, two streams.
+                    await asyncio.to_thread(batch, 6, 261)
+                    await asyncio.gather(deltas(lines_a, 6, 261), deltas(lines_b, 6, 261))
+                    await asyncio.gather(
+                        snapshot(a, 261, reviewed=False), snapshot(b, 261, reviewed=False)
+                    )
+                    # One over budget: both must terminally resync, no partial replay.
+                    await asyncio.to_thread(batch, 262, 518)
+                    for lines in (lines_a, lines_b):
+                        async with asyncio.timeout(20):
+                            async for line in lines:
+                                assert line != "event: market.invalidate"
+                                if line == "event: resync":
+                                    assert json.loads((await anext(lines))[6:]) == {
+                                        "reason": "replay_overflow"
+                                    }
+                                    break
+                            else:
+                                raise AssertionError("missing overflow resync")
+                            assert [line async for line in lines] == [""]
+                # History retained, but re-entry is a fresh snapshot, not a global replay.
+                await asyncio.to_thread(batch, 519, 1024)
+                async with b.stream(
+                    "GET", path + "stream", headers={"Last-Event-ID": "1"}
+                ) as fresh:
+                    assert fresh.status_code == 200
+                    fresh_lines = fresh.aiter_lines()
+                    await receive(fresh_lines, "ready")
+                    await snapshot(b, 1024, reviewed=False)
+                    await idle_heartbeat(fresh_lines)
+                    with psycopg.connect(admin, dbname="autoaxe_app") as conn:
+                        conn.execute(
+                            "UPDATE identity.web_sessions SET idle_expires_at="
+                            "clock_timestamp()-interval '1 second' WHERE session_hash=%s",
+                            (digest(sid_b),),
+                        )
+                    assert (await receive(fresh_lines, "resync"))[
+                        "reason"
+                    ] == "authority_unavailable"
+                    assert [line async for line in fresh_lines] == [""]
+                assert (await b.get(path + "snapshot")).status_code == 401
+                assert (await b.get(path + "stream")).status_code == 401
+                await snapshot(a, 1024, reviewed=False)
+            for _ in range(100):
+                permits = 0
+                while live._connections.acquire(blocking=False):
+                    permits += 1
+                for _ in range(permits):
+                    live._connections.release()
+                if permits == 8:
+                    break
+                await asyncio.sleep(0.02)
+            assert permits == 8
         finally:
             server.should_exit = True
             await asyncio.wait_for(task, timeout=5)
