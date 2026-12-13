@@ -1,5 +1,10 @@
 # Phase 2 트러블슈팅
 
+## TS-02-121 — native FedWatch v6 preclaim contract mismatch and integration fixture failures (2026-12-13)
+
+- Run1 legitimate v6 empty fixed-target list rejected by worker's legacy probabilities_tab/fixed-target gate; reconcile only reviewed native exact five selectors/grouped view/NOW * header/session path/dynamic contract, old gates/egress/lease/permissions unchanged. New malformed variants rejected preclaim, worker14 pass. Run2 archive synthetic CSV missing one field, corrected to 11 and prevalidate actual bytes (not parser relaxation). Run3 status invoked on already used transaction, ActiveSqlTransaction; separate fresh connection per contract. Final run4 1 pass/84.46s exit0 all nine browser stages, scheduler1 pass/28.11s. [Reproduction and scope](../../.ai-context/phases/phase-02/2026-12-13-P2-R15-fedwatch-browser.md).
+- Child Playwright pending task/TargetClosedError, Uvicorn graceful timeout with 0 tasks persists; child and server exit assertions pass. Run3 WinError10022 on Proactor connection_lost, final not reported; root cause not established. AdGuard unchanged Running/3 matching processes; no actual provider request. 16 containers/58 unique images/0 dangling after. Previous VIX ahead1 superseded by verified clean local/remote 120bd90 at entry.
+
 ## TS-02-120 — VIX browser TTL refresh and intermittent shutdown diagnostic (2026-12-13)
 
 - New VIX test first Ruff E501 for two long SQL strings; split adjacent literals, format/check/ESLint/Node syntax pass. VIX fixture actual UNKNOWN→STALE SSE refresh without ledger rewrite/version increment, eight stages and 1 pass/52.21s/exit0. 45s faulthandler stack dump during post-revoke history identity DB connection; eventual assertion success. Uvicorn graceful shutdown timeout with zero tasks remains, child/thread join passed. AdGuard Running/3 matching processes; no 503/10054 reported. No cause attribution or production clock/timeout changes.

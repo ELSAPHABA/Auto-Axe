@@ -1,4 +1,5 @@
 import time
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
@@ -88,6 +89,46 @@ def test_fedwatch_long_render_keeps_broker_lease_alive(monkeypatch):
     assert datetime.fromisoformat(candidate["details"]["captured_at"]).utcoffset() == timedelta(0)
     assert sum(path.endswith("/heartbeat") for path, _ in broker.calls) >= 3
     assert worker.FEDWATCH_JOB_BUDGET_SECONDS >= 180 + 8 * 30
+
+
+def test_native_fedwatch_contract_discovers_targets_without_weakening_gate(monkeypatch):
+    from autoaxe_scraper.reviewed_dom import DOMContract
+
+    monkeypatch.setenv("AUTOAXE_FEDWATCH_EGRESS_VERIFIED", "1")
+    contract = DOMContract(
+        "cme_fedwatch",
+        1,
+        datetime.now(UTC) + timedelta(hours=1),
+        {
+            "iframe": "#frame",
+            "root": "#rates",
+            "table": "table",
+            "meeting_tabs": "a.meeting",
+            "meeting_date": "#date",
+        },
+        render_mode="dynamic",
+        session_path="/User/QuikStrikeView.aspx",
+        current_probability_header="NOW *",
+        grouped_current_view=True,
+        native_redirect_flow=True,
+    )
+    broker = FakeBroker(idle=True)
+    assert worker.run_once(broker, "cme_fedwatch", contract=contract) == "idle"
+    assert len(broker.calls) == 1 and broker.calls[0][0].endswith("/claim")
+    for invalid in (
+        replace(contract, native_redirect_flow=False),
+        replace(contract, grouped_current_view=False),
+        replace(contract, render_mode="static"),
+        replace(contract, session_path=None),
+        replace(contract, current_probability_header=None),
+        replace(
+            contract, selectors={k: v for k, v in contract.selectors.items() if k != "meeting_tabs"}
+        ),
+    ):
+        denied = FakeBroker(idle=True)
+        with pytest.raises(worker.BrokerError, match="reviewed FedWatch"):
+            worker.run_once(denied, "cme_fedwatch", contract=invalid)
+        assert not denied.calls
 
 
 def test_dram_worker_uses_fetcher_and_reviewed_selector(monkeypatch):
