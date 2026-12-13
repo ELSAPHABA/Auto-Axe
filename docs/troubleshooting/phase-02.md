@@ -1,5 +1,9 @@
 # Phase 2 트러블슈팅
 
+## TS-02-131 — hosted CI job timeout during isolated scraper regression (2026-12-13)
+
+- #187 exact `2f4891b` frontend/fixture-compose/secret-scan pass; contracts-backend backend797/22 skipped/634.49s, executor3, scraper static pass, Chromium build complete12:48:23Z, scraper progress48%12:50:22Z, cancelled12:50:23Z at 15min job budget, NHPLUG skipped. #182/184/186 same cancellation stage; #180 completed backend522.84s and scraper135.39s. Timing strongly supports job timeout, not confirmed scraper defect or known cancellation actor. Increase only contracts-backend job budget from15 to30min, unchanged security/test gates. Exact new hosted result pending; [details](../../.ai-context/phases/phase-02/2026-12-13-P2-R15-ci-timeout.md). Phase2 VALIDATION_PENDING.
+
 ## TS-02-130 — frontend CI format check failure (2026-12-13)
 
 - Repair follow-up 21:32 KST: five named scripts formatted with repository Prettier; independent original-blob formatter output exact 5/5, node syntax/diff check pass. Native full chain session37989 exit0, generated contracts unchanged, typecheck/lint/full format pass, Vitest54/11 files/23.31s, build10.79s, Playwright fixture4/4/16.4s. Vite bundle warnings and fixture preview strategy proxy ECONNREFUSED (no real backend) retained, not a failing assertion. No CI gate change. Hosted result on new commit must be checked separately. [Repair log](../../.ai-context/phases/phase-02/2026-12-13-P2-R15-ci-normalization.md).

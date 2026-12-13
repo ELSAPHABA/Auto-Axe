@@ -1,5 +1,10 @@
 # Auto-Axe operational context — authoritative re-entry index
 
+## CURRENT FOLLOW-UP — 2026-12-13 KST, hosted CI cancellation
+
+- User reported cancelled CI and requested investigation. Local HEAD/origin/main/remote all `2f4891b6a3c0b2c7682c95678f0da239ff713363`, clean; prior push blocker resolved for that commit, actor not established. Hosted run #187 `49110200645` exact commit: frontend success (54 Vitest/4 Playwright, format pass), fixture-compose and secret-scan success; contracts-backend cancelled during isolated Chromium scraper regression at 48% after 15-minute job limit; backend 797 passed/22 skipped/31 warnings/634.49s and executor3 passed. NHPLUG smoke skipped. #182/#184/#186 same cancellation stage; #180 passed entire job (backend522.84s, scraper135.39s). Evidence strongly supports job timeout rather than assertion failure; no final scraper result or explicit cancellation actor recorded. [Cancellation audit](phases/phase-02/2026-12-13-P2-R15-ci-timeout.md).
+- Continue prior CI normalization with bounded `contracts-backend.timeout-minutes` 15→30 only; all checks, pinned dependencies, Docker sandbox/egress restrictions unchanged, no runtime change. This is agent-selected CI time budget, not waiver. Exact new hosted run must complete before marking full CI green. Phase2 VALIDATION_PENDING remains; after CI success next system-level SSE verification. No production or LIVE approval.
+
 ## CURRENT FOLLOW-UP — 2026-12-13 21:32 KST, CI repair
 
 - User explicitly requested CI normalization. Base clean local/origin/remote `187b57de052e878baed5d2fcc5632bad5ba98269`. Only five `apps/web/tests/{market-real,r15-equity,r15-guidance,r15-oil-selection,r15-populated-scalar}.mjs` formatted with existing Prettier; independent comparison against formatting original Git blobs exact 5/5, syntax/diff check pass. No test assertions, CI workflow, production code, lockfiles, contracts or security settings intentionally changed. [CI repair log](phases/phase-02/2026-12-13-P2-R15-ci-normalization.md), [TS-02-130](../docs/troubleshooting/phase-02.md#ts-02-130--frontend-ci-format-check-failure-2026-12-13).
