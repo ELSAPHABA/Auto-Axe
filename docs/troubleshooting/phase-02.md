@@ -1,5 +1,10 @@
 # Phase 2 트러블슈팅
 
+## TS-02-129 — SEIBro receipt/adapter SSE omission and selector timeout (2026-12-13)
+
+- Separate snapshot/revalidation receipt ledger and adapter grant revocation were not tracked by SSE. Add internal current storage/audience grant, PIT-visible counts and trading/adapter state, metadata-only refresh/resync. Preserve cadence, source grant/read/trading policy; no new schema. Initial browser exact nested select label timeout, add explicit accessible labels/rebuild. First1 fail/18 pass62.72s; final19 pass53.08s eight stages incl 15*50 exact rows and revalidation/one revised scope/revoke. Backend741/web54/build/mypy/lint/schema pass. [Reproduction](../../.ai-context/phases/phase-02/2026-12-13-P2-R15-seibro-logical-browser.md).
+- First run dashboard authority stage=market code=operational, SSE503, Win10022 Proactor and Uvicorn graceful timeout0 tasks observed. No such error reported final, child/thread exit passed, root causes remain open, no causality claimed. AdGuard Running unchanged,16 containers/58 images/0 dangling after. Entry local f26502f ahead5 remote6150a82; no credential bypass. Actual provider rights/operation, durable replay/concurrency/load/day-cycle/full24h remain.
+
 ## TS-02-128 — Binance options snapshot clock ordering and SSE omission (2026-12-13)
 
 - First real fixture capture failed CHECK(available_at>=captured_at): host 11:45:51.092131Z, DB 11:45:50.829447Z, difference0.262684s. Store available_at=GREATEST(clock_timestamp(),captured_at), preserve source/receipt timestamps and existing PIT/constraint. +10s rollback-only test preserves receipt and fences earlier cutoff; second attempt read-helper correctly rejected runtime role, use SQL PIT predicate in rollback-only probe and separate read-only API test. No migration/clock alteration/role weakening. Add latest authorized snapshot ID/current grant SSE refresh/resync, no values in events. Final2 pass/33.11s eight stages, backend741/web54/build/lint/schema pass. [Reproduction](../../.ai-context/phases/phase-02/2026-12-13-P2-R15-options-logical-browser.md).

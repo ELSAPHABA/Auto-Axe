@@ -98,6 +98,8 @@ class SnapshotState:
     expiry_counts: dict[str, tuple[int, int, int, int]] = field(default_factory=dict)
     options_permission: int | None = None
     options_snapshot_id: str | None = None
+    seibro_permission: int | None = None
+    seibro_state: tuple[int, int, bool, bool] | None = None
 
 
 def read_snapshot(
@@ -312,6 +314,30 @@ def read_snapshot(
                          AND (r.allow_redistribution OR %s::boolean)""",
                     (as_of, private),
                 ).fetchone()
+                # Match SEIBro's storage-only read gate. Revalidation of an
+                # identical snapshot changes its validation receipt, not its
+                # observation identity. Adapter revocation can also remove
+                # trading eligibility without changing the source version.
+                seibro_row = cur.execute(
+                    """SELECT r.permission_version,
+                       (SELECT count(*) FROM indicators.seibro_top50_snapshots s
+                        WHERE s.permission_version=r.permission_version
+                          AND s.available_at<=%s) AS snapshot_count,
+                       (SELECT count(*) FROM ops.seibro_daily_batches b
+                        WHERE b.permission_version=r.permission_version
+                          AND b.available_at<=%s) AS batch_count,
+                       (r.enabled AND r.allow_fetch AND r.allow_trading
+                        AND r.verified_at<=clock_timestamp()) AS trading,
+                       EXISTS (SELECT 1 FROM ops.seibro_adapter_grants g
+                        WHERE g.source_id=r.source_id AND g.permission_version=r.permission_version
+                          AND g.adapter_version=1 AND g.schema_version=1
+                          AND g.verified_at<=clock_timestamp()) AS adapter
+                       FROM catalog.source_registry r WHERE r.source_id='seibro'
+                         AND r.permission_status='approved' AND r.free_only AND r.allow_storage
+                         AND r.verified_at IS NOT NULL AND length(trim(r.evidence_ref))>0
+                         AND (r.allow_redistribution OR %s::boolean)""",
+                    (as_of, as_of, private),
+                ).fetchone()
         points: list[SnapshotPoint] = []
         permissions: dict[str, int] = {}
         for row in rows:
@@ -448,6 +474,15 @@ def read_snapshot(
             },
             options_row["permission_version"] if options_row else None,
             options_row["snapshot_id"] if options_row else None,
+            seibro_row["permission_version"] if seibro_row else None,
+            (
+                seibro_row["snapshot_count"],
+                seibro_row["batch_count"],
+                seibro_row["trading"],
+                seibro_row["adapter"],
+            )
+            if seibro_row
+            else None,
         )
     except (PermissionError, UnicodeError) as exc:
         raise HTTPException(401, "session invalid or insufficient scope") from exc
@@ -472,6 +507,7 @@ def changes(old: SnapshotState, new: SnapshotState) -> list[str]:
         or old.guidance_permissions != new.guidance_permissions
         or old.expiry_permissions != new.expiry_permissions
         or old.options_permission != new.options_permission
+        or old.seibro_permission != new.seibro_permission
     ):
         return [sse_event("resync", {"reason": "authorization_changed"})]
     before, after = old.snapshot.meta.versions, new.snapshot.meta.versions
@@ -511,6 +547,7 @@ def changes(old: SnapshotState, new: SnapshotState) -> list[str]:
         or old.guidance_counts != new.guidance_counts
         or old.expiry_counts != new.expiry_counts
         or old.options_snapshot_id != new.options_snapshot_id
+        or old.seibro_state != new.seibro_state
     ):
         events.append(sse_event("market.refresh", {"schema_version": 1, "mode": "market_read"}))
     return events

@@ -1,19 +1,26 @@
 """Real PostgreSQL review fences; every source grant/data value is synthetic."""
 
+import os
 import secrets
+from contextlib import ExitStack
 from datetime import date, timedelta
 from pathlib import Path
 
 import psycopg
 import pytest
+from fastapi.testclient import TestClient
 from psycopg.errors import CheckViolation, ForeignKeyViolation, InsufficientPrivilege
+from r15_selection_browser import selection_browser
 from testcontainers.postgres import PostgresContainer
 
+from autoaxe.adapters.authorized_dashboard import changes, read_snapshot
 from autoaxe.adapters.authorized_seibro import read_top50
 from autoaxe.application.scrape_broker import permission
 from autoaxe.application.seibro_review import URL, normalize_capture, promote_capture, stage_capture
+from autoaxe.entrypoints.api import create_app
 from autoaxe.infrastructure.db_bootstrap import provision
 from autoaxe.infrastructure.market_store import PermissionDenied, set_permission
+from autoaxe.infrastructure.sessions import create_session
 
 IMAGE = "postgres:17@sha256:87c8b42f423b45d5247e6aa8fdb2e7762fec164c68a50fe3eb07e7bfcaf4dbcf"
 
@@ -103,12 +110,20 @@ def test_no_zero_fill_or_cross_rank_merge():
 
 
 @pytest.mark.integration
-def test_reviewed_top50_ledger(monkeypatch):
+def test_reviewed_top50_ledger(monkeypatch, tmp_path):
+    browser_enabled = os.getenv("AUTOAXE_R15_SEIBRO_BROWSER") == "1"
+    for key in tuple(os.environ):
+        if key.startswith("AUTOAXE_"):
+            monkeypatch.delenv(key)
     monkeypatch.setenv("AUTOAXE_DISPOSABLE_DB", "true")
+    monkeypatch.setenv("PGCONNECT_TIMEOUT", "5")
     secret = secrets.token_urlsafe(24)
-    with PostgresContainer(
-        IMAGE, username="fixture_admin", password=secret, dbname="postgres"
-    ) as pg:
+    with (
+        PostgresContainer(
+            IMAGE, username="fixture_admin", password=secret, dbname="postgres"
+        ) as pg,
+        ExitStack() as stack,
+    ):
         opts = dict(host=pg.get_container_host_ip(), port=pg.get_exposed_port(5432))
         admin = psycopg.conninfo.make_conninfo(
             **opts, dbname="postgres", user="fixture_admin", password=secret
@@ -348,15 +363,31 @@ def test_reviewed_top50_ledger(monkeypatch):
                 trading=True,
             )
         launch_calls = []
+        corrected_batch = False
 
         def launch(ticket):
             launch_calls.append(ticket)
             with psycopg.connect(runtime) as conn:
                 result = daily_sample(conn.execute("SELECT clock_timestamp()").fetchone()[0])
             for capture in result["captures"]:
+                period = int(capture["period_code"])
+                # Distinct names per scope prevent cross-scope cache/row mixups.
+                for item in capture["rows"]:
+                    item["security_name"] = (
+                        f"Fixture {period}/{capture['rank_basis']}/{item['rank']}"
+                    )
                 if capture["rank_basis"] == "4":
                     capture["rows"][0]["net_buy_settlement_usd"] = "900"
                     capture["rows"][1]["net_buy_settlement_usd"] = "897"
+                if corrected_batch and (capture["period_code"], capture["rank_basis"]) == (
+                    "1",
+                    "4",
+                ):
+                    capture["rows"][0].update(
+                        buy_settlement_usd="1009",
+                        gross_settlement_usd="1109",
+                        net_buy_settlement_usd="909",
+                    )
             return result
 
         with pytest.raises(PermissionDenied, match="independent"):
@@ -373,6 +404,105 @@ def test_reviewed_top50_ledger(monkeypatch):
                 SELECT permission_version,1,1,86400,'fixture reviewer','fixture evidence'
                 FROM catalog.source_registry WHERE source_id='seibro'"""
             )
+        app = psycopg.conninfo.make_conninfo(
+            **opts,
+            dbname="autoaxe_app",
+            user="autoaxe_app_runtime",
+            password=passwords["autoaxe_app_runtime"],
+        )
+        issuer = "https://idp.example.test/realms/fixture"
+        owner, other = issuer + "|seibro-owner", issuer + "|seibro-other"
+        with psycopg.connect(admin, dbname="autoaxe_app") as conn:
+            for subject in (owner, other):
+                conn.execute(
+                    "INSERT INTO identity.user_grants(subject_ref,role,scopes) "
+                    "VALUES (%s,'viewer','[\"indicators:read\"]'::jsonb)",
+                    (subject,),
+                )
+        with psycopg.connect(app) as conn:
+            now = conn.execute("SELECT clock_timestamp()").fetchone()[0]
+            sid, _ = create_session(conn, owner, issuer, now + timedelta(hours=1))
+            other_sid, _ = create_session(conn, other, issuer, now + timedelta(hours=1))
+        monkeypatch.setenv("AUTOAXE_OWNER_SUBJECT_REF", owner)
+        monkeypatch.setenv("AUTOAXE_APP_RUNTIME_DSN", app)
+        monkeypatch.setenv("AUTOAXE_MARKET_READ_DSN", reader)
+        api = stack.enter_context(TestClient(create_app(), base_url="https://testserver"))
+        path = "/api/v1/dashboard/authorized/seibro"
+        assert api.get(path).status_code == 401
+        api.cookies.set("__Host-autoaxe-sid", sid)
+        check = (
+            stack.enter_context(
+                selection_browser(
+                    monkeypatch,
+                    tmp_path,
+                    sid,
+                    label="SEIBRO",
+                    script="r15-seibro.mjs",
+                    stage_timeout=100,
+                )
+            )
+            if browser_enabled
+            else lambda *a, **kw: None
+        )
+        snapshot = read_snapshot(sid, "seibro-fixture", touch=False)
+        assert snapshot.seibro_state == (0, 0, True, True)
+
+        def api_read(period="1", basis="4", country="US", **params):
+            response = api.get(
+                path,
+                params={
+                    "period_code": period,
+                    "rank_basis": basis,
+                    "country_code": country,
+                    **params,
+                },
+            )
+            assert response.status_code == 200, response.status_code
+            assert response.headers["Cache-Control"] == "no-store"
+            return response.json()["data"]
+
+        def browser_stage(
+            name, *, refresh=False, resync=None, all_scopes=False, unchanged=False, denied=False
+        ):
+            nonlocal snapshot
+            current = read_snapshot(sid, "seibro-fixture", touch=False, previous=snapshot)
+            assert current.snapshot.meta.versions == snapshot.snapshot.meta.versions
+            if refresh:
+                assert changes(snapshot, current)[0].startswith("event: market.refresh")
+            if resync:
+                assert resync in changes(snapshot, current)[0]
+            if unchanged:
+                assert changes(snapshot, current) == []
+            snapshot = current
+            scopes = (
+                [("US", p, b) for p, b in runner.DAILY_SCOPES] if all_scopes else [("US", "1", "4")]
+            )
+            if all_scopes:
+                scopes += [("US", "1", "3"), ("JP", "1", "4")]
+            rows = []
+            for country, period, basis in scopes:
+                if denied:
+                    assert (
+                        api.get(
+                            path,
+                            params={
+                                "country_code": country,
+                                "period_code": period,
+                                "rank_basis": basis,
+                            },
+                        ).status_code
+                        == 403
+                    )
+                    data = None
+                else:
+                    data = api_read(period, basis, country)
+                rows.append(
+                    dict(country=country, period=period, basis=basis, data=data, denied=denied)
+                )
+            check(name, rows, refresh=refresh, resync=resync)
+
+        assert api_read() is None
+        browser_stage("EMPTY")
         with psycopg.connect(runtime) as conn:
             before_reviews = conn.execute("SELECT count(*) FROM ops.seibro_reviews").fetchone()[0]
             before_snapshots = conn.execute(
@@ -440,6 +570,25 @@ def test_reviewed_top50_ledger(monkeypatch):
                 )
                 assert view is not None and view.quality == "adapter_validated"
                 assert view.automated_trading_allowed and len(view.rows) == 50
+                assert view.rows[0].security_name == f"Fixture {period}/{basis}/1"
+                expected = {"1": "buy_only", "2": "sell_only", "4": "complete"}[basis]
+                assert view.amount_coverage == expected
+                assert view.derived_amount == ("gross_settlement_usd" if basis == "4" else None)
+                assert view.rows[0].buy_settlement_usd == (None if basis == "2" else "999")
+                assert view.rows[0].sell_settlement_usd == (None if basis == "1" else "100")
+                assert view.rows[0].gross_settlement_usd == ("1099" if basis == "4" else None)
+                assert view.rows[0].net_buy_settlement_usd == ("900" if basis == "4" else None)
+                assert (
+                    api_read(
+                        period,
+                        basis,
+                        as_of=(view.available_at - timedelta(microseconds=1)).isoformat(),
+                    )
+                    is None
+                )
+        assert api_read("1", "3") is None and api_read(country="JP") is None
+        browser_stage("VALIDATED_15", refresh=True, all_scopes=True)
+        assert snapshot.seibro_state == (15, 1, True, True)
 
         def due():
             with psycopg.connect(admin, dbname="autoaxe_market") as conn:
@@ -457,6 +606,8 @@ def test_reviewed_top50_ledger(monkeypatch):
         assert refreshed_daily_view.available_at == initial_daily_view.available_at
         assert refreshed_daily_view.last_validated_at > initial_daily_view.last_validated_at
         assert read(cutoff=initial_daily_view.available_at) == initial_daily_view
+        browser_stage("REVALIDATED", refresh=True)
+        assert snapshot.seibro_state == (15, 2, True, True)
         with psycopg.connect(runtime) as conn:
             # A subsequent receipt records retrieval; unchanged content is not a new revision.
             assert conn.execute("SELECT count(*) FROM ops.seibro_daily_batches").fetchone()[0] == 2
@@ -474,10 +625,28 @@ def test_reviewed_top50_ledger(monkeypatch):
         assert runner.capture_daily(runtime, launch=launch) == "not_due"
         with psycopg.connect(runtime) as conn:
             assert conn.execute("SELECT count(*) FROM ops.seibro_daily_batches").fetchone()[0] == 2
+        browser_stage("MALFORMED_RETAINED", unchanged=True)
+        due()
+        corrected_batch = True
+        assert runner.capture_daily(runtime, launch=launch).startswith("validated ")
+        revised_daily = read()
+        assert (
+            revised_daily is not None and revised_daily.revision == initial_daily_view.revision + 1
+        )
+        assert revised_daily.rows[0].net_buy_settlement_usd == "909"
+        assert read(cutoff=initial_daily_view.available_at) == initial_daily_view
+        browser_stage("REVISED", refresh=True)
+        assert snapshot.seibro_state == (16, 3, True, True)
+        api.cookies.set("__Host-autoaxe-sid", other_sid)
+        assert api.get(path).status_code == 403
+        assert read_snapshot(other_sid, "seibro-other", touch=False).seibro_state is None
+        api.cookies.set("__Host-autoaxe-sid", sid)
         with psycopg.connect(admin, dbname="autoaxe_market") as conn:
             conn.execute("DELETE FROM ops.seibro_adapter_grants WHERE source_id='seibro'")
         view = read()
         assert view is not None and not view.automated_trading_allowed
+        browser_stage("ADAPTER_REVOKED", refresh=True)
+        assert snapshot.seibro_state == (16, 3, True, False)
         manual_new = sample() | {"period_code": "3"}
         cid, digest = stage(manual_new)
         review(cid, digest)
@@ -493,3 +662,19 @@ def test_reviewed_top50_ledger(monkeypatch):
             )
         assert manual_view is not None and manual_view.quality == "manual_checked"
         assert manual_view.automated_trading_allowed and manual_view.last_validated_at is None
+        browser_stage("MANUAL_RETAINED", refresh=True)
+        with psycopg.connect(admin, dbname="autoaxe_market") as conn:
+            set_permission(
+                conn,
+                "seibro",
+                approved=False,
+                evidence="synthetic revoke",
+                fetch=False,
+                storage=False,
+            )
+        assert (
+            api.get(path, params={"as_of": initial_daily_view.available_at.isoformat()}).status_code
+            == 403
+        )
+        browser_stage("SOURCE_REVOKED", resync="authorization_changed", denied=True)
+        assert snapshot.seibro_state is None

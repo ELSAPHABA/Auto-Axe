@@ -30,9 +30,17 @@ export function SeibroPanel() {
         검수된 결제 통계 · USD · 선택한 기간 및 정렬 기준 · 전체 시장 및 실시간
         주문 통계가 아님
       </p>
+      <p className="subline">
+        자동 수집 범위: 미국 · 5개 기간 × 매수/매도/순매수 (15개). 그 외 범위는
+        별도로 검수된 자료가 있을 때만 표시합니다.
+      </p>
       <label>
         국가{" "}
-        <select value={country} onChange={(e) => setCountry(e.target.value)}>
+        <select
+          aria-label="국가"
+          value={country}
+          onChange={(e) => setCountry(e.target.value)}
+        >
           {[
             ["US", "미국"],
             ["ALL", "전체"],
@@ -49,7 +57,11 @@ export function SeibroPanel() {
       </label>
       <label>
         기간{" "}
-        <select value={period} onChange={(e) => setPeriod(e.target.value)}>
+        <select
+          aria-label="기간"
+          value={period}
+          onChange={(e) => setPeriod(e.target.value)}
+        >
           {[
             ["1", "1주"],
             ["2", "1개월"],
@@ -65,7 +77,11 @@ export function SeibroPanel() {
       </label>
       <label>
         순위 기준{" "}
-        <select value={basis} onChange={(e) => setBasis(e.target.value)}>
+        <select
+          aria-label="순위 기준"
+          value={basis}
+          onChange={(e) => setBasis(e.target.value)}
+        >
           {[
             ["1", "매수"],
             ["2", "매도"],
@@ -118,6 +134,9 @@ export function SeibroPanel() {
               ? ` · 산술 계산: ${snapshot.derived_amount}`
               : ""}
             {" · —는 관측되지 않은 금액"}
+          </p>
+          <p className="subline">
+            수집: {snapshot.retrieved_at} · 조회 가능: {snapshot.available_at}
           </p>
           <div className="official-events-table-wrap">
             <table className="official-events-table">
