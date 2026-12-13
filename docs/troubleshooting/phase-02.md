@@ -1,5 +1,10 @@
 # Phase 2 트러블슈팅
 
+## TS-02-128 — Binance options snapshot clock ordering and SSE omission (2026-12-13)
+
+- First real fixture capture failed CHECK(available_at>=captured_at): host 11:45:51.092131Z, DB 11:45:50.829447Z, difference0.262684s. Store available_at=GREATEST(clock_timestamp(),captured_at), preserve source/receipt timestamps and existing PIT/constraint. +10s rollback-only test preserves receipt and fences earlier cutoff; second attempt read-helper correctly rejected runtime role, use SQL PIT predicate in rollback-only probe and separate read-only API test. No migration/clock alteration/role weakening. Add latest authorized snapshot ID/current grant SSE refresh/resync, no values in events. Final2 pass/33.11s eight stages, backend741/web54/build/lint/schema pass. [Reproduction](../../.ai-context/phases/phase-02/2026-12-13-P2-R15-options-logical-browser.md).
+- Final Uvicorn graceful timeout0 tasks persists; browser/thread exit passed, no reported HTTP503/10022/10054. System-wide clock/connection/shutdown root causes remain open. AdGuard Running unchanged,16 containers/58 images/0 dangling after. Entry local1e8c310 ahead4 remote6150a82; no credential bypass. Existing 50-row UI bound now explicit; full UI pagination and load/actual provider rights remain unverified.
+
 ## TS-02-127 — expiry ledger SSE omission and whitespace self-review (2026-12-13)
 
 - Separate expiry claims/reviews and product calendar/reviews omitted from SSE. Track all four current-grant PIT counts and audience fingerprint, pending revision can suppress checked prior, metadata-only refresh/resync, no values/rights/schema change. Strip reviewer/submitter for self-review equality in both paths; verify denial on real roles. Show evidence scope/status/settlement basis/revision/review time in panel. First R07 run1 pass/58.15s all13 stages, backend741/web54/build/lint/schema pass. [Reproduction](../../.ai-context/phases/phase-02/2026-12-13-P2-R15-expiry-logical-browser.md).

@@ -4,6 +4,8 @@ import hashlib
 import json
 import os
 import secrets
+import time
+from contextlib import ExitStack
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -11,12 +13,16 @@ import httpx
 import psycopg
 import pytest
 from fastapi.testclient import TestClient
+from r15_selection_browser import selection_browser
 from testcontainers.postgres import PostgresContainer
 
+from autoaxe.adapters.authorized_dashboard import changes, read_snapshot
 from autoaxe.application.official_macro import OfficialSourceError
 from autoaxe.domain.binance_options import SOURCE, URL, parse_exchange_info
+from autoaxe.domain.canonical import canonical_sha256
 from autoaxe.entrypoints.api import create_app
 from autoaxe.entrypoints.binance_options_cli import collect_once
+from autoaxe.infrastructure.binance_options_store import store_snapshot
 from autoaxe.infrastructure.db_bootstrap import provision
 from autoaxe.infrastructure.market_store import PermissionDenied, set_permission
 from autoaxe.infrastructure.sessions import create_session
@@ -86,11 +92,13 @@ def test_exchange_info_strict_source_semantics():
 
 
 @pytest.mark.integration
-def test_options_capture_permission_pit_api_and_ban(monkeypatch):
+def test_options_capture_permission_pit_api_and_ban(monkeypatch, tmp_path):
+    browser_enabled = os.getenv("AUTOAXE_R15_OPTIONS_BROWSER") == "1"
     for key in tuple(os.environ):
         if key.startswith("AUTOAXE_"):
             monkeypatch.delenv(key)
     monkeypatch.setenv("AUTOAXE_DISPOSABLE_DB", "true")
+    monkeypatch.setenv("PGCONNECT_TIMEOUT", "5")
     with PostgresContainer(
         IMAGE, username="fixture_admin", password=secrets.token_urlsafe(24), dbname="postgres"
     ) as pg:
@@ -160,25 +168,6 @@ def test_options_capture_permission_pit_api_and_ban(monkeypatch):
             with httpx.Client(trust_env=False, transport=httpx.MockTransport(response)) as client:
                 return collect_once(writer, client)
 
-        before = now()
-        assert len(collect().contracts) == 2 and calls == [URL]
-        with pytest.raises(PermissionDenied, match="not due"):
-            collect()
-        assert calls == [URL]
-        first_cutoff = now()
-        due()
-        collect()
-        with psycopg.connect(reader) as conn:
-            assert (
-                conn.execute(
-                    "SELECT count(*) FROM indicators.binance_options_snapshots"
-                ).fetchone()[0]
-                == 1
-            )
-        payload["optionSymbols"] = payload["optionSymbols"][:1]
-        raw = encoded(payload)
-        due()
-        collect()
         issuer = "https://idp.example.test/realms/fixture"
         owner, other = issuer + "|owner", issuer + "|other"
         with psycopg.connect(admin, dbname="autoaxe_app") as conn:
@@ -195,7 +184,7 @@ def test_options_capture_permission_pit_api_and_ban(monkeypatch):
         monkeypatch.setenv("AUTOAXE_APP_RUNTIME_DSN", app)
         monkeypatch.setenv("AUTOAXE_MARKET_READ_DSN", reader)
         path = "/api/v1/dashboard/binance-options-expirations"
-        with TestClient(create_app(), base_url="https://testserver") as api:
+        with TestClient(create_app(), base_url="https://testserver") as api, ExitStack() as stack:
             assert api.get(path).status_code == 401
             api.cookies.set("__Host-autoaxe-sid", sid)
 
@@ -204,16 +193,115 @@ def test_options_capture_permission_pit_api_and_ban(monkeypatch):
                 assert result.status_code == 200, result.text
                 return result.json()
 
+            check = (
+                stack.enter_context(
+                    selection_browser(
+                        monkeypatch,
+                        tmp_path,
+                        sid,
+                        label="OPTIONS",
+                        script="r15-options.mjs",
+                        stage_timeout=100,
+                    )
+                )
+                if browser_enabled
+                else lambda *a, **kw: None
+            )
+            state = read_snapshot(sid, "options-fixture", touch=False)
+            assert state.options_permission is not None and state.options_snapshot_id is None
+
+            def stage(name, *, refresh=False, resync=None, filters=False, unchanged=False):
+                nonlocal state
+                current = read_snapshot(sid, "options-fixture", touch=False, previous=state)
+                assert state.snapshot.meta.versions == current.snapshot.meta.versions
+                if refresh:
+                    assert changes(state, current)[0].startswith("event: market.refresh")
+                if resync:
+                    assert resync in changes(state, current)[0]
+                if unchanged:
+                    assert not changes(state, current)
+                data = read()
+                assert current.options_snapshot_id == (data["snapshot"] or {}).get("snapshot_id")
+                state = current
+                rows = [data]
+                if filters:
+                    rows.extend([read(underlying="BTCUSDT"), read(underlying="ETHUSDT")])
+                check(name, rows, refresh=refresh, resync=resync)
+
+            before = now()
+            assert read()["snapshot"] is None
+            stage("EMPTY")
+            # Deterministically simulate host receipt clock ahead of DB. The
+            # real storage path must preserve it and fence PIT until that time.
+            # Roll back this probe before the real collector test.
+            with psycopg.connect(writer) as conn:
+                db_now = conn.execute("SELECT clock_timestamp()").fetchone()[0]
+                future = db_now + timedelta(seconds=10)
+                probe = parse_exchange_info(raw, future)
+                assert store_snapshot(conn, probe, state.options_permission)
+                assert conn.execute(
+                    "SELECT captured_at,available_at FROM indicators.binance_options_snapshots"
+                ).fetchone() == (future, future)
+                # The runtime role cannot call the read-only query helper.
+                # Check its PIT predicate inside this rollback-only transaction.
+                assert (
+                    conn.execute(
+                        "SELECT count(*) FROM indicators.binance_options_snapshots "
+                        "WHERE available_at<=%s",
+                        (db_now,),
+                    ).fetchone()[0]
+                    == 0
+                )
+                conn.rollback()
+
+            def wait_visible(captured_at):
+                deadline = time.monotonic() + 5
+                while now() < captured_at:
+                    assert time.monotonic() < deadline, "fixture receipt clock exceeds bounded wait"
+                    time.sleep(0.05)
+
+            capture = collect()
+            wait_visible(capture.captured_at)
+            assert len(capture.contracts) == 2 and calls == [URL]
+            with pytest.raises(PermissionDenied, match="not due"):
+                collect()
+            assert calls == [URL]
+            first_cutoff = now()
             assert read(as_of=before.isoformat())["snapshot"] is None
             first = read(as_of=first_cutoff.isoformat())
             assert first["snapshot"]["contract_count"] == 2 and first["meta"]["total"] == 2
+            assert first["snapshot"]["raw_sha256"] == hashlib.sha256(raw).hexdigest()
+            assert first["snapshot"]["content_hash"] == canonical_sha256(list(capture.contracts))
+            assert [r["symbol"] for r in first["data"]] == ["BTC-FIXTURE-C", "ETH-FIXTURE-P"]
+            assert [
+                (r["strike_price"], r["status"], r["side"], r["quote_asset"]) for r in first["data"]
+            ] == [("100", "TRADING", "CALL", "USDT"), ("10", "PENDING", "PUT", "USDT")]
             assert (
                 read(as_of=first_cutoff.isoformat(), offset=1, limit=1)["data"][0]["side"] == "PUT"
             )
+            stage("INITIAL", refresh=True, filters=True)
+            due()
+            collect()
+            with psycopg.connect(reader) as conn:
+                assert (
+                    conn.execute(
+                        "SELECT count(*) FROM indicators.binance_options_snapshots"
+                    ).fetchone()[0]
+                    == 1
+                )
+            stage("DUPLICATE", unchanged=True)
+            payload["optionSymbols"] = payload["optionSymbols"][:1]
+            raw = encoded(payload)
+            due()
+            revision = collect()
+            wait_visible(revision.captured_at)
             latest = read()
             assert latest["snapshot"]["contract_count"] == 1
             assert latest["data"][0]["calendar_days_to_expiry"] in (2, 3)
             assert read(underlying="ETHUSDT")["meta"]["total"] == 0
+            assert read(as_of=first_cutoff.isoformat())["data"] == first["data"]
+            assert latest["snapshot"]["snapshot_id"] != first["snapshot"]["snapshot_id"]
+            stage("REVISED", refresh=True, filters=True)
             assert not api.get("/api/v1/dashboard/expiry-calendar").json()["evidence"]
             api.cookies.set("__Host-autoaxe-sid", other_sid)
             assert read()["snapshot"] is None
@@ -233,6 +321,7 @@ def test_options_capture_permission_pit_api_and_ban(monkeypatch):
                 with pytest.raises(OfficialSourceError):
                     collect_once(writer, client)
             assert read()["snapshot"]["snapshot_id"] == latest["snapshot"]["snapshot_id"]
+            stage("MALFORMED_RETAINED", unchanged=True)
             # Make only the synthetic fixture's previous cooldown due, then inject an IP ban.
             with psycopg.connect(admin, dbname="autoaxe_market") as conn:
                 conn.execute(
@@ -248,8 +337,11 @@ def test_options_capture_permission_pit_api_and_ban(monkeypatch):
             ) as client:
                 with pytest.raises(OfficialSourceError):
                     collect_once(writer, client)
+            stage("BAN_RETAINED", unchanged=True)
             grant(SOURCE, False)
             assert read()["snapshot"] is None
+            assert read(as_of=first_cutoff.isoformat())["snapshot"] is None
+            stage("REVOKED", resync="authorization_changed")
             grant(SOURCE)
             due()
             with httpx.Client(
@@ -261,6 +353,8 @@ def test_options_capture_permission_pit_api_and_ban(monkeypatch):
                 with pytest.raises(PermissionDenied, match="circuit open"):
                     collect_once(writer, client)
             assert read()["snapshot"] is None
+            assert read(as_of=first_cutoff.isoformat())["snapshot"] is None
+            stage("REGRANTED_BLOCKED", resync="authorization_changed")
             # Only disposable fixture setup may clear a previous simulated ban.
             with psycopg.connect(admin, dbname="autoaxe_market") as conn:
                 conn.execute("DELETE FROM ops.poll_circuits WHERE source_id='binance_options'")

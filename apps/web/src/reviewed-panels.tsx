@@ -331,6 +331,29 @@ export function BinanceOptionsPanel() {
             {result.data.snapshot.contract_count}개 · 조회{" "}
             {result.data.data.length}/{result.data.meta.total}개
           </p>
+          <p className="subline">
+            조회 가능: {result.data.snapshot.available_at} ·{" "}
+            <span title={result.data.snapshot.raw_sha256}>
+              원본 SHA-256: {result.data.snapshot.raw_sha256.slice(0, 12)}…
+            </span>
+            {" · "}
+            <span title={result.data.snapshot.content_hash}>
+              계약 SHA-256: {result.data.snapshot.content_hash.slice(0, 12)}…
+            </span>
+            {" · "}
+            <a
+              href="https://eapi.binance.com/eapi/v1/exchangeInfo"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              공급원 원본 API
+            </a>
+          </p>
+          {result.data.meta.total > result.data.data.length && (
+            <p className="subline">
+              최대 50개 표시 · 기초자산으로 범위를 좁혀 조회하세요.
+            </p>
+          )}
           <div className="official-events-table-wrap">
             <table className="official-events-table">
               <thead>

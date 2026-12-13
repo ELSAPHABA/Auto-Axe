@@ -96,6 +96,8 @@ class SnapshotState:
     guidance_counts: dict[str, int] = field(default_factory=dict)
     expiry_permissions: dict[str, int] = field(default_factory=dict)
     expiry_counts: dict[str, tuple[int, int, int, int]] = field(default_factory=dict)
+    options_permission: int | None = None
+    options_snapshot_id: str | None = None
 
 
 def read_snapshot(
@@ -293,6 +295,23 @@ def read_snapshot(
                          AND (r.allow_redistribution OR %s::boolean)""",
                     (as_of, as_of, as_of, as_of, as_of, as_of, private),
                 ).fetchall()
+                # Match query_snapshot's current grant and PIT fence. Only the
+                # latest inventory identity matters; do not scan its contracts.
+                options_row = cur.execute(
+                    """SELECT r.permission_version,s.id::text AS snapshot_id
+                       FROM catalog.source_registry r
+                       LEFT JOIN LATERAL (
+                         SELECT id FROM indicators.binance_options_snapshots s
+                         WHERE s.source_id=r.source_id AND s.permission_version=r.permission_version
+                           AND s.available_at<=%s
+                         ORDER BY s.available_at DESC,s.id DESC LIMIT 1
+                       ) s ON true
+                       WHERE r.source_id='binance_options' AND r.permission_status='approved'
+                         AND r.enabled AND r.free_only AND r.allow_fetch AND r.allow_storage
+                         AND r.verified_at IS NOT NULL AND length(trim(r.evidence_ref))>0
+                         AND (r.allow_redistribution OR %s::boolean)""",
+                    (as_of, private),
+                ).fetchone()
         points: list[SnapshotPoint] = []
         permissions: dict[str, int] = {}
         for row in rows:
@@ -427,6 +446,8 @@ def read_snapshot(
                 )
                 for r in expiry_rows
             },
+            options_row["permission_version"] if options_row else None,
+            options_row["snapshot_id"] if options_row else None,
         )
     except (PermissionError, UnicodeError) as exc:
         raise HTTPException(401, "session invalid or insufficient scope") from exc
@@ -450,6 +471,7 @@ def changes(old: SnapshotState, new: SnapshotState) -> list[str]:
         or old.official_permissions != new.official_permissions
         or old.guidance_permissions != new.guidance_permissions
         or old.expiry_permissions != new.expiry_permissions
+        or old.options_permission != new.options_permission
     ):
         return [sse_event("resync", {"reason": "authorization_changed"})]
     before, after = old.snapshot.meta.versions, new.snapshot.meta.versions
@@ -488,6 +510,7 @@ def changes(old: SnapshotState, new: SnapshotState) -> list[str]:
         or old.official_revision_counts != new.official_revision_counts
         or old.guidance_counts != new.guidance_counts
         or old.expiry_counts != new.expiry_counts
+        or old.options_snapshot_id != new.options_snapshot_id
     ):
         events.append(sse_event("market.refresh", {"schema_version": 1, "mode": "market_read"}))
     return events

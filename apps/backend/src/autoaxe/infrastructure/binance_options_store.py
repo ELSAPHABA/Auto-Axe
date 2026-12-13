@@ -22,14 +22,18 @@ def store_snapshot(conn: Connection[Any], snapshot: OptionSnapshot, version: int
     rows = list(snapshot.contracts)
     inserted = conn.execute(
         """INSERT INTO indicators.binance_options_snapshots
-           (id,source_id,permission_version,server_at,captured_at,raw_sha256,content_hash,contracts)
-           VALUES (%s,%s,%s,%s,%s,%s,%s,%s)
+           (id,source_id,permission_version,server_at,captured_at,available_at,
+            raw_sha256,content_hash,contracts)
+           VALUES (%s,%s,%s,%s,%s,GREATEST(clock_timestamp(),%s::timestamptz),%s,%s,%s)
            ON CONFLICT(source_id,permission_version,raw_sha256) DO NOTHING RETURNING id""",
         (
             str(uuid4()),
             SOURCE,
             version,
             snapshot.server_at,
+            snapshot.captured_at,
+            # Preserve the observed receipt clock. If the DB clock lags, keep
+            # the row invisible until the later time; never backdate availability.
             snapshot.captured_at,
             snapshot.raw_sha256,
             canonical_sha256(rows),
