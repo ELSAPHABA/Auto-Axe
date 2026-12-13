@@ -28,7 +28,7 @@ def selection_browser(
 ):
     web = Path(__file__).resolve().parents[3] / "apps/web"
     assert (web / "dist/index.html").is_file(), "run pnpm --dir apps/web build first"
-    _, certfile, keyfile, *_ = broker_certificates(tmp_path)
+    ca_file, certfile, keyfile, *_ = broker_certificates(tmp_path)
     cert = x509.load_pem_x509_certificate(certfile.read_bytes())
     spki = base64.b64encode(
         hashlib.sha256(
@@ -65,10 +65,15 @@ def selection_browser(
                 time.sleep(0.1)
             else:
                 pytest.fail("disposable HTTPS server not ready")
+            child_env = {k: v for k, v in os.environ.items() if not k.startswith("AUTOAXE_")}
+            # The test script's Node-side HTTPS fetch trusts only the disposable
+            # fixture CA in addition to its normal roots. No machine trust change.
+            if script == "r15-sse-recovery.mjs":
+                child_env["NODE_EXTRA_CA_CERTS"] = str(ca_file)
             proc = subprocess.Popen(
                 ["node", "tests/" + script],
                 cwd=web,
-                env={k: v for k, v in os.environ.items() if not k.startswith("AUTOAXE_")},
+                env=child_env,
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,

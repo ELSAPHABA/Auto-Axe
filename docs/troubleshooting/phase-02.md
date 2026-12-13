@@ -1,5 +1,9 @@
 # Phase 2 트러블슈팅
 
+## TS-02-135 — actual PG/Chromium mixed REST/SSE and authority recovery (2026-12-14)
+
+- Real disposable PG17 + HTTPS Chromium seven-stage opt-in regression passed twice (37.15s/42.62s); actual held rev2 response and SSE rev3→fresh UI before15s fallback, hold rev4 and reader CONNECT revoke/terminate→terminal resync/503, late response cannot restore hidden record, independent rev5 commit during fault, new native SSE ready/fresh rev5, session revoke→401. Exact per-commit DB/outbox audits, all8 slots/zero runtime connections. Test-only child fixture CA trust scoped to new script, no runtime/security config edits. No Uvicorn timeout printed in these HTTPS runs; prior native HTTP shutdown warning still open. Full frontend chain56 + fixture E2E4 pass; default actual browser opt-in skip explicitly confirmed. [Detailed record](../../.ai-context/phases/phase-02/2026-12-14-P2-R15-sse-browser-recovery.md). Phase2 VALIDATION_PENDING.
+
 ## TS-02-134 — bounded SSE transport and PostgreSQL role authority recovery (2026-12-14)
 
 - Actual scoped PostgreSQL role-level CONNECT revoke/termination and restore; read/identity faults yield terminal metadata-only resync+EOF/503, fresh version after intervening commits, revoked session remains401. Full-app blocked send/fast peer/overflow and disconnect/cancel regressions, actual native H11 transport drain with test buffer and clean slot return. Prime integrated24/24; frontend56 and fixture E2E4 pass. Actual DB server-wide/network fault and sustained default TCP buffer saturation remain separate. PG tests repeat Uvicorn zero-task graceful shutdown warning while all relevant DB connections/slots recovered; test-only diagnostics inspect connection/task/asyncio active counts without modifying shutdown. [Detailed evidence](../../.ai-context/phases/phase-02/2026-12-14-P2-R15-sse-backpressure-recovery.md). No runtime fix claimed.
