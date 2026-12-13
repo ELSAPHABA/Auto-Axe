@@ -490,6 +490,8 @@ export function ExpiryCalendarPanel() {
                       "달력일 DTE",
                       "거래일 DTE",
                       "공식 원본",
+                      "근거 상태 / 결제 기준",
+                      "검수 이력",
                     ].map((text) => (
                       <th key={text} scope="col">
                         {text}
@@ -506,6 +508,8 @@ export function ExpiryCalendarPanel() {
                       trading_days_to_expiry,
                       trading_calendar_available_at,
                       trading_calendar_evidence_ref,
+                      first_seen_at,
+                      available_at,
                     }) => (
                       <tr
                         key={[
@@ -546,6 +550,20 @@ export function ExpiryCalendarPanel() {
                           >
                             {claim.source_id}
                           </a>
+                        </td>
+                        <td>
+                          {claim.status} · {claim.settlement_basis ?? "미확인"}
+                          <div>
+                            {claim.family_coverage
+                              ? "상품군 전체 근거"
+                              : "개별 근거"}
+                          </div>
+                          <div>{claim.evidence_ref}</div>
+                        </td>
+                        <td>
+                          개정 {revision}
+                          <div>최초 확인: {first_seen_at}</div>
+                          <div>검수 공개: {available_at}</div>
                         </td>
                       </tr>
                     ),

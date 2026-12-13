@@ -133,7 +133,7 @@ def review_expiry(
     if not row or row[1] != expected_permission_version:
         raise PermissionDenied("expiry evidence missing or grant changed")
     _permit(conn, str(row[0]), expected_permission_version)
-    if row[6] == reviewer_ref:
+    if row[6].strip() == reviewer_ref.strip():
         raise ValueError("expiry self-review denied")
     latest = conn.execute(
         """SELECT max(revision) FROM indicators.expiry_evidence

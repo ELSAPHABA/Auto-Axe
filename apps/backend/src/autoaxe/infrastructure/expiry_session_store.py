@@ -117,7 +117,7 @@ def review_calendar(
     if not row or row[5] != permission_version:
         raise PermissionDenied("calendar grant changed")
     _permit(conn, str(row[0]), permission_version)
-    if row[4] == reviewer_ref:
+    if row[4].strip() == reviewer_ref.strip():
         raise ValueError("calendar self-review denied")
     latest = conn.execute(
         """SELECT max(revision) FROM indicators.expiry_product_calendar

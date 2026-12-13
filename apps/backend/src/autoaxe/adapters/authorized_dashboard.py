@@ -94,6 +94,8 @@ class SnapshotState:
     official_revision_counts: dict[str, int] = field(default_factory=dict)
     guidance_permissions: dict[str, int] = field(default_factory=dict)
     guidance_counts: dict[str, int] = field(default_factory=dict)
+    expiry_permissions: dict[str, int] = field(default_factory=dict)
+    expiry_counts: dict[str, tuple[int, int, int, int]] = field(default_factory=dict)
 
 
 def read_snapshot(
@@ -264,6 +266,33 @@ def read_snapshot(
                        GROUP BY r.source_id,r.permission_version""",
                     (as_of, private),
                 ).fetchall()
+                # Expiry claims and product calendars are independent ledgers.
+                # Pending revisions can suppress formerly checked evidence, so
+                # track both submissions and reviews (not just checked rows).
+                # Only current-grant, audience-authorized rows enter this state.
+                expiry_rows = cur.execute(
+                    """SELECT r.source_id,r.permission_version,
+                       (SELECT count(*) FROM indicators.expiry_evidence e
+                        WHERE e.source_id=r.source_id AND e.permission_version=r.permission_version
+                        AND e.first_seen_at<=%s) AS claim_count,
+                       (SELECT count(*) FROM indicators.expiry_review v
+                        JOIN indicators.expiry_evidence e ON e.id=v.evidence_id
+                        WHERE e.source_id=r.source_id AND e.permission_version=r.permission_version
+                        AND e.first_seen_at<=%s AND v.reviewed_at<=%s) AS review_count,
+                       (SELECT count(*) FROM indicators.expiry_product_calendar c
+                        WHERE c.source_id=r.source_id AND c.permission_version=r.permission_version
+                        AND c.first_seen_at<=%s) AS calendar_count,
+                       (SELECT count(*) FROM indicators.expiry_product_calendar_review v
+                        JOIN indicators.expiry_product_calendar c ON c.id=v.calendar_id
+                        WHERE c.source_id=r.source_id AND c.permission_version=r.permission_version
+                        AND c.first_seen_at<=%s AND v.reviewed_at<=%s) AS calendar_review_count
+                       FROM catalog.source_registry r
+                       WHERE r.source_id IN ('occ','cme','cboe_expiry')
+                         AND r.permission_status='approved' AND r.free_only AND r.allow_storage
+                         AND r.verified_at IS NOT NULL AND NULLIF(r.evidence_ref,'') IS NOT NULL
+                         AND (r.allow_redistribution OR %s::boolean)""",
+                    (as_of, as_of, as_of, as_of, as_of, as_of, private),
+                ).fetchall()
         points: list[SnapshotPoint] = []
         permissions: dict[str, int] = {}
         for row in rows:
@@ -388,6 +417,16 @@ def read_snapshot(
             {r["source_id"]: r["revision_count"] for r in official_rows},
             {r["source_id"]: r["permission_version"] for r in guidance_rows},
             {r["source_id"]: r["row_count"] for r in guidance_rows},
+            {r["source_id"]: r["permission_version"] for r in expiry_rows},
+            {
+                r["source_id"]: (
+                    r["claim_count"],
+                    r["review_count"],
+                    r["calendar_count"],
+                    r["calendar_review_count"],
+                )
+                for r in expiry_rows
+            },
         )
     except (PermissionError, UnicodeError) as exc:
         raise HTTPException(401, "session invalid or insufficient scope") from exc
@@ -410,6 +449,7 @@ def changes(old: SnapshotState, new: SnapshotState) -> list[str]:
         or old.permissions != new.permissions
         or old.official_permissions != new.official_permissions
         or old.guidance_permissions != new.guidance_permissions
+        or old.expiry_permissions != new.expiry_permissions
     ):
         return [sse_event("resync", {"reason": "authorization_changed"})]
     before, after = old.snapshot.meta.versions, new.snapshot.meta.versions
@@ -447,6 +487,7 @@ def changes(old: SnapshotState, new: SnapshotState) -> list[str]:
         or old.manual_review_count != new.manual_review_count
         or old.official_revision_counts != new.official_revision_counts
         or old.guidance_counts != new.guidance_counts
+        or old.expiry_counts != new.expiry_counts
     ):
         events.append(sse_event("market.refresh", {"schema_version": 1, "mode": "market_read"}))
     return events

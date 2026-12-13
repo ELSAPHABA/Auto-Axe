@@ -1,5 +1,10 @@
 # Phase 2 트러블슈팅
 
+## TS-02-127 — expiry ledger SSE omission and whitespace self-review (2026-12-13)
+
+- Separate expiry claims/reviews and product calendar/reviews omitted from SSE. Track all four current-grant PIT counts and audience fingerprint, pending revision can suppress checked prior, metadata-only refresh/resync, no values/rights/schema change. Strip reviewer/submitter for self-review equality in both paths; verify denial on real roles. Show evidence scope/status/settlement basis/revision/review time in panel. First R07 run1 pass/58.15s all13 stages, backend741/web54/build/lint/schema pass. [Reproduction](../../.ai-context/phases/phase-02/2026-12-13-P2-R15-expiry-logical-browser.md).
+- Uvicorn graceful timeout0 tasks persists, actual browser/thread cleanup passed. No reported HTTP503/10022/10054, prior root cause unresolved. AdGuard Running unchanged,16 containers/58 images/0 dangling after. Entry local bbe0641 ahead3 remote6150a82, no credential bypass. Actual dated contracts/provider rights, long-history load remain.
+
 ## TS-02-126 — corporate guidance SSE omission and SEC fixture shared sleep (2026-12-13)
 
 - Separate reviewed guidance ledger omitted from SSE. Add internal PIT-visible checked row counts/current audience permission fingerprint matching existing query_guidance, preserve SEC/IR grant rules, metadata-only refresh/resync. Run1 SEC HTTPS readiness failed before browser; existing official_documents.time.sleep monkeypatch changes shared time module and removes harness wait. Restrict patch to scan context, no production timeout change. IR7 stages passed first run. Final3 pass/59.06s 13 stages, backend741/25.96s. [Reproduction](../../.ai-context/phases/phase-02/2026-12-13-P2-R15-guidance-logical-browser.md).
