@@ -124,12 +124,10 @@ try {
         await expect(cells.nth(7)).toHaveText(row.first_seen_at);
         await expect(cells.nth(8)).toHaveText(row.available_at);
         await expect(
-          cells
-            .nth(9)
-            .getByRole("link", {
-              name: row.source_id === "nvda_ir" ? "기업 IR 원문" : "SEC 원문",
-              exact: true,
-            }),
+          cells.nth(9).getByRole("link", {
+            name: row.source_id === "nvda_ir" ? "기업 IR 원문" : "SEC 원문",
+            exact: true,
+          }),
         ).toHaveAttribute("href", row.source_url);
         await expect(cells.nth(9)).toContainText(
           row.capture_id ? "수집 기록 연결" : "수집 기록 미연결",

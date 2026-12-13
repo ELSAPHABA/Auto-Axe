@@ -6,9 +6,8 @@ import { createInterface } from "node:readline";
 import { chromium, expect } from "@playwright/test";
 
 const input = createInterface({ input: process.stdin })[Symbol.asyncIterator]();
-const { origin, sid, other, spki, series, logicalCount, revokedId } = JSON.parse(
-  (await input.next()).value,
-);
+const { origin, sid, other, spki, series, logicalCount, revokedId } =
+  JSON.parse((await input.next()).value);
 if (!/^https:\/\/127\.0\.0\.1:\d+$/.test(origin))
   throw Error("disposable loopback origin required");
 const timeout = 25000;
@@ -26,7 +25,10 @@ async function stage(name) {
 async function contextFor(token) {
   const ctx = await browser.newContext({ serviceWorkers: "block" });
   await ctx.route("**/*", (route) =>
-    route.request().url().startsWith(origin + "/")
+    route
+      .request()
+      .url()
+      .startsWith(origin + "/")
       ? route.continue()
       : route.abort(),
   );
@@ -59,7 +61,10 @@ try {
   await cdp.send("Network.enable");
   const events = [];
   cdp.on("Network.eventSourceMessageReceived", (message) => {
-    if (message.eventName !== "market.invalidate" && message.eventName !== "resync")
+    if (
+      message.eventName !== "market.invalidate" &&
+      message.eventName !== "resync"
+    )
       return;
     events.push({ name: message.eventName, ...JSON.parse(message.data) });
   });
@@ -167,10 +172,13 @@ try {
     expect(deniedSnapshot.status).toBe(200);
     expect(deniedSnapshot.body.data).toEqual([]);
     expect(deniedSnapshot.body.meta.versions).toEqual({});
-    const representatives = [...new Map(series.map((row) => [row.source, row])).values()];
+    const representatives = [
+      ...new Map(series.map((row) => [row.source, row])).values(),
+    ];
     for (const row of representatives) {
       expect(
-        (await get(deniedPage, base + "market/" + encodeURIComponent(row.id))).status,
+        (await get(deniedPage, base + "market/" + encodeURIComponent(row.id)))
+          .status,
         row.source,
       ).toBe(403);
     }
@@ -200,7 +208,10 @@ try {
 
   await expect
     .poll(
-      () => events.some((e) => e.name === "resync" && e.reason === "authorization_changed"),
+      () =>
+        events.some(
+          (e) => e.name === "resync" && e.reason === "authorization_changed",
+        ),
       { timeout },
     )
     .toBe(true);
@@ -211,15 +222,22 @@ try {
   expect(remaining.status).toBe(200);
   expect(remaining.body.meta.versions[revokedId]).toBeUndefined();
   for (const row of series.filter((r) => r.id !== revokedId)) {
-    expect(remaining.body.data.find((p) => p.series_id === row.id).value).toBe(row.second);
-    await expect(valueNode(row), row.id).toHaveText(row.second + row.unit, { timeout });
+    expect(remaining.body.data.find((p) => p.series_id === row.id).value).toBe(
+      row.second,
+    );
+    await expect(valueNode(row), row.id).toHaveText(row.second + row.unit, {
+      timeout,
+    });
   }
   expect((await get(page, base + "market/" + revokedId)).status).toBe(403);
   await stage("SOURCE_REVOKED");
 
   await expect
     .poll(
-      () => events.some((e) => e.name === "resync" && e.reason === "authority_unavailable"),
+      () =>
+        events.some(
+          (e) => e.name === "resync" && e.reason === "authority_unavailable",
+        ),
       { timeout },
     )
     .toBe(true);

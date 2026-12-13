@@ -2,6 +2,8 @@
 
 ## TS-02-130 — frontend CI format check failure (2026-12-13)
 
+- Repair follow-up 21:32 KST: five named scripts formatted with repository Prettier; independent original-blob formatter output exact 5/5, node syntax/diff check pass. Native full chain session37989 exit0, generated contracts unchanged, typecheck/lint/full format pass, Vitest54/11 files/23.31s, build10.79s, Playwright fixture4/4/16.4s. Vite bundle warnings and fixture preview strategy proxy ECONNREFUSED (no real backend) retained, not a failing assertion. No CI gate change. Hosted result on new commit must be checked separately. [Repair log](../../.ai-context/phases/phase-02/2026-12-13-P2-R15-ci-normalization.md).
+
 - Re-entry audit of exact remote `e431bea`: GitHub #181–185 actual frontend logs show `pnpm typecheck && pnpm lint && pnpm format:check && pnpm test && pnpm build` stops at Prettier exit1; no test/build/E2E result for those frontend jobs. #181/182 two files, #183 four, #184/185 five. Native Windows pnpm12.9.1 `pnpm format:check` session80513 exit1 independently reproduces current five `apps/web/tests/{market-real,r15-equity,r15-guidance,r15-oil-selection,r15-populated-scalar}.mjs`. Earlier local focused format/lint/build results are not a full current gate. Exact failure is formatting, not yet a runtime failure. No fix or retry during initial audit; next format only named scripts, review diff, full frontend chain/E2E and exact-commit hosted CI; keep CI and security gates intact. [Audit](../../.ai-context/phases/phase-02/2026-12-13-reentry-audit.md), [run #185](https://github.com/ELSAPHABA/Auto-Axe/actions/runs/49107965678). Phase2 VALIDATION_PENDING.
 
 ## TS-02-129 — SEIBro receipt/adapter SSE omission and selector timeout (2026-12-13)
