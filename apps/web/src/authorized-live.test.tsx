@@ -1,11 +1,13 @@
 import { act, cleanup, renderHook } from "@testing-library/react";
 import {
+  isCancelledError,
   QueryClient,
   QueryClientProvider,
   useQuery,
 } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { afterEach, expect, test, vi } from "vitest";
+import { getAuthorizedSnapshot } from "./api";
 import { marketEvent, useAuthorizedStream } from "./authorized-live";
 
 const envelope = { schema_version: 1, mode: "market_read" };
@@ -324,6 +326,131 @@ test("mixed scalar and review invalidations during slow REST refresh are not los
     await act(async () => releases.splice(0).forEach((release) => release()));
     await advance(200);
     expect(load.mock.calls).toHaveLength(calls);
+  } finally {
+    hook.unmount();
+    client.clear();
+  }
+});
+
+test("temporary market authority outage purges old data and requires fresh ready snapshot", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("EventSource", SyntheticStream);
+  let marketAvailable = true;
+  let version = 1;
+  let holdSession = false;
+  let releaseSession: (() => void) | undefined;
+  let releaseOldSnapshot: (() => void) | undefined;
+  let holdOldSnapshot = false;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string) => {
+      if (url.includes("/auth/session")) {
+        if (holdSession)
+          await new Promise<void>((resolve) => {
+            releaseSession = resolve;
+          });
+        return {
+          ok: true,
+          json: async () => ({ meta: { authenticated: true } }),
+        };
+      }
+      const captured = version;
+      const available = marketAvailable;
+      if (holdOldSnapshot) {
+        holdOldSnapshot = false;
+        await new Promise<void>((resolve) => {
+          releaseOldSnapshot = resolve;
+        });
+      }
+      return {
+        ok: available,
+        status: available ? 200 : 503,
+        json: async () => ({
+          data: [],
+          meta: { ...envelope, versions: { VIX: captured } },
+        }),
+      };
+    }),
+  );
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  client.setQueryData(["auth", "session"], true);
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+  );
+  const hook = renderHook(() => useAuthorizedStream(), { wrapper });
+  const advance = async (ms: number) =>
+    act(async () => {
+      await vi.advanceTimersByTimeAsync(ms);
+    });
+  const key = ["authorized", "snapshot", "market_read"];
+  let cancelled: unknown;
+  try {
+    await advance(1);
+    const first = SyntheticStream.instances[0]!;
+    await act(async () => first.emit("ready"));
+    await advance(200);
+    expect(hook.result.current).toBe("ready");
+    expect(client.getQueryData(key)).toMatchObject({
+      meta: { versions: { VIX: 1 } },
+    });
+    holdOldSnapshot = true;
+    await act(async () => {
+      void client
+        .fetchQuery({
+          queryKey: key,
+          queryFn: getAuthorizedSnapshot,
+          staleTime: 0,
+        })
+        .catch((error: unknown) => {
+          cancelled = error;
+        });
+    });
+    await advance(1);
+    expect(releaseOldSnapshot).toBeDefined();
+    marketAvailable = false;
+    holdSession = true;
+    await act(async () =>
+      first.emit("resync", { reason: "authority_unavailable" }),
+    );
+    await advance(10);
+    expect(hook.result.current).toBe("stale");
+    expect(client.getQueryData(key)).toBeUndefined();
+    expect(releaseSession).toBeDefined();
+    expect(isCancelledError(cancelled)).toBe(true);
+    await act(async () => releaseOldSnapshot?.());
+    await advance(10);
+    expect(client.getQueryData(key)).toBeUndefined();
+    // Identity is still valid, but the market DB is not. A ready stream
+    // cannot restore a normal view without a successful REST snapshot.
+    holdSession = false;
+    await act(async () => releaseSession?.());
+    await advance(20);
+    const second = SyntheticStream.instances[1]!;
+    expect(second).toBeDefined();
+    expect(hook.result.current).not.toBe("ready");
+    await act(async () => second.emit("ready"));
+    await advance(20);
+    expect(second.close).toHaveBeenCalled();
+    expect(hook.result.current).not.toBe("ready");
+    expect(client.getQueryData(key)).toBeUndefined();
+    version = 5;
+    marketAvailable = true;
+    await advance(3001);
+    const recovered = SyntheticStream.instances[2]!;
+    expect(recovered).toBeDefined();
+    await act(async () => recovered.emit("ready"));
+    await advance(200);
+    expect(hook.result.current).toBe("ready");
+    expect(client.getQueryData(key)).toMatchObject({
+      meta: { versions: { VIX: 5 } },
+    });
+    await act(async () =>
+      first.emit("resync", { reason: "authority_unavailable" }),
+    );
+    await advance(20);
+    expect(hook.result.current).toBe("ready");
   } finally {
     hook.unmount();
     client.clear();
