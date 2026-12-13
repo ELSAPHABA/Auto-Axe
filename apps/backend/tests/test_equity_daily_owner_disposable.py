@@ -1,7 +1,9 @@
 """R03: fixture HTTP + real disposable ledger + authenticated equity read."""
 
 import asyncio
+import os
 import secrets
+from contextlib import ExitStack
 from dataclasses import replace
 from datetime import UTC, datetime, time, timedelta
 from decimal import Decimal
@@ -11,14 +13,17 @@ import httpx
 import psycopg
 import pytest
 from fastapi.testclient import TestClient
+from r15_selection_browser import selection_browser
 from testcontainers.postgres import PostgresContainer
 
 from autoaxe.adapters import equity_yahoo
+from autoaxe.adapters.authorized_dashboard import changes, read_snapshot
 from autoaxe.adapters.equity_http import ApprovedHTTP
 from autoaxe.application import equity_worker
 from autoaxe.domain import equity_price
 from autoaxe.domain.equity_cache import expected_sessions
 from autoaxe.domain.equity_calendar import ReviewedCalendar, YearSchedule, load_calendar
+from autoaxe.domain.equity_samples import fundamentals_candidate
 from autoaxe.domain.market import Candidate, Quality
 from autoaxe.domain.types import utc_string
 from autoaxe.domain.volume import NEW_YORK, SYMBOLS
@@ -33,8 +38,13 @@ EVIDENCE = "R03 isolated HTTP and regular-price fixtures; no provider entitlemen
 
 
 @pytest.mark.integration
-def test_equity_daily_volume_and_regular_price_owner_e2e(monkeypatch):
+def test_equity_daily_volume_and_regular_price_owner_e2e(monkeypatch, tmp_path):
+    browser_enabled = os.getenv("AUTOAXE_R15_EQUITY_BROWSER") == "1"
+    for key in tuple(os.environ):
+        if key.startswith("AUTOAXE_"):
+            monkeypatch.delenv(key)
     monkeypatch.setenv("AUTOAXE_DISPOSABLE_DB", "true")
+    monkeypatch.setenv("PGCONNECT_TIMEOUT", "5")
     monkeypatch.delenv("AUTOAXE_EQUITY_CALENDAR_MANIFEST", raising=False)
     monkeypatch.delenv("AUTOAXE_EQUITY_CALENDAR_SHA256", raising=False)
     # Keep real capture/ingestion time. Extend the fixture calendar only if
@@ -171,43 +181,50 @@ def test_equity_daily_volume_and_regular_price_owner_e2e(monkeypatch):
                         evidence=EVIDENCE,
                     )
 
-            assert equity_worker.run_daily(writer, enabled=True)
-            assert len(calls) == 3
-            assert equity_worker.run_daily(writer, enabled=True)
-            assert len(calls) == 3, "warm cache must not call HTTP"
-            assert asyncio.run(equity_worker.run_volume(writer, enabled=True, duration=3))
-            with psycopg.connect(writer) as conn:
-                for symbol in SYMBOLS:
-                    sid = symbol + "_REGULAR_PRICE"
-                    with pytest.raises(PermissionDenied):
-                        gate(conn, sid, "trading")
-                    day = days[symbol][-1]
-                    at = datetime.combine(day, time(12), NEW_YORK).astimezone(UTC)
-                    now = datetime.now(UTC)
-                    ingest(
-                        conn,
-                        Candidate(
-                            sid,
-                            utc_string(at),
-                            "123",
-                            at,
-                            now,
-                            now,
-                            Quality.VALID,
-                            {
-                                "venue": equity_price.VENUES[symbol],
-                                "currency": "USD",
-                                "price_basis": "unadjusted",
-                                "session_date": day.isoformat(),
-                                "calendar_version": calendar.year(symbol, day).version,
-                                "source_time_verified": True,
-                                "regular_session_verified": True,
-                                "halted": False,
-                                "invalidated": False,
-                                "provider_evidence": EVIDENCE,
-                            },
-                        ),
-                    )
+            quotes = {}
+
+            def populate():
+                assert equity_worker.run_daily(writer, enabled=True)
+                assert len(calls) == 3
+                assert equity_worker.run_daily(writer, enabled=True)
+                assert len(calls) == 3, "warm cache must not call HTTP"
+                assert asyncio.run(equity_worker.run_volume(writer, enabled=True, duration=3))
+                with psycopg.connect(writer) as conn:
+                    for symbol in SYMBOLS:
+                        sid = symbol + "_REGULAR_PRICE"
+                        with pytest.raises(PermissionDenied):
+                            gate(conn, sid, "trading")
+                        day = days[symbol][-1]
+                        at = datetime.combine(day, time(11), NEW_YORK).astimezone(UTC)
+                        now = min(
+                            datetime.now(UTC),
+                            conn.execute("SELECT clock_timestamp()").fetchone()[0],
+                        )
+                        for offset, price in ((0, "122"), (1, "123")):
+                            stamp = at + timedelta(minutes=offset)
+                            item = Candidate(
+                                sid,
+                                utc_string(stamp),
+                                price,
+                                stamp,
+                                now,
+                                now,
+                                Quality.VALID,
+                                {
+                                    "venue": equity_price.VENUES[symbol],
+                                    "currency": "USD",
+                                    "price_basis": "unadjusted",
+                                    "session_date": day.isoformat(),
+                                    "calendar_version": calendar.year(symbol, day).version,
+                                    "source_time_verified": True,
+                                    "regular_session_verified": True,
+                                    "halted": False,
+                                    "invalidated": False,
+                                    "provider_evidence": EVIDENCE,
+                                },
+                            )
+                            assert ingest(conn, item)[1:] == (1, True)
+                            quotes[symbol] = item
 
             issuer = "https://idp.example.test/realms/fixture"
             owner, other = issuer + "|r03-owner", issuer + "|r03-other"
@@ -229,11 +246,45 @@ def test_equity_daily_volume_and_regular_price_owner_e2e(monkeypatch):
             monkeypatch.setenv("AUTOAXE_APP_RUNTIME_DSN", app)
             monkeypatch.setenv("AUTOAXE_MARKET_READ_DSN", reader)
             prefix = "/api/v1/dashboard/authorized/market/"
-            with TestClient(create_app(), base_url="https://testserver") as api:
+            with (
+                TestClient(create_app(), base_url="https://testserver") as api,
+                ExitStack() as stack,
+            ):
                 assert api.get(prefix + "NVDA_DAILY_OHLCV").status_code == 401
+                check = (
+                    stack.enter_context(
+                        selection_browser(
+                            monkeypatch,
+                            tmp_path,
+                            session,
+                            label="EQUITY",
+                            script="r15-equity.mjs",
+                            stage_timeout=100,
+                        )
+                    )
+                    if browser_enabled
+                    else lambda *a, **kw: None
+                )
+                ids = [
+                    symbol + suffix
+                    for symbol in SYMBOLS
+                    for suffix in ("_DAILY_OHLCV", "_FUNDAMENTALS", "_REGULAR_PRICE")
+                ]
+                empty = read_snapshot(session, "equity-fixture", touch=False)
+                assert all(empty.snapshot.meta.versions[sid] == 0 for sid in ids)
+                check("EMPTY", [{"id": sid} for sid in ids])
+                populate()
+                populated = read_snapshot(session, "equity-fixture", touch=False, previous=empty)
+                assert "replay_overflow" in changes(empty, populated)[0]
+                check(
+                    "POPULATED",
+                    [{"id": sid, "version": populated.snapshot.meta.versions[sid]} for sid in ids],
+                )
                 api.cookies.set("__Host-autoaxe-sid", other_session)
                 assert api.get(prefix + "NVDA_DAILY_OHLCV").status_code == 403
                 assert api.get(prefix + "NVDA_REGULAR_PRICE").status_code == 403
+                for sid in ids:
+                    assert api.get(prefix + sid).status_code == 403
                 assert not any(
                     p["series_id"].endswith("_REGULAR_PRICE")
                     for p in api.get("/api/v1/dashboard/authorized/snapshot").json()["data"]
@@ -273,6 +324,7 @@ def test_equity_daily_volume_and_regular_price_owner_e2e(monkeypatch):
                         assert bar["features"][f"LOW_{n}D"] == str(first + 199 - n)
                     assert read(symbol + "_DAILY_OHLCV", as_of="2024-01-01T00:00:00Z") == []
                     assert read(symbol + "_REGULAR_PRICE")[0]["value"] == "123"
+                    assert [p["value"] for p in read(symbol + "_REGULAR_PRICE")] == ["123", "122"]
                     samples = read("US_STOCK_DAILY_CUM_VOLUME_1S_" + symbol)
                     assert len(samples) >= 2
                     assert all(
@@ -285,23 +337,60 @@ def test_equity_daily_volume_and_regular_price_owner_e2e(monkeypatch):
                         if symbol == "NVDA"
                         else dict.fromkeys(("per_ttm", "per_forward", "pbr", "roe_ratio"))
                     )
-
-                cutoff = datetime.now(UTC)
+                for sid in ids:
+                    assert read(sid, as_of=utc_string(empty.snapshot.meta.as_of)) == []
                 with psycopg.connect(writer) as conn:
-                    now = datetime.now(UTC)
+                    for sid in ids:
+                        for action in ("trading", "redistribution"):
+                            with pytest.raises(PermissionDenied):
+                                gate(conn, sid, action)
+
+                cutoff = read_snapshot(session, "equity-fixture", touch=False).snapshot.meta.as_of
+                with psycopg.connect(writer) as conn:
+                    now = min(
+                        datetime.now(UTC), conn.execute("SELECT clock_timestamp()").fetchone()[0]
+                    )
                     version = gate(conn, "NVDA_DAILY_OHLCV")["permission_version"]
-                    latest = max(
-                        equity_worker._local_bars(conn, "NVDA_DAILY_OHLCV", now, version),
-                        key=lambda x: x.key,
-                    )
-                    ingest(
-                        conn,
-                        replace(
-                            latest,
-                            metadata={**latest.metadata, "invalidated": True},
-                            available_at=now,
-                        ),
-                    )
+                    for symbol in SYMBOLS:
+                        latest = max(
+                            equity_worker._local_bars(conn, symbol + "_DAILY_OHLCV", now, version),
+                            key=lambda x: x.key,
+                        )
+                        assert ingest(
+                            conn,
+                            replace(
+                                latest,
+                                metadata={**latest.metadata, "invalidated": True},
+                                available_at=now,
+                            ),
+                        )[1:] == (2, True)
+                        quote = quotes[symbol]
+                        assert ingest(
+                            conn,
+                            replace(
+                                quote,
+                                value=None,
+                                quality=Quality.UNKNOWN,
+                                received_at=now,
+                                available_at=now,
+                                metadata={**quote.metadata, "invalidated": True},
+                            ),
+                        )[1:] == (2, True)
+                        revised = fundamentals_candidate(
+                            symbol,
+                            {
+                                "trailingPE": "30",
+                                "forwardPE": "22",
+                                "priceToBook": "6",
+                                "returnOnEquity": "0.25",
+                            },
+                            now,
+                        )
+                        assert ingest(conn, revised)[1:] == (1, True)
+                changed = read_snapshot(session, "equity-fixture", touch=False, previous=populated)
+                versions = [(sid, populated.snapshot.meta.versions[sid] + 1) for sid in ids]
+                assert all(pair in changed.replay for pair in versions)
+                check("REVISED", [{"id": sid} for sid in ids], invalidations=versions)
                 invalid = read("NVDA_DAILY_OHLCV")[0]
                 assert (
                     invalid["revision"] == 2 and invalid["bar"] is None and invalid["value"] is None
@@ -314,6 +403,23 @@ def test_equity_daily_volume_and_regular_price_owner_e2e(monkeypatch):
                 assert current["value"] is None and current["quality"] == "unknown"
                 prior = read("NVDA_DAILY_OHLCV", as_of=utc_string(cutoff))[0]
                 assert prior["revision"] == 1 and prior["bar"]["close"] == "299"
+                for symbol in SYMBOLS:
+                    assert read(symbol + "_DAILY_OHLCV")[0]["bar"] is None
+                    assert (
+                        read(symbol + "_DAILY_OHLCV", as_of=utc_string(cutoff))[0]["bar"]
+                        is not None
+                    )
+                    assert read(symbol + "_REGULAR_PRICE")[0]["value"] is None
+                    assert (
+                        read(symbol + "_REGULAR_PRICE", as_of=utc_string(cutoff))[0]["value"]
+                        == "123"
+                    )
+                    assert read(symbol + "_FUNDAMENTALS")[0]["fundamentals"]["per_ttm"] == (
+                        "30" if symbol == "NVDA" else None
+                    )
+                    assert read(symbol + "_FUNDAMENTALS", as_of=utc_string(cutoff))[0][
+                        "fundamentals"
+                    ]["per_ttm"] == ("25" if symbol == "NVDA" else None)
                 # Rotating the private quote grant cannot expose older versions.
                 with psycopg.connect(admin, dbname="autoaxe_market") as conn:
                     set_permission(
@@ -333,6 +439,24 @@ def test_equity_daily_volume_and_regular_price_owner_e2e(monkeypatch):
                     assert response.status_code == 200
                     point = next(p for p in response.json()["data"] if p["series_id"] == sid)
                     assert point["value"] is None and point["quality"] == "no_data"
+                check(
+                    "PRICE_GRANT_ROTATED",
+                    [{"id": s + "_REGULAR_PRICE"} for s in SYMBOLS],
+                    resync="authorization_changed",
+                )
+                with psycopg.connect(admin, dbname="autoaxe_market") as conn:
+                    for source in ("yfinance", "yfinance_equity_price"):
+                        set_permission(
+                            conn,
+                            source,
+                            approved=False,
+                            fetch=False,
+                            storage=False,
+                            evidence=EVIDENCE,
+                        )
+                check("REVOKED", [{"id": sid} for sid in ids], resync="authorization_changed")
+                for sid in ids:
+                    assert api.get(prefix + sid).status_code == 403
             print(
                 "R03_EQUITY_FIXTURE_E2E 400 bars; 3 HTTP fixtures; cache zero-fetch; owner API",
                 flush=True,

@@ -23,7 +23,9 @@ from autoaxe.entrypoints.api import create_app
 
 
 @contextmanager
-def selection_browser(monkeypatch, tmp_path, session, *, label="OIL"):
+def selection_browser(
+    monkeypatch, tmp_path, session, *, label="OIL", script="r15-oil-selection.mjs", stage_timeout=45
+):
     web = Path(__file__).resolve().parents[3] / "apps/web"
     assert (web / "dist/index.html").is_file(), "run pnpm --dir apps/web build first"
     _, certfile, keyfile, *_ = broker_certificates(tmp_path)
@@ -64,7 +66,7 @@ def selection_browser(monkeypatch, tmp_path, session, *, label="OIL"):
             else:
                 pytest.fail("disposable HTTPS server not ready")
             proc = subprocess.Popen(
-                ["node", "tests/r15-oil-selection.mjs"],
+                ["node", "tests/" + script],
                 cwd=web,
                 env={k: v for k, v in os.environ.items() if not k.startswith("AUTOAXE_")},
                 stdin=subprocess.PIPE,
@@ -107,7 +109,7 @@ def selection_browser(monkeypatch, tmp_path, session, *, label="OIL"):
                     }
                 )
                 try:
-                    result = output.get(timeout=45)
+                    result = output.get(timeout=stage_timeout)
                 except queue.Empty:
                     pytest.fail(f"{label} browser stage timeout: {stage}")
                 assert result == stage, (

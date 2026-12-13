@@ -1,5 +1,10 @@
 # Phase 2 트러블슈팅
 
+## TS-02-123 — structured equity bulk replay and clean scoped browser execution (2026-12-13)
+
+- 400 initial daily bars exceed 256 replay bound across DB before/after snapshots; assert replay_overflow. Browser commits/polls may split by symbol, so exact head invalidations or explicit overflow plus synchronized snapshot accepted; actual alternative not logged. Subsequent exact six versioned invalidations required. First run1 pass/56.03s; backend23/web7 pass. No production change/timeout or security weakening. [Scope and reproduction](../../.ai-context/phases/phase-02/2026-12-13-P2-R15-equity-browser.md).
+- No reported Uvicorn timeout, HTTP503 or Win10022/10054 in this execution; child/thread cleanup passed. Prior intermittent issues remain open. AdGuard Running/3 unchanged,16 containers/58 unique images/0 dangling after. Local ahead2 on entry, remote120bd90; previous authentication failure remains current. No actual provider, Linux or hosted CI proof.
+
 ## TS-02-122 — Treasury fixture grant resync versus ordinary invalidation (2026-12-13)
 
 - First special-panel run1 failed/58.74s after revised display/PIT, because newly approved Treasury changed authorization fingerprint and SSE emitted terminal authorization_changed, not ordinary invalidate expected by harness. Move Treasury fixture grant before baseline; preserve later observation/health change and exact native invalidation checks, no production change or timeout relaxation. Final1 pass/53.43s eight stages including fallback/recovery and all five current-grant fences. [Reproduction](../../.ai-context/phases/phase-02/2026-12-13-P2-R15-special-panels-browser.md).
