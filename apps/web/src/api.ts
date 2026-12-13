@@ -25,6 +25,29 @@ export type SeibroPage =
   paths["/api/v1/dashboard/authorized/seibro"]["get"]["responses"][200]["content"]["application/json"];
 export type CnnGraphPage =
   paths["/api/v1/dashboard/authorized/cnn"]["get"]["responses"][200]["content"]["application/json"];
+export type ManualReferencePage =
+  paths["/api/v1/dashboard/authorized/manual/{series_id}"]["get"]["responses"][200]["content"]["application/json"];
+
+export async function getManualReference(
+  series: string,
+): Promise<ManualReferencePage> {
+  const response = await fetch(
+    "/api/v1/dashboard/authorized/manual/" + encodeURIComponent(series),
+    {
+      credentials: "same-origin",
+      cache: "no-store",
+    },
+  );
+  if (!response.ok) throw new Error("수동 검수 자료 조회 불가");
+  const result = (await response.json()) as ManualReferencePage;
+  if (
+    !Array.isArray(result.data) ||
+    result.meta.series_id !== series ||
+    result.data.some((row) => row.details.kind !== series)
+  )
+    throw new Error("수동 자료 계약 불일치");
+  return result;
+}
 
 export async function getCnnGraphs(): Promise<CnnGraphPage> {
   const response = await fetch("/api/v1/dashboard/authorized/cnn", {

@@ -55,6 +55,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/dashboard/authorized/manual/{series_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Manual Reference */
+        get: operations["getAuthorizedManualReference"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/dashboard/authorized/market/{series_id}": {
         parameters: {
             query?: never;
@@ -1241,6 +1258,35 @@ export interface components {
             /** Node Id */
             node_id: string;
         };
+        /** Consensus */
+        Consensus: {
+            /** Analyst Count */
+            analyst_count: number | null;
+            /** Currency */
+            currency: string;
+            /**
+             * Fiscal Quarter
+             * @enum {string}
+             */
+            fiscal_quarter: "Q1" | "Q2" | "Q3" | "Q4" | "FY";
+            /** Fiscal Year */
+            fiscal_year: number;
+            /** Forecast Eps */
+            forecast_eps: string | null;
+            /** Forecast Revenue */
+            forecast_revenue: string | null;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "EARNINGS_CONSENSUS";
+            /** Record Key */
+            record_key: string;
+            /** Survey Date */
+            survey_date: string;
+            /** Ticker */
+            ticker: string;
+        };
         /** ControlNode */
         ControlNode: {
             config: components["schemas"]["Empty"];
@@ -1521,6 +1567,28 @@ export interface components {
             /** Expected Revision */
             expected_revision: number;
         };
+        /** EconomicForecast */
+        EconomicForecast: {
+            /** Forecast */
+            forecast: string;
+            /** Indicator */
+            indicator: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "ECONOMIC_FORECAST";
+            /** Record Key */
+            record_key: string;
+            /** Reference Period */
+            reference_period: string;
+            /** Survey At */
+            survey_at: string | null;
+            /** Survey Date */
+            survey_date: string;
+            /** Unit */
+            unit: string;
+        };
         /** Edge */
         Edge: {
             /** Edge Id */
@@ -1639,6 +1707,36 @@ export interface components {
             /** Source Scope */
             source_scope?: string | null;
         };
+        /** ExpirationException */
+        ExpirationException: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "EXPIRATION_EXCEPTION";
+            /** Last Trade At */
+            last_trade_at: string | null;
+            /** Last Trade Date */
+            last_trade_date: string | null;
+            /** Nominal Expiry Date */
+            nominal_expiry_date: string;
+            /** Processing At */
+            processing_at: string | null;
+            /** Processing Date */
+            processing_date: string | null;
+            /** Product */
+            product: string;
+            /** Reason */
+            reason: string;
+            /** Record Key */
+            record_key: string;
+            /** Settlement At */
+            settlement_at: string | null;
+            /** Settlement Date */
+            settlement_date: string | null;
+            /** Venue */
+            venue: string;
+        };
         /** ExpiryCalendarResponse */
         ExpiryCalendarResponse: {
             /** Evidence */
@@ -1756,6 +1854,27 @@ export interface components {
             session_date: string | null;
             /** Trading Days To Session */
             trading_days_to_session?: number | null;
+        };
+        /** FamilyProof */
+        FamilyProof: {
+            /** Contract Ref */
+            contract_ref: string | null;
+            /** Evidence Ref */
+            evidence_ref: string;
+            /** Family Coverage */
+            family_coverage: boolean;
+            /**
+             * Source Id
+             * @enum {string}
+             */
+            source_id: "occ" | "cme" | "cboe_expiry";
+            /** Source Url */
+            source_url: string;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "YES" | "NO" | "UNKNOWN";
         };
         /**
          * FamilyState
@@ -2452,6 +2571,44 @@ export interface components {
             /** Weight Coverage */
             weight_coverage: string;
         };
+        /** GuidanceException */
+        GuidanceException: {
+            /**
+             * Accounting
+             * @enum {string}
+             */
+            accounting: "GAAP" | "ADJUSTED" | "UNKNOWN";
+            /**
+             * Fiscal Quarter
+             * @enum {string}
+             */
+            fiscal_quarter: "Q1" | "Q2" | "Q3" | "Q4" | "FY";
+            /** Fiscal Year */
+            fiscal_year: number;
+            /** High */
+            high: string | null;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "EARNINGS_GUIDANCE_EXCEPTION";
+            /** Low */
+            low: string | null;
+            /** Metric */
+            metric: string;
+            /** Published At */
+            published_at: string | null;
+            /** Published Date */
+            published_date: string | null;
+            /** Record Key */
+            record_key: string;
+            /** Review Reason */
+            review_reason: string;
+            /** Ticker */
+            ticker: string;
+            /** Unit */
+            unit: string;
+        };
         /** GuidanceMeta */
         GuidanceMeta: {
             /**
@@ -2990,6 +3147,52 @@ export interface components {
              * @enum {string}
              */
             node_type: "controlled_loop";
+        };
+        /** ManualMeta */
+        ManualMeta: {
+            /**
+             * As Of
+             * Format: date-time
+             */
+            as_of: string;
+            /** Request Id */
+            request_id: string;
+            /** Series Id */
+            series_id: string;
+        };
+        /** ManualPage */
+        ManualPage: {
+            /** Data */
+            data: components["schemas"]["ManualReference"][];
+            meta: components["schemas"]["ManualMeta"];
+        };
+        /** ManualReference */
+        ManualReference: {
+            /**
+             * Available At
+             * Format: date-time
+             */
+            available_at: string;
+            /** Details */
+            details: components["schemas"]["Consensus"] | components["schemas"]["GuidanceException"] | components["schemas"]["WitchingVerification"] | components["schemas"]["ExpirationException"] | components["schemas"]["EconomicForecast"];
+            /** Event Key */
+            event_key: string;
+            /**
+             * Received At
+             * Format: date-time
+             */
+            received_at: string;
+            /**
+             * Reviewed At
+             * Format: date-time
+             */
+            reviewed_at: string;
+            /** Revision */
+            revision: number;
+            /** Source Event At */
+            source_event_at: string | null;
+            /** Source Url */
+            source_url: string;
         };
         /** MarketMeta */
         MarketMeta: {
@@ -4628,6 +4831,22 @@ export interface components {
          * @enum {string}
          */
         Witching: "TRIPLE_WITCHING" | "QUADRUPLE_WITCHING" | "PENDING_VERIFICATION" | "NONE";
+        /** WitchingVerification */
+        WitchingVerification: {
+            /** Families */
+            families: {
+                [key: string]: components["schemas"]["FamilyProof"];
+            };
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "US_EQUITY_WITCHING_VERIFY";
+            /** Record Key */
+            record_key: string;
+            /** Session Date Et */
+            session_date_et: string;
+        };
         /** WorkflowConditionConfig */
         WorkflowConditionConfig: {
             /** Approval Hash */
@@ -4750,6 +4969,42 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CnnGraphPage"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    getAuthorizedManualReference: {
+        parameters: {
+            query?: {
+                as_of?: string | null;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                series_id: string;
+            };
+            cookie?: {
+                "__Host-autoaxe-sid"?: string | null;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ManualPage"];
                 };
             };
             /** @description Validation Error */

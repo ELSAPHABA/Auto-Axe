@@ -1,5 +1,10 @@
 # Phase 2 트러블슈팅
 
+## TS-02-124 — missing typed manual read contract and browser harness navigation (2026-12-13)
+
+- Catalog registered five typed manual IDs but CSV saved reported_value opaque string; no dedicated reviewed typed query. Implement strict discriminator/Decimal/date/family/URL validation, existing immutable review and private current-grant PIT read, five panels, review-only refresh; preserve official ledgers, deny trading/redistribution and legacy unstructured auto-promotion. New contract documented; no migration/deployment. Run1 1 fail/1 pass/40.82s at EMPTY, likely loading-versus-pagination assumption (initial error head truncated); wait actual card. Run2 1 fail/1 pass/23.13s duplicate navigation link strict mode; scope to nav and separate loading from empty. Final2 pass/59.31s eight stages. Full backend nonintegration741/web54, build/lint/schema/mypy/ruff pass. [Reproduction](../../.ai-context/phases/phase-02/2026-12-13-P2-R15-typed-manual-browser.md).
+- Run2 Win10022 Proactor connection_lost and Uvicorn graceful timeout, final shutdown timeout0 tasks persists, child/thread join pass; no final 503/10054/10022 reported. Cause not established. AdGuard Running unchanged; 16 containers/58 unique images/0 dangling after. Entry local ahead3, during work remote6150a82 matched local; no credential bypass. No actual provider verification or Phase2 exit.
+
 ## TS-02-123 — structured equity bulk replay and clean scoped browser execution (2026-12-13)
 
 - 400 initial daily bars exceed 256 replay bound across DB before/after snapshots; assert replay_overflow. Browser commits/polls may split by symbol, so exact head invalidations or explicit overflow plus synchronized snapshot accepted; actual alternative not logged. Subsequent exact six versioned invalidations required. First run1 pass/56.03s; backend23/web7 pass. No production change/timeout or security weakening. [Scope and reproduction](../../.ai-context/phases/phase-02/2026-12-13-P2-R15-equity-browser.md).

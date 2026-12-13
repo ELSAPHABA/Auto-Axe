@@ -26,6 +26,7 @@ from starlette.types import Receive, Scope, Send
 from autoaxe.adapters.contracts import Contract, Identifier, UtcTime
 from autoaxe.domain.catalog import catalog
 from autoaxe.domain.equity_cache import displayable_daily
+from autoaxe.domain.manual_typed import TYPED_MANUAL
 from autoaxe.domain.market import YAHOO_DELAYED_BAR_IDS, yahoo_treasury_display_quality
 from autoaxe.domain.owner_access import PRIVATE_MARKET_SOURCES, is_configured_owner
 from autoaxe.entrypoints.auth import SESSION_COOKIE
@@ -87,6 +88,7 @@ class SnapshotState:
     authority: tuple[str, int, bool]
     permissions: dict[str, int]
     replay: tuple[tuple[str, int], ...] | None = None
+    manual_review_count: int = 0
 
 
 def read_snapshot(
@@ -207,6 +209,23 @@ def read_snapshot(
                             )
                         else:
                             replay = ()
+                # Reviews are append-only and do not increment observation
+                # versions. A metadata-only refresh keeps private panels fresh.
+                manual_review_count = 0
+                manual_ids = [r["series_id"] for r in rows if r["series_id"] in TYPED_MANUAL]
+                if manual_ids:
+                    review_count = market.execute(
+                        """SELECT count(*) FROM market.manual_reviews m
+                        JOIN market.observations o USING(observation_id)
+                        JOIN catalog.series s ON s.series_id=o.series_id
+                        JOIN catalog.source_registry r USING(source_id)
+                        WHERE o.series_id=ANY(%s) AND o.mapping_version=s.mapping_version
+                        AND o.permission_version=r.permission_version AND m.reviewed_at<=%s
+                        AND o.available_at<=%s AND o.ingested_at<=%s""",
+                        (manual_ids, as_of, as_of, as_of),
+                    ).fetchone()
+                    assert review_count is not None
+                    manual_review_count = review_count[0]
         points: list[SnapshotPoint] = []
         permissions: dict[str, int] = {}
         for row in rows:
@@ -220,6 +239,8 @@ def read_snapshot(
                 continue
             quality = row["quality"] or "no_data"
             value = row["value"]
+            if series_id in TYPED_MANUAL:
+                value = None
             if (
                 series_id.endswith("_DAILY_OHLCV")
                 and value is not None
@@ -324,6 +345,7 @@ def read_snapshot(
             (grant.session_hash, grant.auth_version, private),
             permissions,
             replay,
+            manual_review_count,
         )
     except (PermissionError, UnicodeError) as exc:
         raise HTTPException(401, "session invalid or insufficient scope") from exc
@@ -375,6 +397,7 @@ def changes(old: SnapshotState, new: SnapshotState) -> list[str]:
         old.snapshot.data != new.snapshot.data
         or old.snapshot.meta.oil_selected != new.snapshot.meta.oil_selected
         or old.snapshot.meta.two_year_selected != new.snapshot.meta.two_year_selected
+        or old.manual_review_count != new.manual_review_count
     ):
         events.append(sse_event("market.refresh", {"schema_version": 1, "mode": "market_read"}))
     return events

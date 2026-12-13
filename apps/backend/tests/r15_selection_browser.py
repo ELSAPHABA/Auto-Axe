@@ -113,7 +113,8 @@ def selection_browser(
                 except queue.Empty:
                     pytest.fail(f"{label} browser stage timeout: {stage}")
                 assert result == stage, (
-                    f"{label} browser {stage}: {result}; {''.join(errors)[-3000:]}"
+                    f"{label} browser {stage}: {result}; {''.join(errors)[:2500]}\n"
+                    f"{''.join(errors)[-1500:]}"
                 )
                 print(f"R15_{label}_BROWSER", stage, flush=True)
 

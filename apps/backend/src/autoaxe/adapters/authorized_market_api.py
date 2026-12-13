@@ -15,6 +15,7 @@ from autoaxe.domain.catalog import catalog
 from autoaxe.domain.equity_cache import displayable_daily
 from autoaxe.domain.fedwatch import ARCHIVE_SID, archive_details, direct_capture, validate_details
 from autoaxe.domain.fedwatch import SID as FEDWATCH_SID
+from autoaxe.domain.manual_typed import TYPED_MANUAL
 from autoaxe.domain.market import YAHOO_DELAYED_BAR_IDS, yahoo_treasury_display_quality
 from autoaxe.domain.owner_access import is_configured_owner
 from autoaxe.entrypoints.auth import SESSION_COOKIE
@@ -236,6 +237,7 @@ def list_authorized_market_observations(
                 value=(
                     str(row["value"])
                     if row["value"] is not None
+                    and series_id not in TYPED_MANUAL
                     and (
                         series_id not in {"NVDA_DAILY_OHLCV", "QLD_DAILY_OHLCV"}
                         or daily_bar_view(row) is not None

@@ -930,6 +930,103 @@
         "title": "ConditionSummary",
         "type": "object"
       },
+      "Consensus": {
+        "additionalProperties": false,
+        "properties": {
+          "analyst_count": {
+            "anyOf": [
+              {
+                "maximum": 100000.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Analyst Count"
+          },
+          "currency": {
+            "pattern": "^[A-Z]{3}$",
+            "title": "Currency",
+            "type": "string"
+          },
+          "fiscal_quarter": {
+            "enum": [
+              "Q1",
+              "Q2",
+              "Q3",
+              "Q4",
+              "FY"
+            ],
+            "title": "Fiscal Quarter",
+            "type": "string"
+          },
+          "fiscal_year": {
+            "maximum": 2200.0,
+            "minimum": 1900.0,
+            "title": "Fiscal Year",
+            "type": "integer"
+          },
+          "forecast_eps": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Forecast Eps"
+          },
+          "forecast_revenue": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Forecast Revenue"
+          },
+          "kind": {
+            "const": "EARNINGS_CONSENSUS",
+            "title": "Kind",
+            "type": "string"
+          },
+          "record_key": {
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Record Key",
+            "type": "string"
+          },
+          "survey_date": {
+            "title": "Survey Date",
+            "type": "string"
+          },
+          "ticker": {
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Ticker",
+            "type": "string"
+          }
+        },
+        "required": [
+          "record_key",
+          "kind",
+          "ticker",
+          "fiscal_year",
+          "fiscal_quarter",
+          "forecast_eps",
+          "forecast_revenue",
+          "currency",
+          "analyst_count",
+          "survey_date"
+        ],
+        "title": "Consensus",
+        "type": "object"
+      },
       "ControlNode": {
         "additionalProperties": false,
         "properties": {
@@ -1638,6 +1735,71 @@
         "title": "DraftSave",
         "type": "object"
       },
+      "EconomicForecast": {
+        "additionalProperties": false,
+        "properties": {
+          "forecast": {
+            "title": "Forecast",
+            "type": "string"
+          },
+          "indicator": {
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Indicator",
+            "type": "string"
+          },
+          "kind": {
+            "const": "ECONOMIC_FORECAST",
+            "title": "Kind",
+            "type": "string"
+          },
+          "record_key": {
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Record Key",
+            "type": "string"
+          },
+          "reference_period": {
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Reference Period",
+            "type": "string"
+          },
+          "survey_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Survey At"
+          },
+          "survey_date": {
+            "title": "Survey Date",
+            "type": "string"
+          },
+          "unit": {
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Unit",
+            "type": "string"
+          }
+        },
+        "required": [
+          "record_key",
+          "kind",
+          "indicator",
+          "reference_period",
+          "forecast",
+          "unit",
+          "survey_at",
+          "survey_date"
+        ],
+        "title": "EconomicForecast",
+        "type": "object"
+      },
       "Edge": {
         "additionalProperties": false,
         "properties": {
@@ -1995,6 +2157,126 @@
           "available_count"
         ],
         "title": "EventMeta",
+        "type": "object"
+      },
+      "ExpirationException": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "const": "EXPIRATION_EXCEPTION",
+            "title": "Kind",
+            "type": "string"
+          },
+          "last_trade_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Trade At"
+          },
+          "last_trade_date": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Trade Date"
+          },
+          "nominal_expiry_date": {
+            "title": "Nominal Expiry Date",
+            "type": "string"
+          },
+          "processing_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Processing At"
+          },
+          "processing_date": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Processing Date"
+          },
+          "product": {
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Product",
+            "type": "string"
+          },
+          "reason": {
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Reason",
+            "type": "string"
+          },
+          "record_key": {
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Record Key",
+            "type": "string"
+          },
+          "settlement_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Settlement At"
+          },
+          "settlement_date": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Settlement Date"
+          },
+          "venue": {
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Venue",
+            "type": "string"
+          }
+        },
+        "required": [
+          "record_key",
+          "kind",
+          "product",
+          "venue",
+          "nominal_expiry_date",
+          "last_trade_date",
+          "last_trade_at",
+          "processing_date",
+          "processing_at",
+          "settlement_date",
+          "settlement_at",
+          "reason"
+        ],
+        "title": "ExpirationException",
         "type": "object"
       },
       "ExpiryCalendarResponse": {
@@ -2412,6 +2694,67 @@
           "calendar_days_to_session"
         ],
         "title": "ExpirySessionView",
+        "type": "object"
+      },
+      "FamilyProof": {
+        "additionalProperties": false,
+        "properties": {
+          "contract_ref": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Contract Ref"
+          },
+          "evidence_ref": {
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Evidence Ref",
+            "type": "string"
+          },
+          "family_coverage": {
+            "title": "Family Coverage",
+            "type": "boolean"
+          },
+          "source_id": {
+            "enum": [
+              "occ",
+              "cme",
+              "cboe_expiry"
+            ],
+            "title": "Source Id",
+            "type": "string"
+          },
+          "source_url": {
+            "maxLength": 2048,
+            "title": "Source Url",
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "YES",
+              "NO",
+              "UNKNOWN"
+            ],
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "state",
+          "source_id",
+          "source_url",
+          "evidence_ref",
+          "contract_ref",
+          "family_coverage"
+        ],
+        "title": "FamilyProof",
         "type": "object"
       },
       "FamilyState": {
@@ -4232,6 +4575,133 @@
         "title": "GroupSnapshot",
         "type": "object"
       },
+      "GuidanceException": {
+        "additionalProperties": false,
+        "properties": {
+          "accounting": {
+            "enum": [
+              "GAAP",
+              "ADJUSTED",
+              "UNKNOWN"
+            ],
+            "title": "Accounting",
+            "type": "string"
+          },
+          "fiscal_quarter": {
+            "enum": [
+              "Q1",
+              "Q2",
+              "Q3",
+              "Q4",
+              "FY"
+            ],
+            "title": "Fiscal Quarter",
+            "type": "string"
+          },
+          "fiscal_year": {
+            "maximum": 2200.0,
+            "minimum": 1900.0,
+            "title": "Fiscal Year",
+            "type": "integer"
+          },
+          "high": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "High"
+          },
+          "kind": {
+            "const": "EARNINGS_GUIDANCE_EXCEPTION",
+            "title": "Kind",
+            "type": "string"
+          },
+          "low": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Low"
+          },
+          "metric": {
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Metric",
+            "type": "string"
+          },
+          "published_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Published At"
+          },
+          "published_date": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Published Date"
+          },
+          "record_key": {
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Record Key",
+            "type": "string"
+          },
+          "review_reason": {
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Review Reason",
+            "type": "string"
+          },
+          "ticker": {
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Ticker",
+            "type": "string"
+          },
+          "unit": {
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Unit",
+            "type": "string"
+          }
+        },
+        "required": [
+          "record_key",
+          "kind",
+          "ticker",
+          "fiscal_year",
+          "fiscal_quarter",
+          "metric",
+          "accounting",
+          "low",
+          "high",
+          "unit",
+          "published_at",
+          "published_date",
+          "review_reason"
+        ],
+        "title": "GuidanceException",
+        "type": "object"
+      },
       "GuidanceMeta": {
         "additionalProperties": false,
         "properties": {
@@ -5613,6 +6083,147 @@
           "config"
         ],
         "title": "LoopNode",
+        "type": "object"
+      },
+      "ManualMeta": {
+        "additionalProperties": false,
+        "properties": {
+          "as_of": {
+            "format": "date-time",
+            "pattern": "Z$",
+            "title": "As Of",
+            "type": "string"
+          },
+          "request_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Request Id",
+            "type": "string"
+          },
+          "series_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Series Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "request_id",
+          "series_id",
+          "as_of"
+        ],
+        "title": "ManualMeta",
+        "type": "object"
+      },
+      "ManualPage": {
+        "additionalProperties": false,
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/ManualReference"
+            },
+            "title": "Data",
+            "type": "array"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ManualMeta"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "ManualPage",
+        "type": "object"
+      },
+      "ManualReference": {
+        "additionalProperties": false,
+        "properties": {
+          "available_at": {
+            "format": "date-time",
+            "pattern": "Z$",
+            "title": "Available At",
+            "type": "string"
+          },
+          "details": {
+            "discriminator": {
+              "mapping": {
+                "EARNINGS_CONSENSUS": "#/components/schemas/Consensus",
+                "EARNINGS_GUIDANCE_EXCEPTION": "#/components/schemas/GuidanceException",
+                "ECONOMIC_FORECAST": "#/components/schemas/EconomicForecast",
+                "EXPIRATION_EXCEPTION": "#/components/schemas/ExpirationException",
+                "US_EQUITY_WITCHING_VERIFY": "#/components/schemas/WitchingVerification"
+              },
+              "propertyName": "kind"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Consensus"
+              },
+              {
+                "$ref": "#/components/schemas/GuidanceException"
+              },
+              {
+                "$ref": "#/components/schemas/WitchingVerification"
+              },
+              {
+                "$ref": "#/components/schemas/ExpirationException"
+              },
+              {
+                "$ref": "#/components/schemas/EconomicForecast"
+              }
+            ],
+            "title": "Details"
+          },
+          "event_key": {
+            "title": "Event Key",
+            "type": "string"
+          },
+          "received_at": {
+            "format": "date-time",
+            "pattern": "Z$",
+            "title": "Received At",
+            "type": "string"
+          },
+          "reviewed_at": {
+            "format": "date-time",
+            "pattern": "Z$",
+            "title": "Reviewed At",
+            "type": "string"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "source_event_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "pattern": "Z$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Event At"
+          },
+          "source_url": {
+            "title": "Source Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "event_key",
+          "revision",
+          "details",
+          "source_url",
+          "source_event_at",
+          "received_at",
+          "reviewed_at",
+          "available_at"
+        ],
+        "title": "ManualReference",
         "type": "object"
       },
       "MarketMeta": {
@@ -10357,6 +10968,41 @@
         "title": "Witching",
         "type": "string"
       },
+      "WitchingVerification": {
+        "additionalProperties": false,
+        "properties": {
+          "families": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/FamilyProof"
+            },
+            "title": "Families",
+            "type": "object"
+          },
+          "kind": {
+            "const": "US_EQUITY_WITCHING_VERIFY",
+            "title": "Kind",
+            "type": "string"
+          },
+          "record_key": {
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Record Key",
+            "type": "string"
+          },
+          "session_date_et": {
+            "title": "Session Date Et",
+            "type": "string"
+          }
+        },
+        "required": [
+          "record_key",
+          "kind",
+          "session_date_et",
+          "families"
+        ],
+        "title": "WitchingVerification",
+        "type": "object"
+      },
       "WorkflowConditionConfig": {
         "additionalProperties": false,
         "properties": {
@@ -10619,6 +11265,93 @@
           }
         },
         "summary": "Get Authorized Cnn Graphs",
+        "tags": [
+          "dashboard-authorized"
+        ]
+      }
+    },
+    "/api/v1/dashboard/authorized/manual/{series_id}": {
+      "get": {
+        "operationId": "getAuthorizedManualReference",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "series_id",
+            "required": true,
+            "schema": {
+              "title": "Series Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "as_of",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "As Of"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 100,
+              "maximum": 200,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "cookie",
+            "name": "__Host-autoaxe-sid",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "  Host-Autoaxe-Sid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManualPage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Manual Reference",
         "tags": [
           "dashboard-authorized"
         ]

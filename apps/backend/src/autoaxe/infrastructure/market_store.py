@@ -16,6 +16,7 @@ from autoaxe.domain.equity_price import validate_candidate as validate_equity_pr
 from autoaxe.domain.fedwatch import ARCHIVE_SID, ARCHIVE_SOURCE, archive_details
 from autoaxe.domain.fedwatch import SID as FEDWATCH_SID
 from autoaxe.domain.fedwatch import validate_candidate as validate_fedwatch
+from autoaxe.domain.manual_typed import TYPED_MANUAL, TYPED_MANUAL_SOURCES, validate_details
 from autoaxe.domain.market import Candidate, Quality
 from autoaxe.domain.types import utc_string
 
@@ -92,6 +93,8 @@ def seed_catalog(conn: Connection[Any]) -> None:
 def gate(conn: Connection[Any], series_id: str, action: str = "storage") -> dict[str, Any]:
     if action not in {"storage", "fetch", "redistribution", "trading"}:
         raise ValueError("unsupported action")
+    if series_id in TYPED_MANUAL and action in {"trading", "redistribution"}:
+        raise PermissionDenied("manual typed reference is private and nontrading")
     if series_id == "PENTAGON_PIZZA":
         raise PermissionDenied("retired PizzINT series")
     if series_id == "UST_2Y_NAVER":
@@ -253,6 +256,21 @@ def ingest(conn: Connection[Any], item: Candidate) -> tuple[str, int, bool]:
         raise ValueError("Toss observations must be reviewed values without source time")
     if series.source_id.startswith("manual:") and item.quality.value != "manual_unverified":
         raise ValueError("manual observation must be unverified")
+    if item.series_id in TYPED_MANUAL:
+        details = validate_details(
+            item.series_id,
+            item.metadata.get("manual_details"),
+            item.metadata.get("source_url", ""),
+            item.received_at,
+        )
+        if (
+            item.value is not None
+            or not isinstance(item.metadata.get("operator"), str)
+            or not item.metadata["operator"].strip()
+            or item.metadata.get("verification_status") != "unverified"
+            or item.key != "manual:" + canonical_sha256([item.series_id, details.record_key])
+        ):
+            raise ValueError("invalid typed manual observation")
     conn.execute(
         "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("source:" + series.source_id,)
     )
@@ -275,7 +293,7 @@ def ingest(conn: Connection[Any], item: Candidate) -> tuple[str, int, bool]:
         metadata=item.metadata,
         mapping_version=item.mapping_version,
     )
-    if item.series_id in {
+    if item.series_id in TYPED_MANUAL or item.series_id in {
         FEDWATCH_SID,
         ARCHIVE_SID,
         "WTI_YAHOO_FUTURES_HISTORY",
@@ -400,7 +418,8 @@ def set_permission(
         (source == "pizzint" and trading)
         or (source == "toss" and redistribution)
         or (
-            source in {"cme_fedwatch", ARCHIVE_SOURCE, "yfinance_equity_price"}
+            source
+            in {"cme_fedwatch", ARCHIVE_SOURCE, "yfinance_equity_price"} | TYPED_MANUAL_SOURCES
             and (trading or redistribution)
         )
     ):
@@ -527,7 +546,8 @@ def review_manual(
     if status not in ("checked", "rejected") or not reviewer.strip() or not reason.strip():
         raise ValueError("invalid review")
     row = conn.execute(
-        """SELECT o.series_id,o.quality,o.metadata FROM market.observations o
+        """SELECT o.series_id,o.quality,o.metadata,o.permission_version,o.mapping_version,
+                  o.received_at,o.available_at,o.ingested_at FROM market.observations o
         JOIN market.source_events e USING(observation_id,partition_at)
         WHERE o.observation_id=%s""",
         (observation_id,),
@@ -541,7 +561,24 @@ def review_manual(
         raise ValueError("not a manual observation")
     if row[2].get("operator") == reviewer:
         raise ValueError("self-review denied")
-    gate(conn, row[0], "storage")
+    if row[0] in TYPED_MANUAL:
+        conn.execute(
+            "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))",
+            ("source:" + catalog()[row[0]].source_id,),
+        )
+        permitted = gate(conn, row[0], "storage")
+        if row[2].get("operator", "").strip() == reviewer.strip():
+            raise ValueError("self-review denied")
+        gate(conn, row[0], "fetch")
+        if row[3] != permitted["permission_version"] or row[4] != permitted["mapping_version"]:
+            raise PermissionDenied("obsolete manual observation grant")
+        validate_details(row[0], row[2].get("manual_details"), row[2].get("source_url", ""), row[5])
+        clock = conn.execute("SELECT clock_timestamp()").fetchone()
+        assert clock is not None
+        if max(row[6], row[7]) > clock[0]:
+            raise ValueError("manual observation not yet available")
+    else:
+        gate(conn, row[0], "storage")
     review_id = str(uuid4())
     conn.execute(
         """INSERT INTO market.manual_reviews(review_id,observation_id,reviewer,status,reason)

@@ -43,6 +43,22 @@ CNN_FEAR_GREED,SENTIMENT,https://edition.cnn.com/markets/fear-and-greed,,2026-11
 - 저작권 있는 화면/원본 내용을 통째로 복제하지 않고 숫자·최소한의 메타데이터·출처 링크만 보관(사용권 확인 필수).
 - 수동 관측은 **자료를 확인한 시각 이후부터만** 백테스트에서 이용 가능. 날짜·시간이 불명확하면 PIT 전략 입력에서 제외.
 
+## 유형화된 수동 참고 자료 (5개, v1)
+
+기존 CSV 헤더를 유지한다. 위 5개 `typed` 항목의 `value` 셀에는 CSV quoting을 적용한 JSON 객체를 입력한다. `kind`는 series_id와 같아야 하며, `record_key`는 동일 자료의 수정본에 재사용하는 비어 있지 않은 식별자이다. 동일 키·내용은 중복 저장하지 않고 내용 변경은 개정으로 기록한다. 다른 종목/기간/자료에 같은 키를 재사용하지 않는다. JSON의 미확인 선택 필드는 명시적 `null`, 금액·수치는 Decimal 문자열, 일자는 `YYYY-MM-DD`, 시각은 timezone이 명시된 ISO 8601로 입력한다. 단위는 원본 기준이며 임의 환산하지 않는다. 모든 필드는 필수(결측 허용 필드도 null을 명시). 미등록 필드, 비유한 숫자, 잘못된 일자/시각, 근거 URL 오류는 거부한다.
+
+| kind | `kind`, `record_key` 외 필드 | 결측/검증 |
+|---|---|---|
+| `EARNINGS_CONSENSUS` | `ticker`, `fiscal_year`, `fiscal_quarter`(Q1~Q4/FY), `forecast_eps`, `forecast_revenue`, `currency`, `analyst_count`, `survey_date` | EPS/매출 중 하나 이상, 매출 음수 금지; 애널리스트 수 null 가능 |
+| `EARNINGS_GUIDANCE_EXCEPTION` | `ticker`, `fiscal_year`, `fiscal_quarter`, `metric`, `accounting`(GAAP/ADJUSTED/UNKNOWN), `low`, `high`, `unit`, `published_at`, `published_date`, `review_reason` | 범위 중 하나 이상, low≤high; 발표일/시각 미확인 null 가능 |
+| `US_EQUITY_WITCHING_VERIFY` | `session_date_et`, `families` | EQUITY_OPTION, INDEX_OPTION, INDEX_FUTURE, SINGLE_STOCK_FUTURE 4개 키 필수. 각 값은 `state`(YES/NO/UNKNOWN), `source_id`(occ/cme/cboe_expiry, 상품군 제한), `source_url`, `evidence_ref`, `contract_ref`, `family_coverage` 객체. YES는 계약 근거 필수, NO는 명시적 전체 상품군 확인 필수, UNKNOWN은 계약 미확정. Cboe 개별 상품 자료로 전체 부재 단정 금지 |
+| `EXPIRATION_EXCEPTION` | `product`, `venue`, `nominal_expiry_date`, `last_trade_date`, `last_trade_at`, `processing_date`, `processing_at`, `settlement_date`, `settlement_at`, `reason` | 최종거래/처리/결제 일자 또는 시각 하나 이상; 나머지는 null. ET 기준 일자와 시각이 함께 있으면 일치해야 함 |
+| `ECONOMIC_FORECAST` | `indicator`, `reference_period`, `forecast`, `unit`, `survey_at`, `survey_date` | 조사시각 미확인 null. 공식 actual 입력 금지 |
+
+기존 `market_cli manual-preview/manual-import/manual-review` 경로를 그대로 사용한다. `verification_status=unverified`, HTTPS 원문 문서 URL, 입력자 필수이며 자기 검수(공백 우회 포함)는 거부한다. 공급원 `manual:<series_id>`의 승인·fetch/storage 권한은 별도 관리자 확인 필요. 이 5개는 owner-only/비거래/재배포 금지이며 기존 문자열 `reported_value` 자료는 자동 승격하지 않는다. 실제 원문과 권한은 독립 검수자가 확인해야 한다. 합성 검증 성공은 운영 승인 근거가 아니다.
+
+조회: `GET /api/v1/dashboard/authorized/manual/{series_id}?as_of=<UTC>&limit=100` (최대 200), 인증 세션 및 현재 grant 필수. 현재 grant/mapping 내 동일 키의 최신 PIT 개정이 독립 `checked` 상태인 경우에만 구조화된 상세값을 반환한다. 새 미검수/반려 개정은 이전 값을 자동 복원하지 않는다. 이전 승인 내용은 그 당시 as_of 조회로 확인한다. `available_at`은 원 관측 가용·저장·검수 시각 중 가장 늦은 시각이다. 권한 회수/회전은 과거 cutoff에도 적용한다. 검수 상태 변화는 원 관측 version을 변경하지 않고 SSE `market.refresh`를 통해 REST 재조회한다. 전용 화면은 `/data/manual-<series_id>`이며, 공식 actual/SEC guidance/확정 expiry 원장에 자동 병합하지 않는다. 수동 만기 검수 패널은 4개 상품군의 근거 상태를 보여줄 뿐 triple/quad 확정 판정을 생성하지 않는다.
+
 ## 입력·검증 흐름
 
 1. 수집기가 자동 소스 사용 불가/정책 제한/필수 필드 누락 시 `manual_required` 이벤트 생성.

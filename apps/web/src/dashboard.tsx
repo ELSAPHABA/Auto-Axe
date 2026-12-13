@@ -24,6 +24,7 @@ import {
 } from "./reviewed-panels";
 import { useUi, type RatioKind } from "./store";
 import { selectVix } from "./vix-selection";
+import { MANUAL_LABELS, ManualReferencePanel } from "./manual-reference";
 
 const FixtureChart = lazy(() =>
   import("./fixture-chart").then((item) => ({ default: item.FixtureChart })),
@@ -174,6 +175,9 @@ const TYPED_INDICATORS: Readonly<Record<string, string>> = {
   BOJ_POLICY_TARGET: "official-events",
   ECB_DFR: "official-events",
   US_FED_TARGET_RANGE: "official-events",
+  ...Object.fromEntries(
+    Object.keys(MANUAL_LABELS).map((id) => [id, "manual-" + id]),
+  ),
 };
 
 const YAHOO_TREASURY = new Set(["UST_3M", "UST_5Y", "UST_10Y", "UST_30Y"]);
@@ -958,6 +962,9 @@ export function TypedDataPage() {
         <BinanceOptionsPanel />
       ) : panel === "seibro" ? (
         <SeibroPanel />
+      ) : panel?.startsWith("manual-") &&
+        Object.hasOwn(MANUAL_LABELS, panel.slice(7)) ? (
+        <ManualReferencePanel series={panel.slice(7)} />
       ) : (
         <p>지원하지 않는 데이터 패널입니다.</p>
       )}

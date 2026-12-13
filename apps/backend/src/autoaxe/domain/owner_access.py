@@ -7,8 +7,13 @@ Only authenticated private BFF routes may use this owner check.
 import hmac
 import os
 
-PRIVATE_MARKET_SOURCES = frozenset(
-    {"toss", "cme_fedwatch", "cme_fedwatch_archive", "yfinance_equity_price", "yfinance_nq"}
+from autoaxe.domain.manual_typed import TYPED_MANUAL_SOURCES
+
+PRIVATE_MARKET_SOURCES = (
+    frozenset(
+        {"toss", "cme_fedwatch", "cme_fedwatch_archive", "yfinance_equity_price", "yfinance_nq"}
+    )
+    | TYPED_MANUAL_SOURCES
 )
 
 
