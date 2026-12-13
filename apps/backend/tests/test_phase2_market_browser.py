@@ -21,19 +21,28 @@ import pytest
 import uvicorn
 from cryptography import x509
 from cryptography.hazmat.primitives import serialization
+from fastapi.testclient import TestClient
 from psycopg.types.json import Jsonb
 from starlette.staticfiles import StaticFiles
 from test_scrape_broker_mtls import broker_certificates, running_broker
 from testcontainers.postgres import PostgresContainer
 
 from autoaxe.adapters.authorized_dashboard import read_snapshot
+from autoaxe.adapters.providers import normalize_treasury
 from autoaxe.application import pizzint_poll
+from autoaxe.application.market_worker import record_health
 from autoaxe.application.pizzint_poll import poll_once
 from autoaxe.application.scrape_broker import SERIES, promote_reviewed, schedule_due
 from autoaxe.domain.catalog import catalog
 from autoaxe.entrypoints.api import create_app
 from autoaxe.infrastructure.db_bootstrap import provision
-from autoaxe.infrastructure.market_store import PermissionDenied, select_two_year, set_permission
+from autoaxe.infrastructure.market_store import (
+    PermissionDenied,
+    gate,
+    ingest,
+    select_two_year,
+    set_permission,
+)
 from autoaxe.infrastructure.sessions import create_session, revoke
 
 IMAGE = "postgres:17@sha256:87c8b42f423b45d5247e6aa8fdb2e7762fec164c68a50fe3eb07e7bfcaf4dbcf"
@@ -42,6 +51,7 @@ ARCHIVE = "US_FED_RATE_PROBABILITY_ARCHIVE"
 PIZZA = "PENTAGON_PIZZA_PIZZINT"
 DRAM = ["DRAM_DDR5_UDIMM_AUTO", "DRAM_DDR5_RDIMM_AUTO"]
 TOSS = "UST_2Y_TOSS"
+TREASURY = "UST_2Y_TREASURY"
 
 
 @pytest.mark.integration
@@ -67,6 +77,7 @@ def test_reviewed_collectors_native_sse_browser(monkeypatch, tmp_path):
         if key.startswith("AUTOAXE_"):
             monkeypatch.delenv(key)
     monkeypatch.setenv("AUTOAXE_DISPOSABLE_DB", "true")
+    monkeypatch.setenv("PGCONNECT_TIMEOUT", "5")
     monkeypatch.syspath_prepend(str(root / "apps/scraper/src"))
     worker = import_module("autoaxe_scraper.worker")
     transport = import_module("autoaxe_scraper.transport")
@@ -139,6 +150,7 @@ def test_reviewed_collectors_native_sse_browser(monkeypatch, tmp_path):
         permission("pizzint")
         permission("dramexchange", interval=86400)
         permission("toss", interval=900)
+        permission("treasury")
         stamp = datetime.now(UTC) - timedelta(minutes=3)
         epoch = int(stamp.timestamp() * 1000)
 
@@ -221,6 +233,9 @@ def test_reviewed_collectors_native_sse_browser(monkeypatch, tmp_path):
             with monkeypatch.context() as patch:
                 patch.setattr(pizzint_poll, "datetime", FixtureClock)
                 assert poll_once(market, fetch) == "stored"
+
+        def forbidden_fetch(permit):
+            pytest.fail("DOUGHCON must not fetch outside its allowed slot")
 
         def capture(client, source):
             with psycopg.connect(market) as conn:
@@ -376,6 +391,7 @@ def test_reviewed_collectors_native_sse_browser(monkeypatch, tmp_path):
                         assert actual == name, (
                             f"expected {name}, got {actual}; {''.join(errors)[:3000]}"
                         )
+                        print("R15_SPECIAL_BROWSER", name, flush=True)
 
                     def advance():
                         proc.stdin.write("continue\n")
@@ -393,12 +409,62 @@ def test_reviewed_collectors_native_sse_browser(monkeypatch, tmp_path):
                             "primary_recovered_or_healthy",
                         )
                     pizza(3)
+                    assert poll_once(market, forbidden_fetch) == "not_due"
                     current = read_snapshot(sid, "fixture-replay", touch=False, previous=baseline)
                     assert current.replay == tuple(
                         (series, 1) for series in sorted([CNN, ARCHIVE, PIZZA, *DRAM, TOSS])
                     )
                     advance()
                     expect_stage("PROMOTED_VISIBLE")
+                    path = "/api/v1/dashboard/authorized/"
+                    expected = {
+                        CNN: "32",
+                        PIZZA: "3",
+                        DRAM[0]: "12.5",
+                        DRAM[1]: "22.5",
+                        TOSS: "4.2",
+                    }
+
+                    def check_histories(values, cutoff=None):
+                        with TestClient(create_app(), base_url="https://testserver") as bff:
+                            bff.cookies.set("__Host-autoaxe-sid", sid)
+                            for series, value in values.items():
+                                params = {"as_of": cutoff.isoformat()} if cutoff else {}
+                                response = bff.get(path + "market/" + series, params=params)
+                                assert response.status_code == 200, series
+                                body = response.json()
+                                assert body["meta"]["unit"] == catalog()[series].unit
+                                assert body["meta"]["source_id"] == catalog()[series].source_id
+                                point = body["data"][0]
+                                assert point["value"] == value, series
+                                assert point["quality"] == (
+                                    "manual_unverified" if series == PIZZA else "manual_checked"
+                                )
+                                if series in DRAM:
+                                    assert point["unit_basis"] == "user_configured"
+                                    assert point["source_unit_verified"] is False
+                                if series == TOSS:
+                                    assert point["source_event_at"] is None
+                                before = bff.get(
+                                    path + "market/" + series,
+                                    params={"as_of": baseline.snapshot.meta.as_of.isoformat()},
+                                )
+                                assert before.status_code == 200 and before.json()["data"] == []
+                            bff.cookies.set("__Host-autoaxe-sid", other_sid)
+                            assert bff.get(path + "snapshot").json()["data"] == []
+                            for series in values:
+                                assert bff.get(path + "market/" + series).status_code == 403
+                            assert bff.get(path + "cnn").status_code == 403
+
+                    check_histories(expected)
+                    with psycopg.connect(market) as conn:
+                        for series in expected:
+                            for action in ("trading", "redistribution"):
+                                with pytest.raises(PermissionDenied):
+                                    gate(conn, series, action)
+                        assert conn.execute(
+                            "SELECT metadata FROM market.observations WHERE series_id=%s", (PIZZA,)
+                        ).fetchall() == [({},)]
                     with psycopg.connect(admin, dbname="autoaxe_market") as conn:
                         conn.execute(
                             "UPDATE ops.scrape_schedule SET next_due_at=clock_timestamp()"
@@ -423,9 +489,74 @@ def test_reviewed_collectors_native_sse_browser(monkeypatch, tmp_path):
                         ).fetchone() == (5,)
                     advance()
                     expect_stage("REVISED_VISIBLE")
+                    check_histories(expected, current.snapshot.meta.as_of)
+                    with TestClient(create_app(), base_url="https://testserver") as bff:
+                        bff.cookies.set("__Host-autoaxe-sid", sid)
+                        for cutoff, score_expected in (
+                            (current.snapshot.meta.as_of, "32"),
+                            (None, "65"),
+                        ):
+                            response = bff.get(
+                                path + "cnn", params={"as_of": cutoff.isoformat()} if cutoff else {}
+                            )
+                            assert response.status_code == 200
+                            body = response.json()
+                            assert (
+                                body["current"]["score"] == score_expected
+                                and len(body["graphs"]) == 17
+                            )
+                            assert all(
+                                p["value"] == score_expected for p in body["graphs"][cnn.BLOCKS[0]]
+                            )
+                        before = bff.get(
+                            path + "cnn", params={"as_of": baseline.snapshot.meta.as_of.isoformat()}
+                        )
+                        assert (
+                            before.status_code == 200
+                            and before.json()["current"] is None
+                            and before.json()["graphs"] == {}
+                        )
+                    # Official daily fallback is separate from the reviewed Toss
+                    # receipt; populate via the real Treasury XML normalizer.
+                    with psycopg.connect(market) as conn:
+                        now = min(
+                            datetime.now(UTC),
+                            conn.execute("SELECT clock_timestamp()").fetchone()[0],
+                        )
+                        xml = (
+                            '<feed xmlns="http://www.w3.org/2005/Atom"><entry>'
+                            f"<NEW_DATE>{today - timedelta(days=2)}</NEW_DATE>"
+                            "<BC_2YEAR>4.1</BC_2YEAR></entry></feed>"
+                        ).encode()
+                        daily = next(
+                            c for c in normalize_treasury(xml, now) if c.series_id == TREASURY
+                        )
+                        assert ingest(conn, daily)[1:] == (1, True)
+                        record_health(conn, TREASURY, "healthy", "fixture daily")
+                        assert select_two_year(conn, now)[0] == TOSS
+                        record_health(conn, TOSS, "blocked", "http_429")
+                        assert select_two_year(conn, now)[0] == TREASURY
+                    advance()
+                    expect_stage("TOSS_FALLBACK")
+                    with psycopg.connect(market) as conn:
+                        record_health(
+                            conn, TOSS, "manual_required", "scrape_manually_checked_nontrading"
+                        )
+                        assert select_two_year(conn, datetime.now(UTC))[0] == TOSS
+                    advance()
+                    expect_stage("TOSS_RECOVERED")
                     permission("cnn", approved=False)
                     advance()
                     expect_stage("SOURCE_REVOKED")
+                    for source in ("pizzint", "dramexchange", "toss", "treasury"):
+                        permission(source, approved=False)
+                    assert poll_once(market, forbidden_fetch) == "permission_required"
+                    advance()
+                    expect_stage("SPECIAL_REVOKED")
+                    with TestClient(create_app(), base_url="https://testserver") as bff:
+                        bff.cookies.set("__Host-autoaxe-sid", sid)
+                        for series in (*expected, TREASURY):
+                            assert bff.get(path + "market/" + series).status_code == 403
                     with psycopg.connect(app) as conn:
                         revoke(conn, sid)
                     advance()

@@ -38,6 +38,7 @@ try {
         ? route.continue()
         : route.abort(),
     );
+    await ctx.routeWebSocket("**/*", (ws) => ws.close());
     if (token)
       await ctx.addCookies([
         {
@@ -83,7 +84,8 @@ try {
       const cards = page.locator("[data-indicator-id]");
       await expect(cards.first()).toBeVisible({ timeout });
       const more = page.getByRole("button", { name: "더 보기", exact: true });
-      for (let i = 0; i < 10 && (await more.isVisible()); i++) {
+      for (let i = 0; i < 10 && (await cards.count()) < expected.length; i++) {
+        await expect(more).toBeVisible({ timeout });
         const before = await cards.count();
         await more.click();
         await expect
@@ -155,7 +157,8 @@ try {
             (e) =>
               e.name === "market.invalidate" &&
               e.aggregate_id === id &&
-              e.aggregate_version === version,
+              e.aggregate_version === version && e.schema_version === 1 &&
+              e.mode === "market_read" && e.event_type === "market.observation.recorded",
           ),
         { timeout, message: `missing delta ${id} v${version}` },
       )
@@ -288,6 +291,20 @@ try {
   expect(revised.meta.versions[archiveId]).toBe(1);
   await stage("REVISED_VISIBLE");
 
+  const twoYear = page.locator('[data-indicator-id="UST_2Y_TOSS"]');
+  await delta("UST_2Y_TREASURY", 1);
+  await expect(twoYear.locator("h3")).toHaveText("미국 국채 2년 (미 재무부 일별 fallback)", { timeout });
+  await expect(twoYear.locator(".indicator-value")).toHaveText("4.1percent", { timeout });
+  await expect(twoYear.getByRole("link", { name: "원본·시계열 상세" })).toHaveAttribute("href", "/market/UST_2Y_TREASURY");
+  await expect(twoYear.getByText("미 재무부 공식 일별값 · 장중 실시간 아님")).toBeVisible();
+  expect((await snapshot()).meta.two_year_selected).toBe("UST_2Y_TREASURY");
+  await stage("TOSS_FALLBACK");
+  await expect(twoYear.locator("h3")).toHaveText("미국 국채 2년 (토스증권)", { timeout });
+  await expect(twoYear.locator(".indicator-value")).toHaveText("4.2percent", { timeout });
+  await expect(twoYear.getByRole("link", { name: "원본·시계열 상세" })).toHaveAttribute("href", "/market/" + tossId);
+  expect((await snapshot()).meta.two_year_selected).toBe(tossId);
+  await stage("TOSS_RECOVERED");
+
   await expect
     .poll(
       () =>
@@ -312,6 +329,22 @@ try {
   ).toBe(403);
   await expect(pizza.locator(".indicator-value")).toHaveText("4", { timeout });
   await stage("SOURCE_REVOKED");
+
+  await expect(pizza.locator(".indicator-value")).toHaveText("—", { timeout });
+  await expect(twoYear.locator(".indicator-value")).toHaveText("—데이터 없음", { timeout });
+  await expect(connected).toBeVisible({ timeout });
+  await expect.poll(async () => {
+    const data = await snapshot();
+    return [pizzaId, dramId, rdimmId, tossId, "UST_2Y_TREASURY"].every(id => data.meta.versions[id] === undefined) && data.meta.two_year_selected === null;
+  }, { timeout }).toBe(true);
+  await page.getByRole("link", { name: "전체 지표", exact: true }).click();
+  await page.getByRole("button", { name: /산업/ }).click();
+  for (const id of [dramId, rdimmId]) {
+    const card = page.locator('[data-indicator-id="' + id + '"]');
+    await expect(card.locator(".indicator-value")).toHaveText("—데이터 없음", { timeout });
+  }
+  await page.getByRole("link", { name: "시장 대시보드", exact: true }).click();
+  await stage("SPECIAL_REVOKED");
 
   await expect
     .poll(

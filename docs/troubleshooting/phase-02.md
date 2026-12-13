@@ -1,5 +1,10 @@
 # Phase 2 트러블슈팅
 
+## TS-02-122 — Treasury fixture grant resync versus ordinary invalidation (2026-12-13)
+
+- First special-panel run1 failed/58.74s after revised display/PIT, because newly approved Treasury changed authorization fingerprint and SSE emitted terminal authorization_changed, not ordinary invalidate expected by harness. Move Treasury fixture grant before baseline; preserve later observation/health change and exact native invalidation checks, no production change or timeout relaxation. Final1 pass/53.43s eight stages including fallback/recovery and all five current-grant fences. [Reproduction](../../.ai-context/phases/phase-02/2026-12-13-P2-R15-special-panels-browser.md).
+- First run repeated WinError10022 Proactor teardown; final not reported; Uvicorn graceful timeout 0 tasks remains, process/thread exit assertions pass. AdGuard Running/3 unchanged; 16 containers/58 unique image IDs/0 dangling after. No causal attribution/operating validation. Prior FedWatch local ahead1 at entry, remote unchanged 120bd90; normal authentication required.
+
 ## TS-02-121 — native FedWatch v6 preclaim contract mismatch and integration fixture failures (2026-12-13)
 
 - Run1 legitimate v6 empty fixed-target list rejected by worker's legacy probabilities_tab/fixed-target gate; reconcile only reviewed native exact five selectors/grouped view/NOW * header/session path/dynamic contract, old gates/egress/lease/permissions unchanged. New malformed variants rejected preclaim, worker14 pass. Run2 archive synthetic CSV missing one field, corrected to 11 and prevalidate actual bytes (not parser relaxation). Run3 status invoked on already used transaction, ActiveSqlTransaction; separate fresh connection per contract. Final run4 1 pass/84.46s exit0 all nine browser stages, scheduler1 pass/28.11s. [Reproduction and scope](../../.ai-context/phases/phase-02/2026-12-13-P2-R15-fedwatch-browser.md).
