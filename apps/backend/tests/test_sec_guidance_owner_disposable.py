@@ -2,7 +2,9 @@
 
 import hashlib
 import json
+import os
 import secrets
+from contextlib import ExitStack
 from datetime import datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
@@ -11,8 +13,10 @@ import httpx
 import psycopg
 import pytest
 from fastapi.testclient import TestClient
+from r15_selection_browser import selection_browser
 from testcontainers.postgres import PostgresContainer
 
+from autoaxe.adapters.authorized_dashboard import changes, read_snapshot
 from autoaxe.application.document_scheduler import scan_once
 from autoaxe.domain.canonical import canonical_sha256
 from autoaxe.domain.reviewed_documents import CompanyGuidance
@@ -29,9 +33,13 @@ EVIDENCE = "R06 synthetic SEC transport only"
 
 
 @pytest.mark.integration
-def test_sec_scan_review_history_and_owner(monkeypatch):
+def test_sec_scan_review_history_and_owner(monkeypatch, tmp_path):
+    browser_enabled = os.getenv("AUTOAXE_R15_GUIDANCE_BROWSER") == "1"
+    for key in tuple(os.environ):
+        if key.startswith("AUTOAXE_"):
+            monkeypatch.delenv(key)
     monkeypatch.setenv("AUTOAXE_DISPOSABLE_DB", "true")
-    monkeypatch.setattr("autoaxe.adapters.official_documents.time.sleep", lambda _: None)
+    monkeypatch.setenv("PGCONNECT_TIMEOUT", "5")
     with PostgresContainer(
         IMAGE, username="fixture_admin", password=secrets.token_urlsafe(24), dbname="postgres"
     ) as pg:
@@ -124,7 +132,13 @@ def test_sec_scan_review_history_and_owner(monkeypatch):
             )
 
         def scan():
-            with httpx.Client(transport=httpx.MockTransport(response), trust_env=False) as client:
+            # The official_documents module shares Python's time module with
+            # the HTTPS harness. Limit the fixture's skipped delays to scans.
+            with (
+                monkeypatch.context() as patch,
+                httpx.Client(transport=httpx.MockTransport(response), trust_env=False) as client,
+            ):
+                patch.setattr("autoaxe.adapters.official_documents.time.sleep", lambda _: None)
                 return scan_once(
                     writer,
                     client,
@@ -201,7 +215,7 @@ def test_sec_scan_review_history_and_owner(monkeypatch):
         monkeypatch.setenv("AUTOAXE_MARKET_READ_DSN", reader)
 
         path = "/api/v1/dashboard/corporate-guidance"
-        with TestClient(create_app(), base_url="https://testserver") as api:
+        with TestClient(create_app(), base_url="https://testserver") as api, ExitStack() as stack:
             assert api.get(path).status_code == 401
             api.cookies.set("__Host-autoaxe-sid", sid)
 
@@ -211,9 +225,32 @@ def test_sec_scan_review_history_and_owner(monkeypatch):
                 return result.json()["data"]
 
             assert read() == []
+            check = (
+                stack.enter_context(
+                    selection_browser(
+                        monkeypatch,
+                        tmp_path,
+                        sid,
+                        label="SEC_GUIDANCE",
+                        script="r15-guidance.mjs",
+                        stage_timeout=100,
+                    )
+                )
+                if browser_enabled
+                else lambda *a, **kw: None
+            )
+
+            def snapshot(previous=None):
+                return read_snapshot(sid, "sec-guidance-fixture", touch=False, previous=previous)
+
+            empty = snapshot()
+            assert empty.guidance_counts == {"sec_edgar": 0}
+            check("CAPTURE_HIDDEN", [])
             rid = review(first)
             before_promotion = now()
             assert read() == []
+            assert snapshot(empty).guidance_counts == empty.guidance_counts
+            check("REVIEW_HIDDEN", [])
             assert promote(rid) == "promoted"
             assert promote(rid) == "duplicate"
             initial = read()
@@ -230,6 +267,11 @@ def test_sec_scan_review_history_and_owner(monkeypatch):
                 ("revenue", "GAAP", "10000000000", "12000000000"),
                 ("eps", "ADJUSTED", "0.5", "0.8"),
             }
+            published = snapshot(empty)
+            assert published.guidance_counts == {"sec_edgar": 4}
+            assert published.snapshot.meta.versions == empty.snapshot.meta.versions
+            assert changes(empty, published)[0].startswith("event: market.refresh")
+            check("PUBLISHED", initial, refresh=True)
             prior = now()
             count = 2
             due()
@@ -238,6 +280,9 @@ def test_sec_scan_review_history_and_owner(monkeypatch):
             assert len(calls) == 6
             second, _ = candidate(accessions[1])
             second_id = review(second)
+            assert read() == initial
+            assert snapshot(published).guidance_counts == published.guidance_counts
+            check("AMENDMENT_HIDDEN", initial)
             assert promote(second_id) == "promoted"
             all_rows = read()
             assert len(all_rows) == 5
@@ -246,6 +291,10 @@ def test_sec_scan_review_history_and_owner(monkeypatch):
                 "11000000000",
                 "10000000000",
             ]
+            amended = snapshot(published)
+            assert amended.guidance_counts == {"sec_edgar": 5}
+            assert changes(published, amended)[0].startswith("event: market.refresh")
+            check("AMENDED", all_rows, refresh=True)
             due()
             assert scan().capture is None
             assert len(calls) == 7  # discovery only; already-seen exhibits not fetched
@@ -256,11 +305,15 @@ def test_sec_scan_review_history_and_owner(monkeypatch):
             with pytest.raises(ValueError, match="conflicting guidance"):
                 promote(conflicting_review)
             assert read() == all_rows
+            assert changes(amended, snapshot(amended)) == []
             api.cookies.set("__Host-autoaxe-sid", other_sid)
             assert read() == []
             api.cookies.set("__Host-autoaxe-sid", sid)
             grant(False)
             assert read() == []
+            assert read(as_of=prior.isoformat()) == []
+            assert "authorization_changed" in changes(amended, snapshot(amended))[0]
+            check("REVOKED", [], resync="authorization_changed")
             with pytest.raises(PermissionDenied):
                 promote(second_id)
 

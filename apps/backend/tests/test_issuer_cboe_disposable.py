@@ -5,6 +5,7 @@ import json
 import os
 import secrets
 import sys
+from contextlib import ExitStack
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
@@ -14,8 +15,10 @@ import httpx
 import psycopg
 import pytest
 from fastapi.testclient import TestClient
+from r15_selection_browser import selection_browser
 from testcontainers.postgres import PostgresContainer
 
+from autoaxe.adapters.authorized_dashboard import changes, read_snapshot
 from autoaxe.application.document_scheduler import capture_ir_once, parse_ir_plan, scan_once
 from autoaxe.domain.calendars import FamilyState, third_friday
 from autoaxe.domain.canonical import canonical_sha256
@@ -95,10 +98,12 @@ def test_new_source_identity_boundaries():
 
 @pytest.mark.integration
 def test_independent_ir_and_cboe_owner_evidence(monkeypatch, tmp_path, capsys):
+    browser_enabled = os.getenv("AUTOAXE_R15_GUIDANCE_BROWSER") == "1"
     for key in tuple(os.environ):
         if key.startswith("AUTOAXE_"):
             monkeypatch.delenv(key)
     monkeypatch.setenv("AUTOAXE_DISPOSABLE_DB", "true")
+    monkeypatch.setenv("PGCONNECT_TIMEOUT", "5")
     with PostgresContainer(
         IMAGE, username="fixture_admin", password=secrets.token_urlsafe(24), dbname="postgres"
     ) as pg:
@@ -280,7 +285,7 @@ def test_independent_ir_and_cboe_owner_evidence(monkeypatch, tmp_path, capsys):
             with pytest.raises(PermissionDenied):
                 submit_expiry(conn, item, submitter_ref="fixture", expected_permission_version=1)
         version = grant("cboe_expiry")
-        with TestClient(create_app(), base_url="https://testserver") as api:
+        with TestClient(create_app(), base_url="https://testserver") as api, ExitStack() as stack:
             path = "/api/v1/dashboard/corporate-guidance"
             expiry = "/api/v1/dashboard/expiry-calendar"
             assert api.get(path).status_code == api.get(expiry).status_code == 401
@@ -292,26 +297,77 @@ def test_independent_ir_and_cboe_owner_evidence(monkeypatch, tmp_path, capsys):
                 return response.json()
 
             assert not read(path)["data"]
+            browser_dir = tmp_path / "guidance-web"
+            browser_dir.mkdir()
+            check = (
+                stack.enter_context(
+                    selection_browser(
+                        monkeypatch,
+                        browser_dir,
+                        sid,
+                        label="IR_GUIDANCE",
+                        script="r15-guidance.mjs",
+                        stage_timeout=100,
+                    )
+                )
+                if browser_enabled
+                else lambda *a, **kw: None
+            )
+
+            def snapshot(previous=None):
+                return read_snapshot(sid, "ir-guidance-fixture", touch=False, previous=previous)
+
+            empty = snapshot()
+            assert empty.guidance_counts == {"sec_edgar": 0, "nvda_ir": 0}
+            check("CAPTURE_HIDDEN", [])
             rid = approve(candidate)
             before = now()
             assert not read(path)["data"]
+            assert snapshot(empty).guidance_counts == empty.guidance_counts
+            check("REVIEW_HIDDEN", [])
             assert promote(rid) == "promoted" and promote(rid) == "duplicate"
             first = read(path)["data"]
             assert len(first) == 1 and first[0]["source_id"] == "nvda_ir"
             assert first[0]["accession"] is first[0]["sec_accepted_at"] is None
             assert len(first[0]["document_ref"]) == 64 and first[0]["issued_at"] is None
             assert not read(path, as_of=before.isoformat())["data"]
+            assert (
+                first[0]["raw_sha256"]
+                == hashlib.sha256(b"<p>Synthetic issuer GAAP revenue outlook 10</p>").hexdigest()
+            )
+            assert first[0]["capture_id"] == str(candidate.capture_id)
+            assert first[0]["review_id"] == rid
+            assert (first[0]["low"], first[0]["high"], first[0]["basis"]) == ("10", "20", "GAAP")
+            published = snapshot(empty)
+            assert published.guidance_counts == {"sec_edgar": 0, "nvda_ir": 1}
+            assert published.snapshot.meta.versions == empty.snapshot.meta.versions
+            assert changes(empty, published)[0].startswith("event: market.refresh")
+            check("PUBLISHED", first, refresh=True)
             cutoff = now()
             due()
             revised = capture("11")
-            assert promote(approve(revised)) == "promoted"
-            assert len(read(path)["data"]) == 2
+            second_rid = approve(revised)
+            assert read(path)["data"] == first
+            assert snapshot(published).guidance_counts == published.guidance_counts
+            check("CORRECTION_HIDDEN", first)
+            assert promote(second_rid) == "promoted"
+            all_rows = read(path)["data"]
+            assert len(all_rows) == 2
+            assert [r["low"] for r in all_rows] == ["11", "10"]
+            assert len({r["document_ref"] for r in all_rows}) == 2
+            assert all(r["accession"] is None and r["issued_at"] is None for r in all_rows)
             assert read(path, as_of=cutoff.isoformat())["data"] == first
+            amended = snapshot(published)
+            assert amended.guidance_counts == {"sec_edgar": 0, "nvda_ir": 2}
+            assert changes(published, amended)[0].startswith("event: market.refresh")
+            check("AMENDED", all_rows, refresh=True)
             conflict = candidate.model_copy(
                 update={"values": [candidate.values[0].model_copy(update={"low": "12"})]}
             )
             with pytest.raises(ValueError, match="immutable IR document"):
                 promote(approve(conflict))
+            assert read(path)["data"] == all_rows
+            assert changes(amended, snapshot(amended)) == []
             params = {"candidate_date": target.isoformat()}
             assert not read(expiry, **params)["evidence"]
             with psycopg.connect(writer) as conn:
@@ -364,8 +420,16 @@ def test_independent_ir_and_cboe_owner_evidence(monkeypatch, tmp_path, capsys):
             api.cookies.set("__Host-autoaxe-sid", other_sid)
             assert not read(path)["data"] and not read(expiry, **params)["evidence"]
             api.cookies.set("__Host-autoaxe-sid", sid)
+            grant("nvda_ir")
+            assert not read(path)["data"] and not read(path, as_of=cutoff.isoformat())["data"]
+            rotated = snapshot(amended)
+            assert rotated.guidance_counts == {"sec_edgar": 0, "nvda_ir": 0}
+            assert "authorization_changed" in changes(amended, rotated)[0]
+            check("GRANT_ROTATED", [], resync="authorization_changed")
             grant("nvda_ir", False)
             grant("cboe_expiry", False)
             assert not read(path)["data"] and not read(expiry, **params)["evidence"]
+            assert "authorization_changed" in changes(rotated, snapshot(rotated))[0]
+            check("REVOKED", [], resync="authorization_changed")
             with pytest.raises(PermissionDenied):
                 promote(rid)

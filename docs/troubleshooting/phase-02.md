@@ -1,5 +1,10 @@
 # Phase 2 트러블슈팅
 
+## TS-02-126 — corporate guidance SSE omission and SEC fixture shared sleep (2026-12-13)
+
+- Separate reviewed guidance ledger omitted from SSE. Add internal PIT-visible checked row counts/current audience permission fingerprint matching existing query_guidance, preserve SEC/IR grant rules, metadata-only refresh/resync. Run1 SEC HTTPS readiness failed before browser; existing official_documents.time.sleep monkeypatch changes shared time module and removes harness wait. Restrict patch to scan context, no production timeout change. IR7 stages passed first run. Final3 pass/59.06s 13 stages, backend741/25.96s. [Reproduction](../../.ai-context/phases/phase-02/2026-12-13-P2-R15-guidance-logical-browser.md).
+- Uvicorn graceful timeout with 0 tasks in both final integrations, browser child/thread join passed. No reported 503/10022/10054; previous root cause unresolved. AdGuard Running unchanged;16 containers/58 unique images/0 dangling after. Entry local e14037a ahead2 remote6150a82, no credential bypass. Long-history count query load and actual source/operating verification remain.
+
 ## TS-02-125 — official event ledger omitted from market SSE change detection (2026-12-13)
 
 - Code audit found official event revisions outside market.observations not tracked by SSE. Add internal PIT-visible per-source revision counts and current audience permission fingerprint, existing metadata-only refresh/terminal auth resync. No values or new versions in SSE, no schema or grant policy changes. Actual R04/R05 first run3 pass/61.00s nine browser stages, backend741/26.19s pass, no new network/shutdown error reported. Long-history count-query load not measured; separate typed ledgers not covered. [Reproduction](../../.ai-context/phases/phase-02/2026-12-13-P2-R15-official-logical-browser.md).

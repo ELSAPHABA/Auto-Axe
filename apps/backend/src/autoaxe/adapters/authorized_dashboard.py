@@ -92,6 +92,8 @@ class SnapshotState:
     manual_review_count: int = 0
     official_permissions: dict[str, int] = field(default_factory=dict)
     official_revision_counts: dict[str, int] = field(default_factory=dict)
+    guidance_permissions: dict[str, int] = field(default_factory=dict)
+    guidance_counts: dict[str, int] = field(default_factory=dict)
 
 
 def read_snapshot(
@@ -244,6 +246,24 @@ def read_snapshot(
                        GROUP BY r.source_id,r.permission_version""",
                     (as_of, sorted(OFFICIAL_EVENT_SOURCES), private),
                 ).fetchall()
+                # Guidance has its own immutable, reviewed document ledger.
+                # Mirror query_guidance's audience and grant-version rules,
+                # including the established SEC historical-read exception.
+                guidance_rows = cur.execute(
+                    """SELECT r.source_id,r.permission_version,count(g.id) AS row_count
+                       FROM catalog.source_registry r
+                       LEFT JOIN indicators.corporate_guidance g
+                         ON g.source_id=r.source_id AND g.available_at<=%s
+                         AND g.review_id IS NOT NULL AND g.review_status='checked'
+                         AND (g.source_id='sec_edgar' OR g.permission_version=r.permission_version)
+                       WHERE r.source_id IN ('sec_edgar','nvda_ir')
+                         AND r.permission_status='approved' AND r.enabled AND r.free_only
+                         AND r.allow_fetch AND r.allow_storage
+                         AND (r.allow_redistribution OR %s::boolean)
+                         AND r.verified_at IS NOT NULL AND length(trim(r.evidence_ref))>0
+                       GROUP BY r.source_id,r.permission_version""",
+                    (as_of, private),
+                ).fetchall()
         points: list[SnapshotPoint] = []
         permissions: dict[str, int] = {}
         for row in rows:
@@ -366,6 +386,8 @@ def read_snapshot(
             manual_review_count,
             {r["source_id"]: r["permission_version"] for r in official_rows},
             {r["source_id"]: r["revision_count"] for r in official_rows},
+            {r["source_id"]: r["permission_version"] for r in guidance_rows},
+            {r["source_id"]: r["row_count"] for r in guidance_rows},
         )
     except (PermissionError, UnicodeError) as exc:
         raise HTTPException(401, "session invalid or insufficient scope") from exc
@@ -387,6 +409,7 @@ def changes(old: SnapshotState, new: SnapshotState) -> list[str]:
         old.authority != new.authority
         or old.permissions != new.permissions
         or old.official_permissions != new.official_permissions
+        or old.guidance_permissions != new.guidance_permissions
     ):
         return [sse_event("resync", {"reason": "authorization_changed"})]
     before, after = old.snapshot.meta.versions, new.snapshot.meta.versions
@@ -423,6 +446,7 @@ def changes(old: SnapshotState, new: SnapshotState) -> list[str]:
         or old.snapshot.meta.two_year_selected != new.snapshot.meta.two_year_selected
         or old.manual_review_count != new.manual_review_count
         or old.official_revision_counts != new.official_revision_counts
+        or old.guidance_counts != new.guidance_counts
     ):
         events.append(sse_event("market.refresh", {"schema_version": 1, "mode": "market_read"}))
     return events
