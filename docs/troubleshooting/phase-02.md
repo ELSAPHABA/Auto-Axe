@@ -1,5 +1,10 @@
 # Phase 2 트러블슈팅
 
+## TS-02-118 — populated scalar browser pagination race, intermittent history 503 and shutdown diagnostic (2026-12-12/13)
+
+- Run1 pagination test checked prematurely (100 vs104); wait for actual count and button, no product change. Run2 baseline passed. Run3 strengthened checks reached history reads, grouped requests returned HTTP503 for BINANCE_TAKER_VOLUME_XAGUSDT and Proactor WinError10054 logged; service Stopped, cause unproven. Add bounded stage/code history diagnostic (no exception text), test secret exclusion; sequential history requests with all assertions and no retry. Not a concurrent acceptance or verified network fix.
+- Run4 3 passed/53.74s/exit0 (45s faulthandler dump before session revocation completed); Run5 after user exit of AdGuard, Stopped/0 matching processes, 3 passed/40.56s/exit0, no reported 503/10054. Both Uvicorn shutdown timeout with 0 running tasks; test child exit/thread join passed, not proof graceful shutdown clean. Docker resource counts unchanged in Run5. Preserve diagnostic, investigate separately; no weakening of production guards, no causal attribution to AdGuard, no active-filter comparison. [Reproduction and scope](../../.ai-context/phases/phase-02/2026-12-12-P2-R15-populated-scalar-browser.md).
+
 ## TS-02-117 — AdGuard service stopped: scoped Windows transfer pass and interrupted optional browser suite (2026-12-12)
 
 - User explicitly reported exiting AdGuard; read-only `Get-Service` showed `Adguard Service=Stopped`, while one `Adguard.BrowserExtensionHost.exe` process remained. Existing Windows Python3.12.10/pytest9.2.0, process-only Git OpenSSL3.5.9 PATH; no changes to host OS/filter/CA/security. DRAM actual pinned TLS + Toss exact-static-HTML local loopback tests were each executed in three independent processes: pairs `2/2 in 2.27s`, `2/2 in 1.71s`, `2/2 in 2.09s`, all exit0, total 6 successes/0 failures, only seven lxml deprecations per pair. Earlier active-filter curl56/HTML injection not reproduced. Does not certify active-filter, real provider, or unique causal actor.

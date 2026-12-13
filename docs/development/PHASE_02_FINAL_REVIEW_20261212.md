@@ -1,5 +1,7 @@
 # Phase 2 최종 검수 — P2-R15 (2026-12-12 KST)
 
+**R15 populated scalar 보강 통합(2026-12-13):** AdGuard 종료 확인(서비스 Stopped, 관련 프로세스 0) 후 실제 PG17/HTTPS Chromium 시험 3/3 통과(40.56s, exit0), 이전 보강 순차 시험도 3/3(53.74s). 63/90 nonfixture physical 및 19/31 physical sources의 합성 저장·개정·DOM 품질·SSE·PIT·권한 회수 검증; 104 catalog DOM과 구별. 27 special physical/19 overlapping typed logical, 공급원별 실제 수집/권한, concurrent/replay/reconnect 및 운영 게이트는 잔여. 이전 grouped history 503/Win10054 원인 미확정, 이번 미재현; Uvicorn graceful shutdown timeout(0 tasks) 남음, 종료 assert 통과. [세부 기록](../../.ai-context/phases/phase-02/2026-12-12-P2-R15-populated-scalar-browser.md). R15 전체 및 Phase2 VALIDATION_PENDING 유지.
+
 **AdGuard 서비스 종료 후 Windows 재검증(2026-12-12):** 사용자 종료 보고 후 실제 서비스 `Stopped`를 확인하고 DRAM pinned TLS/Toss 원본 HTML 로컬 전송 검증을 각 3회 독립 실행(합계 6/6 통과, 실패0)했다. 기존 BrowserExtensionHost 잔존 및 필터 활성 상태·실제 공급원 검증 미완료. 선택적 스크래퍼 전체 회귀는 Playwright 25초 진단 구간 이후 사용자가 요청한 전송 범위 밖의 장시간 대기를 중단해 exit1/최종 총계 없음; 전체 suite 합격이나 실패 assert로 판정하지 않는다. [세부 증거](../../.ai-context/phases/phase-02/2026-12-12-P2-R15-D-adguard-stopped-validation.md). Phase2 `VALIDATION_PENDING` 유지, 이전 증거·남은 기능/운영 게이트 보존.
 
 **R15-D Windows 비교 후속(2026-12-12):** 사용자가 AdGuard 비활성화 후 재검증을 요청했다. 동일 코드에서 실제 DRAM TLS/Toss HTTP·원본 무결성 시험 최초2개 및 독립 반복5쌍(총12회 통과/실패0)으로 Windows native loopback 호환성을 해당 시험 조건에서 검증했다. 기존 활성 필터 상태 실패는 이력 보존; 필터 간섭의 강한 정황이나 모든 오류의 유일 원인 확정 또는 보호 활성 상태 운영 인증은 아니다. [상세](../../.ai-context/phases/phase-02/2026-12-12-P2-R15-D-adguard-comparison.md). 실제 공급원/EC2/전체 populated UI/SSE 및 원격 발행 gate와 Phase2 VALIDATION_PENDING 유지.
