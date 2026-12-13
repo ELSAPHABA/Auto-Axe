@@ -1,5 +1,9 @@
 # Phase 2 트러블슈팅
 
+## TS-02-133 — eight-stream load latency and recurring Windows shutdown warning (2026-12-13)
+
+- New bounded real PG17 eight-client/five-writer test: default600 and expanded6000 scalar rows, both pass (59.12s/177.88s), duplicate/rollback/version/review/8 capacity and final0 runtime DB connections/all8 permits. Expanded p95 serial snapshot218.29ms/history155.12ms, eight simultaneous idle942.04/785.96ms and writer-batch895.37/745.10ms. Descriptive full HTTP, small samples, not P7.4 SLA or production certification; profile concurrent request/connection/query costs in representative sustained workload. Both runs emit Uvicorn `Cancel 0 running task(s), timeout graceful shutdown exceeded` after cleanup assertions. No confirmed leak or established cause, no suppression. [Detailed evidence and reproduction](../../.ai-context/phases/phase-02/2026-12-13-P2-R15-sse-load.md). Phase2 VALIDATION_PENDING.
+
 ## TS-02-132 — coalesced SSE invalidation lost during in-flight REST refresh (2026-12-13)
 
 - Deterministic active React Query manual/official observers with slow v2 response and new v3 scalar/review signal reproduced old result v2 instead of v3 (session51918 1 fail/4 pass). Backend atomic mixed commit real PG17 socket two-client scenario passed; server metadata only, no extra refresh event necessary when scalar invalidation triggers both query families. Fix `authorized-live.ts` pending trailing refresh after current settles, bounded additional pass for joined existing active fetch, current auth/disposed/generation guard, clear pending on disconnect, retain cancelRefetch:false and existing coalescing/fallback. Final Vitest55/11, build/E2E4 pass; real PG SSE whole14 pass, no schema/security changes. New hosted CI pending. [Detailed evidence](../../.ai-context/phases/phase-02/2026-12-13-P2-R15-sse-mixed-reconnect.md).
