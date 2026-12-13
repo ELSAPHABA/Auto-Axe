@@ -1,5 +1,11 @@
 # Phase 2 트러블슈팅
 
+## TS-02-119 — oil selection fixture cutoff and persistent shutdown warning (2026-12-13)
+
+- Expanded oil fixture initially failed WTI recovered selection None (1 failed/18.99s). Hypothesis: host receipt ahead of disposable DB cutoff; exact failed-run offset unavailable. Use min(host, DB clock) for synthetic recovery receipt, not production time or TTL changes. Include point on assertion failure; API retest 1 pass/21.55s with offsets -0.246588/-0.239779s; browser 1 pass/39.29s with +0.124609/+0.170612s. No retry/removed assertion. Causal uncertainty retained. Both primary snapshots and raw series separated, legacy WS not selected.
+- AdGuard Running/3 matching processes before/after, no settings change; no reported HTTP503/10054. Uvicorn `Cancel 0 running task(s), timeout graceful shutdown exceeded` persists, child/server join passed; actual graceful shutdown and cause open. 16 containers/58 unique images/0 dangling after. [Reproduction](../../.ai-context/phases/phase-02/2026-12-13-P2-R15-oil-selection-browser.md).
+- Git push previously hung; noninteractive normal retry exit128 unable to prompt/read username. Remote unchanged; authenticate normally before pushing local commits, no bypass or force. Not a tested AdGuard causality.
+
 ## TS-02-118 — populated scalar browser pagination race, intermittent history 503 and shutdown diagnostic (2026-12-12/13)
 
 - Run1 pagination test checked prematurely (100 vs104); wait for actual count and button, no product change. Run2 baseline passed. Run3 strengthened checks reached history reads, grouped requests returned HTTP503 for BINANCE_TAKER_VOLUME_XAGUSDT and Proactor WinError10054 logged; service Stopped, cause unproven. Add bounded stage/code history diagnostic (no exception text), test secret exclusion; sequential history requests with all assertions and no retry. Not a concurrent acceptance or verified network fix.
