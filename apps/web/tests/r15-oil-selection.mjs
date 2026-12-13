@@ -26,18 +26,22 @@ try {
   await cdp.send("Network.enable");
   const events = [];
   cdp.on("Network.eventSourceMessageReceived", (message) => {
-    if (["market.invalidate", "resync"].includes(message.eventName))
+    if (["market.invalidate", "market.refresh", "resync"].includes(message.eventName))
       events.push({ name: message.eventName, ...JSON.parse(message.data) });
   });
   await page.goto(origin + "/");
   const connected = page.getByText("MARKET / CONNECTED", { exact: true });
   await expect(connected).toBeVisible({ timeout });
   for await (const line of input) {
-    const { stage, rows, invalidations, resync } = JSON.parse(line);
-    for (const id of invalidations) {
+    const { stage, rows, invalidations, resync, refresh } = JSON.parse(line);
+    for (const item of invalidations) {
+      const [id, version] = typeof item === "string" ? [item, 1] : item;
       await expect.poll(() => events.some((e) => e.name === "market.invalidate" &&
-        e.aggregate_id === id && e.aggregate_version === 1 && e.schema_version === 1 &&
+        e.aggregate_id === id && e.aggregate_version === version && e.schema_version === 1 &&
         e.mode === "market_read" && e.event_type === "market.observation.recorded"), { timeout, message: id }).toBe(true);
+    }
+    if (refresh) {
+      await expect.poll(() => events.some((e) => e.name === "market.refresh" && e.schema_version === 1 && e.mode === "market_read"), { timeout }).toBe(true);
     }
     if (resync) {
       await expect.poll(() => events.some((e) => e.name === "resync" && e.reason === resync), { timeout }).toBe(true);
@@ -47,10 +51,12 @@ try {
       const card = page.locator('[data-indicator-id="' + row.id + '"]');
       await expect(card).toHaveCount(1, { timeout });
       await expect(card.locator(".indicator-value")).toHaveText(row.value === null ? "—데이터 없음" : row.value + row.unit, { timeout });
-      await expect(card.locator(".data-status")).toHaveText(row.value === null ? "unavailable" : "저장 관측 · " + row.quality, { timeout });
+      await expect(card.locator(".data-status")).toHaveText(row.status ?? (row.value === null ? "unavailable" : "저장 관측 · " + row.quality), { timeout });
       if (row.title) await expect(card.locator("h3")).toHaveText(row.title, { timeout });
+      if (row.note) await expect(card.locator(".indicator-note").first()).toContainText(row.note, { timeout });
       await expect(card.getByRole("link", { name: "원본·시계열 상세" })).toHaveAttribute("href", "/market/" + (row.series ?? row.id), { timeout });
     }
+    events.length = 0;
     console.log(stage);
   }
   await context.close();

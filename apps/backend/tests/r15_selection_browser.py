@@ -23,7 +23,7 @@ from autoaxe.entrypoints.api import create_app
 
 
 @contextmanager
-def selection_browser(monkeypatch, tmp_path, session):
+def selection_browser(monkeypatch, tmp_path, session, *, label="OIL"):
     web = Path(__file__).resolve().parents[3] / "apps/web"
     assert (web / "dist/index.html").is_file(), "run pnpm --dir apps/web build first"
     _, certfile, keyfile, *_ = broker_certificates(tmp_path)
@@ -96,20 +96,28 @@ def selection_browser(monkeypatch, tmp_path, session):
 
             send({"origin": origin, "sid": session, "spki": spki})
 
-            def check(stage, rows, *, invalidations=(), resync=None):
+            def check(stage, rows, *, invalidations=(), resync=None, refresh=False):
                 send(
-                    {"stage": stage, "rows": rows, "invalidations": invalidations, "resync": resync}
+                    {
+                        "stage": stage,
+                        "rows": rows,
+                        "invalidations": invalidations,
+                        "resync": resync,
+                        "refresh": refresh,
+                    }
                 )
                 try:
                     result = output.get(timeout=45)
                 except queue.Empty:
-                    pytest.fail(f"oil browser stage timeout: {stage}")
-                assert result == stage, f"oil browser {stage}: {result}; {''.join(errors)[-3000:]}"
-                print("R15_OIL_BROWSER", stage, flush=True)
+                    pytest.fail(f"{label} browser stage timeout: {stage}")
+                assert result == stage, (
+                    f"{label} browser {stage}: {result}; {''.join(errors)[-3000:]}"
+                )
+                print(f"R15_{label}_BROWSER", stage, flush=True)
 
             yield check
             proc.stdin.close()
-            assert proc.wait(timeout=15) == 0, "oil browser exit failed"
+            assert proc.wait(timeout=15) == 0, f"{label} browser exit failed"
         finally:
             if proc is not None and proc.poll() is None:
                 if proc.stdin and not proc.stdin.closed:

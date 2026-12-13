@@ -1,5 +1,10 @@
 # Phase 2 트러블슈팅
 
+## TS-02-120 — VIX browser TTL refresh and intermittent shutdown diagnostic (2026-12-13)
+
+- New VIX test first Ruff E501 for two long SQL strings; split adjacent literals, format/check/ESLint/Node syntax pass. VIX fixture actual UNKNOWN→STALE SSE refresh without ledger rewrite/version increment, eight stages and 1 pass/52.21s/exit0. 45s faulthandler stack dump during post-revoke history identity DB connection; eventual assertion success. Uvicorn graceful shutdown timeout with zero tasks remains, child/thread join passed. AdGuard Running/3 matching processes; no 503/10054 reported. No cause attribution or production clock/timeout changes.
+- Shared harness oil regression1 pass/47.40s no shutdown warning reported, backend40/web16 pass; intermittent issue not proven resolved. 16 containers/58 unique image IDs/0 dangling after. Previous Git ahead2/authentication error no longer current: clean local/tracking/remote a7d9b10 at entry, intervening actor unknown. [Full scope and reproduction](../../.ai-context/phases/phase-02/2026-12-13-P2-R15-vix-selection-browser.md).
+
 ## TS-02-119 — oil selection fixture cutoff and persistent shutdown warning (2026-12-13)
 
 - Expanded oil fixture initially failed WTI recovered selection None (1 failed/18.99s). Hypothesis: host receipt ahead of disposable DB cutoff; exact failed-run offset unavailable. Use min(host, DB clock) for synthetic recovery receipt, not production time or TTL changes. Include point on assertion failure; API retest 1 pass/21.55s with offsets -0.246588/-0.239779s; browser 1 pass/39.29s with +0.124609/+0.170612s. No retry/removed assertion. Causal uncertainty retained. Both primary snapshots and raw series separated, legacy WS not selected.
