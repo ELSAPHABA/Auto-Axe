@@ -128,3 +128,36 @@ try {
 각 API의 latency n240/arm. Pool 측 timed get_stats identity726 requests / queued38 / aggregate wait1263ms, market726 / queued57 / aggregate wait2953ms, 연결 오류·bad returns0, 양쪽 available4. Aggregate wait는 per-request p95가 아니다. 권한 fault probe에서 기존 raw SQL retained 가능·fresh connect 거부를 확인하고 실제 API는 503, SSE terminal, grant 복원 뒤200; fault 후 새 연결 보충 중 예상된 sanitized reconnect 실패/bad return이 있었고 timed 성능 수치와 분리한다. Pool은 lifespan close 직전 runtime sessions5 (fault 회복 뒤), 자동 close 후0. 이 결과는 재현된 단일 ordered A/B이며 host load/통계 변동, 기존 이미지 및 fixed cadence의 한계가 있다. 이전 prototype max8/no guard의 p95 개선과 동일한 성능을 주장하지 않는다.
 
 **결론: 선택적 구현·보안 기능 검증은 완료했으나 운영 활성화는 NO-GO 유지.** 물리 연결 감소 기준 ≥80%는 충족했으나 실제 구현의 p95 10% 초과 악화 금지 제안을 Snapshot과 History 모두 충족하지 못했다. Pool max4의 queue·guard·reset round trip 비용의 상대적 기여는 아직 분리 측정하지 않았다. 보안 검사/초기화 완화나 queue 상한·DB 역할 확대 없이 guard/reset/acquire/SQL/ASGI 구간을 계측하고 max2/4의 반복 비교 및 부하·장시간 시험을 추가해야 한다. 실제 신규 production image build/공급망 audit, 전체 DB restart/network blackhole/cancellation, 권한/자격증명 회전·운영 rollback 및 hosted CI도 별도다. `ENABLED=false` 유지, 운영 서비스 변경 금지. Phase2 VALIDATION_PENDING. [상세 구현·시험 세션 기록](../../.ai-context/phases/phase-02/2026-12-14-P2-R15-bff-pool-implementation.md).
+
+## 8. 단계별 계측 및 Pool 크기 비교 후속 (2026-12-14~15)
+
+기존 판정의 근거를 보존하면서 `r15_linux_pool_benchmark.py --profile` 및 `r15_linux_pool_profile.py`를 추가했다. 기존 `--official`/prototype 경로 유지. 동일 isolated Linux PG17, old local image + hash-verified locked wheel, 실제 app lifespan, direct→max4→max2 순차 비교(각 60초, seed1260/6개월, SSE8/REST8/writer3, min1/queue8/acquire2s). 계측은 client wall이며 SQL 서버 execution만 뜻하지 않는다. guard/reset 내부 명령은 업무 SQL/commit에서 제외하고, handler stage 합계와 ASGI→handler/스레드 배정 시간은 중복 관계를 명시한다. 단계별 p95 합산 금지. 운영 코드 변경 전 측정이며 test-only instrumentation/시간 순서/host 부하 차이 가능성 존재. 상세 [Phase 근거](../../.ai-context/phases/phase-02/2026-12-14-P2-R15-pool-stage-profile.md).
+
+| 측정 | Direct | Pool max4 | Pool max2 |
+|---|---:|---:|---:|
+| 물리 연결 시도 | 1476 | 80 | 76 |
+| Snapshot HTTP p95 ms | 874.071 | 548.493 | 477.367 |
+| History HTTP p95 ms | 835.087 | 493.118 | 545.895 |
+| Snapshot handler p95 ms | 498.054 | 351.352 | 348.475 |
+| History handler p95 ms | 456.336 | 297.297 | 404.837 |
+| SSE poll handler p95 ms | 525.845 | 250.687 | 266.741 |
+| 관측 최대 DB 세션 | 14 | 11 | 7 |
+| Identity queue count / cumulative wait ms | 해당 없음 | 32/724; 1418 | 135/724; 6191 |
+| Market queue count / cumulative wait ms | 해당 없음 | 56/724; 2359 | 224/724; 20101 |
+| REST / commit / rollback / SSE delta | 480/72/15/576 | 동일 | 동일 |
+
+| handler별 단계 합계 p95 (ms) | Snapshot direct/4/2 | History direct/4/2 |
+|---|---|---|
+| 신규 connect | 159.222 / 0 / 0 | 171.571 / 0 / 0 |
+| getconn wall | 0 / 70.774 / 166.389 | 0 / 17.420 / 235.570 |
+| live guard | 0 / 88.371 / 68.458 | 0 / 79.753 / 78.157 |
+| 업무 SQL | 298.556 / 147.432 / 117.952 | 201.319 / 99.876 / 91.666 |
+| commit | 78.236 / 39.562 / 29.920 | 96.616 / 36.066 / 31.453 |
+| reset | 0 / 35.755 / 26.573 | 0 / 32.293 / 27.354 |
+| thread submit→start (handler 밖) | 29.546 / 21.584 / 18.188 | 41.643 / 28.639 / 14.234 |
+
+session72822 exit0, 각 arm 기존 data/permission/PIT/ledger/SSE 및 CONNECT-only 양 role503/terminal EOF/restore200, app-session revoke401, 자동 lifespan close 후8 permits/DB0 통과. 측정 중 오류/샘플 상한 초과 없음. max4의 tool replay 원본 일부 truncation, 선택된 live aggregate 보존(역할별 상세 일부 누락); direct/max2 full aggregate와 분리하고 Phase 로그의 hash에 기록. 이번 직접 연결 p95는 앞선 478.317/413.702ms 대비 크게 증가했으며 같은 writer direct handler p95도943.441/409.220/411.810ms로 차이가 커 단일 순차 실행의 개선율을 순수 효과로 간주하지 않는다. 이전 p95 gate 실패를 지우지 않는다. **현재 실험 기본 max4 유지, 운영 NO-GO 유지**: max2 물리 연결은4개 더 감소하나 특히 Market Read 대기시간 증가. History/SSE tail과 queue 균형을 위해 max4가 합리적이며 이번 Snapshot p95만 보고 max2를 선택하지 않는다. 반복/순서 균형 및 부하 조건 통제 필요. Guard 두 SET LOCAL의 안전한 simple-query batching 후보는 별도 PG17 검증 전 미채택. DISCARD ALL/권한/락/cache/timeout 완화 금지.
+
+### 8.1 연결 중단·정리 안전성 보완
+
+독립 scripted control-flow fault injection에서 `BaseException`이 guard/reset 중 발생하면 열린 INTRANS 또는 초기화 미완료 IDLE/autocommit 연결이 반환될 수 있고, cleanup 예외가 원래 권한 오류/취소를 가리는 결함을 확인했다(8 fail/4 pass). 실제 PG 네트워크 취소 재현은 아니다. 비교 완료 후 guard/rollback/reset 중단 시 폐기, 원래 오류 보존, commit 결과 불명 시 폐기·재시도 금지, 일반 reset failure503, exactly-once pool 반환을 구현했다. 정상 SQL/권한/Pool 설정은 그대로다. 신규16 fault tests 및 기존29 단위 tests45 pass, post-fix native PG17 전체46 pass75.38s, 양 역할 CONNECT/LOGIN/expiry, queue/reset/복원/401/503 및8/0 재검증. Native shutdown active[1] timeout은 남았고 실제 transport cancellation/held lease close/rotation/full DB restart는 별도. 성능 수치는 수정 전 정상 경로의 측정이며 수정 후 성능 재검증 완료로 해석하지 않는다.

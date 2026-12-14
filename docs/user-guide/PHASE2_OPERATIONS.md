@@ -10,6 +10,8 @@
 
 현재 판정은 운영 활성화 NO-GO이다. 정식 Linux A/B에서 물리 연결 1,516→80, CONNECT-only 보호·자동 close 통과에도 p95 Snapshot +11.0%, History +30.6%로 제안한 성능 회귀 기준을 충족하지 못했다. 공식 라이브러리의 안전한 기능 구현과 성능/운영 활성화 검증은 구별한다. 실제 재빌드·반복 부하·회전/장애 검증도 별도이며, 이 상태에서 운영 설정을 true로 변경하지 않는다.
 
+2026-12-14~15 후속 profile은 direct/max4/max2 세 arm 모두 통과했으나 직접 연결/동일 writer 경로의 성능 편차가 커 앞선 회귀 판정을 면제하지 않는다. max2의 Market Read 대기열 증가를 근거로 실험 기본 max4를 유지하고 실제 운영은 false 유지. 중단된 guard/reset 연결 폐기·원래 오류 보존·commit 결과 불명 시 재시도 금지 보완 후 실제 PG17/단위46 pass 및 기본 direct 전체 비통합796 pass. 기존 Windows 종료 경고와 실제 DB 취소/회전/장시간/재빌드 검증은 남아 있다. [ADR-011 §8](../tech-stack/bff-connection-pool.md).
+
 ```dotenv
 # 기본값: 직접 연결 유지. true는 독립 검수 및 별도 활성화 승인 뒤에만.
 AUTOAXE_BFF_POOL_ENABLED=false

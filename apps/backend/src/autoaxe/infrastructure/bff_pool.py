@@ -5,6 +5,7 @@ This is not fresh authentication: password/HBA/certificate rotation must fence
 traffic and close/terminate old sessions. No direct-connect fallback.
 """
 
+import logging
 import os
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -21,6 +22,7 @@ from autoaxe.infrastructure.config import Settings
 from autoaxe.infrastructure.market_store import MARKET_DBS
 
 Role = Literal["identity", "market_read"]
+logger = logging.getLogger(__name__)
 
 
 class _PoolConnection(psycopg.Connection[tuple[Any, ...]]):
@@ -74,9 +76,11 @@ def _guard(conn: _PoolConnection, principal: tuple[str, str]) -> None:
         if row != (db, user, user, True, True, True, True):
             raise psycopg.OperationalError("BFF pool principal authority denied")
         conn.rollback()
-    except Exception:
+    except BaseException as exc:
         conn.close()
-        raise psycopg.OperationalError("BFF pool principal authority unavailable") from None
+        if isinstance(exc, Exception):
+            raise psycopg.OperationalError("BFF pool principal authority unavailable") from None
+        raise
 
 
 def _reset(conn: _PoolConnection) -> None:
@@ -158,20 +162,33 @@ class BffPool:
             _guard(conn, self._principals[role])
             try:
                 yield conn
-                conn.commit()
             except BaseException:
+                # Keep the original request exception, even if cleanup itself
+                # fails or is interrupted. A failed rollback cannot be reset.
                 try:
                     conn.rollback()
-                except Exception:
+                    if not conn.closed:
+                        _reset(conn)
+                except BaseException:
                     conn.close()
+                    logger.warning("BFF pool error-path cleanup failed; connection discarded")
                 raise
-            finally:
+            else:
+                try:
+                    conn.commit()
+                except BaseException:
+                    # A lost commit acknowledgement may mean the transaction
+                    # committed. Discard; neither retry nor attempt a reset.
+                    conn.close()
+                    raise
                 if not conn.closed:
                     try:
                         _reset(conn)
-                    except Exception:
+                    except BaseException as exc:
                         conn.close()
-                        raise psycopg.OperationalError("BFF pool reset failed") from None
+                        if isinstance(exc, Exception):
+                            raise psycopg.OperationalError("BFF pool reset failed") from None
+                        raise
         finally:
             # Even a closed/rejected connection must be returned to the
             # owning pool so it can account for/discard/replace the slot.

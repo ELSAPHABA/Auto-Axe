@@ -4,6 +4,7 @@ Host: set AUTOAXE_R15_LINUX_POOL=1 and run this file with Python. Only local
 images are used. Two fresh databases, same source/migrations and workload.
 Default mode preserves the test-only prototype (NOT psycopg_pool). Explicit
 --official uses the real application lifespan and official BffPool at max4.
+--profile additionally instruments the same workload in direct/max4/max2 order.
 The older local runner image uses a hash-verified locked pure-Python wheel on
 its read-only PYTHONPATH; neither mode is a fresh production image build.
 """
@@ -63,12 +64,14 @@ def verified_wheel():
     return {"version": package["version"], "sha256": digest, "bytes": len(data)}
 
 
-def host(official=False):
+def host(official=False, profile=False):
     # Fail closed on missing local images. Never pull, install or build.
     for image in (IMAGE, PG):
         docker("image", "inspect", image, "--format", "{{.Id}} {{.Os}} {{.Architecture}}")
     emit("R15_POOL_WHEEL", verified_wheel())
-    emit("R15_POOL_MODE", {"mode": "official" if official else "prototype"})
+    emit(
+        "R15_POOL_MODE", {"mode": "profile" if profile else "official" if official else "prototype"}
+    )
     tag = "r15-pool-" + secrets.token_hex(5)
     network = tag + "-net"
     docker("network", "create", "--internal", network)
@@ -83,7 +86,7 @@ def host(official=False):
             text=True,
         ).stdout.strip()
         assert internal == "true"
-        for arm in ("direct", "pooled"):
+        for arm in ("direct", "max4", "max2") if profile else ("direct", "pooled"):
             pg_name = tag + "-" + arm + "-pg"
             runner = tag + "-" + arm + "-runner"
             env = {**os.environ, "POSTGRES_PASSWORD": secrets.token_urlsafe(32)}
@@ -157,7 +160,7 @@ def host(official=False):
                     "/fixture/backend/tests/r15_linux_pool_benchmark.py",
                     "--worker",
                     arm,
-                    *(["--official"] if official else []),
+                    *(["--profile"] if profile else ["--official"] if official else []),
                     env=env,
                     timeout=180,
                 )
@@ -262,7 +265,7 @@ class PrototypePool:
                 self.slots.release()
 
 
-async def worker(arm, official=False):
+async def worker(arm, official=False, profile=False):
     # Imports only inside the isolated Linux runner; host does not need them.
     import httpx
     import psycopg
@@ -280,7 +283,13 @@ async def worker(arm, official=False):
     from autoaxe.infrastructure.market_store import ingest, set_permission
     from autoaxe.infrastructure.sessions import create_session, revoke
 
-    assert sys.platform.startswith("linux") and arm in ("direct", "pooled")
+    assert sys.platform.startswith("linux")
+    assert arm in (("direct", "max4", "max2") if profile else ("direct", "pooled"))
+    arm_label = arm
+    pool_max = 2 if arm == "max2" else 4
+    if profile:
+        official = True
+        arm = "direct" if arm == "direct" else "pooled"
     assert Path(autoaxe.__file__).resolve().is_relative_to(ROOT / "src")
     assert not Path("/var/run/docker.sock").exists()
     wheel = verified_wheel()
@@ -316,7 +325,7 @@ async def worker(arm, official=False):
     if official and arm == "pooled":
         os.environ["AUTOAXE_BFF_POOL_ENABLED"] = "true"
         os.environ["AUTOAXE_BFF_POOL_MIN_SIZE"] = "1"
-        os.environ["AUTOAXE_BFF_POOL_MAX_SIZE"] = "4"
+        os.environ["AUTOAXE_BFF_POOL_MAX_SIZE"] = str(pool_max)
         os.environ["AUTOAXE_BFF_POOL_MAX_WAITING"] = "8"
         os.environ["AUTOAXE_BFF_POOL_ACQUIRE_TIMEOUT"] = "2"
 
@@ -395,6 +404,11 @@ async def worker(arm, official=False):
     connections = Counter()
     lock = Lock()
     measuring = True
+    profiler = None
+    if profile:
+        from r15_linux_pool_profile import StageProfile
+
+        profiler = StageProfile(summarize)
 
     def record(label, began):
         with lock:
@@ -421,10 +435,18 @@ async def worker(arm, official=False):
         # Official direct arm preserves the application's native signature and
         # default prepared-statement policy; legacy prototype preserves its
         # historical prepare_threshold=None comparison in both arms.
-        if official:
-            conn = original(conninfo, *args, **kwargs)
-        else:
-            conn = original(conninfo, *args, prepare_threshold=None, **kwargs)
+        failure = None
+        try:
+            if official:
+                conn = original(conninfo, *args, **kwargs)
+            else:
+                conn = original(conninfo, *args, prepare_threshold=None, **kwargs)
+        except BaseException as exc:
+            failure = type(exc).__name__
+            raise
+        finally:
+            if profiler is not None:
+                profiler.elapsed("connect", label, began, failure)
         record("physical." + label, began)
         record("acquire." + label, began)
         return conn
@@ -433,9 +455,11 @@ async def worker(arm, official=False):
     api = create_app()
     assert api.state.bff_pool is None
     assert api.state.bff_pool_enabled == (official and arm == "pooled")
+    if profiler is not None:
+        profiler.install()
     server = uvicorn.Server(
         uvicorn.Config(
-            api,
+            profiler.wrap_app(api) if profiler is not None else api,
             host="127.0.0.1",
             port=0,
             log_level="error",
@@ -510,7 +534,10 @@ async def worker(arm, official=False):
         index = 0
         while time.monotonic() < deadline:
             began = time.monotonic()
-            oid, rolled = await asyncio.to_thread(write, sid, index)
+            if profiler is not None:
+                oid, rolled = await asyncio.to_thread(profiler.run, "writer", write, sid, index)
+            else:
+                oid, rolled = await asyncio.to_thread(write, sid, index)
             committed[sid].append((index, oid))
             if rolled:
                 aborted.append(rolled)
@@ -698,6 +725,7 @@ async def worker(arm, official=False):
             assert isinstance(official_pool, BffPool)
             assert all(not pool.closed for pool in official_pool._pools.values())
             result["official_startup_stats"] = library_stats()
+            assert all(s["pool_max"] == pool_max for s in library_stats().values())
         else:
             assert api.state.bff_pool is None
         port = server.servers[0].sockets[0].getsockname()[1]
@@ -743,6 +771,18 @@ async def worker(arm, official=False):
             total = sum(map(len, committed.values()))
             assert all(sum(map(len, t.result()[1].values())) == total for t in consumers)
             measuring = False
+            if profiler is not None:
+                profiler.enabled = False
+                result["stage_profile"] = profiler.report()
+                # Require the timing hooks to have reached real request handlers,
+                # not silently measured an unrelated API path.
+                for lane in ("snapshot", "history", "sse_poll", "writer"):
+                    assert profiler.counts[f"handler.{lane}.wall"] > 0, lane
+                for lane in ("snapshot", "history"):
+                    assert (
+                        profiler.counts[f"schedule.{lane}.asgi_to_handler"]
+                        == profiler.counts[f"handler.{lane}.wall"]
+                    ), lane
             stop.set()
             await asyncio.wait_for(monitor, timeout=10)
             monitor = None
@@ -888,6 +928,8 @@ async def worker(arm, official=False):
         result["runtime_sessions_after_close"] = remaining
         result["passed"] = True
     finally:
+        if profiler is not None:
+            profiler.enabled = False
         stop.set()
         try:
             if monitor is not None:
@@ -898,6 +940,9 @@ async def worker(arm, official=False):
                 await asyncio.wait_for(server_task, timeout=20 if official else 10)
             finally:
                 psycopg.connect = original
+                if profiler is not None:
+                    profiler.close()
+                    result.setdefault("stage_profile", profiler.report())
                 for pool in pools.values():
                     pool.close()
                 if official and "official_workload_stats_including_startup" not in result:
@@ -916,8 +961,8 @@ async def worker(arm, official=False):
                 emit(
                     "R15_POOL_RESULT",
                     {
-                        "mode": "official" if official else "prototype",
-                        "arm": arm,
+                        "mode": "profile" if profile else "official" if official else "prototype",
+                        "arm": arm_label,
                         "workload_seconds": workload,
                         "target_seconds": DURATION,
                         "commits": {s: len(rows) for s, rows in committed.items()},
@@ -940,8 +985,12 @@ if __name__ == "__main__":
     if os.getenv("AUTOAXE_R15_LINUX_POOL") != "1":
         raise SystemExit("explicit AUTOAXE_R15_LINUX_POOL=1 required")
     if len(sys.argv) in (3, 4) and sys.argv[1] == "--worker":
-        assert len(sys.argv) == 3 or sys.argv[3] == "--official"
-        asyncio.run(worker(sys.argv[2], official=len(sys.argv) == 4))
+        assert len(sys.argv) == 3 or sys.argv[3] in ("--official", "--profile")
+        asyncio.run(
+            worker(sys.argv[2], official=len(sys.argv) == 4, profile="--profile" in sys.argv)
+        )
+    elif sys.argv[1:] == ["--profile"]:
+        host(official=True, profile=True)
     elif sys.argv[1:] == ["--official"]:
         host(official=True)
     elif len(sys.argv) == 1:
