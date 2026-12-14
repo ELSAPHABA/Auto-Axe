@@ -132,6 +132,8 @@ Pydantic strict schema, Decimal precision/범위/enum, query 기간·페이지·
 
 PostgreSQL no public port, TLS 및 SCRAM-SHA-256, schema/GRANT/별도 role, migration role 별도, 애플리케이션 superuser 금지. Row-level security는 계좌/사용자별 추가 방어로 검토하고 connection pool 및 정책 테스트 후 도입. Keycloak DB/role, 모의/운영 환경 분리. DB/backup 파일·artifact volume은 호스트 저장소 암호화 및 off-host 암호화 backup; key는 backup과 분리. 비밀은 Git/이미지/브라우저/Prompt/로그/trace/metrics 금지. Docker secret 파일은 권한 제한 전달 방식이지 자체 암호화 vault가 아님. SOPS+age 사용 시 age private key는 Git 밖·역할별 관리, rotation 및 복구 절차; 운영 규모에 따라 검증된 secret manager 도입. NH API 토큰 캐시/만료·동시 갱신과 모의/운영 분리는 기존 명세 준수.
 
+Phase 2 선택적 BFF Connection Pool은 [전용 ADR](./bff-connection-pool.md) 및 [DB/Role 계약](./contracts.md) §5/6/8을 따른다. 실제 Linux 실험에서 CONNECT 회수 후 fresh login 거부에도 retained backend의 SELECT와 pooled API HTTP200이 가능했다. 이 보안 차이는 운영 허용 사항이 아니다. 매 checkout 현재 DB/role/CONNECT/LOGIN 및 유효기간을 확인하고 권한 확인 불가·불일치·획득 장애는 503으로 fail-closed; 기존 request별 app session/source grant 및 PIT 검사를 그대로 유지한다. pool reset/role isolation, bounded concurrency, 종료 시 회수, 로그 비밀 제거가 필수다. SQL guard는 password/HBA/TLS의 신규 인증을 대체하지 못하고 이미 진행 중인 요청의 즉시 철회도 보장하지 않는다. credential/authority rotation 시 admission fence·drain·DB session 종료·secret 갱신·새 인증 및 pool 재구성 절차를 검증해야 하며, 이 절차 불가능 시 direct 연결 유지. 기본 direct, 승인 전 운영 활성화 금지. LIVE/Executor 또는 mode DB로 전파하지 않는다.
+
 관측값·피처·모델은 immutable revision/manifest/source provenance 및 cutoff, artifact checksum, 권한 검증. 부정확/지연/수집 권한 철회 데이터는 신호 제한. 외부 모델 파일/pickle 실행 금지. 기록 보관 기간은 사용권·개인정보 최소화·거래 원장 보존 요건에 따라 별도 확정하고 만료 삭제와 backup retention을 일치시킨다.
 
 ## 7. 거래 안전 및 MCP

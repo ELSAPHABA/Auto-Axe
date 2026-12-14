@@ -8,6 +8,8 @@
 
 PostgreSQL 17 + psycopg 3 + SQLAlchemy/Alembic을 기본 원장으로 한다. native RANGE partitioning, B-tree/BRIN, JSONB, COPY/batch insert로 초기 시계열 요구를 처리한다. TimescaleDB/ClickHouse는 실제 저장량·질의·운영 비용에서 이점이 확인되면 별도 ADR로 검토한다. SQLite는 단위 테스트용 단순 fixture에 한정하고 실제 동시성 테스트는 PostgreSQL에서 실행한다.
 
+[BFF Connection Pool ADR](./bff-connection-pool.md)에 따라 인증 Snapshot/SSE/History에서만 app runtime과 market read의 독립 pool을 선택적으로 사용한다. 각 lease의 role/DB/CONNECT/LOGIN 확인, 매 요청의 실제 DB 인가, 기존 PIT 및 읽기 전용 트랜잭션, reset/rollback을 유지한다. writer·migration·mode 원장·Executor는 기존 직접 연결을 유지한다. DB schema/partition/index/원장 계약 변경 없이 연결 churn을 줄이는 결정이며 최대 동시 세션의 증가와 DB connection budget을 함께 검증한다.
+
 Parquet + PyArrow는 연구용 불변 데이터셋/허가된 원본 아카이브, DuckDB는 read-only 분석 query, pandas는 피처/모델 입력. 초기에는 private filesystem volume, 확장 시 S3 호환 object store(사용권·비용 확인)로 변경할 수 있는 artifact interface. Valkey는 선택적 최신값 캐시/알림으로만 사용하고 주문·조건·Job 원장의 유일 저장소로 쓰지 않는다.
 
 ## 2. 논리 스키마

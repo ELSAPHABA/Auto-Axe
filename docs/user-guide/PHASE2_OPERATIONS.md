@@ -1,5 +1,37 @@
 # Phase 2 운영 환경 통합
 
+## 선택적 BFF Connection Pool (2026-12-14)
+
+사용자가 도입을 승인한 목적은 Linux 실제 격리 시험에서 확인한 반복 신규 TCP/DB 연결 비용과 자원 소비 감소이다. 앞선 시험용 A/B의 물리 연결 1,514→88회(−94.19%), Snapshot p95 −21.4%, History p95 −32.4%는 유망하지만 Pool의 DB CONNECT revoke-only 결함도 확인했다. 공식 라이브러리를 통한 제한적 구현과 독립 검증은 [ADR-011](../tech-stack/bff-connection-pool.md)을 따른다. Windows 포트 설정을 수정하거나 AdGuard를 비활성화하는 기능은 아니다.
+
+### 설정과 활성화 범위
+
+현재 운영 기본은 direct(`AUTOAXE_BFF_POOL_ENABLED=false`)이다. `docs/examples/phase2.env.example`의 새 값은 별도 승인된 검증 환경에서만 변경하며 실제 `.env.phase2`의 DSN/비밀은 기존 승인된 경로로 유지한다. `authorized-bff.yaml` 및 `phase2-operational.yaml`은 API에만 해당 환경변수를 전달한다. `autoaxe_app_runtime`과 `autoaxe_market_read`의 각각 독립된 pool을 사용하며 writer/collector/Executor/login/logout에는 적용하지 않는다.
+
+현재 판정은 운영 활성화 NO-GO이다. 정식 Linux A/B에서 물리 연결 1,516→80, CONNECT-only 보호·자동 close 통과에도 p95 Snapshot +11.0%, History +30.6%로 제안한 성능 회귀 기준을 충족하지 못했다. 공식 라이브러리의 안전한 기능 구현과 성능/운영 활성화 검증은 구별한다. 실제 재빌드·반복 부하·회전/장애 검증도 별도이며, 이 상태에서 운영 설정을 true로 변경하지 않는다.
+
+```dotenv
+# 기본값: 직접 연결 유지. true는 독립 검수 및 별도 활성화 승인 뒤에만.
+AUTOAXE_BFF_POOL_ENABLED=false
+AUTOAXE_BFF_POOL_MIN_SIZE=1
+AUTOAXE_BFF_POOL_MAX_SIZE=4
+AUTOAXE_BFF_POOL_MAX_WAITING=8
+AUTOAXE_BFF_POOL_ACQUIRE_TIMEOUT=2
+```
+
+최소/최대 1–4 및 min ≤ max, 대기열 1–8, 획득 timeout >0 및 ≤2초. API 프로세스 하나의 pool 최대8개 DB 세션 외에도 다른 direct route, worker, collector, 운영 관리자/복구 자원을 확보해야 한다. env 변경은 실행 중 pool을 동적으로 바꾸는 방법이 아니므로 승인된 유지보수에서 해당 API의 admission 차단/요청 drain/새 프로세스 시작이 필요하다. startup 실패·권한 불일치·pool 고갈은 우회 없이 실패해야 한다. 헬스 endpoint HTTP200만으로 인증된 DB 경로 정상이라고 간주하지 않는다. compose 파일 검사 시 `config --quiet`만 사용하여 실제 DSN을 출력하지 않는다.
+
+### 검증 및 장애 대응
+
+1. 격리 PG17 및 실제 ASGI lifespan을 가진 API에서 기본 direct 및 opt-in 기능을 각각 시험한다. fixture 전용 DSN/role로만 revoke/terminate/NOLOGIN/expiry를 시험하고 운영 자격증명에는 수행하지 않는다. 실제 원장·세션·SSE 값/버전의 검증과 no-store/401/403/503, terminal `authority_unavailable`/EOF 및 fresh REST recovery를 확인한다. 절대 실제 운영 DB에서 disposable bootstrap을 실행하지 않는다.
+2. PoolTimeout/대기열 포화, startup/close, 역할/DSN 불일치, SQL/네트워크 오류를 구분하되 DSN·secret·session 원문·raw SQL을 로그에 남기지 않는다. 권한 회수/DB authority 부재 시 protected data는 503 또는 기존 계약의 401/403으로 차단하고 기존 stream은 종료한다. 단순 Pool 재시도/직접 연결 fallback으로 우회하지 않는다. 운영 상태와 원인 해결을 확인한 후 새 정상 요청을 허용한다.
+3. Connection Pool은 기존 연결의 DB CONNECT/LOGIN을 재검사하지만 신규 password/HBA/TLS 인증을 대신하지 못한다. 자격증명/접근 정책을 회전하기 전 새 API admission을 차단하고 stream/request를 drain하거나 종료한다. 별도 승인된 DB 관리자 경계에서 해당 역할의 기존 backend session을 확인·종료하고 새 credential/HBA/TLS 및 역할 권한을 적용한 뒤 새 API process/pool을 시작한다. 실제 새 연결, 권한 재검사, stale 연결 부재, 401/403/503/정상 복구와 session count를 확인한 후 트래픽을 재개한다. 이 절차나 즉시 철회 요구를 충족할 수 없으면 direct를 사용한다. 이미 수행 중인 요청의 순간적 취소는 SQL guard만으로 보장되지 않는다.
+4. 실제 배포 활성화 전 정식 라이브러리 포함 Linux 반복 부하/장애/장시간 시험, lock/image 보안 검수 및 운영 회전/복원 검증을 마친다. 사용자의 운영 활성화 승인을 별도로 받는다. 본 구현이 Phase 2 전체 종료, provider/EC2/LIVE 또는 거래 권한을 뜻하지 않는다.
+
+### 롤백
+
+운영 적용 이후 이상이 발견되는 경우 신규 API 요청을 차단하고 기존 stream 및 작업을 drain한다. 승인된 운영 절차로 `AUTOAXE_BFF_POOL_ENABLED=false`를 설정한 새 API 프로세스를 시작하기 전에 기존 pool 종료/DB session 반환을 확인한다. 정상 인증·조회·SSE 재접속을 확인한 뒤 트래픽을 재개한다. 기존 direct 경로는 기본 설정에서 그대로 보존되며 schema migration/원장 변경은 필요 없다. DB role/권한 오류 시 자동 direct fallback은 금지다. 보안 정책 또는 운영 권한 검사가 불가능하면 양 경로 모두 fail-closed 상태를 유지한다.
+
 ### R15-D Windows 필터 비교 후속 (2026-12-12)
 
 사용자가 AdGuard를 비활성화했다고 보고한 시험 조건에서 동일 Windows 실제 DRAM/Toss loopback 시험을 6쌍(12회) 모두 통과했다. 기존 활성 필터 상태의 연결 재설정 및 HTML 변형 이력은 보존한다. 이는 해당 시험 조건에서의 호환성 검증이며 보호 기능을 상시 비활성화할 운영 요구사항이 아니다. 시험 종료 후 보호 기능 복원을 권장하며 실제 운영 필터 호환성 및 공급원/EC2 검증은 별도다. TLS/파서 제한을 완화하지 않는다.

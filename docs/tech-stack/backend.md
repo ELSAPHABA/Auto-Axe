@@ -7,7 +7,8 @@
 | Python 3.12 / uv | asyncio 기반 서비스, 의존성 및 lockfile |
 | FastAPI / Uvicorn | REST, OpenAPI 3.1, SSE ASGI |
 | Pydantic / pydantic-settings | DTO 검증, 구성, 환경별 설정 |
-| SQLAlchemy 2.x + psycopg 3 | async DB 접근, UoW, connection pool |
+| SQLAlchemy 2.x + psycopg 3 | DB 접근, UoW, 역할별 직접 연결 |
+| psycopg_pool | 인증 BFF 조회 경로의 선택적 동기 Connection Pool; 기본 direct 유지, [도입 ADR](./bff-connection-pool.md)의 수용 기준 적용 |
 | Alembic | schema migration, 배포 전 단일 실행 |
 | httpx / websockets | provider REST 및 WebSocket |
 | APScheduler | 주기/cron 계산과 스케줄러 기동 보조; 업무 상태는 DB가 소유 |
@@ -53,6 +54,12 @@
 ## 3. 공통 서비스 및 동시성
 
 BFF 세션은 autoaxe_app의 PostgreSQL 서버 세션을 사용한다. Keycloak은 인증·토큰 발급 전용이며 세션/쿠키/권한 철회는 [공통 기술 계약](./contracts.md) §6. 스크래퍼는 private FastAPI Job/Result API + mTLS 서비스 인증/lease 계약(§7)을 사용한다.
+
+### 3.1 BFF DB Connection Pool (2026-12-14 사용자 승인)
+
+Snapshot/SSE poll/Market History에서만 app runtime 및 market read 연결을 독립된 유한 pool로 재사용하는 옵션을 도입한다. 실제 Linux A/B의 신규 DB 연결 1,514→88회(−94.19%), Snapshot p95 433.854→341.019ms, History p95 386.589→261.486ms를 근거로 선택했다. 고정 요청 주기에서 처리량은 동일했고 유지 DB 세션은 증가했다. 시험용 pool의 CONNECT revoke-only 후 HTTP200 결함은 그대로 보존하며 운영 구현에서 허용하지 않는다. 자세한 대안·실측·보안 게이트는 [ADR](./bff-connection-pool.md).
+
+pool은 앱 lifespan에서 열고 닫으며, synchronous handler/threadpool에서 한 DB 작업에 한 lease만 보유한다. identity 반환 후 market을 획득하고 SSE sleep/yield 동안 연결을 보유하지 않는다. 매 checkout role/DB/CONNECT/LOGIN 상태 및 매 요청 기존 사용자·소스 권한을 검사한다. guard transaction을 완료한 뒤 기존 RR READ ONLY 및 SET LOCAL timeout을 적용하고 반환 시 commit/rollback·reset을 수행한다. 실패 연결 폐기, queue/acquisition 상한, 기존 HTTP503/no-store·SSE terminal resync 계약, fail-closed를 유지한다. 권한 오류에 direct fallback이나 업무 retry를 하지 않는다. Writer, auth login/logout, collector, scheduler, mode/Executor, 기타 route에는 확대 적용하지 않는다. 자격증명 변경은 신규 admission 차단·drain·세션 종료·재기동으로 별도 검증하며 새 인증을 대체하지 않는다. 기본 direct/운영 활성화 별도 승인.
 
 공통 API/MCP/Job 계약에 mode enum(BACKTEST, DRY_RUN, PAPER_LOCAL, PAPER_BROKER, LIVE), immutable workflow_version, reset_epoch, activation_id, source series pin/fallback policy, freshness_policy, priority 및 매수·매도별 승인 한도, approval grant/payload hash를 포함한다. 평가 응답에 evaluation_seq/evaluation_at/snapshot input refs 및 refresh_generation/status/reason, 주문 응답에 CONFLICT_HELD 및 예약/한도 사유를 제공한다. 기존 UI PAPER 집계는 서버가 두 모드를 합산한다.
 

@@ -39,6 +39,7 @@
 ## 기술 스택
 
 - [기술 스택 및 구현 기준](./tech-stack/README.md)
+- [BFF Connection Pool 도입 ADR 및 실측 근거](./tech-stack/bff-connection-pool.md)
 
 - [전체 플랫폼 보안 설계](./tech-stack/security.md)
 

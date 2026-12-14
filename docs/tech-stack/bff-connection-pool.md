@@ -1,0 +1,130 @@
+# ADR-011 — Phase 2 BFF Connection Pool 도입 (2026-12-14)
+
+## 1. 결정 및 배경
+
+사용자는 2026-12-14 Linux 비교 검증 후 선택적 Connection Pool 도입 및 이유·제약·검증 결과의 상세 문서화를 승인했다. 적용 범위는 인증된 대시보드 Snapshot, SSE의 초기 Snapshot 및 주기적 Snapshot, Market History뿐이다. 직접 연결을 기본으로 유지하고, 독립적 보안·장애·성능 검증을 통과한 뒤 별도 승인으로만 운영 활성화한다. 거래 모드, 공급자 운영 권한, Phase 2 종료, EC2/LIVE, 외부 MCP 활성화의 승인이 아니다. Pool 라이브러리는 직접 구현한 실험용 큐가 아닌 공식 `psycopg_pool`을 선택한다.
+
+기존 코드는 매 Snapshot/History 요청 및 SSE poll마다 app/identity DB와 market/read DB에 순서대로 새 PostgreSQL 연결을 수립한다. SSE 8개, 2초 poll, 처리 지연 제외 시 SSE만 명목상 초당 8번/분당 480번 신규 DB 연결을 수립한다. REST 및 writer는 별도다. 신규 연결은 TCP·libpq startup·DB 인증 비용이 있고, 연결 churn/TIME_WAIT는 OS 공통 위험이다. Windows의 좁은 동적 포트 범위와 실제 TCP/IP 4227/10048은 별도 개발 환경 문제였다. 사용자가 승인한 임시 Windows TCP 기본값 적용 시험 후 원래 범위로 복원됐으며, 넓은 범위에서도 WinError10022 및 FIN/Proactor 종료 문제가 발생했다. Pool을 Windows 종료 오류의 수정이나 OS 설정 변경으로 해석하지 않는다.
+
+## 2. 실측 근거 및 대안 비교
+
+2026-12-14 [동일 Linux PG17 격리 A/B](../../.ai-context/phases/phase-02/2026-12-14-P2-R15-linux-pool-decision.md): 실제 Backend source/migrations, pinned local Linux image, disposable PG17, 동일 1,260 seed/6개 월별 파티션, SSE8/REST8/writer3, 각 60초. 역할별 최대8의 시험용 Pool, writer 직접 연결 유지, 두 arm 자동 prepared statement 비활성. 순서가 고정된 단일 비교이며 운영 EC2나 실제 `psycopg_pool` 제품 검증은 아니다.
+
+| 지표 | Direct | 시험용 Pool | 판단 |
+|---|---:|---:|---|
+| 전체 신규 물리 연결 | 1514 | 88 | −94.19% |
+| BFF identity + reader 연결 | 1442 | 16 | −98.89% |
+| Writer 연결 | 72 | 72 | 변경 없음 |
+| Snapshot p50 / p95 (ms) | 204.704 / 433.854 | 75.843 / 341.019 | p95 −21.40% |
+| History p50 / p95 (ms) | 225.921 / 386.589 | 89.386 / 261.486 | p95 −32.36% |
+| Identity 연결 획득 p95 (ms) | 43.716 | 0.057 | 재사용 효과 |
+| Reader 연결 획득 p95 (ms) | 45.085 | 0.063 | 재사용 효과 |
+| 관측 최대 DB 세션 | 11 | 19 | 유지 비용 증가 |
+| Pool close 직전 유지 세션 | 0 | 16 | lifecycle 필요 |
+| 고정 cadence REST | 480 / 8/s | 480 / 8/s | 최대 처리량 개선 미입증 |
+| 커밋 / 중복 차단 / rollback | 72 / 72 / 15 | 72 / 72 / 15 | 원장 일치 |
+| SSE invalidation | 576/576 | 576/576 | 버전 순서·누락 없음 |
+| 종료 후 DB 세션 / SSE permit | 0 / 8 | 0 / 8 | scoped pass |
+| 사용자 세션 폐기 | HTTP401 | HTTP401 | scoped pass |
+| DB CONNECT revoke-only | HTTP503 | HTTP200 | prototype **보안 실패** |
+
+p95 개선과 달리 최대 응답 시간은 일부 증가했다. 관측 최대 세션은 샘플링 결과로 실제 절대 peak가 아니다. DB 연결 획득/SQL/HTTP wall span은 서로 중첩될 수 있다. 8 SSE 현재 상한의 시험이며 SLA나 무제한 사용자 확장 근거가 아니다. 초기 baseline의 시험 bootstrap·SQL 순서 오류 및 재실행 기록도 원본 log에 보존한다.
+
+대안: (A) 직접 연결은 단순하며 DB login/HBA/TLS가 매번 검사되고 idle 자원이 남지 않지만 높은 연결 churn/인증 비용이 발생한다. (B) BFF 내부 동기 `psycopg_pool`은 현재 threadpool 기반 DB 호출에 적합하고 추가 네트워크 서비스 없이 역할별 bounded 자원을 관리한다. (C) PgBouncer/외부 proxy는 추가 서비스/인증·transaction/session semantics·운영 비용이 발생하여 현재 개인·단일 owner 범위에서 필요성이 입증되지 않았다. (D) SSE polling interval 증가, 권한 cache, 전역 공유 DB 세션은 지연/권한 계약 변경 또는 isolation 위반이므로 이번 해결책에서 제외한다. 선택은 B이며 A를 안전한 기본 및 rollback으로 보존한다. C는 DB/replica 확대 후 별도 ADR 대상이다.
+
+## 3. 필수 설계 계약
+
+| 경계 | 결정 |
+|---|---|
+| Identity | `autoaxe_app` / `autoaxe_app_runtime`, 세션 조회·touch·인가, market과 별도 pool |
+| Market Read | `autoaxe_market` / `autoaxe_market_read` (격리 개발·시험에서는 기존 `MARKET_DBS` allowlist의 `autoaxe_dev`/`autoaxe_test`와 각각의 `_read` role만), RR READ ONLY / SET LOCAL timeout 유지 |
+| 제외 | writer/collector/scheduler/leader, login/logout 및 기타 BFF route, mode DB, migration, relay, scraper, Executor |
+| 소유 | 앱 인스턴스/프로세스별 lifespan, DSN 별도 고정, import 시 연결 생성 금지, startup/shutdown 명시 |
+| 자원 | 역할별 유한 min/max/queue/acquire timeout, worker 수 × 역할별 max의 총 DB budget, 관리자·수집기 reserve 별도 |
+| 트랜잭션 | 한 lease에 한 요청의 짧은 DB 작업; identity 반환 후 market 대여; SSE sleep/yield 동안 점유 금지 |
+| 권한 | 매 checkout DB/session/current role, CONNECT, LOGIN, 유효기간 검사, stale DSN/환경 불일치 거부; 기존 application session/grant/권한 조회 및 PIT 유지 |
+| 반환 | commit/rollback, idle 복귀, DISCARD ALL 등 명시적 reset, prepared cache 일관성, 실패/끊긴 연결 폐기, 재대여 전 검증 |
+| 오류 | PoolTimeout/queue/closed/authority 오류 HTTP503 (no-store); 기존 401/403 유지. SSE terminal authority_unavailable + EOF, 브라우저 stale 처리/재동기화 유지 |
+| 회복 | 동일 transaction/mutation 자동 재시도 금지; 실제 복원 후 새 정상 요청; 권한 부재 시 direct fallback 금지 |
+| 관측 | role별 checkout/physical/reuse/wait/hold/reset/queue/discard, HTTP n/p50/p95/max, DB idle/lock/idle-in-tx, SSE 버전·gap·회복; 비밀/DSN/세션 원문/SQL payload 금지 |
+
+## 4. 권한 회수와 자격증명 회전
+
+PostgreSQL `CONNECT` privilege는 startup에서 검사되며 기존 authenticated backend를 자동 종료하지 않는다. 기존 prototype에서 실제 REVOKE CONNECT 이후 새 연결은 거부됐지만 retained SQL은 계속 실행되고, valid owner의 pooled Snapshot은 HTTP200이었다. 따라서 기존 연결이 살아 있다는 사실만으로 정상 권한을 판단하지 않는다. 매 checkout에 live DB catalog 권한 검사를 수행하고, 성공 후 guard transaction을 종료한 다음 기존 read-only transaction을 설정한다. 사용자 세션/소스 권한 검증을 cache로 대체하지 않는다. SQL guard는 DB 권한 변경과 in-flight 요청의 경쟁을 완전히 직렬화하지 않으며 새 password/HBA/TLS reauthentication을 대체하지 못한다. `NOLOGIN`·valid-until 검사도 credential rotation의 충분조건이 아니다. 즉시 접근 철회가 필요한 운영 변경에서는 신규 요청 admission을 fence하고 기존 요청을 drain/terminate, 관련 role의 DB sessions를 독립 관리 권한으로 종료하고, secret/HBA/TLS rotation 후 새 앱 인스턴스/Pool을 구성하고 실제 새 login 및 권한·503/회복을 확인한다. 서비스 재시작/권한 변경은 별도 운영 승인 아래 수행한다. 이 절차가 불가능하거나 매 요청 신규 인증 자체가 보안 요구이면 direct를 유지한다. 이미 진행 중인 DB 요청에 대한 instantaneous revoke 보장은 주장하지 않는다.
+
+## 5. 수용 기준 및 운영 활성화 게이트
+
+- 기본 direct 회귀와 OpenAPI/DTO drift 없음; 역할별 DSN/환경·잘못된 설정·startup 미실행·pool close 검증.
+- 실제 PG17의 양쪽 role CONNECT-only, NOLOGIN/만료, app session revoke, source 권한 변경, stale/권한 불일치, broken connection, restart/termination, reset/rollback, queue timeout/cancellation 및 정상 recovery를 검증. 401/403/503, no-store, SSE terminal/EOF, fresh REST·PIT·원장·버전·dedup·rollback 계약은 종전과 동일해야 한다. 보안 실패는 성능에 관계없이 활성화 금지.
+- 동일 Linux workload를 정식 라이브러리와 guard/reset 포함하여 repeat direct/pool 비교. 현재 max2/4부터 검증하며 이전 max8 prototype는 비교 근거일 뿐 현재 설정 상한4를 초과하는 옵션이 아니다. 8로 확대는 별도 budget·설계 변경 승인 이후에만 검토한다. BFF 물리 연결 80% 이상 감소, p95/처리량 10% 초과 악화 없음, 동일 outage deadline, post-close permits8/DB0; 이 수치는 검증 제안이지 새 SLA나 기존 Phase gate의 대체가 아니다. queue saturation 및 장시간 soak도 별도 확인.
+- 최종 배포 환경별 lockfile/image, security audit, connection budget, rollback 및 rotation 절차를 확인하고 운영 활성화 별도 승인. 기본 direct 설정으로 drain/새 프로세스 재기동해 rollback; schema/API 변경 없이 원복한다. 권한 오류 발생 시 자동으로 우회하거나 실패한 request를 retry하지 않는다.
+
+공식 참조: [Psycopg Pool API](https://www.psycopg.org/psycopg3/docs/api/pool.html), [Connection pools](https://www.psycopg.org/psycopg3/docs/advanced/pool.html), [PostgreSQL 17 Privileges](https://www.postgresql.org/docs/17/ddl-priv.html). 실제 고정 버전·설정·검증 결과는 아래 구현 기록 및 Phase log에 추가하며, 라이브러리 최신 문서와 설치 버전 차이를 확인한다.
+
+## 6. 구현 구성과 설정 (2026-12-14)
+
+`psycopg-pool==3.3.4`를 backend `pyproject.toml` 및 `uv.lock`에 고정한다. 기존 psycopg3.3.9 및 그 외 버전은 lock diff에서 유지된다. Pool은 `autoaxe.infrastructure.bff_pool.BffPool`이며, FastAPI app lifespan 및 `app.state`에서 관리한다. import/create_app만으로 DB 연결하지 않는다. `authorized-bff.yaml`, `phase2-operational.yaml`의 API service에만 옵션을 전달하며 `phase2.env.example`은 false가 기본이다. 역할별 DSN은 pool 생성 시 고정되고 정확히 일치하지 않는 현재 DSN으로 빌릴 수 없다. 실제 SQL/DTO/schema/migration/URL/SSE 형식은 변경하지 않는다.
+
+| 환경 변수 | 기본값 | 허용 범위 / 의미 |
+|---|---:|---|
+| `AUTOAXE_BFF_POOL_ENABLED` | `false` | 명시적 true/false, 기본 direct |
+| `AUTOAXE_BFF_POOL_MIN_SIZE` | `1` | 정수 1–4, 역할별 최소 |
+| `AUTOAXE_BFF_POOL_MAX_SIZE` | `4` | 정수 1–4, min ≤ max |
+| `AUTOAXE_BFF_POOL_MAX_WAITING` | `8` | 정수 1–8, 역할별 대기열 상한 |
+| `AUTOAXE_BFF_POOL_ACQUIRE_TIMEOUT` | `2` | 초, 0 초과 2 이하, checkout 대기 상한 |
+
+최대4/역할이면 API process당 pool의 물리 DB connection budget은 8개다. 직접 연결로 남아 있는 다른 API·수집기·writer 및 별도 프로세스 자원을 추가로 계산해야 한다. 획득 timeout은 요청 전체/SQL/connection setup의 총 wall deadline과 동일하지 않다. DB connect timeout 3초, pool startup 및 close 각각 제한 시간, connection lifetime 300초(라이브러리 jitter 적용), idle60초, reconnect10초, 역할별 worker1을 사용한다. checkout guard의 별도 bounded SQL transaction을 rollback한 뒤 본 트랜잭션을 시작한다. 자동 prepared statements를 풀에서만 비활성화하여 DISCARD ALL과 충돌하지 않도록 하고, 정상/예외 경로에서 commit/rollback 및 reset을 수행한다. 실제 라이브러리의 자원 보충 동작은 실패한 업무 transaction을 재시도하는 것과 구별한다. 로그는 고정 역할명/오류 분류에 한정하고 secret/DSN/세션 원문을 저장하지 않는다. 상세 실행 및 롤백은 [운영 안내](../user-guide/PHASE2_OPERATIONS.md) 참조.
+
+### 6.1 격리 시험 재현 방법
+
+현재 테스트는 운영 DB를 사용하지 않는다. repository root에서 잠긴 backend 의존성을 동기화한 개발 환경(uv0.13.10/Python3.12)과 pinned PG17 fixture가 필요하다. 다음 명령은 PowerShell 예시이며 환경변수는 해당 시험 프로세스/세션에만 설정한다. Windows native 시험은 기존 동적 포트의 관측 여유가 부족하면 opt-in 실행도 건너뛸 수 있다. 이를 해결하려고 host 포트/보호 정책을 변경하지 않는다.
+
+```powershell
+uv sync --project apps/backend --locked --group collection-smoke
+uv run --project apps/backend --locked pytest apps/backend/tests/test_r15_bff_pool.py -m "not integration" -q
+try {
+    $env:AUTOAXE_R15_BFF_POOL='1'
+    uv run --project apps/backend --locked pytest apps/backend/tests/test_r15_bff_pool.py -q -s --tb=short
+} finally {
+    Remove-Item Env:AUTOAXE_R15_BFF_POOL -ErrorAction SilentlyContinue
+}
+```
+
+Linux 공식 라이브러리 비교는 `apps/backend/tests/r15_linux_pool_benchmark.py --official`을 사용한다. 기존 로컬 Linux backend image와 pinned PG17 image가 이미 있어야 하며 자동 pull/build하지 않는다. 이전 image에 새 의존성이 없어서 locked wheel을 별도 ignored fixture 경로에 준비한다. 스크립트는 `uv.lock`의 정확한 version/size/SHA-256을 확인하고 read-only bind/PYTHONPATH로 제공하며 Linux container 안에서 패키지를 다운로드하지 않는다. 아래 download는 시험용 package만 PyPI에서 받는 명시적 단계이며 설치/운영 배포가 아니다.
+
+```powershell
+Push-Location apps/backend
+try {
+    .venv/Scripts/python.exe -m pip download --no-deps --only-binary=:all: --dest .venv/r15-pool-fixture psycopg-pool==3.3.4
+    if ($LASTEXITCODE -ne 0) { throw 'Locked wheel staging failed' }
+    $env:AUTOAXE_R15_LINUX_POOL='1'
+    .venv/Scripts/python.exe tests/r15_linux_pool_benchmark.py --official
+} finally {
+    Remove-Item Env:AUTOAXE_R15_LINUX_POOL -ErrorAction SilentlyContinue
+    Pop-Location
+}
+```
+
+`--official`은 실제 `create_app`/ASGI lifespan과 BffPool을 사용한다. 옵션 없이 실행하는 이전 시험용 prototype 경로는 역사적 재현용이며 새 운영 보안 구현을 시험하는 것이 아니다. 내부 Docker network, fresh disposable DB, no published port/socket mount, 종료 시 해당 fixture만 정리한다. 원래 운영 서비스와 Docker/Windows 설정을 변경하지 않는다. 기존 image+read-only source/wheel 시험은 실제 신규 production image의 lock/build/audit/배포를 대체하지 않는다.
+
+## 7. 정식 구현 실측 및 현재 활성화 판정 (2026-12-14)
+
+실제 native PostgreSQL17 opt-in(96437)에서 역할별 max1/queue1/acquire1s, 동일 물리 PID 재사용, GUC/prepared/advisory reset, commit/rollback, RR readonly, queue saturation/회복, 양 role CONNECT-only, reader NOLOGIN, identity expired login, idle backend termination, app session revoke와 closed-pool 503을 통과했다. 권한 철회 시 SSE terminal resync+EOF 1.984–2.016s, 복원 뒤 새 커밋 버전 v3–v6 조회 3.516–4.359s(시험 fixture polling 포함), idle reader 강제 종료 후 v7 회복0.718s. 모든 SSE 슬롯8/DB sessions0. Windows Uvicorn shutdown timeout(active[2])은 남았으며 Pool이 Windows 종료 오류를 수정했다는 증거가 아니다. native test는 closed-pool 확인을 위해 먼저 수동 close했고, 아래 Linux 시험에서 최초 open 상태의 자동 lifespan close를 별도 확인했다. 작은 fixture이며 restart/rotation/장시간 운영은 미검증이다. 추가 no-DB 단위/경계29건과 기존 직접 연결 전체 비통합 회귀를 통과했다.
+
+정식 라이브러리 A/B session95873 exit0: 동일 기존 Linux image/Python3.12.16/PG17, read-only 현행 source+locked `psycopg_pool` wheel, actual lifespan, direct 기본 prepare 동작 유지 vs 공식 max4/role pool(guard 및 DISCARD ALL 포함). 두 arm 각각 seed1,260/6개월, SSE8/REST8/writer3/60초, 72 commits,15 rollback 부재,576 exact invalidations,480 REST(8/s), PIT/원장/권한·역할 reset 계약 검증. Writer는 양 arm direct. 실제 Pool의 물리 연결 count는 공식 library get_stats, direct는 connect 계측. 시작 시 pool 연결 포함, fault probes는 timed counters 제외.
+
+| 지표 | Direct | 공식 Pool | 판정 |
+|---|---:|---:|---|
+| 물리 DB 연결 시도(성공) | 1516 | 80 (identity4+read4+writer72) | −94.72% |
+| BFF 물리 연결 | 1444 | 8 | −99.45% |
+| Snapshot p50 / p95 / max ms | 177.840 / 478.317 / 596.411 | 168.364 / 530.921 / 884.052 | p95 +11.0% |
+| History p50 / p95 / max ms | 176.711 / 413.702 / 503.776 | 178.516 / 540.472 / 873.815 | p95 +30.6% |
+| REST count / nominal rate | 480 / 8/s | 480 / 8/s | 동일 |
+| 관측 DB peak | 11 | 11 | 동일(601/608 samples) |
+| CONNECT-only 양 role | HTTP503 / SSE terminal EOF | HTTP503 / SSE terminal EOF | 기존 보안 의미 유지 |
+| app session revoke | 401 | 401 | 동일 |
+| lifespan close 후 DB / SSE slots | 0 / 8 | 0 / 8 | 통과 |
+
+각 API의 latency n240/arm. Pool 측 timed get_stats identity726 requests / queued38 / aggregate wait1263ms, market726 / queued57 / aggregate wait2953ms, 연결 오류·bad returns0, 양쪽 available4. Aggregate wait는 per-request p95가 아니다. 권한 fault probe에서 기존 raw SQL retained 가능·fresh connect 거부를 확인하고 실제 API는 503, SSE terminal, grant 복원 뒤200; fault 후 새 연결 보충 중 예상된 sanitized reconnect 실패/bad return이 있었고 timed 성능 수치와 분리한다. Pool은 lifespan close 직전 runtime sessions5 (fault 회복 뒤), 자동 close 후0. 이 결과는 재현된 단일 ordered A/B이며 host load/통계 변동, 기존 이미지 및 fixed cadence의 한계가 있다. 이전 prototype max8/no guard의 p95 개선과 동일한 성능을 주장하지 않는다.
+
+**결론: 선택적 구현·보안 기능 검증은 완료했으나 운영 활성화는 NO-GO 유지.** 물리 연결 감소 기준 ≥80%는 충족했으나 실제 구현의 p95 10% 초과 악화 금지 제안을 Snapshot과 History 모두 충족하지 못했다. Pool max4의 queue·guard·reset round trip 비용의 상대적 기여는 아직 분리 측정하지 않았다. 보안 검사/초기화 완화나 queue 상한·DB 역할 확대 없이 guard/reset/acquire/SQL/ASGI 구간을 계측하고 max2/4의 반복 비교 및 부하·장시간 시험을 추가해야 한다. 실제 신규 production image build/공급망 audit, 전체 DB restart/network blackhole/cancellation, 권한/자격증명 회전·운영 rollback 및 hosted CI도 별도다. `ENABLED=false` 유지, 운영 서비스 변경 금지. Phase2 VALIDATION_PENDING. [상세 구현·시험 세션 기록](../../.ai-context/phases/phase-02/2026-12-14-P2-R15-bff-pool-implementation.md).

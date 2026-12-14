@@ -10,6 +10,8 @@
 
 Linux 단일 서버 또는 개인 홈서버/VM + Docker Engine/Compose를 초기 기준으로 한다. CPU/RAM/SSD 및 네트워크 비용을 측정하며 AWS 등 특정 클라우드·Kubernetes·대형 메시지 클러스터를 기본 필수로 두지 않는다. 실제 호스트와 도메인/예산은 사용자 지정 전까지 미확정이다. 단일 호스트는 HA가 아니며 장애 시 안전하게 중단하고 복구한다.
 
+인증 API의 [선택적 BFF pool](./bff-connection-pool.md)은 추가 proxy/container 없이 API process 내부에 구성한다. 기본 false, 역할별 최소1/최대4, 대기열8/획득2초를 기준으로 총 `API process 수 × (identity max + market read max)`를 PostgreSQL connection budget에 반영한다. collector/worker/관리·migration 및 recovery reserve와 별개이며 다중 replica 수평 확장 시 재검증한다. API lifecycle을 통한 생성/종료, 권한 및 자격증명 회전 때 admission fence/drain/role session 종료/재시작, 운영 검증 후 별도 승인 활성화와 direct rollback을 적용한다. 운영 환경에 현재 실행 중인 서비스를 임의 변경하지 않는다.
+
 | 서비스 | 프로필/네트워크 |
 |---|---|
 | caddy + web | edge; 공개 HTTPS, SPA 정적 파일 |

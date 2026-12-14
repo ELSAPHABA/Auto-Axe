@@ -17,7 +17,7 @@
 | 영역 | 기본 선정 | 확장/조건부 |
 |---|---|---|
 | 런타임 | Python 3.12, uv, Node.js 24 LTS, pnpm | 실제 SDK·OS 호환성 확인 후 기준 조정 |
-| Backend | FastAPI, Uvicorn, Pydantic, SQLAlchemy 2.x, psycopg 3, Alembic, OpenAPI 3.1, Versioned JSON Schema, Pydantic Event Envelope, openapi-typescript | 부하 확인 후 프로세스 확장 |
+| Backend | FastAPI, Uvicorn, Pydantic, SQLAlchemy 2.x, psycopg 3, Alembic, OpenAPI 3.1, Versioned JSON Schema, Pydantic Event Envelope, openapi-typescript | [psycopg_pool 선택적 BFF 도입](./bff-connection-pool.md), 부하 확인 후 프로세스 확장 |
 | Frontend | React, TypeScript, Vite, React Router, TanStack Query, Zustand, CSS variables/Tailwind CSS, @xyflow/react, Lightweight Charts, Apache ECharts, TanStack Table/Virtual, React Hook Form/Zod | ELK.js (자동 레이아웃) |
 | 수집 | asyncio, httpx, websockets, yfinance, feedparser, icalendar, [Scrapling](https://github.com/D4Vinci/Scrapling) | lxml (XML), protobuf, 공식 API별 어댑터 |
 | 저장 | PostgreSQL 17, native partitioning, JSONB, Parquet, PyArrow, DuckDB | Valkey (캐시·실시간 알림), 별도 분석 DB는 병목 입증 시 |
@@ -42,6 +42,7 @@
 | [contracts.md](./contracts.md) | 공통 기술 계약 및 검수 기준 |
 | [architecture.md](./architecture.md) | 프로세스·모듈 경계, 통신, 디렉터리, 도입 결정 |
 | [backend.md](./backend.md) | API, Application Service, Job, 이벤트 계약 |
+| [bff-connection-pool.md](./bff-connection-pool.md) | Linux A/B 실측, Connection Pool 도입 이유·보안 계약·운영 및 rollback 기준 |
 | [frontend.md](./frontend.md) | 화면·노드 에디터·실시간 UI 기술 |
 | [data-collection.md](./data-collection.md) | 지표별 어댑터·스케줄·검증 |
 | [data-storage.md](./data-storage.md) | DB 모델·파티션·시계열·백업·분석 저장 |

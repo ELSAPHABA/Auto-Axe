@@ -19,6 +19,8 @@
 
 실측·검증은 별도 작업이다. PR CI는 합성/허용 fixture만 사용하고 real broker credential 없음. 외부 실시간 피드/모의 계좌 검증은 환경과 권한 확인 후 opt-in. 실제 사용자/계좌 데이터 fixture 금지.
 
+Phase 2 R15 선택적 BFF pool의 검증은 [ADR](./bff-connection-pool.md) §5를 적용한다. direct 기본 회귀와 실제 PostgreSQL 17의 role CONNECT-only/NOLOGIN/expiry/termination, application-session revoke, source permission/PIT, reset/rollback, queue·timeout, restart/credential rotation 및 SSE terminal/EOF/recovery를 비교한다. 정식 라이브러리·guard/reset을 포함한 동일 Linux 부하 반복 비교, 현재 역할별 2/4 budget과 장시간 soak는 별도 성능 근거다(8은 이전 prototype 값이며 현재 설정 상한4를 초과하는 옵션은 별도 설계 승인 필요). 기존 prototype의 CONNECT-only direct503/pool200 실패를 운영 통과로 분류하지 않는다. Phase 2 기존 exit gate·운영 권한·LIVE를 대체하지 않는다.
+
 ## 2. 개발 단계 및 완료 기준
 
 아래 Phase 0~8이 유일한 전역 개발 로드맵이다. 개별 기능 명세의 세부 작업 순서는 해당 Phase 내 하위 작업으로 관리한다. 선행 의존성을 충족한 작업은 병렬화할 수 있다. [공통 기술 계약](./contracts.md) §10의 테스트를 Phase별 완료 기준에 포함한다.

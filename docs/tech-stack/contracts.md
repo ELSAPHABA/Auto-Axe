@@ -125,6 +125,8 @@ DB 사이 PostgreSQL FK/단일 ACID transaction을 가정하지 않는다. 공�
 
 PUBLIC CONNECT/기본 권한 제한, DB별 owner/migration/runtime/read/relay/Executor role 분리. runtime superuser/CREATEDB/CREATEROLE 금지. 모드별 credential/pool/allowlist 및 연결 시작 시 환경 검증; LIVE Executor에 paper/dev 쓰기 권한 없음, 역방향도 금지. API는 해당 use case별 제한 role/권한으로 접근하며 브로커 비밀 없음. 스크래퍼 DB 연결 불가. 복원/backup/PITR 후 모드별 일관성 및 브로커 대사 확인 전 LIVE 재무장 금지.
 
+선택적 Phase 2 BFF Connection Pool의 초기 범위는 Snapshot/SSE/Market History에 한정한다([ADR](./bff-connection-pool.md)). `autoaxe_app_runtime`과 `autoaxe_market_read`의 app별 pool/DSN/lease를 분리하고 매 checkout 현재 DB, login/session/current role, CONNECT 및 LOGIN/유효기간을 검사한다. 기존 인증·권한·PIT 및 트랜잭션 경계는 불변이다. PostgreSQL의 기존 connection은 CONNECT 철회만으로 종료되지 않으므로 재사용을 권한 증거로 취급하지 않는다. guard 실패/불일치/queue·획득 timeout은 503으로 차단하며 direct fallback·실패 업무 재시도 금지. 자격증명/HBA/TLS 회전은 별도 admission fence, drain/role session terminate, 새 인증 및 pool 재구성 필요; checkout SQL은 fresh login과 동등하지 않다. idle/reset 실패 및 깨진 세션을 폐기하고 lifecycle 종료 시 회수한다. 기본 direct, 실제 활성화는 보안·부하·운영 검수와 별도 승인 후 가능하다.
+
 ## 6. BFF 인증 세션 저장소
 
 Keycloak은 OIDC/OAuth 사용자 인증·MFA·토큰 발급 담당. FastAPI BFF는 `autoaxe_app.identity.web_sessions`에 opaque random session ID의 hash, principal_ref, token reference 또는 암호화된 서버측 token, created/last_seen/idle/absolute expiry, CSRF secret/reference, authorization version, revoked_at을 영속화한다. 쿠키는 HttpOnly/Secure/SameSite, 좁은 scope, 세션 식별자만 저장한다. 로그인/권한 변경 시 회전, logout/revoke server state 검사, CSRF/Origin 검증, 만료 청소 및 동시 갱신 잠금. 토큰 암호화 키는 DB/backup과 별도 secret, 로그/trace에 원문 금지. 기존 보안 정책의 세션 시간 기준을 적용한다.
@@ -149,6 +151,7 @@ FastAPI private scrape-broker에서 `/internal/v1/scrape/jobs/claim`, `/internal
 4. TanStack Query key는 account/mode/resource/version/기간 구분. UI coalescing은 표시 최적화만 허용하고 원본·업무 이벤트·평가 로그는 원장에 남긴다. 상세 로그는 cursor pagination REST.
 5. snapshot/delta 모두 인가 검사, 세션 만료/폐기 시 stream 종료. 권한 상실 cache 제거. DB/인가 장애 시 과거 화면을 정상 상태로 표시하지 않는다.
 6. Authorized Market snapshot의 version vector는 커밋된 series head이며, PIT 시점에 값이 공개 가능한 버전과 동일하다고 가정하지 않는다. SSE replay는 인가 범위 내 커밋 원장의 연속된 identity/version만 확인하며 데이터 값·공급자 시각은 전달하지 않는다. REST 값에는 기존 available_at/ingested_at ≤ as_of 조건을 유지한다. 커밋됐지만 아직 PIT에서 보이지 않는 값은 노출하지 않고, 같은 버전에서 값이 공개 가능해지면 market.refresh로 재조회한다. 실제 누락·역전·중복·권한 변경 및 overflow는 종전과 같이 resync한다.
+7. 선택적 BFF pool은 SSE 초기 및 poll 단위의 기존 DB 조회에만 적용한다. heartbeat/idle/yield 대기 중 lease를 보유하지 않고 매 poll 새 live 권한을 확인한다. DB authority/checkout 장애 시 기존 `authority_unavailable` terminal resync와 EOF, 새 연결 시 정상 snapshot 재동기화를 유지한다. DB 고갈을 이유로 세션·권한 검사를 생략하거나 stale 값을 정상으로 표시하지 않는다.
 
 ## 9. Frontend 필수 및 선택 라이브러리
 

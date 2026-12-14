@@ -1,5 +1,7 @@
 """Fixture-only REST API; no provider, database credentials, or trading calls."""
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import asdict
 from threading import Lock
 from typing import Any
@@ -8,6 +10,7 @@ from uuid import uuid4
 from fastapi import FastAPI, Header, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from autoaxe.adapters.authorized_dashboard import router as authorized_dashboard_router
@@ -38,6 +41,7 @@ from autoaxe.adapters.workflow_api import router as workflow_router
 from autoaxe.application.fixtures import get_quote
 from autoaxe.domain.canonical import canonical_sha256
 from autoaxe.entrypoints.auth import router as auth_router
+from autoaxe.infrastructure.bff_pool import BffPool
 from autoaxe.infrastructure.config import Settings
 
 ERRORS: dict[int | str, dict[str, Any]] = {
@@ -46,14 +50,32 @@ ERRORS: dict[int | str, dict[str, Any]] = {
 
 
 def create_app() -> FastAPI:
-    Settings()
+    settings = Settings()
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        pool = None
+        try:
+            if settings.bff_pool_enabled:
+                pool = BffPool.from_environment(settings)
+                await run_in_threadpool(pool.open)
+                app.state.bff_pool = pool
+            yield
+        finally:
+            app.state.bff_pool = None
+            if pool is not None:
+                await run_in_threadpool(pool.close)
+
     api = FastAPI(
         title="Auto-Axe fixture API",
         version="0.1.0",
         docs_url=None,
         redoc_url=None,
         openapi_url=None,
+        lifespan=lifespan,
     )
+    api.state.bff_pool_enabled = settings.bff_pool_enabled
+    api.state.bff_pool = None
     lock = Lock()
     version = 0
     label = "initial"

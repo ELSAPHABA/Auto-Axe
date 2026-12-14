@@ -21,6 +21,7 @@ from autoaxe.domain.owner_access import is_configured_owner
 from autoaxe.entrypoints.auth import SESSION_COOKIE
 from autoaxe.entrypoints.auth import _dsn as identity_dsn
 from autoaxe.infrastructure.authorized_market import authorized_observations
+from autoaxe.infrastructure.bff_pool import request_pool
 from autoaxe.infrastructure.market_store import PermissionDenied
 from autoaxe.infrastructure.sessions import authorize
 
@@ -184,11 +185,20 @@ def list_authorized_market_observations(
         raise HTTPException(503, "read-only market authority not configured")
     stage = "identity"
     try:
-        with psycopg.connect(identity_dsn(), connect_timeout=3) as app:
+        pool = request_pool(request)
+        with (
+            pool.lease("identity", identity_dsn())
+            if pool is not None
+            else psycopg.connect(identity_dsn(), connect_timeout=3)
+        ) as app:
             grant = authorize(app, session_id, required_scope="indicators:read")
         private_use = is_configured_owner(grant.subject_ref)
         stage = "market"
-        with psycopg.connect(dsn, connect_timeout=3) as market:
+        with (
+            pool.lease("market_read", dsn)
+            if pool is not None
+            else psycopg.connect(dsn, connect_timeout=3)
+        ) as market:
             market.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
             market.execute("SET LOCAL statement_timeout = '5s'")
             clock = market.execute("SELECT transaction_timestamp()").fetchone()

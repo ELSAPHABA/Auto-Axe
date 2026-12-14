@@ -1,5 +1,9 @@
 # Phase 0–1 disposable development stack
 
+## Optional BFF connection pool (Phase 2)
+
+`authorized-bff.yaml` and `phase2-operational.yaml` pass the five documented `AUTOAXE_BFF_POOL_*` settings to the API only, defaulting to direct connections (`ENABLED=false`). No DB migration, public port, worker/collector/Executor pool, or extra proxy service is introduced. Enabling requires actual ASGI lifespan, independent DB-role authority and security/fault/rotation tests, connection budget review and separate operational approval. See [ADR-011](../../docs/tech-stack/bff-connection-pool.md) and [Phase 2 operations](../../docs/user-guide/PHASE2_OPERATIONS.md); do not enable on a running production deployment as a performance-only change.
+
 Use only a dedicated fixture instance. Not a deployment or production auth.
 Create the ignored environment file with `python scripts/init_dev_env.py`, then
 `docker compose --env-file .env.phase0 -f infra/compose/dev.yaml config --quiet`.

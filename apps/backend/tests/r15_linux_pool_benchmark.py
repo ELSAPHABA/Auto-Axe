@@ -2,10 +2,14 @@
 
 Host: set AUTOAXE_R15_LINUX_POOL=1 and run this file with Python. Only local
 images are used. Two fresh databases, same source/migrations and workload.
-Prototype uses psycopg (NOT psycopg_pool); no production integration.
+Default mode preserves the test-only prototype (NOT psycopg_pool). Explicit
+--official uses the real application lifespan and official BffPool at max4.
+The older local runner image uses a hash-verified locked pure-Python wheel on
+its read-only PYTHONPATH; neither mode is a fresh production image build.
 """
 
 import asyncio
+import hashlib
 import json
 import math
 import os
@@ -14,6 +18,7 @@ import secrets
 import subprocess
 import sys
 import time
+import tomllib
 from collections import Counter, defaultdict
 from contextlib import AsyncExitStack, contextmanager
 from datetime import UTC, datetime, timedelta
@@ -30,6 +35,7 @@ METADATA = {"schema_version": 1, "mode": "market_read"}
 SEED = 420
 DURATION = 60
 POOL_LIMIT = 8
+WHEEL = Path(".venv/r15-pool-fixture/psycopg_pool-3.3.4-py3-none-any.whl")
 
 
 def emit(label, value):
@@ -42,10 +48,27 @@ def docker(*args, **kwargs):
     )
 
 
-def host():
+def verified_wheel():
+    # The runner image predates the new dependency. Require the exact locked
+    # wheel staged in an ignored local fixture directory; no runner downloads.
+    with (ROOT / "uv.lock").open("rb") as stream:
+        lock = tomllib.load(stream)
+    package = next(p for p in lock["package"] if p["name"] == "psycopg-pool")
+    assert package["version"] == "3.3.4"
+    wheel = next(w for w in package["wheels"] if w["url"].endswith(WHEEL.name))
+    path = ROOT / WHEEL
+    data = path.read_bytes()
+    digest = hashlib.sha256(data).hexdigest()
+    assert wheel["hash"] == "sha256:" + digest and wheel["size"] == len(data)
+    return {"version": package["version"], "sha256": digest, "bytes": len(data)}
+
+
+def host(official=False):
     # Fail closed on missing local images. Never pull, install or build.
     for image in (IMAGE, PG):
         docker("image", "inspect", image, "--format", "{{.Id}} {{.Os}} {{.Architecture}}")
+    emit("R15_POOL_WHEEL", verified_wheel())
+    emit("R15_POOL_MODE", {"mode": "official" if official else "prototype"})
     tag = "r15-pool-" + secrets.token_hex(5)
     network = tag + "-net"
     docker("network", "create", "--internal", network)
@@ -121,7 +144,7 @@ def host():
                     "--mount",
                     f"type=bind,source={ROOT},target=/fixture/backend,readonly",
                     "-e",
-                    "PYTHONPATH=/fixture/backend/src",
+                    f"PYTHONPATH=/fixture/backend/src:/fixture/backend/{WHEEL.as_posix()}",
                     "-e",
                     "PYTHONDONTWRITEBYTECODE=1",
                     "-e",
@@ -134,6 +157,7 @@ def host():
                     "/fixture/backend/tests/r15_linux_pool_benchmark.py",
                     "--worker",
                     arm,
+                    *(["--official"] if official else []),
                     env=env,
                     timeout=180,
                 )
@@ -238,10 +262,11 @@ class PrototypePool:
                 self.slots.release()
 
 
-async def worker(arm):
+async def worker(arm, official=False):
     # Imports only inside the isolated Linux runner; host does not need them.
     import httpx
     import psycopg
+    import psycopg_pool
     import uvicorn
     from psycopg import sql
 
@@ -250,6 +275,7 @@ async def worker(arm):
     from autoaxe.domain.market import Candidate
     from autoaxe.entrypoints.api import create_app
     from autoaxe.infrastructure.authorized_market import authorized_observations
+    from autoaxe.infrastructure.bff_pool import BffPool
     from autoaxe.infrastructure.db_bootstrap import provision
     from autoaxe.infrastructure.market_store import ingest, set_permission
     from autoaxe.infrastructure.sessions import create_session, revoke
@@ -257,6 +283,9 @@ async def worker(arm):
     assert sys.platform.startswith("linux") and arm in ("direct", "pooled")
     assert Path(autoaxe.__file__).resolve().is_relative_to(ROOT / "src")
     assert not Path("/var/run/docker.sock").exists()
+    wheel = verified_wheel()
+    assert psycopg_pool.__version__ == wheel["version"]
+    assert str(ROOT / WHEEL) in psycopg_pool.__file__
     password = os.environ.pop("POSTGRES_PASSWORD")
     for key in tuple(os.environ):
         if key.startswith("AUTOAXE_"):
@@ -284,6 +313,12 @@ async def worker(arm):
     reader = dsn("autoaxe_market", "read")
     os.environ["AUTOAXE_APP_RUNTIME_DSN"] = app
     os.environ["AUTOAXE_MARKET_READ_DSN"] = reader
+    if official and arm == "pooled":
+        os.environ["AUTOAXE_BFF_POOL_ENABLED"] = "true"
+        os.environ["AUTOAXE_BFF_POOL_MIN_SIZE"] = "1"
+        os.environ["AUTOAXE_BFF_POOL_MAX_SIZE"] = "4"
+        os.environ["AUTOAXE_BFF_POOL_MAX_WAITING"] = "8"
+        os.environ["AUTOAXE_BFF_POOL_ACQUIRE_TIMEOUT"] = "2"
 
     def clock(conn):
         return min(datetime.now(UTC), conn.execute("SELECT clock_timestamp()").fetchone()[0])
@@ -368,7 +403,7 @@ async def worker(arm):
 
     pools = (
         {key: PrototypePool(original, key, labels[key], record) for key in (app, reader)}
-        if arm == "pooled"
+        if arm == "pooled" and not official
         else {}
     )
 
@@ -383,19 +418,28 @@ async def worker(arm):
         with lock:
             if measuring:
                 connections[label] += 1
-        conn = original(conninfo, *args, prepare_threshold=None, **kwargs)
+        # Official direct arm preserves the application's native signature and
+        # default prepared-statement policy; legacy prototype preserves its
+        # historical prepare_threshold=None comparison in both arms.
+        if official:
+            conn = original(conninfo, *args, **kwargs)
+        else:
+            conn = original(conninfo, *args, prepare_threshold=None, **kwargs)
         record("physical." + label, began)
         record("acquire." + label, began)
         return conn
 
     psycopg.connect = connect
+    api = create_app()
+    assert api.state.bff_pool is None
+    assert api.state.bff_pool_enabled == (official and arm == "pooled")
     server = uvicorn.Server(
         uvicorn.Config(
-            create_app(),
+            api,
             host="127.0.0.1",
             port=0,
             log_level="error",
-            lifespan="off",
+            lifespan="on" if official else "off",
             timeout_graceful_shutdown=3,
         )
     )
@@ -408,6 +452,21 @@ async def worker(arm):
     monitor = None
     workload = None
     result = {}
+    official_pool = None
+
+    def library_stats():
+        if official_pool is None:
+            return {}
+        # Read the real psycopg_pool counters without replacing any library
+        # methods. The _pools access is deliberately test-only. Counters are
+        # cumulative from startup; no per-lease percentile is inferred from
+        # integer aggregate wait_ms. Usage_ms is not tracked by getconn/putconn.
+        return {role: pool.get_stats() for role, pool in official_pool._pools.items()}
+
+    def borrow(role, dsn):
+        if official_pool is not None:
+            return official_pool.lease(role, dsn)
+        return psycopg.connect(dsn)
 
     def sample():
         with original(admin, autocommit=True) as conn:
@@ -523,13 +582,124 @@ async def worker(arm):
                     if versions == expected:
                         return heartbeats, versions
 
+    async def prototype_connect_probe(origin):
+        with original(reader) as retained:
+            assert retained.execute("SELECT 1").fetchone() == (1,)
+            retained.commit()
+            with original(admin, autocommit=True) as conn:
+                conn.execute("REVOKE CONNECT ON DATABASE autoaxe_market FROM autoaxe_market_read")
+            try:
+                try:
+                    fresh = original(reader, connect_timeout=3)
+                except psycopg.OperationalError:
+                    fresh_denied = True
+                else:
+                    fresh.close()
+                    fresh_denied = False
+                assert fresh_denied
+                assert retained.execute("SELECT 1").fetchone() == (1,)
+                async with httpx.AsyncClient(
+                    base_url=origin,
+                    trust_env=False,
+                    timeout=10,
+                    cookies={"__Host-autoaxe-sid": sessions[0]},
+                ) as client:
+                    response = await client.get(PATH + "snapshot")
+                    result["connect_revoke_only"] = {
+                        "fresh_connect_denied": fresh_denied,
+                        "retained_sql_works": True,
+                        "snapshot_http_status": response.status_code,
+                    }
+                    assert response.status_code == (200 if arm == "pooled" else 503)
+            finally:
+                with original(admin, autocommit=True) as conn:
+                    conn.execute("GRANT CONNECT ON DATABASE autoaxe_market TO autoaxe_market_read")
+
+    async def official_connect_probe(origin, heads):
+        result["connect_revoke_only"] = {}
+        for role, dsn_value, database, principal in (
+            ("identity", app, "autoaxe_app", "autoaxe_app_runtime"),
+            ("market_read", reader, "autoaxe_market", "autoaxe_market_read"),
+        ):
+            grant_sql = sql.SQL("GRANT CONNECT ON DATABASE {} TO {}").format(
+                sql.Identifier(database), sql.Identifier(principal)
+            )
+            revoke_sql = sql.SQL("REVOKE CONNECT ON DATABASE {} FROM {}").format(
+                sql.Identifier(database), sql.Identifier(principal)
+            )
+            async with httpx.AsyncClient(
+                base_url=origin,
+                trust_env=False,
+                timeout=15,
+                cookies={"__Host-autoaxe-sid": sessions[0]},
+            ) as client:
+                async with client.stream("GET", PATH + "stream") as active:
+                    assert active.status_code == 200
+                    lines = active.aiter_lines()
+                    assert await event(lines) == ("ready", METADATA)
+                    with original(dsn_value) as retained:
+                        assert retained.execute("SELECT 1").fetchone() == (1,)
+                        retained.commit()
+                        with original(admin, autocommit=True) as conn:
+                            conn.execute(revoke_sql)
+                        try:
+                            try:
+                                fresh = original(dsn_value, connect_timeout=3)
+                            except psycopg.OperationalError:
+                                pass
+                            else:
+                                fresh.close()
+                                raise AssertionError("fresh connection survived CONNECT revoke")
+                            assert retained.execute("SELECT 1").fetchone() == (1,)
+                            statuses = {}
+                            for endpoint in ("snapshot", "market/VIX"):
+                                response = await client.get(PATH + endpoint)
+                                statuses[endpoint] = response.status_code
+                                assert response.status_code == 503, (role, endpoint, statuses)
+                                assert response.headers["cache-control"] == "no-store"
+                                assert response.json()["error"]["code"] == "HTTP_503"
+                            async with asyncio.timeout(10):
+                                name, body = await event(lines)
+                                while name == "heartbeat":
+                                    name, body = await event(lines)
+                                assert (name, body) == (
+                                    "resync",
+                                    {"reason": "authority_unavailable"},
+                                )
+                                async for line in lines:
+                                    assert not line, "data after terminal resync"
+                            result["connect_revoke_only"][role] = {
+                                "fresh_connect_denied": True,
+                                "retained_sql_works": True,
+                                "rest_statuses": statuses,
+                                "sse_terminal_resync_eof": True,
+                            }
+                        finally:
+                            with original(admin, autocommit=True) as conn:
+                                conn.execute(grant_sql)
+                # Restored grant is a separate recovery phase. Wait for the
+                # minimum inventory before a single recovery request.
+                if official_pool is not None:
+                    await asyncio.to_thread(official_pool._pools[role].wait, 12)
+                recovered = await client.get(PATH + "snapshot")
+                assert recovered.status_code == 200, (role, recovered.status_code)
+                assert recovered.json()["meta"]["versions"]["VIX"] == heads["VIX"]
+                result["connect_revoke_only"][role]["recovered_snapshot"] = 200
+
     try:
-        async with asyncio.timeout(10):
+        async with asyncio.timeout(20 if official else 10):
             while not server.started:
                 if server_task.done():
                     server_task.result()
                     raise AssertionError("Uvicorn failed to start")
                 await asyncio.sleep(0.01)
+        if official and arm == "pooled":
+            official_pool = api.state.bff_pool
+            assert isinstance(official_pool, BffPool)
+            assert all(not pool.closed for pool in official_pool._pools.values())
+            result["official_startup_stats"] = library_stats()
+        else:
+            assert api.state.bff_pool is None
         port = server.servers[0].sockets[0].getsockname()[1]
         origin = f"http://127.0.0.1:{port}"
         async with AsyncExitStack() as stack:
@@ -577,6 +747,8 @@ async def worker(arm):
             await asyncio.wait_for(monitor, timeout=10)
             monitor = None
             result["pool_workload_counts"] = {p.role: dict(p.counts) for p in pools.values()}
+            if official:
+                result["official_workload_stats_including_startup"] = library_stats()
             result["drain_seconds"] = drain
             result["heads"] = heads
             result["invalidations"] = total * 8
@@ -645,7 +817,7 @@ async def worker(arm):
                 (aborted,),
             ).fetchone() == (0,)
         # Same role/transaction/authority checks in both arms, outside timings.
-        with psycopg.connect(app) as conn:
+        with borrow("identity", app) as conn:
             assert conn.execute("SELECT current_user,current_database()").fetchone() == (
                 "autoaxe_app_runtime",
                 "autoaxe_app",
@@ -653,18 +825,18 @@ async def worker(arm):
             initial = conn.execute("SHOW application_name").fetchone()[0]
             conn.execute("SET application_name='pool-isolation-sentinel'")
             pid = conn.info.backend_pid
-        with psycopg.connect(app) as conn:
+        with borrow("identity", app) as conn:
             assert conn.execute("SHOW application_name").fetchone()[0] == initial
-            if arm == "pooled":
+            if arm == "pooled" and not official:
                 assert conn.info.backend_pid == pid
-        with psycopg.connect(reader) as conn:
+        with borrow("market_read", reader) as conn:
             conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
             assert conn.execute("SELECT current_user,current_database()").fetchone() == (
                 "autoaxe_market_read",
                 "autoaxe_market",
             )
             assert conn.execute("SHOW transaction_read_only").fetchone() == ("on",)
-        with psycopg.connect(reader) as conn:
+        with borrow("market_read", reader) as conn:
             assert conn.execute("SHOW transaction_read_only").fetchone() == ("off",)
         with original(app) as conn:
             revoke(conn, sessions[-1])
@@ -678,41 +850,23 @@ async def worker(arm):
         # semantic difference outside the timed workload. A pooled HTTP 200
         # here is a security/availability contract gap, NOT a success criterion
         # for production pooling. Restore the fixture-only grant even on error.
-        with original(reader) as retained:
-            assert retained.execute("SELECT 1").fetchone() == (1,)
-            retained.commit()
-            with original(admin, autocommit=True) as conn:
-                conn.execute("REVOKE CONNECT ON DATABASE autoaxe_market FROM autoaxe_market_read")
-            try:
-                try:
-                    fresh = original(reader, connect_timeout=3)
-                except psycopg.OperationalError:
-                    fresh_denied = True
-                else:
-                    fresh.close()
-                    fresh_denied = False
-                assert fresh_denied
-                assert retained.execute("SELECT 1").fetchone() == (1,)
-                async with httpx.AsyncClient(
-                    base_url=origin,
-                    trust_env=False,
-                    timeout=10,
-                    cookies={"__Host-autoaxe-sid": sessions[0]},
-                ) as client:
-                    response = await client.get(PATH + "snapshot")
-                    result["connect_revoke_only"] = {
-                        "fresh_connect_denied": fresh_denied,
-                        "retained_sql_works": True,
-                        "snapshot_http_status": response.status_code,
-                    }
-                    assert response.status_code == (200 if arm == "pooled" else 503)
-            finally:
-                with original(admin, autocommit=True) as conn:
-                    conn.execute("GRANT CONNECT ON DATABASE autoaxe_market TO autoaxe_market_read")
+        if official:
+            await official_connect_probe(origin, heads)
+        else:
+            await prototype_connect_probe(origin)
         with original(admin, autocommit=True) as conn:
             result["runtime_sessions_before_pool_close"] = conn.execute(
                 "SELECT count(*) FROM pg_stat_activity WHERE usename=ANY(%s)", (list(ROLES),)
             ).fetchone()[0]
+        if official:
+            result["official_post_probe_stats"] = library_stats()
+            # Actual app lifespan closes the resources; do not pre-close.
+            server.should_exit = True
+            await asyncio.wait_for(server_task, timeout=20)
+            assert api.state.bff_pool is None
+            if official_pool is not None:
+                assert all(pool.closed for pool in official_pool._pools.values())
+            result["official_lifespan_closed"] = True
         for pool in pools.values():
             pool.close()
         async with asyncio.timeout(10):
@@ -741,11 +895,13 @@ async def worker(arm):
         finally:
             server.should_exit = True
             try:
-                await asyncio.wait_for(server_task, timeout=10)
+                await asyncio.wait_for(server_task, timeout=20 if official else 10)
             finally:
                 psycopg.connect = original
                 for pool in pools.values():
                     pool.close()
+                if official and "official_workload_stats_including_startup" not in result:
+                    result["official_partial_stats"] = library_stats()
                 peaks = Counter()
                 for rows in samples:
                     totals = Counter()
@@ -760,6 +916,7 @@ async def worker(arm):
                 emit(
                     "R15_POOL_RESULT",
                     {
+                        "mode": "official" if official else "prototype",
                         "arm": arm,
                         "workload_seconds": workload,
                         "target_seconds": DURATION,
@@ -782,8 +939,11 @@ async def worker(arm):
 if __name__ == "__main__":
     if os.getenv("AUTOAXE_R15_LINUX_POOL") != "1":
         raise SystemExit("explicit AUTOAXE_R15_LINUX_POOL=1 required")
-    if len(sys.argv) == 3 and sys.argv[1] == "--worker":
-        asyncio.run(worker(sys.argv[2]))
+    if len(sys.argv) in (3, 4) and sys.argv[1] == "--worker":
+        assert len(sys.argv) == 3 or sys.argv[3] == "--official"
+        asyncio.run(worker(sys.argv[2], official=len(sys.argv) == 4))
+    elif sys.argv[1:] == ["--official"]:
+        host(official=True)
     elif len(sys.argv) == 1:
         host()
     else:

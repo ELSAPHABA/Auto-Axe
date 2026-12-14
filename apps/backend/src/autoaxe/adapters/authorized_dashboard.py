@@ -31,6 +31,7 @@ from autoaxe.domain.market import YAHOO_DELAYED_BAR_IDS, yahoo_treasury_display_
 from autoaxe.domain.owner_access import PRIVATE_MARKET_SOURCES, is_configured_owner
 from autoaxe.entrypoints.auth import SESSION_COOKIE
 from autoaxe.entrypoints.auth import _dsn as identity_dsn
+from autoaxe.infrastructure.bff_pool import BffPool, request_pool
 from autoaxe.infrastructure.event_store import OFFICIAL_EVENT_SOURCES
 from autoaxe.infrastructure.market_store import PermissionDenied, two_year_usable, verify_connection
 from autoaxe.infrastructure.sessions import authorize
@@ -108,18 +109,27 @@ def read_snapshot(
     *,
     touch: bool,
     previous: SnapshotState | None = None,
+    pool: BffPool | None = None,
 ) -> SnapshotState:
     dsn = os.environ.get("AUTOAXE_MARKET_READ_DSN")
     if not dsn:
         raise HTTPException(503, "read-only market authority not configured")
     stage = "identity"
     try:
-        with psycopg.connect(identity_dsn(), connect_timeout=3) as app:
+        with (
+            pool.lease("identity", identity_dsn())
+            if pool is not None
+            else psycopg.connect(identity_dsn(), connect_timeout=3)
+        ) as app:
             grant = authorize(app, sid, required_scope="indicators:read", touch=touch)
         private = is_configured_owner(grant.subject_ref)
         entries = catalog()
         stage = "market"
-        with psycopg.connect(dsn, connect_timeout=3) as market:
+        with (
+            pool.lease("market_read", dsn)
+            if pool is not None
+            else psycopg.connect(dsn, connect_timeout=3)
+        ) as market:
             market.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
             market.execute("SET LOCAL statement_timeout = '3s'")
             verify_connection(market, write=False)
@@ -558,11 +568,14 @@ def snapshot(
     request: Request,
     sid: Annotated[str | None, Cookie(alias=SESSION_COOKIE)] = None,
 ) -> AuthorizedSnapshot:
+    pool = request_pool(request)
+    if pool is not None:
+        return read_snapshot(sid, request.state.request_id, touch=True, pool=pool).snapshot
     return read_snapshot(sid, request.state.request_id, touch=True).snapshot
 
 
 async def market_stream(
-    request: Request, sid: str | None, initial: SnapshotState
+    request: Request, sid: str | None, initial: SnapshotState, pool: BffPool | None = None
 ) -> AsyncIterator[str]:
     previous = initial
     yield sse_event("ready", {"schema_version": 1, "mode": "market_read"})
@@ -573,9 +586,19 @@ async def market_stream(
         if await request.is_disconnected():
             return
         try:
-            current = await run_in_threadpool(
-                read_snapshot, sid, request.state.request_id, touch=False, previous=previous
-            )
+            if pool is not None:
+                current = await run_in_threadpool(
+                    read_snapshot,
+                    sid,
+                    request.state.request_id,
+                    touch=False,
+                    previous=previous,
+                    pool=pool,
+                )
+            else:
+                current = await run_in_threadpool(
+                    read_snapshot, sid, request.state.request_id, touch=False, previous=previous
+                )
         except HTTPException as exc:
             logger.warning(
                 "dashboard SSE resync reason=authority_unavailable status=%d", exc.status_code
@@ -611,13 +634,23 @@ async def stream(
     if not _connections.acquire(blocking=False):
         raise HTTPException(503, "stream capacity reached")
     try:
-        initial = await run_in_threadpool(read_snapshot, sid, request.state.request_id, touch=True)
+        pool = request_pool(request)
+        if pool is not None:
+            initial = await run_in_threadpool(
+                read_snapshot, sid, request.state.request_id, touch=True, pool=pool
+            )
+        else:
+            initial = await run_in_threadpool(
+                read_snapshot, sid, request.state.request_id, touch=True
+            )
     except BaseException:
         _connections.release()
         raise
 
     return CapacityResponse(
-        market_stream(request, sid, initial),
+        market_stream(request, sid, initial, pool)
+        if pool is not None
+        else market_stream(request, sid, initial),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
     )

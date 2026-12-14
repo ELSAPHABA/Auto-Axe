@@ -134,5 +134,6 @@ auto-axe/
 | ADR-008 | CPU 연구 스택 및 Parquet | 작은 주간 표본·재현성 우선, GPU/분산 ML 미채택 |
 | ADR-009 | Scrapling 수집 프레임워크 | 사용자 지정; 직접 Playwright scraper 교체, HTTP 우선 및 별도 격리 렌더링 |
 | ADR-010 | Defense in Depth 및 외부 기본 차단 | Caddy/Keycloak + host firewall + scraper/Executor 격리, [보안](./security.md) |
+| ADR-011 | [선택적 BFF 역할별 Connection Pool](./bff-connection-pool.md) (2026-12-14 사용자 승인) | Linux 연결 churn 94.19% 감소 및 p95 개선 근거; 직접 연결 기본 유지, CONNECT 철회 검증·유한 자원·lifecycle·rotation 선행; 외부 proxy와 Writer/Executor pooling 제외 |
 
 확장 조건은 [인프라](./infrastructure.md) 및 [검증](./testing-roadmap.md) 참조. 새 ADR은 요구사항, 후보, 선택, 트레이드오프, 실측 근거, 롤백 경로를 기록한다.
