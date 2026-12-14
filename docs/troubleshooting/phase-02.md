@@ -1,5 +1,9 @@
 # Phase 2 트러블슈팅
 
+## TS-02-141 — Linux connection pool experiment and CONNECT revoke-only blocker (2026-12-14)
+
+- Matched Linux PG17 disposable direct/prototype pool A/B final66753 exit0: 60s each8 SSE/8 REST/3 writers,72 commits/72 dedups/15 rollbacks absent,576 deltas/480 REST,8 permits/DB0 after close. Physical1514→88 (−94.19%), Snapshot p95 433.854→341.019ms, History386.589→261.486ms, fixed8 REST/s, peak sampled DB11→19 and16 retained before close. Actual revoke-only DB CONNECT fresh denial, retained SQL succeeds, owner snapshot direct503 vs pooled200; grant restored. Exit0 proves semantic gap, not production approval. Conditional GO for supported bounded BFF pool design, NO-GO enable until authority/rotation/fault/reset semantics verified; default direct retained. No dependency/runtime/host changes; fixtures cleaned. [Evidence](../../.ai-context/phases/phase-02/2026-12-14-P2-R15-linux-pool-decision.md). Phase2 VALIDATION_PENDING.
+
 ## TS-02-140 — temporary default TCP range trial, restored (2026-12-14)
 
 - User-approved active-only TCP v4/v6 49152–65535, nonexcluded975→16324, AdGuard/driver Running unchanged. Natural282/300 (17 FIN timeout +1 spontaneous10022), cleanup300/300. Bounded PG profile1 pass62.63s/76 acquisitions/16 HTTP200, one10022/shutdown[1]; identical sustained1 pass139.98s/61.20s workload/71 commits/568 exact SSE deltas/366 REST/8 permits/DB0, p95 snapshot2500/history1922ms, eleven10022/shutdown[11]. No WSA10048, no latency improvement claim or matched causal A/B. Overall exit1 due natural failures. Finally restored both original TCP1024–15000 at22:53:02, independent readback and before/after fields match at22:53:41; UDP/registry/persistent/protection unchanged, same existing Docker services, fixtures removed. No further host changes authorized. [Evidence](../../.ai-context/phases/phase-02/2026-12-14-P2-R15-active-port-range-trial.md). Phase2 VALIDATION_PENDING.
