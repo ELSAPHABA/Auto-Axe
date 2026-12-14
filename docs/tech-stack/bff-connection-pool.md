@@ -161,3 +161,19 @@ session72822 exit0, 각 arm 기존 data/permission/PIT/ledger/SSE 및 CONNECT-on
 ### 8.1 연결 중단·정리 안전성 보완
 
 독립 scripted control-flow fault injection에서 `BaseException`이 guard/reset 중 발생하면 열린 INTRANS 또는 초기화 미완료 IDLE/autocommit 연결이 반환될 수 있고, cleanup 예외가 원래 권한 오류/취소를 가리는 결함을 확인했다(8 fail/4 pass). 실제 PG 네트워크 취소 재현은 아니다. 비교 완료 후 guard/rollback/reset 중단 시 폐기, 원래 오류 보존, commit 결과 불명 시 폐기·재시도 금지, 일반 reset failure503, exactly-once pool 반환을 구현했다. 정상 SQL/권한/Pool 설정은 그대로다. 신규16 fault tests 및 기존29 단위 tests45 pass, post-fix native PG17 전체46 pass75.38s, 양 역할 CONNECT/LOGIN/expiry, queue/reset/복원/401/503 및8/0 재검증. Native shutdown active[1] timeout은 남았고 실제 transport cancellation/held lease close/rotation/full DB restart는 별도. 성능 수치는 수정 전 정상 경로의 측정이며 수정 후 성능 재검증 완료로 해석하지 않는다.
+
+## 9. 교차 순서 반복 비교 및 시계 이상 재발 (2026-12-15)
+
+기존 host runner에 `--balanced`를 추가하여 수정 후 실제 공식 BffPool의 Direct→max4→max4→Direct 순서를 실행했다. §6.1과 같은 격리 이미지 및 wheel/부하/권한 조건, 단계별 profiler 미적용, fresh DB마다 독립 번호와 시작/종료 코드 기록. 기존 모드 유지. **실제 session25035 전체 exit1, 첫3 arm만 기능 검증 통과.**
+
+| 지표 | Direct1 | Pool2 max4 | Pool3 max4 | Direct4 (실패/부분) |
+|---|---:|---:|---:|---:|
+| 물리 DB 연결(Writer 포함) | 1502 | 80 | 80 | 1312 partial attempts |
+| Snapshot HTTP p95 ms | 734.622 | 557.875 | 525.058 | 825.157 (n215) |
+| History HTTP p95 ms | 622.409 | 457.155 | 531.312 | 725.792 (n212) |
+| REST / commits / SSE deltas | 480/72/576 | 480/72/576 | 480/72/576 | 427/63/미확정 |
+| 종료 permits / DB | 8/0 | 8/0 | 8/0 | 미검증 |
+
+완료된 arm의 각 API n240, 양 role CONNECT-only 실제503/terminal EOF/복원200, session revoke401 및 원장/PIT/reset/lifespan 검증은 통과. 1→2의 물리 연결94.67% 감소 및 p95 개선 관측에도 불구하고 4번째 arm에서 두 writer가 실제 `future availability`로 중단되어 두 번째 정상 비교쌍이 없다. 실패 arm의 partial p95를 평균하거나 prior p95 gate 실패를 지우지 않는다. 실행 중 시계 계측을 하지 않아 완료된 arm의 지연 수치도 시계 변동에서 자유롭다고 보장할 수 없다.
+
+후속 read-only60초 probe에서 Windows 상대 시계 pass, WSL/Docker 동시 계열 rate+1.49% 및 wall step0.502초 fail. W32Time 현재 Stopped, WSL NTP active/Hyper-V sync 및 주기적 clock-change 기록은 구체적 clock writer 확정이 아니다. 10초 사전 probe로 주기적 이상을 탐지하지 못했다. 운영 timestamp/품질 검사/timeout/guard/reset 변경 금지. 재시험 전 최소60초(권장120초) 각 실제 환경 상대 시계 검사와 host UTC 동기화 확인, 기존 R14 독립 RAW/UTC/monotonic 시험 중 monitor의 test-only 적용을 먼저 검토한다. 환경 시간 설정 조정은 별도 승인과 복구 계획 필요. 실패 환경에서 동일 부하 반복 금지. **Pool NO-GO, default direct, 실험 max4 유지**. [세부 증거 및 실패 로그](../../.ai-context/phases/phase-02/2026-12-15-P2-R15-balanced-pool.md).

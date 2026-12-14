@@ -5,6 +5,8 @@ images are used. Two fresh databases, same source/migrations and workload.
 Default mode preserves the test-only prototype (NOT psycopg_pool). Explicit
 --official uses the real application lifespan and official BffPool at max4.
 --profile additionally instruments the same workload in direct/max4/max2 order.
+--balanced repeats the uninstrumented official comparison in ABBA order,
+with unique fresh fixtures and numbered, complete aggregate output per arm.
 The older local runner image uses a hash-verified locked pure-Python wheel on
 its read-only PYTHONPATH; neither mode is a fresh production image build.
 """
@@ -64,13 +66,23 @@ def verified_wheel():
     return {"version": package["version"], "sha256": digest, "bytes": len(data)}
 
 
-def host(official=False, profile=False):
+def host(official=False, profile=False, balanced=False):
+    assert not balanced or (official and not profile)
     # Fail closed on missing local images. Never pull, install or build.
     for image in (IMAGE, PG):
         docker("image", "inspect", image, "--format", "{{.Id}} {{.Os}} {{.Architecture}}")
     emit("R15_POOL_WHEEL", verified_wheel())
     emit(
-        "R15_POOL_MODE", {"mode": "profile" if profile else "official" if official else "prototype"}
+        "R15_POOL_MODE",
+        {
+            "mode": "balanced"
+            if balanced
+            else "profile"
+            if profile
+            else "official"
+            if official
+            else "prototype"
+        },
     )
     tag = "r15-pool-" + secrets.token_hex(5)
     network = tag + "-net"
@@ -86,11 +98,22 @@ def host(official=False, profile=False):
             text=True,
         ).stdout.strip()
         assert internal == "true"
-        for arm in ("direct", "max4", "max2") if profile else ("direct", "pooled"):
-            pg_name = tag + "-" + arm + "-pg"
-            runner = tag + "-" + arm + "-runner"
+        arms = (
+            ("direct", "pooled", "pooled", "direct")
+            if balanced
+            else ("direct", "max4", "max2")
+            if profile
+            else ("direct", "pooled")
+        )
+        for index, arm in enumerate(arms, 1):
+            suffix = f"-{index}-{arm}" if balanced else "-" + arm
+            pg_name = tag + suffix + "-pg"
+            runner = tag + suffix + "-runner"
             env = {**os.environ, "POSTGRES_PASSWORD": secrets.token_urlsafe(32)}
-            emit("R15_POOL_ARM_START", {"arm": arm, "pg": pg_name, "network": network})
+            emit(
+                "R15_POOL_ARM_START",
+                {"arm": arm, "index": index, "pg": pg_name, "network": network},
+            )
             try:
                 docker(
                     "run",
@@ -164,6 +187,22 @@ def host(official=False, profile=False):
                     env=env,
                     timeout=180,
                 )
+                if balanced:
+                    emit("R15_POOL_ARM_EXIT", {"arm": arm, "index": index, "exit_code": 0})
+            except BaseException as exc:
+                if balanced:
+                    emit(
+                        "R15_POOL_ARM_EXIT",
+                        {
+                            "arm": arm,
+                            "index": index,
+                            "error_class": type(exc).__name__,
+                            "exit_code": exc.returncode
+                            if isinstance(exc, subprocess.CalledProcessError)
+                            else None,
+                        },
+                    )
+                raise
             finally:
                 # Exact disposable names only. Runner --rm may already have removed it.
                 subprocess.run(["docker", "rm", "-f", runner], capture_output=True, timeout=30)
@@ -993,6 +1032,8 @@ if __name__ == "__main__":
         host(official=True, profile=True)
     elif sys.argv[1:] == ["--official"]:
         host(official=True)
+    elif sys.argv[1:] == ["--balanced"]:
+        host(official=True, balanced=True)
     elif len(sys.argv) == 1:
         host()
     else:

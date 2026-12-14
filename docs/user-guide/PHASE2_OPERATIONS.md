@@ -10,6 +10,8 @@
 
 현재 판정은 운영 활성화 NO-GO이다. 정식 Linux A/B에서 물리 연결 1,516→80, CONNECT-only 보호·자동 close 통과에도 p95 Snapshot +11.0%, History +30.6%로 제안한 성능 회귀 기준을 충족하지 못했다. 공식 라이브러리의 안전한 기능 구현과 성능/운영 활성화 검증은 구별한다. 실제 재빌드·반복 부하·회전/장애 검증도 별도이며, 이 상태에서 운영 설정을 true로 변경하지 않는다.
 
+2026-12-15 교차 반복 시험 `r15_linux_pool_benchmark.py --balanced`는 첫 세 arm의 기능 검증을 통과했지만 마지막 Direct의 `future availability` 오류로 전체 실패했다. 후속 상대 시계 60초 검사에서 Windows 통과, WSL/Docker 실패(+1.49% 상대 속도, 약0.502초 시각 불연속). [ADR-011 §9](../tech-stack/bff-connection-pool.md#9-교차-순서-반복-비교-및-시계-이상-재발-2026-12-15)의 진단 및 다음 조건을 적용한다. 시계가 불안정한 환경에서 성능 시험을 재실행하거나 운영 데이터의 시간 검사를 완화하지 않는다. 시간 설정 조정은 별도 승인, baseline 및 rollback이 필요하며, 독립 시계와 실제 UTC 동기화 검증 후 in-run monitor를 갖춘 재시험이 필요하다. 기존 R14 단축 승인 범위와 24시간 운영 gate는 변경하지 않는다.
+
 2026-12-14~15 후속 profile은 direct/max4/max2 세 arm 모두 통과했으나 직접 연결/동일 writer 경로의 성능 편차가 커 앞선 회귀 판정을 면제하지 않는다. max2의 Market Read 대기열 증가를 근거로 실험 기본 max4를 유지하고 실제 운영은 false 유지. 중단된 guard/reset 연결 폐기·원래 오류 보존·commit 결과 불명 시 재시도 금지 보완 후 실제 PG17/단위46 pass 및 기본 direct 전체 비통합796 pass. 기존 Windows 종료 경고와 실제 DB 취소/회전/장시간/재빌드 검증은 남아 있다. [ADR-011 §8](../tech-stack/bff-connection-pool.md).
 
 ```dotenv
