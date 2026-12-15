@@ -117,15 +117,88 @@ def _sync_get(url: str, maximum: int, media: str = "json", *, proxy: str | None 
 def _browser_get(url: str, maximum: int, media: str, *, stealth: bool) -> bytes:
     # No CAPTCHA solver, new search referer, proxies, cookies or navigation.
     # The external network must *also* enforce this exact-source egress.
-    def setup(page: Any) -> None:
-        def guard(route: Any) -> None:
-            request = route.request
-            if request.url == url and request.method == "GET":
-                route.continue_()
-            else:
-                route.abort("blockedbyclient")
+    ready = False
+    attempted = False
+    delivered = False
+    upstream_body: bytes | None = None
+    inert_body = b"fixed document received"
+    failure: SourceBlocked | None = None
+    transport_failure: Exception | None = None
 
-        page.route("**/*", guard)
+    def deny_websocket(_route: Any) -> None:
+        nonlocal failure
+        # A routed socket does not connect unless explicitly forwarded. Never
+        # synchronously close it: that can stall the browser callback/teardown.
+        if failure is None:
+            failure = SourceBlocked("fixed-document WebSocket outside reviewed scope")
+
+    def setup(page: Any) -> None:
+        nonlocal ready, failure
+
+        def guard(route: Any) -> None:
+            nonlocal attempted, delivered, upstream_body, failure, transport_failure
+            request = route.request
+            if (
+                not ready
+                or failure is not None
+                or attempted
+                or request.url != url
+                or request.method != "GET"
+                or not request.is_navigation_request()
+                or request.frame != page.main_frame
+            ):
+                route.abort("blockedbyclient")
+                return
+            attempted = True
+            response = None
+            try:
+                response = route.fetch(timeout=8_000, max_redirects=0, max_retries=0)
+                # Check status before body; no provider rejection or redirect
+                # can be turned into a browser-level transport retry.
+                if response.status != 200:
+                    _response_bytes(response, b"", url, maximum, media)
+                upstream_body = _response_bytes(response, response.body(), url, maximum, media)
+                if stealth:
+                    # Fixed-document transport only. The Patchright WS route
+                    # callback did not invalidate a synthetic active HTML page.
+                    # Do not execute any upstream content in this engine. The
+                    # parser receives the original validated bytes, not the
+                    # inert renderer acknowledgement or a transformed DOM.
+                    route.fulfill(status=200, content_type="text/plain", body=inert_body)
+                else:
+                    route.fulfill(response=response)
+                delivered = True
+            except SourceBlocked as exc:
+                failure = exc
+                route.abort("blockedbyclient")
+            except Exception as exc:
+                transport_failure = exc
+                route.abort("failed")
+            finally:
+                if response is not None:
+                    try:
+                        response.dispose()
+                    except Exception:
+                        if failure is None:
+                            failure = SourceBlocked("fixed-document response cleanup failed")
+
+        try:
+            context = page.context
+            # Scrapling catches page_setup exceptions and still calls goto.
+            # Install a default-deny context route before any allow handler.
+            context.route("**/*", lambda route: route.abort("blockedbyclient"))
+            context.route_web_socket("**/*", deny_websocket)
+            context.route("**/*", guard)
+            ready = True
+        except Exception as exc:
+            failure = SourceBlocked("fixed-document browser fence setup failed")
+            # Even if default-deny registration failed, do not navigate an
+            # unfenced page. The independent network fence remains mandatory.
+            try:
+                page.close()
+            except Exception:
+                pass
+            raise failure from exc
 
     options: dict[str, Any] = {
         "headless": True,
@@ -135,7 +208,9 @@ def _browser_get(url: str, maximum: int, media: str, *, stealth: bool) -> bytes:
         "wait": 0,
         "load_dom": False,
         "network_idle": False,
-        "disable_resources": True,
+        # Scrapling's page-level resource route would take precedence over
+        # our context-wide fence. The latter already denies other resources.
+        "disable_resources": False,
         "extra_flags": [
             "--disable-background-networking",
             "--disable-sync",
@@ -156,8 +231,24 @@ def _browser_get(url: str, maximum: int, media: str, *, stealth: bool) -> bytes:
     }
     if stealth:
         options["solve_cloudflare"] = False
+        options["additional_args"]["java_script_enabled"] = False
     fetch: Any = StealthyFetcher.fetch if stealth else DynamicFetcher.fetch
-    response = fetch(url, **options)
+    try:
+        response = fetch(url, **options)
+    except Exception as exc:
+        if failure is not None:
+            raise failure from exc
+        raise
+    if failure is not None:
+        raise failure
+    if transport_failure is not None:
+        raise OSError("fixed-document browser transport unavailable") from transport_failure
+    if not ready or not delivered or upstream_body is None:
+        raise SourceBlocked("fixed-document browser fence incomplete")
+    if stealth:
+        if _response_bytes(response, response.body, url, len(inert_body), "archive") != inert_body:
+            raise SourceBlocked("fixed-document inert browser acknowledgement changed")
+        return upstream_body
     return _response_bytes(response, response.body, url, maximum, media)
 
 

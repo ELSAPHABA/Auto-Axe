@@ -193,7 +193,33 @@ def test_plan_contains_existing_harness_modes_only():
                 assert "none" in command["argv"] and "--read-only" in command["argv"]
                 assert command["env"] == {}
             else:
-                assert (plan.ROOT / command["argv"][1]).is_file()
+                argv = command["argv"]
+                script = argv[3] if argv[1:3] == ["-m", "pytest"] else argv[1]
+                assert (plan.ROOT / script).is_file()
+
+
+def test_strict_shutdown_commands_and_soak_harness_are_pinned():
+    commands = plan.command_plan("unique-run")["P2-DEFER-04"]["commands"]
+    assert commands[-3]["env"] == {"AUTOAXE_R15_LINUX_SSE_SHUTDOWN": "1"}
+    for command, opt_in in zip(
+        commands[-2:], ("AUTOAXE_R15_SUSTAINED_RECOVERY", "AUTOAXE_R15_SUSTAINED"), strict=True
+    ):
+        assert command["argv"][1:3] == ["-m", "pytest"]
+        assert command["argv"][4:] == ["-m", "integration", "-q", "-s", "--tb=short"]
+        assert command["env"] == {opt_in: "1", "AUTOAXE_R15_STRICT_SHUTDOWN": "1"}
+        assert command["argv"][3].removeprefix(plan.TESTS) in plan.HARNESS
+    for name in (
+        "r15_shutdown_probe.py",
+        "r15_linux_sse_shutdown.py",
+        "test_r15_shutdown_evidence.py",
+        "test_r15_sse_load.py",
+        "test_r15_linux_balanced_gate.py",
+        "phase2_soak.py",
+        "test_phase2_soak_diagnostics.py",
+    ):
+        assert name in plan.HARNESS
+        assert (plan.ROOT / plan.TESTS / name).is_file()
+    assert "soak_passed" in plan.command_plan("unique-run")["P2-DEFER-05"]["requires"]
 
 
 def test_cli_read_only_returns_blocked_and_json_without_bundle():

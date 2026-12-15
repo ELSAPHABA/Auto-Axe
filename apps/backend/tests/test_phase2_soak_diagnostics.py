@@ -4,12 +4,73 @@ import json
 import queue
 from contextlib import nullcontext
 from datetime import UTC, datetime
+from threading import BoundedSemaphore
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import phase2_soak as soak
 import psycopg
 import pytest
+
+
+def test_cleanup_failure_cannot_promote_soak_ledger():
+    for errors in (["api_graceful_shutdown"], ["runtime_resources"], ["clock_cleanup"]):
+        state = {"pre_acceptance_ledger": {"versions": {"fixture": 3}}}
+        soak.finalize_cleanup(state, "soak_passed", errors)
+        assert state["status"] == "failed"
+        assert state["pre_cleanup_outcome"] == "soak_passed"
+        assert state["cleanup_errors"] == errors and "final_ledger" not in state
+        assert state["pre_acceptance_ledger"]["versions"]["fixture"] == 3
+    state = {"pre_acceptance_ledger": {"versions": {"fixture": 3}}}
+    soak.finalize_cleanup(state, "soak_passed", [])
+    assert state["status"] == "soak_passed"
+    assert state["final_ledger"] == state["pre_acceptance_ledger"]
+
+
+def test_clock_failure_is_sticky_through_cleanup(monkeypatch):
+    state = {}
+    readings = iter(
+        [
+            {"status": "monitoring"},
+            {"status": "relative_clock_failed", "reason": "wall_step"},
+            {"status": "monitoring"},
+        ]
+    )
+    monkeypatch.setattr(soak, "read_clocks", lambda _: object())
+    evidence = soak.SoakClockEvidence(state, "linux_monotonic_raw", object())
+    monkeypatch.setattr(evidence.monitor, "observe", lambda _: next(readings))
+    evidence.check("setup_start")
+    with pytest.raises(soak.SoakFailure):
+        evidence.check("database_provisioned")
+    first = state["clock_monitor"].copy()
+    with pytest.raises(soak.SoakFailure):
+        evidence.check("cleanup_complete")
+    assert state["clock_monitor"] == first
+    assert next(readings) == {"status": "monitoring"}
+
+
+@pytest.mark.parametrize(
+    "permits,db,clean", [(8, 0, True), (7, 0, True), (8, 1, True), (8, 0, False)]
+)
+def test_shutdown_resources_reports_independent_gates(monkeypatch, permits, db, clean):
+    semaphore = BoundedSemaphore(8)
+    for _ in range(8 - permits):
+        semaphore.acquire()
+    monkeypatch.setattr(soak.live, "_connections", semaphore)
+    times = iter([0, 6])
+    monkeypatch.setattr(soak.time, "monotonic", lambda: next(times))
+    conn = Mock()
+    conn.execute.return_value.fetchone.return_value = (db,)
+    monkeypatch.setattr(soak.psycopg, "connect", lambda *a, **kw: nullcontext(conn))
+    server = Mock()
+    server.shutdown_report.return_value = {"clean_shutdown": clean}
+    thread = Mock()
+    thread.is_alive.return_value = False
+    report = soak.shutdown_resources(server, thread, True, "synthetic")
+    server.shutdown_report.assert_called_once_with(completed=True, strict=True)
+    assert report["returned_permits"] == permits and report["runtime_sessions"] == db
+    assert report["resources_returned"] == ((permits, db) == (8, 0))
+    assert report["clean_shutdown"] is clean
 
 
 def test_server_connection_summary_excludes_raw_fields_and_future_events():

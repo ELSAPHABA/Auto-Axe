@@ -24,6 +24,7 @@ import psycopg
 import pytest
 import uvicorn
 from psycopg import sql
+from r15_shutdown_probe import DiagnosticServer
 from testcontainers.postgres import PostgresContainer
 
 from autoaxe.adapters import authorized_dashboard as live
@@ -145,31 +146,11 @@ class MemoryProbe:
             tracemalloc.stop()
 
 
-class DiagnosticServer(uvicorn.Server):
-    """Expose only shutdown counts; leave Uvicorn's actual shutdown unchanged."""
-
-    async def _wait_tasks_to_complete(self):
-        def counts():
-            return (
-                len(self.server_state.connections),
-                len(self.server_state.tasks),
-                [getattr(server, "_active_count", None) for server in self.servers],
-            )
-
-        print("R15 shutdown enter (connections, tasks, asyncio active):", counts())
-        try:
-            await super()._wait_tasks_to_complete()
-        except asyncio.CancelledError:
-            print("R15 shutdown timeout (connections, tasks, asyncio active):", counts())
-            raise
-        else:
-            print("R15 shutdown complete (connections, tasks, asyncio active):", counts())
-
-
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_pg17_authority_outages_terminal_resync_and_recovery(monkeypatch, caplog):
     sustained = os.getenv("AUTOAXE_R15_SUSTAINED_RECOVERY") == "1"
+    strict_shutdown = os.getenv("AUTOAXE_R15_STRICT_SHUTDOWN") == "1"
     for key in tuple(os.environ):
         if key.startswith("AUTOAXE_"):
             monkeypatch.delenv(key)
@@ -632,3 +613,4 @@ async def test_pg17_authority_outages_terminal_resync_and_recovery(monkeypatch, 
                 sock.close()
                 if memory_probe is not None:
                     memory_probe.close()
+                server.shutdown_evidence(task, strict=strict_shutdown)

@@ -47,6 +47,8 @@ POOL_LIMIT = 8
 WHEEL = Path(".venv/r15-pool-fixture/psycopg_pool-3.3.4-py3-none-any.whl")
 EMIT_LOCK = Lock()
 GUARD_ORDER = ("baseline", "batch", "batch", "baseline")
+BALANCED_ORDER = ("direct", "pooled", "pooled", "direct")
+BFF_ROLES = ("identity", "market_read")
 
 
 def emit(label, value):
@@ -147,6 +149,160 @@ def verified_wheel():
     return {"version": package["version"], "sha256": digest, "bytes": len(data)}
 
 
+def compare_balanced_arms(results):
+    """Evaluate the existing two matched-pair gates, not operational approval.
+
+    The worker's functional pass and clock report are necessary but insufficient.
+    Keep both pairs even when one fails; never average a failed pair away.
+    """
+    issues = []
+    pairs = []
+    metrics = []
+    arm_valid = []
+
+    def count(value):
+        if type(value) is not int or value < 0:
+            raise ValueError("invalid count")
+        return value
+
+    def positive(value):
+        if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
+            raise ValueError("invalid measurement")
+        return value
+
+    if len(results) != len(BALANCED_ORDER):
+        issues.append("incomplete_abba")
+    else:
+        for index, (result, mode) in enumerate(zip(results, BALANCED_ORDER, strict=True), 1):
+            prefix = f"arm_{index}:"
+            issue_count = len(issues)
+            try:
+                if (
+                    result["arm"] != mode
+                    or result["mode"] != "official"
+                    or result["passed"] is not True
+                    or result["target_seconds"] != DURATION
+                ):
+                    raise ValueError("wrong arm or mode")
+                lanes = ("http.snapshot", "http.history")
+                work = {lane: count(result["timings"][lane]["n"]) for lane in lanes}
+                p95 = {lane: positive(result["timings"][lane]["p95_ms"]) for lane in lanes}
+                seconds = positive(result["workload_seconds"])
+                throughput = positive(result["rest_per_second"])
+                if not math.isclose(throughput, sum(work.values()) / seconds, rel_tol=1e-9):
+                    raise ValueError("inconsistent throughput")
+                if (
+                    set(work.values()) != {240}
+                    or {k: count(v) for k, v in result["commits"].items()}
+                    != dict.fromkeys(SERIES, 24)
+                    or {k: count(v) for k, v in result["heads"].items()}
+                    != dict.fromkeys(SERIES, SEED + 24)
+                    or count(result["rollbacks"]) != 15
+                    or count(result["invalidations"]) != 576
+                    or len(result["heartbeats"]) != 8
+                    or any(count(n) < 3 for n in result["heartbeats"])
+                ):
+                    issues.append(prefix + "unequal_or_incomplete_work")
+                if (
+                    result["role_transaction_revocation_checks"] is not True
+                    or result["official_lifespan_closed"] is not True
+                    or count(result["returned_permits"]) != 8
+                    or count(result["runtime_sessions_after_close"]) != 0
+                    or set(result["connect_revoke_only"]) != set(BFF_ROLES)
+                ):
+                    issues.append(prefix + "authority_or_cleanup_failed")
+                shutdown = result["strict_shutdown"]
+                if (
+                    shutdown["schema_version"] != 1
+                    or shutdown["strict"] is not True
+                    or shutdown["wait_status"] != "completed"
+                    or shutdown["serve_task_completed"] is not True
+                    or shutdown["force_exit"] is not False
+                    or shutdown["clean_shutdown"] is not True
+                    or count(shutdown["connections"]) != 0
+                    or count(shutdown["tasks"]) != 0
+                    or not shutdown["asyncio_active"]
+                    or any(n is not None and count(n) != 0 for n in shutdown["asyncio_active"])
+                ):
+                    issues.append(prefix + "strict_shutdown_failed")
+                for proof in result["connect_revoke_only"].values():
+                    if (
+                        proof["fresh_connect_denied"] is not True
+                        or proof["retained_sql_works"] is not True
+                        or proof["sse_terminal_resync_eof"] is not True
+                        or proof["rest_statuses"] != {"snapshot": 503, "market/VIX": 503}
+                        or proof["recovered_snapshot"] != 200
+                    ):
+                        issues.append(prefix + "authority_or_cleanup_failed")
+                        break
+                direct = result["direct_physical_attempts"]
+                stats = result["official_workload_stats_including_startup"]
+                if count(direct["writer"]) != 72:
+                    issues.append(prefix + "writer_work_mismatch")
+                if mode == "direct":
+                    if stats:
+                        raise ValueError("direct arm uses pool")
+                    physical = sum(count(direct[role]) for role in BFF_ROLES)
+                    positive(physical)
+                else:
+                    if set(stats) != set(BFF_ROLES):
+                        raise ValueError("missing pool role")
+                    physical = 0
+                    for role in BFF_ROLES:
+                        entry = stats[role]
+                        if (
+                            entry["pool_min"] != 1
+                            or entry["pool_max"] != 4
+                            or count(entry.get("connections_errors", 0))
+                            or count(entry.get("returns_bad", 0))
+                            or count(direct.get(role, 0))
+                        ):
+                            issues.append(prefix + "pool_contract_failed")
+                        n = count(entry["connections_num"])
+                        positive(n)
+                        physical += n
+                metrics.append({"physical": physical, "p95": p95, "throughput": throughput})
+            except (KeyError, TypeError, ValueError, OverflowError, AttributeError):
+                issues.append(prefix + "invalid_or_missing_metrics")
+                metrics.append(None)
+            arm_valid.append(len(issues) == issue_count)
+        for a, b in ((0, 1), (3, 2)):
+            direct, pool = metrics[a], metrics[b]
+            pair = {
+                "direct_index": a + 1,
+                "pooled_index": b + 1,
+                "arm_evidence_valid": arm_valid[a] and arm_valid[b],
+                "passed": False,
+            }
+            if direct is not None and pool is not None:
+                churn = 100 * (1 - pool["physical"] / direct["physical"])
+                p95 = {k: 100 * (pool["p95"][k] / v - 1) for k, v in direct["p95"].items()}
+                throughput = 100 * (pool["throughput"] / direct["throughput"] - 1)
+                # Compare original values, not rounded percentage reports.
+                passed = (
+                    pool["physical"] * 5 <= direct["physical"]
+                    and all(pool["p95"][k] * 10 <= v * 11 for k, v in direct["p95"].items())
+                    and pool["throughput"] * 10 >= direct["throughput"] * 9
+                )
+                pair.update(
+                    bff_churn_reduction_percent=churn,
+                    p95_change_percent=p95,
+                    throughput_change_percent=throughput,
+                    numeric_thresholds_met=passed,
+                    passed=passed and pair["arm_evidence_valid"],
+                )
+            if not pair["passed"]:
+                issues.append(f"pair_{a + 1}_{b + 1}:performance_not_met")
+            pairs.append(pair)
+    return {
+        "status": "NOT_MET" if issues else "REVIEW_REQUIRED",
+        "issues": issues,
+        "pairs": pairs,
+        "acceptance_verified": False,
+        "absolute_utc_verified": False,
+    }
+
+
 def host(
     official=False,
     profile=False,
@@ -200,13 +356,14 @@ def host(
             if inventory
             else GUARD_ORDER
             if guard_compare
-            else ("direct", "pooled", "pooled", "direct")
+            else BALANCED_ORDER
             if balanced
             else ("direct", "max4", "max2")
             if profile
             else ("direct", "pooled")
         )
         guard_results = []
+        balanced_results = []
         for index, arm in enumerate(arms, 1):
             suffix = f"-{index}-{arm}" if balanced else "-" + arm
             pg_name = tag + suffix + "-pg"
@@ -315,6 +472,8 @@ def host(
                     )
                     if guard_compare:
                         guard_results.append(arm_result)
+                    elif not balanced_profile:
+                        balanced_results.append(arm_result)
                     emit("R15_POOL_ARM_EXIT", {"arm": arm, "index": index, "exit_code": 0})
                 else:
                     docker(*runner_args, env=env, timeout=180)
@@ -340,6 +499,11 @@ def host(
             from r15_linux_guard_profile import compare_guard_arms
 
             emit("R15_POOL_GUARD_COMPARISON", compare_guard_arms(guard_results))
+        elif balanced and not balanced_profile:
+            comparison = compare_balanced_arms(balanced_results)
+            emit("R15_POOL_BALANCED_COMPARISON", comparison)
+            if comparison["status"] == "NOT_MET":
+                raise RuntimeError("balanced comparison performance or evidence not met")
     finally:
         docker("network", "rm", network)
 
@@ -664,7 +828,9 @@ async def worker(
 
             install_guard_variant(profiler, arm_label)
         profiler.install()
-    server = uvicorn.Server(
+    from r15_shutdown_probe import DiagnosticServer
+
+    server = (DiagnosticServer if official else uvicorn.Server)(
         uvicorn.Config(
             profiler.wrap_app(api) if profiler is not None else api,
             host="127.0.0.1",
@@ -1159,6 +1325,7 @@ async def worker(
             # Actual app lifespan closes the resources; do not pre-close.
             server.should_exit = True
             await asyncio.wait_for(server_task, timeout=20)
+            result["strict_shutdown"] = server.shutdown_evidence(server_task, strict=True)
             assert api.state.bff_pool is None
             if official_pool is not None:
                 assert all(pool.closed for pool in official_pool._pools.values())
@@ -1252,6 +1419,8 @@ async def worker(
 
 
 if __name__ == "__main__":
+    if sys.flags.optimize:
+        raise SystemExit("benchmark requires enabled assertions")
     if os.getenv("AUTOAXE_R15_LINUX_POOL") != "1":
         raise SystemExit("explicit AUTOAXE_R15_LINUX_POOL=1 required")
     if len(sys.argv) in (3, 4) and sys.argv[1] == "--worker":

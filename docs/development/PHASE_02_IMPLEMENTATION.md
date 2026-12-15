@@ -1,5 +1,7 @@
 # Phase 2 — 지표·격리 스크래퍼·대시보드 개발 결과
 
+> 2026-12-16 R15 isolation/shutdown/acceptance harness: fixed-document browser no-hop/context/WS/setup fence 및 Stealth inert rendering + original parser bytes; 5 brokered browser worker exact zone/seccomp 검증; strict actual Uvicorn shutdown and PG17 isolated Linux Direct/fixture Pool SSE drain, ABBA acceptance comparator, DEFER-04 commands/pins and 24h runner sticky clock/cleanup failure conditions. 실제 독립 Linux와 전체 운영·공급원 수용은 별도, VALIDATION_PENDING. [검증/실패](../../.ai-context/phases/phase-02/2026-12-16-P2-R15-isolation-shutdown-acceptance-harness.md).
+
 > R15 current-grant parity 추가: 공식/문서/시장/스크래퍼/SEIBro/수동/Options 및 dashboard/SSE/inventory의 현재 DB 시각·nonblank 근거 확인을 일치시킴. 0077은 SEIBro adapter 근거 유효성 Boolean만 읽기 권한 부여, 기존 근거 원문/검수자 접근 불가 유지. Fresh 및 populated upgrade PG 검증, backend1236/static/schema pass. [상세](../../.ai-context/phases/phase-02/2026-12-16-P2-R15-current-grant-parity.md). 실제 권리/운영/장기 검증 별도, VALIDATION_PENDING.
 
 > 2026-12-15 source/ledger admission: BLS legacy CLI 공통 scheduler 예약/leader/circuit/quota와 POST 원본 SHA, equity 늦은 오류/health 현재 grant/circuit 재확인, expiry strict JSON 및 opt-in pinned read-only ledger 대조, 미래 검증/blank grant 저장·조회·SSE 차단. 실제 PG17 synthetic3/3 및 영향 R07 HTTPS Chromium1/1, backend1213/Web99/build/static/schema pass; 기존 native 종료 경고, 실제 원본/권리/운영/별도 Linux 검증 유지. [상세](../../.ai-context/phases/phase-02/2026-12-15-P2-R15-source-ledger-admission.md). VALIDATION_PENDING.

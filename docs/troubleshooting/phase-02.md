@@ -1,5 +1,13 @@
 # Phase 2 트러블슈팅
 
+## TS-02-177 — isolation / strict shutdown / acceptance harness
+
+- Final3906 backend 1268 pass/1 fail/10 skip/102 deselected: unchanged persistent mTLS peer pin narrowing test, HTTP response body `IncompleteRead(0 bytes read, 53 more expected)`. Prior accepted scoped test evidence retained but current conflict open. No proven authorization bypass, no established link to earlier Winsock root cause; no retry-to-green/denial weakening. Scraper full result unverified, scoped tests and actual synthetic wire evidence only. Pinned runner lacks packet-control tools; true packet partition still required.
+- New actual network-none Linux mTLS19696 exit0: unchanged broker, established/pending100 Continue old peer exact403/53bytes/close, retained peer same socket, DB0/errors0, strict shutdown0/0/[0]. Standalone `r15_linux_broker_pin_probe.py` shares extracted unchanged cert fixture; exact command in phase log. Does not repair Windows failure or certify current full regression/operating TLS.
+- Uvicorn actual wait timeout을 내부에서 삼키고 정상 반환할 수 있어 기존 기능시험 pass와 정상 종료 구분 필요. Test-only strict wait/serve/listener/task/active count gate; controlled actual shutdown8 pass, 실제 internal-network PG17 Linux Direct/fixture Pool session31848 모두8→0/permits8/DB0/lifespan close. Cooperating peer only, 기존 Windows socket failure 재실행/해결 주장 없음.
+- ABBA host per-arm 성공만으로 성능 실패도 exit0 가능(red9217); 기존 exact workload/pair thresholds 및 strict shutdown comparator, nonzero NOT_MET, numeric pass REVIEW_REQUIRED. Soak 마지막 원장 승격은 cleanup 이후로 이동, first clock failure sticky. 실제 독립 Linux/time/24h/packet partition gate 미충족.
+- 고정 문서 generic browser context no-hop/WS/setup fence 및 brokered worker zone/security config red/green. 실제 Dynamic loopback trap0 및 Stealth callback 미검출 실패 보존; Stealth passive no upstream JS + exact original bytes로 changed-path actual trap0. 운영 gateway/TLS/DNS 또는 PizzINT egress 증거 아님. [실행 결과/제약](../../.ai-context/phases/phase-02/2026-12-16-P2-R15-isolation-shutdown-acceptance-harness.md).
+
 ## TS-02-176 — current source/adapter grant parity
 
 - 미래 verified_at 및 공백/탭/줄바꿈 근거 허용이 write/read/SSE/inventory마다 달랐음. 실제 dashboard red15826 1 fail, green72551 1 pass. Official red57029 8 fail/1 pass→58410 13 pass, 실제 PG69312 1 pass; market red84469 8 fail/2 pass→18923 10 pass, 실제 PG93921 1 pass. 현재 DB 시각과 nonblank evidence 검사를 추가하되 PIT/권한 action/audience/version/원문 보존. SQL collation별 전체 Unicode 공백 검증 아님.

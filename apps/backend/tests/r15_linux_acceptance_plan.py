@@ -39,7 +39,15 @@ HARNESS = (
     "r15_linux_pool_recovery.py",
     "r15_linux_pool_rotation.py",
     "r15_linux_pool_blackhole.py",
+    "r15_shutdown_probe.py",
+    "r15_linux_sse_shutdown.py",
+    "test_r15_shutdown_evidence.py",
+    "test_r15_sse_db_recovery.py",
+    "test_r15_sustained_load.py",
+    "test_r15_sse_load.py",
+    "test_r15_linux_balanced_gate.py",
     "phase2_soak.py",
+    "test_phase2_soak_diagnostics.py",
     "r15_linux_acceptance_plan.py",
 )
 REQUIRED = (
@@ -284,6 +292,22 @@ def command_plan(run_id):
     def python(file, *args, env=None, executable=PYTHON):
         return {"argv": [executable, TESTS + file, *args], "env": env or {}}
 
+    def strict_pytest(file, opt_in):
+        return {
+            "argv": [
+                PYTHON,
+                "-m",
+                "pytest",
+                TESTS + file,
+                "-m",
+                "integration",
+                "-q",
+                "-s",
+                "--tb=short",
+            ],
+            "env": {opt_in: "1", "AUTOAXE_R15_STRICT_SHUTDOWN": "1"},
+        }
+
     def container(file, seconds):
         return {
             "argv": [
@@ -354,7 +378,9 @@ def command_plan(run_id):
             ],
             "requires": (
                 "Qualified target, unchanged locked runtime, original ABBA work counts, both "
-                "matched pair gates and clock/result reports. Preserve failures; no retry-to-green."
+                "matched pair gates and clock/result reports, R15_POOL_BALANCED_COMPARISON "
+                "and original exit code. A numeric pass requires independent review. "
+                "Preserve failures; no retry-to-green."
             ),
         },
         "P2-DEFER-04": {
@@ -363,9 +389,17 @@ def command_plan(run_id):
                     "r15_linux_pool_" + case + ".py", env={"AUTOAXE_R15_POOL_" + case.upper(): "1"}
                 )
                 for case in ("faults", "recovery", "rotation", "blackhole")
+            ]
+            + [
+                python("r15_linux_sse_shutdown.py", env={"AUTOAXE_R15_LINUX_SSE_SHUTDOWN": "1"}),
+                strict_pytest("test_r15_sse_db_recovery.py", "AUTOAXE_R15_SUSTAINED_RECOVERY"),
+                strict_pytest("test_r15_sustained_load.py", "AUTOAXE_R15_SUSTAINED"),
             ],
             "requires": (
-                "Scoped diagnostics only; packet-level partition, HTTP-disconnect/whole request, "
+                "Scoped smoke and bounded sustained tests only; preserve original stdout "
+                "R15_SHUTDOWN_RESULT with strict clean shutdown, zero tasks/connections, "
+                "and pytest exit code with actual passed test (not skipped). "
+                "Packet-level partition, HTTP-disconnect/whole request, "
                 "rebuilt image/CI, long load, operating ingress/rotation/SEC require additional "
                 "independently approved verification. ACKing relay is not packet partition."
             ),
@@ -374,7 +408,10 @@ def command_plan(run_id):
             "commands": [python("phase2_soak.py", "--run-id", run_id, "--seconds", "86400")],
             "requires": (
                 "Unique unused run ID; full 24h, actual monotonic/UTC and original "
-                "counts/cadence/ledger/cleanup. No smoke or shortened deadline substitution."
+                "counts/cadence/ledger/cleanup, sticky setup-through-cleanup clock evidence, "
+                "strict shutdown and final ledger only after successful cleanup. "
+                "Require soak_passed, not merely exit zero. "
+                "No smoke or shortened deadline substitution."
             ),
         },
         "P2-DEFER-06": {

@@ -26,7 +26,9 @@ import psycopg.waiting
 import uvicorn
 from phase2_clock_preflight import SoakClockMonitor, read_clocks, reference_clock
 from psycopg.types.json import Jsonb
+from r15_shutdown_probe import DiagnosticServer
 
+from autoaxe.adapters import authorized_dashboard as live
 from autoaxe.adapters.authorized_dashboard import database_failure_code
 from autoaxe.application import pizzint_poll, scrape_broker
 from autoaxe.application.collection import FetchError
@@ -58,6 +60,64 @@ class SoakFailure(RuntimeError):
 def require(condition, message):
     if not condition:
         raise SoakFailure(message)
+
+
+class SoakClockEvidence:
+    """Retain the first observed failure through fixture setup and cleanup."""
+
+    def __init__(self, state, source, reference):
+        self.state = state
+        self.source = source
+        self.reference = reference
+        self.monitor = SoakClockMonitor()
+        self.failed = False
+
+    def check(self, stage):
+        if self.failed:
+            raise SoakFailure("clock monitor detected anomaly")
+        try:
+            evidence = self.monitor.observe(read_clocks(self.reference))
+        except (OSError, ValueError):
+            evidence = {"status": "inconclusive", "reason": "clock_read_failed"}
+        self.state["clock_monitor"] = evidence | {"reference": self.source, "stage": stage}
+        self.failed = evidence["status"] != "monitoring"
+        require(not self.failed, "clock monitor detected anomaly")
+
+
+def shutdown_resources(server, thread, completed, admin):
+    """Check real listener/task completion and DB/admission return before PG removal."""
+    report = server.shutdown_report(completed=completed and not thread.is_alive(), strict=True)
+    deadline = time.monotonic() + 5
+    while True:
+        permits = 0
+        while live._connections.acquire(blocking=False):
+            permits += 1
+        for _ in range(permits):
+            live._connections.release()
+        with psycopg.connect(admin, connect_timeout=3, autocommit=True) as conn:
+            count = conn.execute(
+                "SELECT count(*) FROM pg_stat_activity WHERE usename=ANY(%s)",
+                (["autoaxe_market_read", "autoaxe_market_runtime", "autoaxe_app_runtime"],),
+            ).fetchone()[0]
+        report.update(returned_permits=permits, runtime_sessions=count)
+        if (permits, count) == (8, 0) or time.monotonic() >= deadline:
+            break
+        time.sleep(0.1)
+    report["resources_returned"] = (permits, count) == (8, 0)
+    return report
+
+
+def finalize_cleanup(state, outcome, cleanup_errors):
+    state["pre_cleanup_outcome"] = outcome
+    if not cleanup_errors and outcome in ("smoke_passed", "soak_passed", "deadline_passed"):
+        state["final_ledger"] = state["pre_acceptance_ledger"]
+    else:
+        state.pop("final_ledger", None)
+    state.update(
+        status=outcome if not cleanup_errors else "failed",
+        cleanup_errors=cleanup_errors,
+        finished_at=datetime.now(UTC).isoformat(),
+    )
 
 
 def sse_reason(payload):
@@ -800,6 +860,8 @@ def run(args):
     active = None
     server = None
     thread = None
+    server_returned = False
+    clock_evidence = None
     sock = None
     client = None
     engine = None
@@ -825,6 +887,10 @@ def run(args):
                 )
 
         check_code()
+        clock_source, clock_reference = reference_clock()
+        require(clock_reference is not None, "clock monitor unsupported reference")
+        clock_evidence = SoakClockEvidence(state, clock_source, clock_reference)
+        clock_evidence.check("setup_start")
         require(
             not os.getenv("DOCKER_HOST")
             or os.environ["DOCKER_HOST"].startswith(("npipe:", "unix:")),
@@ -901,7 +967,9 @@ def run(args):
             raise RuntimeError("disposable DB did not become ready")
 
         ready()
+        clock_evidence.check("database_ready")
         passwords = provision(admin, ROOT / "apps/backend/alembic.ini")
+        clock_evidence.check("database_provisioned")
 
         def dsn(db, suffix="runtime"):
             role = db + "_" + suffix
@@ -958,7 +1026,7 @@ def run(args):
         sock.listen()
         origin = f"http://127.0.0.1:{sock.getsockname()[1]}"
         os.environ["AUTOAXE_PUBLIC_ORIGIN"] = origin.replace("http:", "https:", 1)
-        server = uvicorn.Server(
+        server = DiagnosticServer(
             uvicorn.Config(
                 create_app(),
                 log_level="error",
@@ -967,7 +1035,17 @@ def run(args):
                 timeout_graceful_shutdown=3,
             )
         )
-        thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
+
+        def run_server():
+            nonlocal server_returned
+            try:
+                server.run(sockets=[sock])
+            except BaseException:
+                # The final evidence records failure without leaking exception text.
+                return
+            server_returned = True
+
+        thread = threading.Thread(target=run_server, daemon=True)
         thread.start()
         for _ in range(100):
             if server.started:
@@ -1004,19 +1082,7 @@ def run(args):
         injected = False
         cooldown = None
         last_calls = {}
-        clock_source, clock_reference = reference_clock()
-        require(clock_reference is not None, "clock monitor unsupported reference")
-        clock_monitor = SoakClockMonitor()
-
-        def check_clock():
-            try:
-                evidence = clock_monitor.observe(read_clocks(clock_reference))
-            except (OSError, ValueError):
-                evidence = {"status": "inconclusive", "reason": "clock_read_failed"}
-            state["clock_monitor"] = evidence | {"reference": clock_source}
-            require(evidence["status"] == "monitoring", "clock monitor detected anomaly")
-
-        check_clock()
+        clock_evidence.check("workload_start")
         state.update(status="running", started_at=datetime.now(UTC).isoformat())
         save()
         while True:
@@ -1032,7 +1098,7 @@ def run(args):
             if (output / "STOP").exists():
                 outcome = "stopped"
                 break
-            check_clock()
+            clock_evidence.check("cycle")
             if (deadline and wall >= deadline) or (not deadline and elapsed >= duration):
                 outcome = (
                     "smoke_passed"
@@ -1271,7 +1337,7 @@ def run(args):
             state["acceptance_utc_seconds"] = (
                 datetime.now(UTC) - datetime.fromisoformat(state["started_at"])
             ).total_seconds()
-            check_clock()
+            clock_evidence.check("pre_acceptance")
             if outcome == "deadline_passed":
                 require(time.monotonic() - started >= duration - 2, "deadline monotonic gate")
                 require(
@@ -1295,7 +1361,6 @@ def run(args):
                     calls[RATIO] >= 270 and calls[PIZZA] >= 270 and calls[TOSS] >= 90,
                     "insufficient real cadence coverage",
                 )
-            state["final_ledger"] = final
             state["elapsed_seconds"] = round(time.monotonic() - started, 2)
     except (Exception, KeyboardInterrupt) as exc:
         failure_observed_at = datetime.now(UTC)
@@ -1348,8 +1413,6 @@ def run(args):
             ("api", lambda: setattr(server, "should_exit", True) if server else None),
             ("thread", lambda: thread.join(timeout=10) if thread else None),
             ("socket", lambda: sock.close() if sock else None),
-            ("database", lambda: container.remove(force=True, v=True) if container else None),
-            ("docker", lambda: engine.close() if engine else None),
         ):
             try:
                 action()
@@ -1357,11 +1420,32 @@ def run(args):
                 cleanup_errors.append(name)
         if thread and thread.is_alive():
             cleanup_errors.append("api_alive")
-        state.update(
-            status=outcome if not cleanup_errors else "failed",
-            cleanup_errors=cleanup_errors,
-            finished_at=datetime.now(UTC).isoformat(),
-        )
+        if server is not None and thread is not None and admin is not None:
+            try:
+                report = shutdown_resources(server, thread, server_returned, admin)
+                state["shutdown_evidence"] = report
+                if not report["clean_shutdown"]:
+                    cleanup_errors.append("api_graceful_shutdown")
+                if not report["resources_returned"]:
+                    cleanup_errors.append("runtime_resources")
+            except Exception:
+                cleanup_errors.append("runtime_cleanup_evidence")
+        elif outcome in ("smoke_passed", "soak_passed", "deadline_passed"):
+            cleanup_errors.append("runtime_cleanup_missing")
+        for name, action in (
+            ("database", lambda: container.remove(force=True, v=True) if container else None),
+            ("docker", lambda: engine.close() if engine else None),
+        ):
+            try:
+                action()
+            except Exception:
+                cleanup_errors.append(name)
+        if clock_evidence is not None:
+            try:
+                clock_evidence.check("cleanup_complete")
+            except SoakFailure:
+                cleanup_errors.append("clock_cleanup")
+        finalize_cleanup(state, outcome, cleanup_errors)
         save()
         if restore_trace is not None:
             restore_trace()

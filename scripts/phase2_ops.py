@@ -16,7 +16,14 @@ COMPOSE = ROOT / "infra/compose/phase2-operational.yaml"
 SECURITY = ROOT / "infra/compose/security"
 BROWSER_PROFILE = "seccomp:./security/chromium-seccomp.json"
 BROWSER_PROFILE_SHA256 = "77b352bf6d10708bea372c0067ad4ba9b45b082746bebc93274648735399f850"
-BROWSER_SERVICES = {"fedwatch-worker", "toss-worker"}
+SCRAPER_EGRESS = {
+    "cnn-worker": "cnn-egress",
+    "dram-worker": "dram-egress",
+    "toss-worker": "toss-egress",
+    "fedwatch-worker": "fedwatch-egress",
+    "fedwatch-archive-worker": "fedwatch-archive-egress",
+}
+BROWSER_SERVICES = set(SCRAPER_EGRESS)
 PROFILES = (
     "official", "mexc", "binance-qqq", "ratios", "yahoo-treasury", "treasury-fallback",
     "treasury-official",
@@ -129,6 +136,27 @@ def validate_fedwatch_manifest_preflight(raw):
 
 def validate(config, *, operational=False):
     services = config["services"]
+    networks = config["networks"]
+    # A worker has precisely one provider zone plus the private broker control
+    # network. A broker/scheduler must not gain provider-facing connectivity.
+    zones = {
+        name: {"control", egress} for name, egress in SCRAPER_EGRESS.items()
+    }
+    zones["scrape-broker"] = {"market", "control"}
+    zones.update({name.removesuffix("-worker") + "-scheduler": {"market"}
+                  for name in SCRAPER_EGRESS})
+    for name, expected in zones.items():
+        if name not in services:
+            continue
+        if set(services[name].get("networks", {})) != expected:
+            raise ValueError("unexpected scraper zone membership: " + name)
+        for zone in expected:
+            network = networks.get(zone, {})
+            if zone == "control":
+                if network.get("internal") is not True or network.get("external"):
+                    raise ValueError("scraper control network must be private and internal")
+            elif network.get("external") is not True:
+                raise ValueError("scraper requires an existing external zone: " + zone)
     for name, svc in services.items():
         env = svc.get("environment", {})
         if DEFERRED & set(env):

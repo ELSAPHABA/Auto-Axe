@@ -55,6 +55,7 @@ METADATA = {"schema_version": 1, "mode": "market_read"}
     reason="explicit disposable sustained SSE/load opt-in",
 )
 async def test_pg17_sustained_partitioned_history_and_eight_sse(monkeypatch):
+    strict_shutdown = os.getenv("AUTOAXE_R15_STRICT_SHUTDOWN") == "1"
     for key in tuple(os.environ):
         if key.startswith("AUTOAXE_"):
             monkeypatch.delenv(key)
@@ -635,3 +636,4 @@ async def test_pg17_sustained_partitioned_history_and_eight_sse(monkeypatch):
                     await asyncio.wait_for(server_task, timeout=5)
                 finally:
                     sock.close()
+                    server.shutdown_evidence(server_task, strict=strict_shutdown)

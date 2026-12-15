@@ -53,6 +53,35 @@ class OperationalConfigurationTests(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         ops.validate(cfg)
 
+    def test_all_browser_workers_reject_sandbox_drift(self):
+        # These are actual Chromium-image workers in the rendered Compose,
+        # not a list derived from the validator under test.
+        for name in ("cnn-worker", "dram-worker", "fedwatch-archive-worker"):
+            with self.subTest(service=name):
+                cfg = copy.deepcopy(self.config)
+                cfg["services"][name]["security_opt"] = [
+                    "no-new-privileges:true", "seccomp:unconfined"
+                ]
+                with self.assertRaises(ValueError):
+                    ops.validate(cfg)
+
+    def test_scraper_zone_and_control_network_fail_closed(self):
+        for name, net in (
+            ("cnn-worker", "dram-egress"),
+            ("dram-worker", "collector-egress"),
+            ("scrape-broker", "collector-egress"),
+            ("cnn-scheduler", "control"),
+        ):
+            with self.subTest(service=name, network=net):
+                cfg = copy.deepcopy(self.config)
+                cfg["services"][name]["networks"][net] = None
+                with self.assertRaises(ValueError):
+                    ops.validate(cfg)
+        cfg = copy.deepcopy(self.config)
+        cfg["networks"]["control"]["internal"] = False
+        with self.assertRaises(ValueError):
+            ops.validate(cfg)
+
     def test_fedwatch_actual_file_digests(self):
         # Synthetic byte fixture: this tests digest checks, not TLS trust.
         with tempfile.TemporaryDirectory() as temp:

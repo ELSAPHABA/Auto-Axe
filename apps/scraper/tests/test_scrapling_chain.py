@@ -246,29 +246,100 @@ def test_sync_stream_size_abort_is_terminal_and_not_browser_retry(monkeypatch):
 def test_browser_stage_exact_url_and_no_other_resources(monkeypatch, engine):
     requests = []
     expected_url = "https://production.dataviz.cnn.io/index/fearandgreed/graphdata"
+    main_frame = object()
 
     class Route:
-        def __init__(self, url, method):
-            self.request = SimpleNamespace(url=url, method=method)
+        def __init__(self, url, method, *, navigation=True, frame=main_frame):
+            self.request = SimpleNamespace(
+                url=url, method=method, is_navigation_request=lambda: navigation, frame=frame
+            )
 
         def continue_(self):
-            requests.append("allow")
+            pytest.fail("unfenced redirect-capable request")
+
+        def fetch(self, **kwargs):
+            assert kwargs == {"timeout": 8000, "max_redirects": 0, "max_retries": 0}
+            requests.append("fetch")
+            return SimpleNamespace(
+                status=200,
+                url=expected_url,
+                headers={"content-type": "application/json"},
+                body=lambda: b"{}",
+                dispose=lambda: requests.append("dispose"),
+            )
+
+        def fulfill(self, **kwargs):
+            if engine == "stealth":
+                assert kwargs == {
+                    "status": 200,
+                    "content_type": "text/plain",
+                    "body": b"fixed document received",
+                }
+            else:
+                assert kwargs["response"].status == 200
+            requests.append("fulfill")
 
         def abort(self, reason):
             requests.append("block:" + reason)
 
-    class Page:
+    class Context:
+        routes = []
+
         def route(self, pattern, callback):
             assert pattern == "**/*"
-            callback(Route(expected_url, "GET"))
-            callback(Route("https://unexpected.invalid/", "GET"))
-            callback(Route(expected_url, "POST"))
+            self.routes.append(callback)
+
+        def route_web_socket(self, pattern, callback):
+            assert pattern == "**/*"
+
+    class Page:
+        context = Context()
+
+        @property
+        def main_frame(self):
+            return main_frame
 
     def fetch(url, **kwargs):
         assert url == expected_url
         assert kwargs["google_search"] is False
+        assert kwargs["disable_resources"] is False
         assert kwargs["additional_args"]["ignore_https_errors"] is False
-        kwargs["page_setup"](Page())
+        if engine == "stealth":
+            assert kwargs["additional_args"]["java_script_enabled"] is False
+        page = Page()
+        kwargs["page_setup"](page)
+        default, guard = page.context.routes
+        default(Route(expected_url, "GET"))
+        guard(Route("https://unexpected.invalid/", "GET"))
+        guard(Route(expected_url, "POST"))
+        guard(Route(expected_url, "GET", navigation=False))
+        guard(Route(expected_url, "GET", frame=object()))
+        guard(Route(expected_url, "GET"))
+        guard(Route(expected_url, "GET"))
+        return SimpleNamespace(
+            status=200,
+            url=url,
+            history=[],
+            headers={"content-type": "text/plain" if engine == "stealth" else "application/json"},
+            body=b"fixed document received" if engine == "stealth" else b"{}",
+        )
+
+    monkeypatch.setattr(DynamicFetcher if engine == "dynamic" else StealthyFetcher, "fetch", fetch)
+    assert chain._browser_get(expected_url, 100, "json", stealth=engine == "stealth") == b"{}"
+    assert requests == [
+        *["block:blockedbyclient"] * 5,
+        "fetch",
+        "fulfill",
+        "dispose",
+        "block:blockedbyclient",
+    ]
+
+
+@pytest.mark.parametrize("engine", [DynamicFetcher, StealthyFetcher])
+def test_fixed_browser_missing_or_failed_setup_is_terminal(monkeypatch, engine):
+    def fetch(url, **kwargs):
+        # Simulate the library swallowing a setup exception or never invoking
+        # setup. A successful-looking response cannot establish the fence.
         return SimpleNamespace(
             status=200,
             url=url,
@@ -277,6 +348,150 @@ def test_browser_stage_exact_url_and_no_other_resources(monkeypatch, engine):
             body=b"{}",
         )
 
-    monkeypatch.setattr(DynamicFetcher if engine == "dynamic" else StealthyFetcher, "fetch", fetch)
-    assert chain._browser_get(expected_url, 100, "json", stealth=engine == "stealth") == b"{}"
-    assert requests == ["allow", "block:blockedbyclient", "block:blockedbyclient"]
+    monkeypatch.setattr(engine, "fetch", fetch)
+    with pytest.raises(SourceBlocked, match="fence"):
+        chain._browser_get(
+            "https://production.dataviz.cnn.io/index/fearandgreed/graphdata",
+            100,
+            "json",
+            stealth=engine is StealthyFetcher,
+        )
+
+
+def test_fixed_browser_websocket_is_terminal_without_fallback(monkeypatch):
+    class Context:
+        def route(self, pattern, callback):
+            pass
+
+        def route_web_socket(self, pattern, callback):
+            assert pattern == "**/*"
+            callback(
+                SimpleNamespace(
+                    connect_to_server=lambda: pytest.fail("forbidden socket connected"),
+                    close=lambda: pytest.fail("forbidden synchronous socket close"),
+                )
+            )
+
+        def on(self, *_):
+            pass
+
+    class Page:
+        context = Context()
+
+        def route(self, *_):
+            pass
+
+        def on(self, *_):
+            pass
+
+    def fetch(target, **kwargs):
+        kwargs["page_setup"](Page())
+        return SimpleNamespace(
+            status=200,
+            url=target,
+            history=[],
+            headers={"content-type": "application/json"},
+            body=b"{}",
+        )
+
+    monkeypatch.setattr(DynamicFetcher, "fetch", fetch)
+    monkeypatch.setattr(StealthyFetcher, "fetch", lambda *_a, **_k: pytest.fail("WS fallback"))
+    with pytest.raises(SourceBlocked, match="WebSocket"):
+        chain.fetch_cnn_json(
+            permit=lambda: None,
+            browser_egress_verified=True,
+            resolve=_public,
+        )
+
+
+def test_fixed_browser_swallowed_setup_exception_cannot_continue(monkeypatch):
+    events = []
+
+    class Context:
+        def route(self, pattern, callback):
+            events.append("default-deny")
+
+        def route_web_socket(self, pattern, callback):
+            raise RuntimeError("route installation failed")
+
+    class Page:
+        context = Context()
+
+        def close(self):
+            events.append("page-closed")
+
+    def fetch(url, **kwargs):
+        try:
+            kwargs["page_setup"](Page())
+        except Exception:
+            pass  # Scrapling catches and logs the callback exception.
+        raise OSError("navigation attempted after swallowed setup failure")
+
+    monkeypatch.setattr(DynamicFetcher, "fetch", fetch)
+    monkeypatch.setattr(StealthyFetcher, "fetch", lambda *_a, **_k: pytest.fail("setup fallback"))
+    with pytest.raises(SourceBlocked, match="fence setup failed"):
+        chain.fetch_cnn_json(
+            permit=lambda: None,
+            browser_egress_verified=True,
+            resolve=_public,
+        )
+    assert events == ["default-deny", "page-closed"]
+
+
+@pytest.mark.parametrize("status", [302, 403, 429])
+def test_fixed_browser_provider_rejection_never_follows_or_falls_back(monkeypatch, status):
+    url = chain.fixed_target("cnn").url
+    frame = object()
+    events = []
+
+    class Context:
+        routes = []
+
+        def route(self, pattern, callback):
+            self.routes.append(callback)
+
+        def route_web_socket(self, *_):
+            pass
+
+    class Page:
+        context = Context()
+        main_frame = frame
+
+    class Route:
+        request = SimpleNamespace(
+            url=url, method="GET", is_navigation_request=lambda: True, frame=frame
+        )
+
+        def fetch(self, **kwargs):
+            assert kwargs["max_redirects"] == kwargs["max_retries"] == 0
+            events.append("fetch")
+            return SimpleNamespace(
+                status=status,
+                url=url,
+                headers={"retry-after": "60", "location": "/trap"},
+                body=lambda: pytest.fail("provider rejection body read"),
+                dispose=lambda: events.append("dispose"),
+            )
+
+        def fulfill(self, **_):
+            pytest.fail("rejected response fulfilled")
+
+        def abort(self, reason):
+            events.append(reason)
+
+    def fetch(target, **kwargs):
+        page = Page()
+        kwargs["page_setup"](page)
+        page.context.routes[-1](Route())
+        raise OSError("browser navigation aborted")
+
+    monkeypatch.setattr(DynamicFetcher, "fetch", fetch)
+    monkeypatch.setattr(StealthyFetcher, "fetch", lambda *_a, **_k: pytest.fail("HTTP fallback"))
+    with pytest.raises(ProviderHTTPError) as caught:
+        chain.fetch_cnn_json(
+            permit=lambda: None,
+            browser_egress_verified=True,
+            resolve=_public,
+        )
+    assert caught.value.status == status and caught.value.retry_header == "60"
+    assert events == ["fetch", "blockedbyclient", "dispose"]
