@@ -141,6 +141,8 @@ SEIBro의 국가·조회기간별 해외주식 TOP50 매수·매도·순매수 �
 
 예시: `https://data-api.ecb.europa.eu/service/data/FM/D.U2.EUR.4F.KR.DFR.LEV?lastNObservations=5&format=csvdata`. BOJ: `https://www.stat-search.boj.or.jp/api/v1/getDataCode?format=json&lang=en&db=FM01&code=STRDCLUCON,STRDCLUCONH,STRDCLUCONL&startDate=202501` (정책 결정 목표가 아닌 시장 실효율). 변동이 없는 결정도 `no_change` 이벤트로 남긴다.
 
+2026-12-15 실제 공개 응답 감사: 위 BoE MPC 목록 URL은 302 오류 경로를 반환했고, 별도 공식 목록 `https://www.bankofengland.co.uk/monetary-policy-summary-and-minutes/monetary-policy-summary-and-minutes`의 정적 HTML에는 수집 가능한 결정문 링크가 없었다. 자동 발견은 실제 미수용, 현재 승인된 명시 문서 경로 유지. 회의 종료일/공개일/발효일을 구분하며 월별 URL이나 발행 일정으로 결정일을 추정하지 않는다. Fed 실제 calendar/statement 판별은 수정 후 표본 통과; ECB 일반 press RSS는 정책 결정문이 없는 정상 feed일 수 있다(공시 부재 증명 아님). 정책 수치는 기존 독립 검수 후에만 승격하며 이 공개 페이지 감사 자체는 수집·저장·배포·거래 권한이 아니다. [실제 증거](../../.ai-context/phases/phase-02/2026-12-15-P2-R15-source-audit-revisions.md).
+
 ### 4.3 파생상품 만기 및 위칭 이벤트
 
 | 지표 | 우선 수집 출처·방법 | 대안 및 보조 경로 | 수동·결측 처리 | 빈도 및 주의사항 |

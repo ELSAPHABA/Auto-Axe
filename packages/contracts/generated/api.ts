@@ -998,14 +998,27 @@ export interface components {
             collector_status?: string | null;
             /** Currency */
             currency: string | null;
+            /** Next Cursor */
+            next_cursor?: string | null;
             /** Permission */
             permission: string;
+            quality_filter?: components["schemas"]["Quality"] | null;
+            /** Range End */
+            range_end?: string | null;
+            /** Range Start */
+            range_start?: string | null;
             /** Request Id */
             request_id: string;
+            /** Scanned Count */
+            scanned_count?: number | null;
             /** Series Id */
             series_id: string;
+            /** Snapshot Version */
+            snapshot_version?: string | null;
             /** Source Id */
             source_id: string;
+            /** Time Basis */
+            time_basis?: ("source_event_at" | "received_at" | "session_date") | null;
             /** Unit */
             unit: string;
         };
@@ -5023,6 +5036,12 @@ export interface operations {
             query?: {
                 as_of?: string | null;
                 limit?: number;
+                paged?: boolean;
+                range_days?: number | null;
+                start?: string | null;
+                end?: string | null;
+                quality?: components["schemas"]["Quality"] | null;
+                cursor?: string | null;
             };
             header?: never;
             path: {

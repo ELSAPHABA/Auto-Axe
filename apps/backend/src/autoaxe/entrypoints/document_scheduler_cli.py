@@ -8,7 +8,12 @@ from pathlib import Path
 import httpx
 import psycopg
 
-from autoaxe.application.document_scheduler import parse_ir_plan, parse_policy_plan, scan_once
+from autoaxe.application.document_scheduler import (
+    DISCOVERY_SOURCES,
+    parse_ir_plan,
+    parse_policy_plan,
+    scan_once,
+)
 from autoaxe.application.official_macro import OfficialSourceError
 from autoaxe.domain.canonical import strict_json
 from autoaxe.domain.policy_decision_scope import NEW_SOURCES
@@ -25,13 +30,30 @@ def main() -> None:
     parser.add_argument("--ciks", nargs="*", default=[])
     parser.add_argument("--policy-plan", type=Path)
     parser.add_argument("--ir-plan", type=Path)
+    parser.add_argument(
+        "--discover",
+        nargs="+",
+        choices=DISCOVERY_SOURCES,
+        default=[],
+        help="opt in to fixed official indices for the selected sources; never promotes data",
+    )
+    parser.add_argument(
+        "--recheck-revisions",
+        action="store_true",
+        help="revisit one known indexed URL when no new document is available; review only",
+    )
     args = parser.parse_args()
     dsn = os.getenv("AUTOAXE_MARKET_RUNTIME_DSN")
     if not args.execute_approved or not dsn:
         parser.error("explicit opt-in and existing runtime DB required")
     if "sec_edgar" in args.sources and (not args.ciks or not os.getenv("AUTOAXE_SEC_CONTACT")):
         parser.error("SEC requires explicit CIKs and contact")
-    requested = set(args.sources).intersection(NEW_SOURCES)
+    automatic = set(args.discover)
+    if not automatic <= set(args.sources):
+        parser.error("discovery sources must be selected in --sources")
+    if args.recheck_revisions and not automatic:
+        parser.error("revision recheck requires --discover")
+    requested = set(args.sources).intersection(NEW_SOURCES) - automatic
     plan = {}
     if requested or args.policy_plan:
         try:
@@ -47,9 +69,9 @@ def main() -> None:
         except (OSError, ValueError):
             parser.error("valid reviewed policy plan required for selected sources")
     ir_plan: tuple[str, ...] = ()
-    if "nvda_ir" in args.sources or args.ir_plan:
+    if ("nvda_ir" in args.sources and "nvda_ir" not in automatic) or args.ir_plan:
         try:
-            if args.ir_plan is None or "nvda_ir" not in args.sources:
+            if args.ir_plan is None or "nvda_ir" not in args.sources or "nvda_ir" in automatic:
                 raise ValueError("issuer plan and source required")
             with args.ir_plan.open("rb") as stream:
                 raw = stream.read(65537)
@@ -60,6 +82,7 @@ def main() -> None:
             parser.error("valid reviewed issuer plan required")
     with httpx.Client(trust_env=False, follow_redirects=False, timeout=5) as client:
         while True:
+            unavailable = False
             for source in sorted(set(args.sources)):
                 try:
                     result = scan_once(
@@ -70,12 +93,19 @@ def main() -> None:
                         contact=os.environ.get("AUTOAXE_SEC_CONTACT", ""),
                         policy_plan=plan.get(source, ()),
                         ir_plan=ir_plan if source == "nvda_ir" else (),
+                        automatic=source in automatic,
+                        recheck_revisions=args.recheck_revisions and source in automatic,
                     )
                     status = result.capture.parse_status if result.capture else "no_new_document"
                     print(f"{source}: {status}", flush=True)
                 except (PermissionDenied, OfficialSourceError, ValueError, psycopg.Error):
                     print(f"{source}: not_due_or_unavailable", flush=True)
+                    unavailable = True
             if not args.daemon:
+                # Automatic one-shots must not report overall success if any
+                # selected source could not be checked. Preserve legacy CLI.
+                if automatic and unavailable:
+                    raise SystemExit(1)
                 return
             time.sleep(60)
 

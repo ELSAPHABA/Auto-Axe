@@ -21,11 +21,11 @@ OPT_IN = "AUTOAXE_R15_WAIT_COST"
 ORDER = ("A", "B", "B", "A", "B", "A", "A", "B")
 
 
-def host():
+def host(*, guard_batch=False):
     for image in (IMAGE, PG):
         docker("image", "inspect", image, "--format", "{{.Id}} {{.Os}} {{.Architecture}}")
     emit("R15_WAIT_WHEEL", verified_wheel())
-    tag = "r15-pool-wait-cost-" + secrets.token_hex(5)
+    tag = ("r15-pool-guard-batch-" if guard_batch else "r15-pool-wait-cost-") + secrets.token_hex(5)
     net, pg, runner = (tag + suffix for suffix in ("-net", "-pg", "-runner"))
     env = {**os.environ, "POSTGRES_PASSWORD": secrets.token_urlsafe(32)}
     docker("network", "create", "--internal", net)
@@ -92,14 +92,15 @@ def host():
             "-e",
             "POSTGRES_PASSWORD",
             "-e",
-            OPT_IN + "=1",
+            ("AUTOAXE_R15_GUARD_BATCH" if guard_batch else OPT_IN) + "=1",
             "--entrypoint",
             "/app/.venv/bin/python",
             IMAGE,
-            "/fixture/backend/tests/r15_linux_wait_cost.py",
+            "/fixture/backend/tests/"
+            + ("r15_linux_guard_batch.py" if guard_batch else "r15_linux_wait_cost.py"),
             "--worker",
             env=env,
-            timeout=90,
+            timeout=180 if guard_batch else 90,
         )
     finally:
         subprocess.run(["docker", "rm", "-f", runner], capture_output=True, timeout=30)

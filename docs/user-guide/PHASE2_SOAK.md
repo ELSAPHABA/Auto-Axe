@@ -1,5 +1,7 @@
 # Phase 2 R14 — 격리 장시간 안정성 시험
 
+> 2026-12-15 사용자 결정: 현 WSL/Docker 시계 문제와 실제 시간 의존 검증은 다른 적격 Linux에서 [P2-DEFER-01~06](../development/PHASE_02_DEFERRED_FINAL_VALIDATION.md)으로 최종 개발 종료 전 반드시 실행한다. 기존 승인 단축 R14는 유지하고 full 24h 및 운영 게이트는 미검증. 시험 코드 및 시계/정리 기준을 완화하지 않는다.
+
 이 시험은 실제 경과 시간과 실제 PostgreSQL, 독립 Python Worker, Owner BFF/HTTP SSE를 사용한다. 공급자 입력은 합성 fixture이며 운영 DB, IdP, 브로커, 외부 공급자에는 연결하지 않는다. R11~R13의 다른 공급원/실제 mTLS/Chromium 검증을 대체하지 않는다.
 
 ## 실행

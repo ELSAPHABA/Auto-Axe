@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useEffect, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   getBinanceOptions,
   getCorporateGuidance,
@@ -300,11 +300,42 @@ export function BinanceOptionsPanel() {
   const allowed = session.data === true && !session.isError;
   const [underlying, setUnderlying] = useState("");
   const [selected, setSelected] = useState("");
+  const [generation, setGeneration] = useState(0);
+  const [position, setPosition] = useState<{
+    offset: number;
+    asOf: string;
+    snapshotId: string;
+    contentHash: string;
+    total: number;
+  } | null>(null);
+  const queryClient = useQueryClient();
+  const reset = () => {
+    setPosition(null);
+    setGeneration((old) => old + 1);
+  };
+  useEffect(() => {
+    if (!allowed) {
+      setPosition(null);
+      setGeneration((old) => old + 1);
+    }
+  }, [allowed]);
   const result = useQuery({
-    queryKey: ["authorized", "binance-options", selected],
-    queryFn: () => getBinanceOptions(selected),
+    queryKey: ["authorized", "binance-options", selected, generation, position],
+    queryFn: async ({ signal }) => {
+      if (queryClient.getQueryData(["auth", "session"]) !== true)
+        throw new Error("옵션 계약 권한 확인 필요");
+      const data = await getBinanceOptions(selected, {
+        ...position,
+        signal,
+      });
+      signal.throwIfAborted();
+      if (queryClient.getQueryData(["auth", "session"]) !== true)
+        throw new Error("옵션 계약 권한 확인 필요");
+      return data;
+    },
     enabled: allowed,
     retry: false,
+    gcTime: 0,
     refetchInterval: 60_000,
   });
   return (
@@ -319,6 +350,7 @@ export function BinanceOptionsPanel() {
         onSubmit={(event) => {
           event.preventDefault();
           setSelected(underlying.trim().toUpperCase());
+          reset();
         }}
       >
         <label>
@@ -331,6 +363,9 @@ export function BinanceOptionsPanel() {
           />
         </label>
         <button type="submit">조회</button>
+        <button type="button" disabled={!allowed} onClick={reset}>
+          최신 계약 스냅샷 조회
+        </button>
       </form>
       {!allowed ? (
         <p className="panel-empty">인증된 조회 권한이 필요합니다.</p>
@@ -351,6 +386,12 @@ export function BinanceOptionsPanel() {
             {result.data.data.length}/{result.data.meta.total}개
           </p>
           <p className="subline">
+            기준 시각 (UTC): {result.data.meta.as_of} ·{" "}
+            {result.data.data.length ? result.data.meta.offset + 1 : 0}~
+            {result.data.meta.offset + result.data.data.length} /{" "}
+            {result.data.meta.total}개
+          </p>
+          <p className="subline">
             조회 가능: {result.data.snapshot.available_at} ·{" "}
             <span title={result.data.snapshot.raw_sha256}>
               원본 SHA-256: {result.data.snapshot.raw_sha256.slice(0, 12)}…
@@ -368,11 +409,54 @@ export function BinanceOptionsPanel() {
               공급원 원본 API
             </a>
           </p>
-          {result.data.meta.total > result.data.data.length && (
-            <p className="subline">
-              최대 50개 표시 · 기초자산으로 범위를 좁혀 조회하세요.
-            </p>
-          )}
+          <div role="group" aria-label="옵션 계약 페이지">
+            <button
+              type="button"
+              disabled={result.data.meta.offset === 0 || result.isFetching}
+              onClick={() => {
+                const { snapshot, meta } = result.data;
+                if (snapshot)
+                  setPosition({
+                    offset: Math.max(0, meta.offset - meta.limit),
+                    asOf: meta.as_of,
+                    snapshotId: snapshot.snapshot_id,
+                    contentHash: snapshot.content_hash,
+                    total: meta.total,
+                  });
+              }}
+            >
+              이전 계약 페이지
+            </button>
+            <button
+              type="button"
+              disabled={
+                result.isFetching ||
+                result.data.meta.offset + result.data.meta.limit >=
+                  result.data.meta.total ||
+                result.data.meta.offset + result.data.meta.limit > 10000
+              }
+              onClick={() => {
+                const { snapshot, meta } = result.data;
+                if (snapshot)
+                  setPosition({
+                    offset: meta.offset + meta.limit,
+                    asOf: meta.as_of,
+                    snapshotId: snapshot.snapshot_id,
+                    contentHash: snapshot.content_hash,
+                    total: meta.total,
+                  });
+              }}
+            >
+              다음 계약 페이지
+            </button>
+          </div>
+          {result.data.meta.offset + result.data.meta.limit > 10000 &&
+            result.data.meta.offset + result.data.meta.limit <
+              result.data.meta.total && (
+              <p className="subline">
+                조회 한도 · 기초자산으로 범위를 좁혀 조회하세요.
+              </p>
+            )}
           <div className="official-events-table-wrap">
             <table className="official-events-table">
               <thead>

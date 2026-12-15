@@ -13,6 +13,8 @@
 - 계획된 경로는 기존 architecture.md §3의 제안 구조를 기준으로 하며 실제 작업 트리 검증 후 확정. 변경 없음에도 매 Phase 시작/종료/중단에 인계 문서를 갱신.
 - 단계별 병렬화는 독립 계약 및 선행 gate 확보 시에만 허용. 공유 schema/migrations/lockfiles는 단일 담당자 또는 직렬 통합. 서브에이전트 사용 여부는 향후 환경과 사용자 지시에 따름.
 
+- 2026-12-15 사용자 결정: 현재 WSL/Docker 시간 신뢰성 조사 및 이에 의존하는 R15 성능·최적화/운영 검증을 별도 Linux 환경으로 이관한다. 현재 개발에서는 환경 시간 오차를 감안하고 나머지 Phase 2 구현·비시간 의존 검증을 계속한다. [P2-DEFER-01~06 필수 종료 체크리스트](PHASE_02_DEFERRED_FINAL_VALIDATION.md)를 Phase 7 운영 검증에 포함하고 전체 개발 종료 전 반드시 실제 검증한다. 시계/성능/운영 실패를 PASS로 바꾸거나 UTC/PIT/권한/guard/timeout 등 runtime 안전장치를 완화하지 않는다. Phase 2 VALIDATION_PENDING/R15 formal OPEN/Pool NO-GO, Direct 기본 유지. 기존 R14 단축 결과 보존, 24h 별도; 기타 기능·SEC·source gate는 면제하지 않는다.
+
 ### 1.1 진화적 아키텍처 원칙 (2026-12-08 사용자 승인)
 
 핵심 API/BFF는 모듈러 모놀리스로 유지하고, 독립적인 장애 격리와 확장이 필요한 서비스만 점진적으로 분리한다. [ADR-001 및 서비스 분리 기준](../tech-stack/architecture.md#11-진화적-아키텍처와-서비스-분리-기준)을 따른다. 개인용 플랫폼의 운영 비용, 데이터 정합성, 보안, 유지보수성을 우선하며 전면적인 마이크로서비스 전환을 개발 목표로 삼지 않는다.
@@ -40,7 +42,7 @@
 | 4 | 3의 evaluator, 2의 피처/데이터 | 확장 node catalog, research dataset/model, replay/backtest, 결과 UI |
 | 5 | 3·4의 intent/위험/실행 계약; NH 검증 | 격리 Executor, PAPER_LOCAL/PAPER_BROKER, 승인 및 대사 |
 | 6 | domain use case 완료 및 2의 인증, 5의 주문 경계 | 단일 MCP, Tools/Resources/Prompts, scope 및 Host 검증 |
-| 7 | 0~6의 필수 수용 테스트 | staging/production 운영 gate, 복구·부하·보안 증거 |
+| 7 | 0~6의 필수 수용 테스트(사용자 승인 이관 P2-DEFER-01~06만 진입 시 미결 가능, 이 단계에서 검증) | staging/production 운영 gate, 복구·부하·보안 증거 |
 | 8 | 7 완료 + 별도 사용자 승인 및 계좌/권한/리스크 | 조건부 LIVE 운영 구성, 통제된 검증 및 중단/대사 절차 |
 
 MCP read adapter/공통 service는 Phase 1~2부터 준비 가능. Phase 3에서 기본 위험/Stop/intent 계약을 구현하되 SDK 제출은 Phase 5 전 금지. Phase 4에서 simulator/replay의 연구용 인터페이스를 만들고 Phase 5의 PAPER_LOCAL 원장/위험과 통합. Phase 2의 BFF/SEC 통제를 Phase 7까지 미루지 않는다.
@@ -96,6 +98,8 @@ Exit: FR-001~007 및 해당 시장 수집 계약, PoC parity(동일 입력 대�
 | P2.8 | 실시간 UI | SSE ready→buffer→REST snapshot→version delta, gap/overflow/reconnect/권한 폐기→resync, heartbeat/세션/모드별 cache, UI coalescing만 허용, polling fallback; 실제 화면 Vitest/Playwright 및 contract |
 
 Exit: 모든 지표의 registry/정의 및 상태 표시, fixture/권한 gate/실시간 reconnect 검증, 허용 source만 활성; 외부 권한 미확인 소스와 MEXC/yfinance 원본 실측 실패를 가짜 실시간으로 표시하지 않는다. SEC-04/07 및 BFF/SSE/scraper contracts §6~8 검수.
+
+2026-12-15 사용자 승인 일정 변경: 위 기능·보안·권한 개발 기준을 유지하되 현 WSL 시간 신뢰성 및 의존 성능/운영 최적화는 [별도 Linux 최종 필수 검증](PHASE_02_DEFERRED_FINAL_VALIDATION.md)으로 이관한다. 개발 진행과 Phase 2 최종 VERIFIED 판정을 분리한다.
 
 ## 6. Phase 3 — 그룹 및 Workflow Core
 
@@ -164,6 +168,7 @@ Exit: complete catalog trace and auth/error/contract tests; actual Host compatib
 ## 10. Phase 7 — 운영 검증
 
 기준: tech-stack/{infrastructure,security,testing-roadmap,contracts}.md, mcp/security.md. 
+- Phase 2에서 이관된 [P2-DEFER-01~06](PHASE_02_DEFERRED_FINAL_VALIDATION.md)은 최종 개발 종료 전 필수 검증. 적격 별도 Linux 시간 확인 후 성능/최적화/soak 및 나머지 운영 검증 수행; 미충족 시 최종 종료 선언 금지.
 - P7.1 Linux Docker Compose dev/staging/prod, Caddy/Keycloak/DB/worker/executor zones; non-root/read-only/cap_drop/seccomp, host nftables Docker forwarding IPv4/IPv6, restricted egress, no external DB/admin/SDK. 실제 target hardware/domain/비용은 사용자 확정 필요.
 - P7.2 CI/CD reproducible pinned builds, GHCR, SBOM/Syft/Trivy/Gitleaks/pip-audit/npm audit, least privilege; PR synthetic only, production secret unavailable; migrations expand/contract, staging smoke, rollback; LIVE never auto-start.
 - P7.3 Prometheus/Grafana/OTel structured logs, collector age/queue/lag, order UNKNOWN/reconcile/kill, API/SSE/DB/backup/TLS alerts; private ops and no sensitive labels.
@@ -187,6 +192,7 @@ FR-001~007 → P1/P2, FR-101~111 → P1/P2, FR-201~211 → P2, FR-301~310 → P2
 - 테스트: Python pytest/pytest-asyncio/Hypothesis/Ruff/mypy; TS tsc/ESLint/Prettier/Vitest/Testing Library/Playwright; DB Testcontainers/Alembic; respx/fake WS; MCP Inspector/Host; 보안·운영 위 P7. 실제 명령/결과/환경/fixture version 기록.
 - gate evidence: 테스트 ID/FR/SEC/contract, 명령, 환경/버전, exit code 및 실패 수, 적법한 fixture 출처, 결과·로그 경로, 대상 커밋, 미실행 사유. 실제 기능과 mock, 공급자 운영 권한과 무료 접근, paper와 LIVE 구분.
 - Phase 종료마다 CONTEXT 및 phases/<phase>/... 를 갱신하고 원문 명세의 변경이 있으면 ADR/테스트 동시 수정. 기록까지 commit 후 원격 readback, 다음 Phase 및 정확한 최초 작업 지정.
+- [Phase 2 이관 체크리스트 P2-DEFER-01~06](PHASE_02_DEFERRED_FINAL_VALIDATION.md)의 실제 결과를 전체 개발 종료 전에 반드시 확인한다. 현 개발 단계의 scoped pass와 최종 검증은 별개다.
 
 ## 13. 미확정 결정 및 위험 등록
 

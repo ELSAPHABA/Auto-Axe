@@ -149,10 +149,13 @@ class ResourceProfile:
 
 
 class StageProfile:
-    def __init__(self, summarize, *, enhanced=False):
+    def __init__(self, summarize, *, enhanced=False, guard_waits=False):
         self.summarize = summarize
         self.enabled = True
         self.enhanced = enhanced
+        self.guard_waits = guard_waits
+        assert not guard_waits or enhanced
+        self.guard_frame = ContextVar("r15_profile_guard_frame", default=None)
         self.lock = Lock()
         self.samples = defaultdict(list)
         self.counts = Counter()
@@ -319,6 +322,11 @@ class StageProfile:
                 if role is None:
                     return original(target, *args, **kwargs)
                 token = self.phase.set(phase) if phase else None
+                guard_token = None
+                guard_counts = None
+                if self.guard_waits and phase == "guard":
+                    guard_counts = Counter()
+                    guard_token = self.guard_frame.set(guard_counts)
                 began = perf_counter()
                 error = None
                 try:
@@ -327,6 +335,12 @@ class StageProfile:
                     error = type(exc).__name__
                     raise
                 finally:
+                    if guard_token is not None:
+                        self.guard_frame.reset(guard_token)
+                        lane = self.frame.get()[0]
+                        label = f"operation.{lane}.{role}.guard_wait"
+                        self.observe(label + "_count", guard_counts["count"], error)
+                        self.observe(label + "_ms", guard_counts["ms"], error)
                     if token is not None:
                         self.phase.reset(token)
                     self.elapsed(stage, role, began, error)
@@ -358,8 +372,13 @@ class StageProfile:
                     return original_wait(conn, *args, **kwargs)
                 finally:
                     # Nested only: not added to exclusive stage totals.
+                    ms = (perf_counter() - began) * 1000
                     frame[2]["count"] += 1
-                    frame[2]["ms"] += (perf_counter() - began) * 1000
+                    frame[2]["ms"] += ms
+                    guard_counts = self.guard_frame.get() if self.guard_waits else None
+                    if guard_counts is not None:
+                        guard_counts["count"] += 1
+                        guard_counts["ms"] += ms
 
             self.patch(bff_pool._PoolConnection, "wait", measured_wait)
 

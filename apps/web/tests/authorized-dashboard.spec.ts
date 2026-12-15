@@ -53,6 +53,26 @@ test("authorized fixture daily chart, period controls and denied refresh", async
     if (url.pathname.endsWith("/authorized/market/" + series)) {
       requests++;
       if (denied) return route.fulfill({ status: 403, json: {} });
+      expect(url.searchParams.get("paged")).toBe("true");
+      const rangeDays = url.searchParams.get("range_days");
+      const quality = url.searchParams.get("quality");
+      const rows = [
+        makeBar("2026-12-07", "106"),
+        {
+          event_key: "2026-12-04",
+          revision: 2,
+          value: null,
+          quality: "unknown",
+          bar: null,
+          source_event_at: null,
+          received_at: now,
+          available_at: now,
+        },
+        makeBar("2026-10-01", "103"),
+      ];
+      const data = (rangeDays === "30" ? rows.slice(0, 2) : rows).filter(
+        (row) => !quality || row.quality === quality,
+      );
       return route.fulfill({
         json: {
           meta: {
@@ -62,28 +82,22 @@ test("authorized fixture daily chart, period controls and denied refresh", async
             as_of: now,
             permission: "approved_personal_education",
             request_id: "offline-browser",
+            next_cursor: null,
+            snapshot_version: "3",
+            range_start: rangeDays === "30" ? "2026-11-08T10:00:00Z" : null,
+            range_end: rangeDays ? now : null,
+            quality_filter: quality,
+            time_basis: "session_date",
+            scanned_count: data.length,
           },
-          data: [
-            makeBar("2026-12-07", "106"),
-            {
-              event_key: "2026-12-04",
-              revision: 2,
-              value: null,
-              quality: "unknown",
-              bar: null,
-              source_event_at: null,
-              received_at: now,
-              available_at: now,
-            },
-            makeBar("2026-10-01", "103"),
-          ],
+          data,
         },
       });
     }
     return route.fulfill({ status: 404, json: {} });
   });
   await page.goto("/market/" + series);
-  await expect(page.getByText("표시 3 / 조회 3건")).toBeVisible();
+  await expect(page.getByText("현재 페이지 1 · 표시 3건")).toBeVisible();
   const chart = page.getByRole("img", { name: "조정 일봉 및 거래량" });
   await expect(chart.locator("svg")).toBeVisible();
   await page.getByText("기술지표 오버레이 (저장된 확정봉 기준)").click();
@@ -95,9 +109,15 @@ test("authorized fixture daily chart, period controls and denied refresh", async
   await page.getByRole("button", { name: "종가선" }).click();
   await expect(chart.locator("svg")).toBeVisible();
   await page.getByRole("button", { name: "30일", exact: true }).click();
-  await expect(page.getByText("표시 2 / 조회 3건")).toBeVisible();
+  await expect(page.getByText("현재 페이지 1 · 표시 2건")).toBeVisible();
+  await expect(page.getByText("103 USD", { exact: true })).toHaveCount(0);
   await page.getByRole("button", { name: "조회 전체" }).click();
-  await expect(page.getByText("표시 3 / 조회 3건")).toBeVisible();
+  await expect(page.getByText("현재 페이지 1 · 표시 3건")).toBeVisible();
+  await page.getByLabel("저장 이력 품질").selectOption("valid");
+  await expect(page.getByText("현재 페이지 1 · 표시 0건")).toBeVisible();
+  await expect(chart).toHaveCount(0);
+  await page.getByLabel("저장 이력 품질").selectOption("all");
+  await expect(page.getByText("현재 페이지 1 · 표시 3건")).toBeVisible();
   // A layout container may resize independently of the browser viewport.
   const svgFits = () =>
     chart.evaluate((host) => {
@@ -239,6 +259,13 @@ test("terminal market SSE authority loss hides mounted history before session re
             as_of: now,
             permission: "approved_personal_education",
             request_id: "offline-browser",
+            next_cursor: null,
+            snapshot_version: "1",
+            range_start: null,
+            range_end: null,
+            quality_filter: null,
+            time_basis: "source_event_at",
+            scanned_count: 1,
           },
         },
       });

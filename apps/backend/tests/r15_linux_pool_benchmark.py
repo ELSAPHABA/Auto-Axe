@@ -11,6 +11,8 @@ fresh fixtures and numbered, complete aggregate output per arm.
 --balanced-profile uses the same ABBA isolation and clock guard with stage
 and resource profiling, fixed realized work and measured cadence overruns.
 It is a separate diagnostic, never the uninstrumented acceptance run.
+--guard-profile compares the existing and exact fixed SET LOCAL batch guard
+at identical max4, ABBA fixed work. No production setting is introduced.
 The older local runner image uses a hash-verified locked pure-Python wheel on
 its read-only PYTHONPATH; neither mode is a fresh production image build.
 """
@@ -44,6 +46,7 @@ DURATION = 60
 POOL_LIMIT = 8
 WHEEL = Path(".venv/r15-pool-fixture/psycopg_pool-3.3.4-py3-none-any.whl")
 EMIT_LOCK = Lock()
+GUARD_ORDER = ("baseline", "batch", "batch", "baseline")
 
 
 def emit(label, value):
@@ -57,7 +60,9 @@ def docker(*args, **kwargs):
     )
 
 
-def verify_balanced_clock_output(stdout, arm, index, *, profiled=False):
+def verify_balanced_clock_output(
+    stdout, arm, index, *, profiled=False, guard_compare=False, inventory=False
+):
     prefix = "R15_POOL_CLOCK "
     reports = [
         json.loads(line[len(prefix) :]) for line in stdout.splitlines() if line.startswith(prefix)
@@ -75,15 +80,32 @@ def verify_balanced_clock_output(stdout, arm, index, *, profiled=False):
     ]
     assert len(results) == 1 and results[0]["passed"] is True
     assert results[0]["arm"] == arm and results[0]["mode"] == (
-        "balanced-profile" if profiled else "official"
+        "inventory-profile"
+        if inventory
+        else "guard-profile"
+        if guard_compare
+        else "balanced-profile"
+        if profiled
+        else "official"
     )
     if profiled:
         from r15_linux_pool_profile import verify_equal_work
 
         verify_equal_work(results[0])
+    if guard_compare:
+        from r15_linux_guard_profile import verify_guard_arm
+
+        verify_guard_arm(results[0], arm, index)
+    if inventory:
+        from r15_pool_inventory import verify_inventory
+
+        verify_inventory(results[0])
+    return results[0]
 
 
-def run_balanced_worker(*args, arm, index, profiled=False, **kwargs):
+def run_balanced_worker(
+    *args, arm, index, profiled=False, guard_compare=False, inventory=False, **kwargs
+):
     # Preserve complete numeric output, including a first fault emitted before
     # a potentially slow cleanup. subprocess supplies partial bytes on timeout.
     def relay(value, stream):
@@ -100,7 +122,14 @@ def run_balanced_worker(*args, arm, index, profiled=False, **kwargs):
         raise
     relay(result.stdout, sys.stdout)
     relay(result.stderr, sys.stderr)
-    verify_balanced_clock_output(result.stdout, arm, index, profiled=profiled)
+    return verify_balanced_clock_output(
+        result.stdout,
+        arm,
+        index,
+        profiled=profiled,
+        guard_compare=guard_compare,
+        inventory=inventory,
+    )
 
 
 def verified_wheel():
@@ -118,9 +147,18 @@ def verified_wheel():
     return {"version": package["version"], "sha256": digest, "bytes": len(data)}
 
 
-def host(official=False, profile=False, balanced=False, balanced_profile=False):
+def host(
+    official=False,
+    profile=False,
+    balanced=False,
+    balanced_profile=False,
+    guard_compare=False,
+    inventory=False,
+):
     assert not balanced or (official and not profile)
     assert not balanced_profile or balanced
+    assert not guard_compare or balanced_profile
+    assert not inventory or (balanced_profile and not guard_compare)
     # Fail closed on missing local images. Never pull, install or build.
     for image in (IMAGE, PG):
         docker("image", "inspect", image, "--format", "{{.Id}} {{.Os}} {{.Architecture}}")
@@ -128,7 +166,11 @@ def host(official=False, profile=False, balanced=False, balanced_profile=False):
     emit(
         "R15_POOL_MODE",
         {
-            "mode": "balanced-profile"
+            "mode": "inventory-profile"
+            if inventory
+            else "guard-profile"
+            if guard_compare
+            else "balanced-profile"
             if balanced_profile
             else "balanced"
             if balanced
@@ -154,12 +196,17 @@ def host(official=False, profile=False, balanced=False, balanced_profile=False):
         ).stdout.strip()
         assert internal == "true"
         arms = (
-            ("direct", "pooled", "pooled", "direct")
+            ("pooled",)
+            if inventory
+            else GUARD_ORDER
+            if guard_compare
+            else ("direct", "pooled", "pooled", "direct")
             if balanced
             else ("direct", "max4", "max2")
             if profile
             else ("direct", "pooled")
         )
+        guard_results = []
         for index, arm in enumerate(arms, 1):
             suffix = f"-{index}-{arm}" if balanced else "-" + arm
             pg_name = tag + suffix + "-pg"
@@ -240,7 +287,11 @@ def host(official=False, profile=False, balanced=False, balanced_profile=False):
                     "--worker",
                     arm,
                     *(
-                        ["--balanced-profile-worker"]
+                        ["--inventory-profile-worker"]
+                        if inventory
+                        else ["--guard-profile-worker"]
+                        if guard_compare
+                        else ["--balanced-profile-worker"]
                         if balanced_profile
                         else ["--balanced-worker"]
                         if balanced
@@ -252,14 +303,18 @@ def host(official=False, profile=False, balanced=False, balanced_profile=False):
                     ),
                 )
                 if balanced:
-                    run_balanced_worker(
+                    arm_result = run_balanced_worker(
                         *runner_args,
                         arm=arm,
                         index=index,
                         profiled=balanced_profile,
+                        guard_compare=guard_compare,
+                        inventory=inventory,
                         env=env,
                         timeout=240 if balanced_profile else 180,
                     )
+                    if guard_compare:
+                        guard_results.append(arm_result)
                     emit("R15_POOL_ARM_EXIT", {"arm": arm, "index": index, "exit_code": 0})
                 else:
                     docker(*runner_args, env=env, timeout=180)
@@ -281,6 +336,10 @@ def host(official=False, profile=False, balanced=False, balanced_profile=False):
                 # Exact disposable names only. Runner --rm may already have removed it.
                 subprocess.run(["docker", "rm", "-f", runner], capture_output=True, timeout=30)
                 docker("rm", "-fv", pg_name)
+        if guard_compare:
+            from r15_linux_guard_profile import compare_guard_arms
+
+            emit("R15_POOL_GUARD_COMPARISON", compare_guard_arms(guard_results))
     finally:
         docker("network", "rm", network)
 
@@ -378,7 +437,15 @@ class PrototypePool:
                 self.slots.release()
 
 
-async def worker(arm, official=False, profile=False, clock_guard=None, fixed_profile=False):
+async def worker(
+    arm,
+    official=False,
+    profile=False,
+    clock_guard=None,
+    fixed_profile=False,
+    guard_compare=False,
+    inventory=False,
+):
     # Imports only inside the isolated Linux runner; host does not need them.
     import httpx
     import psycopg
@@ -397,10 +464,20 @@ async def worker(arm, official=False, profile=False, clock_guard=None, fixed_pro
     from autoaxe.infrastructure.sessions import create_session, revoke
 
     assert sys.platform.startswith("linux")
-    assert arm in (("direct", "max4", "max2") if profile else ("direct", "pooled"))
+    assert arm in (
+        GUARD_ORDER
+        if guard_compare
+        else ("direct", "max4", "max2")
+        if profile
+        else ("direct", "pooled")
+    )
+    assert not guard_compare or fixed_profile
+    assert not inventory or (fixed_profile and arm == "pooled" and not guard_compare)
     assert not fixed_profile or (official and not profile and clock_guard is not None)
     arm_label = arm
     pool_max = 2 if arm == "max2" else 4
+    if guard_compare:
+        arm = "pooled"
     if profile:
         official = True
         arm = "direct" if arm == "direct" else "pooled"
@@ -526,13 +603,15 @@ async def worker(arm, official=False, profile=False, clock_guard=None, fixed_pro
     if profile or fixed_profile:
         from r15_linux_pool_profile import StageProfile
 
-        profiler = StageProfile(summarize, enhanced=fixed_profile)
+        profiler = StageProfile(summarize, enhanced=fixed_profile, guard_waits=guard_compare)
     resources = None
     if fixed_profile:
         from r15_linux_pool_profile import ResourceProfile
 
         resources = ResourceProfile(summarize)
         assert psycopg.__version__ == "3.3.9"
+        if guard_compare:
+            assert psycopg.pq.__impl__ == "binary"
 
     def record(label, began):
         with lock:
@@ -580,6 +659,10 @@ async def worker(arm, official=False, profile=False, clock_guard=None, fixed_pro
     assert api.state.bff_pool is None
     assert api.state.bff_pool_enabled == (official and arm == "pooled")
     if profiler is not None:
+        if guard_compare:
+            from r15_linux_guard_profile import install_guard_variant
+
+            install_guard_variant(profiler, arm_label)
         profiler.install()
     server = uvicorn.Server(
         uvicorn.Config(
@@ -591,6 +674,11 @@ async def worker(arm, official=False, profile=False, clock_guard=None, fixed_pro
             timeout_graceful_shutdown=3,
         )
     )
+    inventory_probe = None
+    if inventory:
+        from r15_pool_inventory import InventoryProfile
+
+        inventory_probe = InventoryProfile(summarize)
     server_task = asyncio.create_task(server.serve())
     stop = Event()
     samples = []
@@ -600,6 +688,9 @@ async def worker(arm, official=False, profile=False, clock_guard=None, fixed_pro
     monitor = None
     workload = None
     result = {}
+    if guard_compare:
+        result["guard_variant"] = arm_label
+        result["pool_max_per_role"] = pool_max
     official_pool = None
 
     def library_stats():
@@ -628,6 +719,8 @@ async def worker(arm, official=False, profile=False, clock_guard=None, fixed_pro
                 )
                 if resources is not None:
                     resources.sample_if_due(samples[-1])
+                if inventory_probe is not None:
+                    inventory_probe.sample(library_stats, samples[-1])
                 stop.wait(0.1)
 
     def write(sid, index):
@@ -686,8 +779,11 @@ async def worker(arm, official=False, profile=False, clock_guard=None, fixed_pro
 
     async def request(client, endpoint, label):
         began = time.perf_counter()
+        inventory_began = time.monotonic() if inventory_probe is not None else None
         response = await client.get(PATH + endpoint)
         record(label, began)
+        if inventory_probe is not None:
+            inventory_probe.request(label, inventory_began, time.monotonic())
         assert response.status_code == 200, (endpoint, response.status_code)
         assert response.headers["cache-control"] == "no-store"
         return response.json()
@@ -870,6 +966,9 @@ async def worker(arm, official=False, profile=False, clock_guard=None, fixed_pro
             assert all(not pool.closed for pool in official_pool._pools.values())
             result["official_startup_stats"] = library_stats()
             assert all(s["pool_max"] == pool_max for s in library_stats().values())
+            if inventory_probe is not None:
+                inventory_probe.mark("admission")
+                inventory_probe.sample(library_stats, None, force=True)
         else:
             assert api.state.bff_pool is None
         port = server.servers[0].sockets[0].getsockname()[1]
@@ -898,6 +997,9 @@ async def worker(arm, official=False, profile=False, clock_guard=None, fixed_pro
             if clock_guard is not None:
                 await clock_guard.begin_workload()
             began = time.monotonic()
+            if inventory_probe is not None:
+                inventory_probe.mark("workload")
+                inventory_probe.sample(library_stats, None, force=True)
             deadline = began + DURATION
             async with asyncio.timeout(90):
                 async with asyncio.TaskGroup() as group:
@@ -910,6 +1012,9 @@ async def worker(arm, official=False, profile=False, clock_guard=None, fixed_pro
                     await writes
                     await asyncio.gather(*reads)
                     workload = time.monotonic() - began
+                    if inventory_probe is not None:
+                        inventory_probe.mark("drain")
+                        inventory_probe.sample(library_stats, None, force=True)
                     if clock_guard is not None:
                         await clock_guard.end_workload()
             drain = time.monotonic() - began - workload
@@ -934,6 +1039,9 @@ async def worker(arm, official=False, profile=False, clock_guard=None, fixed_pro
             stop.set()
             await asyncio.wait_for(monitor, timeout=10)
             monitor = None
+            if inventory_probe is not None:
+                inventory_probe.mark("end")
+                result["inventory_profile"] = inventory_probe.report()
             result["pool_workload_counts"] = {p.role: dict(p.counts) for p in pools.values()}
             if official:
                 result["official_workload_stats_including_startup"] = library_stats()
@@ -1093,6 +1201,8 @@ async def worker(arm, official=False, profile=False, clock_guard=None, fixed_pro
                     result.setdefault("stage_profile", profiler.report())
                 if resources is not None:
                     result["resources"] = resources.report()
+                if inventory_probe is not None:
+                    result.setdefault("inventory_profile", inventory_probe.report())
                 for pool in pools.values():
                     pool.close()
                 if official and "official_workload_stats_including_startup" not in result:
@@ -1111,7 +1221,11 @@ async def worker(arm, official=False, profile=False, clock_guard=None, fixed_pro
                 emit(
                     "R15_POOL_RESULT",
                     {
-                        "mode": "balanced-profile"
+                        "mode": "inventory-profile"
+                        if inventory
+                        else "guard-profile"
+                        if guard_compare
+                        else "balanced-profile"
                         if fixed_profile
                         else "profile"
                         if profile
@@ -1146,20 +1260,40 @@ if __name__ == "__main__":
             "--profile",
             "--balanced-worker",
             "--balanced-profile-worker",
+            "--guard-profile-worker",
+            "--inventory-profile-worker",
         )
-        if "--balanced-worker" in sys.argv or "--balanced-profile-worker" in sys.argv:
+        if sys.argv[-1] in (
+            "--balanced-worker",
+            "--balanced-profile-worker",
+            "--guard-profile-worker",
+            "--inventory-profile-worker",
+        ):
             from r15_clock_monitor import run_monitored
 
             arm = sys.argv[2]
             index = int(os.environ["AUTOAXE_R15_BALANCED_INDEX"])
-            assert 1 <= index <= 4 and ("direct", "pooled", "pooled", "direct")[index - 1] == arm
+            guard_compare = "--guard-profile-worker" in sys.argv
+            inventory = "--inventory-profile-worker" in sys.argv
+            order = (
+                ("pooled",)
+                if inventory
+                else GUARD_ORDER
+                if guard_compare
+                else ("direct", "pooled", "pooled", "direct")
+            )
+            assert 1 <= index <= len(order) and order[index - 1] == arm
             asyncio.run(
                 run_monitored(
                     lambda guard: worker(
                         arm,
                         official=True,
                         clock_guard=guard,
-                        fixed_profile="--balanced-profile-worker" in sys.argv,
+                        fixed_profile="--balanced-profile-worker" in sys.argv
+                        or guard_compare
+                        or inventory,
+                        guard_compare=guard_compare,
+                        inventory=inventory,
                     ),
                     lambda report: emit("R15_POOL_CLOCK", {"arm": arm, "index": index, **report}),
                     emit_fault=lambda fault: emit(
@@ -1179,6 +1313,10 @@ if __name__ == "__main__":
         host(official=True, balanced=True)
     elif sys.argv[1:] == ["--balanced-profile"]:
         host(official=True, balanced=True, balanced_profile=True)
+    elif sys.argv[1:] == ["--guard-profile"]:
+        host(official=True, balanced=True, balanced_profile=True, guard_compare=True)
+    elif sys.argv[1:] == ["--inventory-profile"]:
+        host(official=True, balanced=True, balanced_profile=True, inventory=True)
     elif len(sys.argv) == 1:
         host()
     else:

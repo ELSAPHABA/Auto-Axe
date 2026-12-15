@@ -1,5 +1,7 @@
 # Phase 2 운영 환경 통합
 
+> 최신 일정 결정(2026-12-15): 현 WSL/Docker 시계 및 시간 의존 성능·최적화는 [최종 개발 종료 전 필수 Linux 검증](../development/PHASE_02_DEFERRED_FINAL_VALIDATION.md)으로 이관(사용자 승인). 나머지 개발 진행 가능, 운영 검증 통과 또는 시간/PIT 보호 완화가 아니다. Pool NO-GO/default false 및 모든 운영 권한 gate 유지.
+
 ## 선택적 BFF Connection Pool (2026-12-14)
 
 사용자가 도입을 승인한 목적은 Linux 실제 격리 시험에서 확인한 반복 신규 TCP/DB 연결 비용과 자원 소비 감소이다. 앞선 시험용 A/B의 물리 연결 1,514→88회(−94.19%), Snapshot p95 −21.4%, History p95 −32.4%는 유망하지만 Pool의 DB CONNECT revoke-only 결함도 확인했다. 공식 라이브러리를 통한 제한적 구현과 독립 검증은 [ADR-011](../tech-stack/bff-connection-pool.md)을 따른다. Windows 포트 설정을 수정하거나 AdGuard를 비활성화하는 기능은 아니다.
@@ -27,6 +29,10 @@
 후속 actual monitored ABBA43943 전체 exit0/all4 기능 및 상대 시계 통과이나 **성능 기준 미충족**. D/P/P/D physical1518/80/80/1420, 정순 p95 Snapshot +56.08%, History +65.21%로 실패. 역순 p95 개선은 Direct466 REST vs Pool480으로 동일 부하 비교 수용 불가. 변동의 원인을 I/O deadline으로 단정하지 않으며 기존 장애 대응을 제거하지 않는다. 다음 stage profiling/동일 realized work/원인 분석, 장시간·이미지·CI·UTC 등 남음. 운영 설정 false 유지. [ADR-011 §16](../tech-stack/bff-connection-pool.md) · [상세 증거](../../.ai-context/phases/phase-02/2026-12-15-P2-R15-post-deadline-balanced.md).
 
 후속 `--balanced-profile`98200 고정 작업량 4/4 및 시계 검사 통과, 각480 REST/72 commit/576 SSE, p95 양 비교쌍 개선과 physical94.7% 감소/VM CPU 감소 관측. 가장 느린 History의 checkout270ms 또는 guard/SQL/commit 복합 지연 확인. 별도 wait-cost30229에서 실제 양쪽6s cap 유지/real1600/synthetic16000, 큰 자체 deadline 비용 근거 없음. 이는 계측 진단이며 기존 비계측 성능 gate 실패를 면제하지 않는다. 실제 ingress/운영 검증 미완료, Guard/Reset/6s cap 유지, 다음 고정 SET LOCAL batch 안전성/성능 검증 후 판단. 운영 설정 false 유지. [ADR-011 §17](../tech-stack/bff-connection-pool.md) · [상세 증거](../../.ai-context/phases/phase-02/2026-12-15-P2-R15-balanced-profile-wait-cost.md).
+
+후속 fixed SET LOCAL batch test-only 후보 actual94956 20/20, 권한/rollback/timeout/폐기/6s batch response loss 동등 범위 검증, wait4→3 및 warm guard p50 119/295us 절감. 실제 혼합부하 개선 미확정으로 운영 반영 보류, 기존 guard/reset/6s cap 유지. 다음 동일 max4 baseline-vs-candidate 진단 후 결정; 이전 성능 gate 실패 및 운영 설정 false 유지. [ADR-011 §18](../tech-stack/bff-connection-pool.md) · [상세 증거](../../.ai-context/phases/phase-02/2026-12-15-P2-R15-guard-batch.md).
+
+후속 동일 max4 `--guard-profile`44375 all4 기능·상대 시계 통과, guard 중앙값 38–53% 개선/reader queue 대기 감소에도 HTTP Snapshot p95 +13.28/+16.39%, 역순 History+11.33%로 양 pair 후보 채택 screen 실패. 후보는 test-only 보존, 기존 운영 guard/reset/6s 및 false 유지. 이전 formal 성능 gate 실패 면제 불가. [ADR-011 §19](../tech-stack/bff-connection-pool.md) · [상세 증거](../../.ai-context/phases/phase-02/2026-12-15-P2-R15-guard-profile.md).
 
 2026-12-14~15 후속 profile은 direct/max4/max2 세 arm 모두 통과했으나 직접 연결/동일 writer 경로의 성능 편차가 커 앞선 회귀 판정을 면제하지 않는다. max2의 Market Read 대기열 증가를 근거로 실험 기본 max4를 유지하고 실제 운영은 false 유지. 중단된 guard/reset 연결 폐기·원래 오류 보존·commit 결과 불명 시 재시도 금지 보완 후 실제 PG17/단위46 pass 및 기본 direct 전체 비통합796 pass. 기존 Windows 종료 경고와 실제 DB 취소/회전/장시간/재빌드 검증은 남아 있다. [ADR-011 §8](../tech-stack/bff-connection-pool.md).
 
@@ -75,11 +81,13 @@ Migration0075는 독립 미승인 yfinance_nq를 추가한다. 별도 해당 소
 
 ## 기업 IR·거래소별 만기 근거 (R15-B, 2026-12-12)
 
+> 2026-12-15 후속: 아래의 자동 신규 URL 발견 미구현 기록은 당시 상태이다. 네 공급원의 고정 index 기반 자동 탐색 및 격리 합성 검증이 추가되었다. 실제 source/egress/권리·원문 공개/발효 검수는 여전히 별도이다. 아래 통합 자동 탐색 절차를 우선한다.
+
 Migration0073/0074는 별도 미승인·비활성 nvda_ir, cboe_expiry, binance_options 출처를 추가한다. 기존 SEC/OCC/Cboe VIX/Binance spot/futures 승인으로 대체하지 않는다. 실제 운영 migration, 공급원 이용권한, egress 및 운영자 독립 검수는 별도 승인·검증 후에만 실행한다. Windows venv와 Linux/EC2 backend 환경에서 동일 CLI를 사용하며 관리자 DSN을 수집 서비스에 전달하지 않는다.
 
 - NVIDIA: `python -m autoaxe.entrypoints.document_fetch_cli --execute-approved capture-ir <공식_실적발표_URL>` 또는 `python -m autoaxe.entrypoints.document_scheduler_cli --execute-approved --sources nvda_ir --ir-plan <검수한_JSON_URL_배열> --daemon`. 계획 최대64KiB/32개 공식 URL, 6h durable reservation, 시작 시 읽기 및 명시적 변경·재시작. 신규 URL/수정 자동 발견은 미구현. 독립 관리자는 inbox를 확인하고 `document_review_cli prepare-ir <capture_id> <검수값_JSON> [--issued-at <확인된_UTC>]`, inspect/approve/promote 절차를 수행한다. 원문 공개시각 미확인은 null, SEC accession/접수시각을 만들어 넣지 않는다.
 - Cboe: 기존 `expiry_cli --permission-version <현재버전> submit/review/submit-calendar/review-calendar`의 독립 Cboe 근거를 이용한다. 실제 계약·상품군·거래소·세션을 검수한 데이터만 허용하며 하나의 거래소 자료로 미국 전체 옵션 부재(NO)를 단정하지 않는다. 실제 거래일 캘린더 부재 시 trading DTE는 null, 충돌 근거는 미확정이다. 상품 명세만으로 특정 날짜의 실제 계약 존재를 단정하지 않는다.
-- Binance Options: `python -m autoaxe.entrypoints.binance_options_cli --execute-approved`는 명시적 1회 수집으로 public exchangeInfo만 요청한다. 별도 승인 및 6h source slot, 4MB/10000 계약 상한, no proxy/redirect, 원본/정규화 hash, PIT, 418 및 비정상 장기 Retry-After 차단을 유지한다. 강제 해제/우회 금지. Owner API /api/v1/dashboard/binance-options-expirations 및 독립 패널(첫50건, underlying filter)은 스냅샷에 기록된 nominal UTC expiry만 표시한다. 실시간 거래 여부, 마지막 거래일·결제일 또는 미국 witching 근거가 아니다.
+- Binance Options: `python -m autoaxe.entrypoints.binance_options_cli --execute-approved`는 명시적 1회 수집으로 public exchangeInfo만 요청한다. 별도 승인 및 6h source slot, 4MB/10000 계약 상한, no proxy/redirect, 원본/정규화 hash, PIT, 418 및 비정상 장기 Retry-After 차단을 유지한다. 강제 해제/우회 금지. Owner API /api/v1/dashboard/binance-options-expirations 및 독립 패널(페이지당 최대50건, underlying filter, 서버 기준시각·스냅샷 ID·content hash 고정 페이지 이동, 최신 조회로 초기화)은 스냅샷에 기록된 nominal UTC expiry만 표시한다. 실시간 거래 여부, 마지막 거래일·결제일 또는 미국 witching 근거가 아니다.
 
 이번 검증은 합성 HTTP/검수값 및 폐기형 실제 PG17, Windows 및 Linux domain smoke에 한정한다. 실제 공급원 요청/권한, 전체 거래소·상품 계약과 SSF 및 운영 EC2는 검증하지 않았다. [R15-B 상세](../../.ai-context/phases/phase-02/2026-12-12-P2-R15-B.md).
 
@@ -93,7 +101,32 @@ Migration0073/0074는 별도 미승인·비활성 nvda_ir, cboe_expiry, binance_
 
 독립 관리자(기존 `AUTOAXE_DOCUMENT_REVIEW_ADMIN_DSN`, collector에 제공 금지)는 `document_review_cli inbox-list`, `inbox-export <capture_id> --text`로 원본 렌더링/메타데이터를 확인하고, 실제 원본 및 정정 여부를 별도로 검수한다. `python -m autoaxe.entrypoints.document_review_cli prepare-policy <capture_id> --low <검수값> --high <검수값> [--issued-at <UTC ISO timestamp>] [--effective-date YYYY-MM-DD]`로 후보 JSON을 생성한다. BoE/ECB는 low=high, Fed는 범위 양쪽을 명시한다. 생성은 승인 아님; 기존 `inspect`로 후보 hash, `approve`로 reviewer/evidence/hash의 독립 승인, runtime `promote <review_id>`로 별도 게시한다. 동일/잘못된 capture, 현재 권한 변경, 검수 미완료, 변조된 후보는 차단한다. 실제 원문 확인 없이 예시 값 또는 수집시각을 결정·공개·발효값으로 입력하지 않는다. API에는 기존 `rate_date_role`, `policy_review_id`, `policy_document_sha256` 등 필드를 재사용한다.
 
-이번 검증은 합성 HTTP→실제 폐기 PG17→독립 review→Owner API/PIT까지이며 실제 중앙은행 문서 수집·검수와 자동 발견 완료를 주장하지 않는다. EC2 운영 실측은 별도이며 FRED/SEC 등 기존 dummy-first 예외와 R14 단축 수용을 유지한다.
+이번 R15-A 당시 검증은 합성 HTTP→실제 폐기 PG17→독립 review→Owner API/PIT까지였다. 아래 후속 자동 탐색 증거를 함께 읽되 실제 중앙은행 문서 수집·독립 검수와 EC2 운영 실측은 별도이며 FRED/SEC 등 기존 dummy-first 예외와 R14 단축 수용을 유지한다.
+
+### 공식 정책/IR 통합 자동 탐색 (2026-12-15)
+
+실제 해당 source의 무료 fetch/storage 권한, 현행 index/media/layout, HTTPS egress 및 운영 DB가 독립 승인된 경우에만 다음 **예시**를 실행한다. 현재 개발 작업에서 운영 명령을 실행하거나 source grant를 추가하지 않았다.
+
+```sh
+python -m autoaxe.entrypoints.document_scheduler_cli --execute-approved --sources fed boe ecb nvda_ir --discover fed boe ecb nvda_ir
+```
+
+반복 실행은 별도 운영 승인 후 `--daemon`을 추가한다. --discover는 --sources의 부분집합이어야 한다. 선택되지 않은 fed/boe/ecb는 기존 검수 plan이 필요하고 plan의 source 집합이 정확히 일치해야 한다. nvda_ir는 --discover 또는 --ir-plan 중 하나. BOJ/SEC는 기존 경로와 cadence를 유지하며 --discover 인자는 사용하지 않는다. CLI에서 임의 index URL을 받지 않고, Compose 기본 --help와 기존 운영 profile의 BOJ 명령은 바꾸지 않는다.
+
+| source | 정확한 공식 index | 후보 범위 |
+|---|---|---|
+| fed | https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm | 기존 monetaryYYYYMMDDa.htm 결정 성명 |
+| boe | https://www.bankofengland.co.uk/monetary-policy-summary-and-minutes | 기존 월별 MPC URL 및 링크의 명시적 완전한 결정일 |
+| ecb | https://www.ecb.europa.eu/rss/press.html | RSS 2.0의 Monetary policy decisions와 기존 ecb.mp 날짜/해시/영문 HTML |
+| nvda_ir | https://nvidianews.nvidia.com/cats/press_release.xml | RSS 2.0의 NVIDIA 분기 실적 제목 및 정확히 일치하는 canonical URL |
+
+각 source의 기존 6시간 영속 예약/leader/permit/circuit 안에서 최대 index 1회와 문서 1회만 요청한다. 프록시/리디렉션 금지, 기존 전송 크기/시간/media 제약 유지; RSS는 UTF-8 XML만 파싱하고 DTD/ENTITY 금지. 정확한 문서 URL 및 제목/날짜/본문 문맥의 보수적 검사를 통과한 원문만 review_required inbox에 저장한다. 목록의 제목·날짜는 실제 공개·발효·회계 전망 기간이나 금융 수치를 입증하지 않는다. 기존 독립 관리자 prepare/inspect/approve/promote와 current grant/PIT/해시를 유지하고 수집기는 승인된 금융값을 직접 게시하지 않는다.
+
+기본 자동 탐색은 동일 current grant의 기존 결정일/URL 또는 issuer URL key를 재수집하지 않는다. 같은 결정일에 다른 URL 또는 같은 URL에 다른 결정일이 나오면 자동 탐색을 거부한다. 새 grant에서 재확인하며 기존 grant를 재사용하지 않는다. 선택적으로 migration0076 적용 후 `--discover ... --recheck-revisions`를 함께 지정하면 신규 후보가 없을 때 현재 목록의 기존 URL을 slot당 하나씩 순환 재확인한다. 동일 raw hash(역사 hash 포함)는 중복, 새로운 hash는 immutable review_required capture. 검수 전 공개 값은 유지하고 정정 확인·승격은 기존 독립 절차로 수행한다. 실패 시 cursor 전진 및 capture 없음, 동일 slot 우회 없음. 목록에서 사라진 URL/신규 지속/실패로 인한 재확인 지연, 동일 hash 재게시 시각의 별도 표현 미지원, 동적 HTML hash 차이의 잡음 가능성을 고려하여 기존 명시 capture-policy/capture-ir 및 독립 검수를 유지한다.
+
+2026-12-15 공개 endpoint 읽기 전용 감사: Fed index48 후보/본문의 긴 navigation 수정 후 identity 통과; ECB RSS15 항목 중 정책0개, 정상 빈 후보와 malformed 구분; NVIDIA RSS20 항목/실적1개와 해당 body identity 통과. BoE 기존 목록 HTTP302 오류 경로, 별도 공식 list HTTP200이나 정적 canonical 결정문 링크0개, 실제 자동 탐색 BLOCKED. BoE 회의 종료일과 공개일은 별개이며 날짜가 불충분하면 중단. 별도 링크/동적 source 계약 및 실제 날짜 근거 검증 전 endpoint 변경·리디렉션 추적 금지. 빈 ECB/IR 목록은 실제 결정/공시 부재 증명 아님. 공개 응답 검증은 자동 수집·원문 저장/재배포·자동매매 권리나 운영 egress 검증이 아니다. [상세 및 공급원별 조건](../../.ai-context/phases/phase-02/2026-12-15-P2-R15-source-audit-revisions.md).
+
+--discover가 포함된 one-shot은 하나라도 처리 불가/미도래이면 다른 source를 계속 검사한 후 exit1, 모두 검사 성공 시 exit0(새 문서 없음 포함). daemon은 기존 주기로 계속 확인하며 미도래/오류에 따른 durable slot/circuit을 우회하지 않는다. 기존 explicit-only CLI 종료 동작은 유지. [기술 계약](../tech-stack/contracts.md) 및 [후속 검증](../../.ai-context/phases/phase-02/2026-12-15-P2-R15-document-discovery.md) 참조.
 
 **FedWatch 직접 수집은 중국어 공식 포털 `https://www.cmegroup.cn/fed-watch/` 전용**이다. 한국어 포털 옵션과 자동 전환은 제거됐으며 운영 DOM 계약/egress 검증은 중국어 URL과 현재 허가된 QuikStrike iframe만 수용한다. 기존 `AUTOAXE_FEDWATCH_EGRESS_VERIFIED`와 `AUTOAXE_FEDWATCH_CN_EGRESS_VERIFIED` 두 검증 플래그는 안전을 위해 모두 유지하며, 운영 검증 없이 단순 활성화하지 않는다. 별도 `fedwatch-archive` 대체 소스는 유지한다.
 

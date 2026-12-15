@@ -1,5 +1,43 @@
 # Phase 2 최종 검수 — P2-R15 (2026-12-12 KST)
 
+**2026-12-15 실제 source 감사 최신 판정:** [source/revision 세션](../../.ai-context/phases/phase-02/2026-12-15-P2-R15-source-audit-revisions.md). Fed 실제 index48 및 body identity 수정 후 실제 pass; ECB 실제 RSS15/정책0 → strict valid-empty 수정 후 pass(실제 body 미실측); NVIDIA 실제 RSS20/실적1/body pass; BoE 실제 기존302 및 별도 공식 list200/정적 canonical 링크0, 자동 탐색 BLOCKED. 9 read-only public GET, 권리/저장/운영 승인 아님. 선택적 --recheck-revisions, migration0076, 4-source 실제 폐기 PG17 synthetic A→B→B→A/round-robin/revoke/오류/검수 경계 1/1; Backend952/10 skip/89 deselected, static453/mypy190/schema, Web99/5 fixture Chromium. 기존 scoped UI/History/명시 URL 유지. 현재 목록 밖/동일 hash 재게시 chronology/전체 정정 coverage 미지원; 실제 공급원 원문 및 권리, BoE official machine-readable 날짜 계약, 실제 ECB 결정문, 날짜 고정된 CME/OCC/Cboe 계약 근거 별도. R15 OPEN/Phase2 VALIDATION_PENDING, Pool NO-GO/default Direct, 시간 이관6개 유지. 기존 하단 행은 이전 당시 상태로 보존.
+
+| 최신 전체 요구 대조 | 이번 추가 증거 / 별도 미충족 |
+|---|---|
+| P2.1 인증/SEC | 기존 격리 기능 유지; 실제 IdP/edge/TLS/secret/운영 revoke/복구 별도 |
+| P2.2 주식/ETF | 기존 기능·합성 증거 유지; 실제 정규장 NVDA/QLD transport Phase3, 실제 원본/권리 별도 |
+| P2.3 경제/정책 | Fed 표본 통과, ECB 정상 빈 RSS, BoE actual blocked; 실제 발표/발효/vintage/권리·ECB body 별도 |
+| P2.4 일정/가이던스/만기 | NVIDIA 실제 표본 + 4 source recheck 합성, 기존 review/expiry 계약; 실제 날짜별 SSF/AM/PM/settlement 및 권리 검수 별도 |
+| P2.5 격리 scraper | 기존 mTLS/lease/nonce/권한 증거 유지, 실제 network zone/egress/DNS/TLS 별도 |
+| P2.6 산업/심리 | 기존 source별 실제/합성/검수 범위 유지, 미확인 실제 DOM/권리/운영 별도 |
+| P2.7 대시보드 | 이전 History/ratio/options 등 유지, 전체 Web99/fixture5 회귀; 실제 공급원 데이터 저장/전체 UI 종단 승인 별도 |
+| P2.8 SSE | 기존 current grant/reconnect/gap/refresh 유지, 장시간/부하/실제 플랫폼 P2-DEFER 및 운영 gate |
+
+이번 확인된 구현 격차와 합성 회귀의 통과만 인정; 실제 공급원/운영 및 별도 Linux 이관 검증을 합쳐 완료로 간주하지 않는다. 104logical/91physical(합성 포함)/90 nonfixture physical/24 dedicated logical 기존 범위 보존. 최종 회귀 및 publication 정확한 증거는 세션 기록.
+
+**2026-12-15 최신 후속 — 공식 문서 자동 탐색·잔여 UI:** FR-211/303/305/306 네 공식 index opt-in, 기존 explicit/BOJ/SEC 및 독립 review/PIT 유지. 실제 격리 PG17 합성 통합1/1, 기존 관련 통합4개 최초3 pass/1 fail(R15-B 시각/권한 guard), 시험용 DB clock 통일 후 같은 R15-B 1/1 pass; 최초 원인은 소급 미입증. P2.7 상품별 비율·상세 독립 switch, Binance Options snapshot-pinned page, 정책 evidence/available_at 표시 보완. Backend940 pass/10 skip/89 deselected, static/schema, Web99/15 files/build/fixture Chromium5/5. 실제 provider index/layout·권리·정정 자동 추적·전체 운영/플랫폼 검증은 별도, R15 formal OPEN/Phase2 VALIDATION_PENDING/Pool NO-GO/Direct default. [상세 세션](../../.ai-context/phases/phase-02/2026-12-15-P2-R15-document-discovery.md).
+
+### 최신 P2.1~P2.8 대조 (2026-12-15)
+
+| 항목 | 현재 개발·격리 검증 범위 | 미충족 / 별도 검증 |
+|---|---|---|
+| P2.1 / FR-001~007·SEC | 기존 session/role/auth/권한 gate 및 UI shell, fixture 회귀 유지 | 실제 운영 IdP/edge/TLS/secret/revoke/복구 |
+| P2.2 / FR-201~211 | 기존 volume·fundamentals·확정봉 feature 및 populated fixture, IR 자동 탐색 추가 | 실제 정규장 NVDA/QLD transport Phase3, 원본 재무·확정봉/거래 캘린더·IR 공개 근거/권리 |
+| P2.3 / FR-107/301~306 | 기존 Nasdaq/경제/정책 계열, Fed·BoE·ECB 자동 탐색+BOJ/SEC 회귀, 명시 결정문 독립 검수/PIT | 실제 index/layout 및 결정·발효·공개 독립 검수, source permission·actual/vintage; dummy-first 기존 예외만 |
+| P2.4 / FR-211/307~310 | IR exact RSS capture/review, SEC filing 기존, 4-family/검수 expiry·Options inventory 및 page | 실제 issuer/거래소·계약별 session/last trade/settlement/SSF 등 정확한 원문·권리; same-URL 자동 정정 없음(명시 재수집 유지) |
+| P2.5 / SEC-03/04/07 | 기존 mTLS broker/worker, lease/nonce/권한·quarantine 격리 증거 유지 | 실제 네트워크 zone/egress/DNS/TLS/배포 운영 및 회전 |
+| P2.6 / FR-210/401~404 | 기존 15-scope SEIBro, CNN exact JSON, DRAM/PizzINT/Toss 범위의 실제 이력/fixture/replay 유지 | 실제 미확인 원본·단위·권한·운영 복구 범위; 새 권한 없음 |
+| P2.7 / FR-006/108 | catalog 전체 검색/정렬/탭 즐겨찾기, History 서버 PIT page, 이번 제품별 ratio·상세 독립4종, Options snapshot page 및 정책 proof, 99 Vitest/5 fixture Chromium | 실제 전체 source 조합/운영·장시간 UI, 지원 외 집계기간/전체 데이터 보장 없음 |
+| P2.8 / SEC-07 | 기존 SSE ready/snapshot/version/reconnect/revoke/REST fallback scoped proof, 현 frontend 회귀 | 장시간/부하/backpressure/실제 플랫폼, 새로운 경로의 통합 운영 |
+
+**판정:** 이번 개발 격차 보완 및 회귀 범위 VERIFIED; 전체 Phase2 acceptance는 VALIDATION_PENDING. 104 logical/91 physical(합성1 포함), 90/90 nonfixture physical 및24/24 dedicated logical은 기존 scoped synthetic proof, 실제 활성 source 수가 아님. 기존 R14 단축 범위 유지. 시간/Pool/장시간은 P2-DEFER-01~06으로 최종 개발 종료 전 별도 Linux 필수 검증; 다른 source/SEC/FR 및 운영 승인 게이트는 면제되지 않는다. 원격 반영과 exact hosted CI 별도.
+
+**2026-12-15 FR-006/P2.7 History 후속:** latest PIT revision 뒤 기간·품질·keyset, 고정 series watermark, 현재 권한/순서/legacy 보존, 실제 PG17 fixed synthetic1105 rows+revision/authority 1/1, backend870/Web87/Chromium fixture5/5/static/schema/build pass. 기존 History 서버조회 개발 격차 해당 범위 보완. [상세](../../.ai-context/phases/phase-02/2026-12-15-P2-R15-history-pagination.md). 실제 source/operating/Pool·시계 성능 검증은 별도, R15 OPEN/Phase2 VALIDATION_PENDING.
+
+**2026-12-15 P2.7 후속:** 지표 탐색 전체 metadata 검색·정렬 및 탭 메모리 즐겨찾기 구현, 기존 cursor/권한 계약 유지. Backend842 pass, web70/70, fixture Chromium5/5, static/schema/build pass. 실제 DB/공급원/시간 의존 검증 미실시. [상세](../../.ai-context/phases/phase-02/2026-12-15-P2-R15-deferred-catalog.md). History 기간·품질·페이지 서버 조회 잔여; Phase2 VALIDATION_PENDING.
+
+**2026-12-15 최신 범위 판정:** 2026-12-15 사용자 결정: 현재 WSL/Docker 시간 신뢰성 조사 및 이에 의존하는 R15 성능·최적화/운영 검증을 별도 Linux 환경으로 이관한다. 현재 개발에서는 환경 시간 오차를 감안하고 나머지 Phase 2 구현·비시간 의존 검증을 계속한다. [P2-DEFER-01~06 필수 종료 체크리스트](PHASE_02_DEFERRED_FINAL_VALIDATION.md)를 Phase 7 운영 검증에 포함하고 전체 개발 종료 전 반드시 실제 검증한다. 시계/성능/운영 실패를 PASS로 바꾸거나 UTC/PIT/권한/guard/timeout 등 runtime 안전장치를 완화하지 않는다. Phase 2 VALIDATION_PENDING/R15 formal OPEN/Pool NO-GO, Direct 기본 유지. 기존 R14 단축 결과 보존, 24h 별도; 기타 기능·SEC·source gate는 면제하지 않는다. 아래 날짜별 매트릭스와 실제 실패 이력은 보존한다.
+
 **SEIBro logical 후속(2026-12-13):** 별도 snapshot/검증 receipt/PIT counts와 grant·adapter·trading state SSE refresh/resync, US15 범위·수집/가용시각·접근성 표시. 실제 PG17/HTTPS Chromium, synthetic daily launch, 19/19(53.08s exit0), 8 stages, 15*50=750 rows, null/derived/rounding/revalidate/revision/PIT/권한. 첫 selector 실패 및 market503/Win10022/종료 경고 기록, 최종 미보고이나 원인 미확정. Backend741/web54/build/mypy/lint/schema pass. Original19/19 + manual5/5=24/24 scoped logical, physical90/90 유지. 실제 공급원/운영/장기 부하 인증 아님. [상세](../../.ai-context/phases/phase-02/2026-12-13-P2-R15-seibro-logical-browser.md). Phase2 VALIDATION_PENDING 유지.
 
 **Binance options logical 후속(2026-12-13):** 최신 PIT snapshot ID/current grant SSE 감지, 실제 host/DB 시계 차이0.262684s 저장 제약 오류 수정(available_at=max(DB clock,captured_at), 원본 시각 보존), 원본/계약 hash·가용시각 UI. PG17/HTTPS Chromium2/2(33.11s exit0), 8 stages; 최초 저장 실패/후속 read-role fixture 실패 기록, 최종 Uvicorn 종료 경고 남음. Backend741/web54/build/mypy/lint/schema pass. 기존 UI50건 한도 명시, UI 전체 페이지/대량 부하 미검증. 합성 원본, 실제 공급원·권한 인증 아님. Original18/19, manual5/5 별개, physical90/90 유지. [상세](../../.ai-context/phases/phase-02/2026-12-13-P2-R15-options-logical-browser.md). Phase2 VALIDATION_PENDING 유지.

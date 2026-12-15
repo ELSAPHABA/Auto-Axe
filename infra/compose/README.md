@@ -184,6 +184,20 @@ durable per-source slot. Actual discovery and operating approval are not implied
 See [Phase 2 operations](../../docs/user-guide/PHASE2_OPERATIONS.md) for schema,
 independent review/approval/promotion and scope limits.
 
+2026-12-15 follow-up: fixed-index automatic discovery for `fed boe ecb nvda_ir`
+is opt-in with `--sources fed boe ecb nvda_ir --discover fed boe ecb nvda_ir`
+on the same service, **only after source-specific rights, actual layout,
+egress and operating DB approval**. Existing explicit plan and BOJ/SEC modes,
+6h source reservation, review-required inbox, admin separation and default
+`--help` are preserved. Optional `--recheck-revisions` (migration0076)
+checks one already captured canonical URL in the current validated index
+only when no unseen candidate exists, under the same slot and permission.
+Different raw hashes enter independent review, never automated publication.
+The BoE existing index redirects to an error path and the separately checked
+official list exposed no static candidate links; do not enable that discovery
+path before qualification. Read-only public response and synthetic HTTP +
+disposable PostgreSQL evidence are not operational approval.
+
 `equity_calendar_cli --root PATH refresh --symbol NVDA|QLD --allow-official-refresh`
 stages official reference evidence under a durable 24-hour reservation and
 generates an unapproved calendar draft when the explicit table grammar matches.
