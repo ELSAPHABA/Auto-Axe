@@ -12,20 +12,34 @@ from autoaxe.domain.workflow_core import (
     RunState,
     TimerNode,
     Truth,
+    WorkflowConditionNode,
+    validate_dependencies,
 )
 
 
-def next_due(state: RunState, graph: Graph) -> datetime | None:
+def next_due(
+    state: RunState, graph: Graph, *, workflows: dict[tuple[str, int], Graph] | None = None
+) -> datetime | None:
     if state.stopped:
         return None
     if state.cycle is None:
         return state.evaluation_at
+    definitions = workflows or {}
+    if workflows is not None or any(
+        isinstance(n, WorkflowConditionNode) and n.node_id in state.children for n in graph.nodes
+    ):
+        validate_dependencies(graph, definitions)
     deadlines = [state.cycle.last_close, *(r.deadline_at for r in state.pending.values())]
     for node in graph.nodes:
         if isinstance(node, LatchNode):
             memory = state.memory.get(node.node_id)
             if memory is not None and memory.expires is not None:
                 deadlines.append(memory.expires)
+        elif isinstance(node, WorkflowConditionNode) and node.node_id in state.children:
+            child = definitions[(node.config.workflow_id, node.config.workflow_version)]
+            due = next_due(state.children[node.node_id], child, workflows=definitions)
+            if due is not None:
+                deadlines.append(due)
     if state.pending and state.evaluation_at is not None:
         session = bounds(
             state.evaluation_at.astimezone(NY).date(), graph.reset_policy.calendar_version
@@ -36,7 +50,13 @@ def next_due(state: RunState, graph: Graph) -> datetime | None:
 
 
 def clock_transition(
-    graph: Graph, state: RunState, at: datetime, *, fixture_temporal: bool = True
+    graph: Graph,
+    state: RunState,
+    at: datetime,
+    *,
+    fixture_temporal: bool = True,
+    workflows: dict[tuple[str, int], Graph] | None = None,
+    discontinuity_out: set[str] | None = None,
 ) -> EvaluationResult:
     if state.stopped or (state.evaluation_at is not None and at <= state.evaluation_at):
         raise ValueError("clock transition requires an active run and increasing time")
@@ -64,11 +84,19 @@ def clock_transition(
         update.update(
             memory={}, children={}, refresh_attempted=(), watermarks={}, action_activations={}
         )
+        if discontinuity_out is not None:
+            discontinuity_out.update(n.node_id for n in graph.nodes)
     reasons: dict[str, str] = {}
     # The committed clock wrappers retain their own original-reference proof
     # and transition reporting; this branch serves only the fixture clock.
     if fixture_temporal and not reset:
         memory = dict(state.memory)
+        invocations = dict(state.children)
+        child_defs = workflows or {}
+        if workflows is not None or any(
+            isinstance(n, WorkflowConditionNode) and n.node_id in invocations for n in graph.nodes
+        ):
+            validate_dependencies(graph, child_defs)
         definitions = {n.node_id: n for n in graph.nodes}
         version = graph.reset_policy.calendar_version
         crossed = bool(
@@ -88,6 +116,26 @@ def clock_transition(
                 for edge in graph.edges
             ):
                 discontinuous.add(i)
+            if isinstance(node, WorkflowConditionNode) and i in invocations:
+                child = child_defs[(node.config.workflow_id, node.config.workflow_version)]
+                child_state = invocations[i]
+                due = next_due(child_state, child, workflows=child_defs)
+                if due is not None and due <= at:
+                    child_discontinuous: set[str] = set()
+                    child_tick = clock_transition(
+                        child,
+                        child_state,
+                        at,
+                        workflows=child_defs,
+                        discontinuity_out=child_discontinuous,
+                    )
+                    invocations[i] = child_tick.state
+                    result_id = next(
+                        n.node_id for n in child.nodes if n.node_type == "condition_result"
+                    )
+                    if result_id in child_discontinuous:
+                        discontinuous.add(i)
+                    reasons[i] = "clock_child_transition"
             if old is None:
                 continue
             if isinstance(node, LatchNode) and old.expires and old.expires <= at:
@@ -114,12 +162,16 @@ def clock_transition(
                 and old.since is not None
             ):
                 memory[i] = old.model_copy(update={"since": None, "last_raw": Truth.UNKNOWN})
+                discontinuous.add(i)
                 reasons[i] = "clock_wait_invalidated"
             elif isinstance(node, IndicatorNode) and node.config.trigger != "level" and crossed:
                 memory.pop(i)
                 discontinuous.add(i)
                 reasons[i] = "clock_input_invalidated"
         update["memory"] = memory
+        update["children"] = invocations
+        if discontinuity_out is not None:
+            discontinuity_out.update(discontinuous)
     nodes = {
         n.node_id: NodeResult(
             raw=Truth.UNEVALUATED,

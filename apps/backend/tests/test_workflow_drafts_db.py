@@ -265,3 +265,88 @@ def test_draft_reference_lifecycle(monkeypatch):
         with ThreadPoolExecutor(max_workers=2) as pool:
             outcomes = list(pool.map(race, ("register", "retire")))
         assert outcomes in ([200, 409], [404, 204]), outcomes
+
+        # Old versions remain live pins through an entire nested chain, even
+        # when every latest version has removed its references.
+        def parent_of(id_, target):
+            return Graph.model_validate(
+                {
+                    **child.model_dump(mode="json"),
+                    "workflow_id": id_,
+                    "nodes": [
+                        node(
+                            "sub",
+                            "workflow_condition",
+                            workflow_id=target.workflow_id,
+                            workflow_version=target.workflow_version,
+                            approval_hash=target.approval_hash(),
+                        ),
+                        node("out", "condition_result"),
+                    ],
+                    "edges": [edge("sub", "out")],
+                }
+            )
+
+        leaf = child.model_copy(update={"workflow_id": "nested-leaf"})
+        middle = parent_of("nested-middle", leaf)
+        root = parent_of("nested-root", middle)
+
+        def workflow_path(g):
+            return ROOT + "/workflows/" + g.workflow_id
+
+        for graph in (leaf, middle, root):
+            path = workflow_path(graph)
+            assert (
+                owner.put(
+                    path, json={"expected_version": 0, "definition": graph.model_dump(mode="json")}
+                ).status_code
+                == 200
+            )
+            revised = child.model_copy(
+                update={"workflow_id": graph.workflow_id, "workflow_version": 2}
+            )
+            assert (
+                owner.put(
+                    path,
+                    json={"expected_version": 1, "definition": revised.model_dump(mode="json")},
+                ).status_code
+                == 200
+            )
+
+        for graph in (leaf, middle):
+            assert owner.delete(workflow_path(graph) + "/versions/1").status_code == 409
+            assert owner.delete(workflow_path(graph) + "?expected_version=2").status_code == 409
+        draft = parent_of("nested-draft-parent", root)
+        draft_path = ROOT + "/workflow-drafts/nested-draft"
+        root_archive = workflow_path(root) + "/versions/1"
+
+        def archive_race(operation):
+            with client(OWNER) as c:
+                if operation == "archive":
+                    return c.delete(root_archive).status_code
+                return c.put(
+                    draft_path,
+                    json={
+                        "expected_revision": 0,
+                        "base_version": 0,
+                        "definition": draft.model_dump(mode="json"),
+                    },
+                ).status_code
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            outcomes = list(pool.map(archive_race, ("register", "archive")))
+        assert outcomes in ([200, 409], [404, 204]), outcomes
+        if outcomes[0] == 200:
+            assert owner.delete(root_archive).status_code == 409
+            assert owner.delete(draft_path + "?expected_revision=1").status_code == 204
+            assert owner.delete(root_archive).status_code == 204
+        # Archive only the referencing version; historical graph data remains
+        # immutable. The latest version never silently releases an old pin.
+        assert owner.delete(workflow_path(leaf) + "/versions/1").status_code == 409
+        assert owner.delete(workflow_path(middle) + "/versions/1").status_code == 204
+        assert owner.delete(workflow_path(leaf) + "/versions/1").status_code == 204
+        assert owner.delete(workflow_path(leaf) + "?expected_version=2").status_code == 204
+        refs = owner.get(workflow_path(leaf) + "/references").json()
+        assert refs["incoming"][0]["workflow_id"] == middle.workflow_id
+        assert refs["incoming"][0]["workflow_version"] == 1
+        assert refs["incoming"][0]["active_pin"] is False

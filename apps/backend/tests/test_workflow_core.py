@@ -742,6 +742,89 @@ def test_live_latch_does_not_mask_activation_gap():
     assert recovered.state.memory["wait"].since == NOW + timedelta(seconds=11)
 
 
+def nested_wait_graph(*, latched=True, parent_latch=False):
+    child = Graph.model_validate(
+        {
+            **graph_data(),
+            "workflow_id": "nested-child",
+            "nodes": [
+                node(
+                    "c",
+                    "indicator",
+                    series_id="signal",
+                    unit="index",
+                    threshold="10",
+                    freshness_seconds=5,
+                ),
+                node("out", "condition_result"),
+            ]
+            + ([node("l", "latch", hits=1, expires_seconds=10)] if latched else []),
+            "edges": [edge("c", "l"), edge("l", "out")] if latched else [edge("c", "out")],
+        }
+    )
+    parent = Graph.model_validate(
+        {
+            **graph_data(),
+            "workflow_id": "nested-parent",
+            "nodes": [
+                node(
+                    "child",
+                    "workflow_condition",
+                    workflow_id=child.workflow_id,
+                    workflow_version=child.workflow_version,
+                    approval_hash=child.approval_hash(),
+                ),
+                node("wait", "wait", seconds=10),
+                node("out", "condition_result"),
+            ]
+            + ([node("l", "latch", hits=1, expires_seconds=30)] if parent_latch else []),
+            "edges": [edge("wait", "out")]
+            + (
+                [edge("child", "l"), edge("l", "wait")] if parent_latch else [edge("child", "wait")]
+            ),
+        }
+    )
+    return parent, {(child.workflow_id, child.workflow_version): child}
+
+
+@pytest.mark.parametrize("committed", [False, True])
+@pytest.mark.parametrize("latched", [False, True])
+@pytest.mark.parametrize("parent_latch", [False, True])
+def test_nested_child_gap_parent_wait(committed, latched, parent_latch):
+    parent, workflows = nested_wait_graph(latched=latched, parent_latch=parent_latch)
+
+    def step(state, i, value="11"):
+        fixture = event(i, signal=value)
+        if not committed:
+            return evaluate(parent, state, fixture, workflows=workflows)
+        return evaluate(
+            parent,
+            state,
+            CommittedSequenceEvaluation(
+                event_id=fixture.event_id,
+                evaluation_at=fixture.evaluation_at,
+                observations=(
+                    CommittedObservation.model_validate(
+                        fixture.observations[0].model_dump(exclude={"quality"})
+                    ),
+                ),
+            ),
+            workflows=workflows,
+        )
+
+    first = step(RunState(run_id="run"), 0)
+    assert first.nodes["child"].effective == Truth.TRUE
+    state = step(first.state, 1, "9").state if latched else first.state
+    restored = RunState.model_validate_json(state.model_dump_json())
+    recovered = step(restored, 10 if latched else 11)
+    assert recovered.nodes["child"].effective == Truth.TRUE
+    assert recovered.nodes["wait"].effective == (Truth.TRUE if parent_latch else Truth.FALSE)
+    assert recovered.state.memory["wait"].since == (
+        NOW if parent_latch else recovered.state.evaluation_at
+    )
+    assert not recovered.refresh_requests and not recovered.new_intents
+
+
 def test_group_condition_pins_both_group_and_policy():
     group = group_definition()
     policy, samples = group_inputs(group)

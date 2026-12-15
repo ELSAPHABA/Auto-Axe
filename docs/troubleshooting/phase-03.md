@@ -1,5 +1,11 @@
 # Phase 3 트러블슈팅
 
+## TS-03-93 — Session96 중첩 만료/참조 예약 및 그룹 편집
+
+- 자식의 연속성 단절/epoch 변경이 부모 Wait에 전달되지 않고 fixture clock에서 child latch deadline 누락; group fixture stale gap도 edge/Wait를 이어갈 수 있었음. red41829 11 fail/5 pass → green98043 16 pass, final81656 related153 pass. Transient output discontinuity, exact pinned child recursion, fixture group watermark TTL and speed trusted denominator fence, retained latch barrier. Loop body/committed group precision 별도 잔여. 원본 receipt 재작성 금지. mypy local variable collisions6 수정.
+- Fresh reservation에서 독립 group pin vs 동일 relational ID/version의 저장 checksum 불일치 root/nested 허용; red50250 2 fail/2 pass, clock_store red3693 2 fail → green97574 21 pass. Exact group hash check pre-insert and Imported.children map. Actual PG clock/draft31707 2 pass, nested deadline reschedule and archive race proven in disposable fixture, 정상 API 공격/실주문/운영 DB 증거 아님.
+- Group preview stale request/mismatched version and policy, missing client group validation/reorder. New UI guards and tests. Red88822 missing module,61068 3 pass; fixture types and ESLint cleanup refs corrected. Mock HTTP browser Secure __Host cookie CDP invalid fields20239/53169; test-only cookie accessor/header assertion (no auth weakening),86116 exact textarea label timeout -> explicit aria-label,88042 focused pass; final74037 web118/4 browser pass. Actual HTTPS existing browser20113 pass separately. New Windows classification none, original cookie/selector errors fixed generally. [Session96 exact commands and evidence](../../.ai-context/phases/phase-03/2026-12-16-96.md).
+
 ## TS-03-92 — Session95 통합 후속: 상태 연속성, 편집 계약, 시험 불안정성
 
 - 정규 세션 외 원본을 cycle 범위만으로 허용, TTL/세션 단절 후 Wait/edge가 잘못 이어짐, fixture clock root latch expiry 미예약: red83296 16 fail/1 pass →50814 17 pass; reviewed calendar 및 source timestamp fence, continuity/expiry/reset 수정. 이후 유효 LATCHED까지 discontinuity가 전파되어 Wait 재시작하는 결함 red20912 5 fail/2 pass →60167 7 pass, 조건-only 단절은 unexpired saturated latch에서 차단(activation/true expiry 유지), risk/Stop/committed wrapper 보존. 과거 receipt mismatch fail closed, 원본 변경 금지.

@@ -11,7 +11,7 @@ from pathlib import Path
 import psycopg
 import pytest
 from fastapi.testclient import TestClient
-from test_workflow_core import NOW, event, graph_data
+from test_workflow_core import NOW, event, graph_data, nested_wait_graph
 from test_workflow_db import IMAGE, ISSUER, ORIGIN, OWNER, ROOT, SCOPES
 from testcontainers.postgres import PostgresContainer
 
@@ -226,6 +226,80 @@ def test_clock_worker_lease_recovery_and_stop(monkeypatch):
                     "SELECT status,finished_seq FROM workflow.refresh_generations "
                     "WHERE run_id='outage-worker'"
                 ).fetchone() == ("expired", 2)
+            # Keep the actual DB-clock integration deterministic across the
+            # host's current trading hours: replay a prior regular session
+            # inside a 20-session cycle and reconstruct a missed clock poll.
+            # This is disposable fixture SQL, not public historical enrollment.
+            for path in (url, cli, outage):
+                assert client.post(path + "/stop").json()["stopped"]
+            parent, children = nested_wait_graph()
+            child = next(iter(children.values()))
+            policy = {"business_days": 20, "calendar_version": XNYS_VERSION}
+            child = Graph.model_validate({**child.model_dump(mode="json"), "reset_policy": policy})
+            parent_body = parent.model_dump(mode="json")
+            parent_body["reset_policy"] = policy
+            for node_body in parent_body["nodes"]:
+                if node_body["node_type"] == "workflow_condition":
+                    node_body["config"]["approval_hash"] = child.approval_hash()
+            parent = Graph.model_validate(parent_body)
+            for definition in (child, parent):
+                assert (
+                    client.put(
+                        ROOT + "/workflows/" + definition.workflow_id,
+                        json={
+                            "expected_version": 0,
+                            "definition": definition.model_dump(mode="json"),
+                        },
+                    ).status_code
+                    == 200
+                )
+            nested_id = "nested-clock-worker"
+            nested_url = ROOT + "/dry-runs/" + nested_id
+            assert (
+                client.post(
+                    ROOT + "/dry-runs",
+                    json={
+                        "run_id": nested_id,
+                        "workflow_id": parent.workflow_id,
+                        "workflow_version": 1,
+                        "approval_hash": parent.approval_hash(),
+                    },
+                ).status_code
+                == 200
+            )
+            evaluated = client.post(
+                nested_url + "/evaluate", json=event(offset).model_dump(mode="json")
+            )
+            assert evaluated.status_code == 200, evaluated.json()
+            nested_state = evaluated.json()["state"]
+            latch = nested_state["children"]["child"]["memory"]["l"]
+            assert latch["hits"] == 1
+            assert nested_state["memory"]["wait"]["since"] is not None
+            with psycopg.connect(app) as c:
+                digest = store.check_import(c, OWNER, nested_id)
+            with psycopg.connect(dry) as c:
+                payload, state = store._run(c, OWNER, nested_id, digest)
+                c.execute(
+                    "INSERT INTO workflow.clock_schedules(run_id,auth_version,status,next_due) "
+                    "VALUES (%s,%s,'active',%s)",
+                    (nested_id, old.auth_version, state.cycle.last_close),
+                )
+                # Actual rescheduling from the pinned Imported child map, not
+                # a manually supplied child deadline.
+                store._reschedule_clock(c, state, payload)
+                due = c.execute(
+                    "SELECT next_due FROM workflow.clock_schedules WHERE run_id=%s",
+                    (nested_id,),
+                ).fetchone()[0]
+                assert due == prior + timedelta(seconds=10)
+            assert run_once(app, dry, "nested-expiry-recovery") == "active"
+            persisted = client.get(nested_url).json()
+            assert persisted["evaluation_seq"] == 2
+            assert persisted["reset_epoch"] == nested_state["reset_epoch"]
+            assert persisted["children"]["child"]["memory"]["l"]["hits"] == 0
+            assert persisted["memory"]["wait"]["since"] is None
+            assert not persisted["emitted"] and not persisted["pending"]
+            assert client.post(nested_url + "/stop").json()["stopped"]
             rev = start("revoked-worker")
             assert client.post(rev + "/clock").status_code == 200
             with psycopg.connect(admin, dbname="autoaxe_app") as c:

@@ -3,9 +3,10 @@
 from unittest.mock import Mock
 
 import pytest
-from test_workflow_core import child_graph, group_definition
+from test_workflow_core import child_graph, edge, group_definition, group_inputs, node
 
 from autoaxe.domain.canonical import canonical_sha256
+from autoaxe.domain.workflow_core import Graph
 from autoaxe.infrastructure import workflow_store as store
 
 
@@ -76,3 +77,79 @@ def test_reserved_run_retry_binds_payload_to_pinned_registry_key(mismatch):
             store.reserve_run(
                 conn, "owner", "run", graph.workflow_id, 1, payload_graph.approval_hash()
             )
+
+
+@pytest.mark.parametrize("nested", [False, True])
+@pytest.mark.parametrize("mismatch", [False, True])
+def test_fresh_reservation_checks_pinned_group_checksum(monkeypatch, nested, mismatch):
+    group = group_definition()
+    policy, _ = group_inputs(group)
+    leaf = Graph.model_validate(
+        {
+            **child_graph().model_dump(mode="json"),
+            "nodes": [
+                node(
+                    "g",
+                    "group_condition",
+                    group_id=group.group_id,
+                    group_version=group.version,
+                    group_checksum=group.checksum(),
+                    policy_checksum=policy.checksum(),
+                    metric="GROUP_AVG_RETURN",
+                    threshold="1",
+                ),
+                node("out", "condition_result"),
+            ],
+            "edges": [edge("g", "out")],
+        }
+    )
+    root = (
+        Graph.model_validate(
+            {
+                **child_graph().model_dump(mode="json"),
+                "workflow_id": "parent",
+                "nodes": [
+                    node(
+                        "sub",
+                        "workflow_condition",
+                        workflow_id=leaf.workflow_id,
+                        workflow_version=leaf.workflow_version,
+                        approval_hash=leaf.approval_hash(),
+                    ),
+                    node("out", "condition_result"),
+                ],
+                "edges": [edge("sub", "out")],
+            }
+        )
+        if nested
+        else leaf
+    )
+    stored_group = group.model_copy(update={"name": "Substituted"}) if mismatch else group
+    # Each returned definition has already passed get_definition's own identity
+    # and body-checksum validation. The graph's independent pin must agree too.
+    definitions = {
+        ("workflow", leaf.workflow_id, leaf.workflow_version): leaf,
+        ("workflow", root.workflow_id, root.workflow_version): root,
+        ("group", group.group_id, group.version): stored_group,
+    }
+    monkeypatch.setattr(
+        store,
+        "get_definition",
+        lambda conn, owner, kind, id_, version: definitions[kind, id_, version],
+    )
+    conn = connection(("autoaxe_app", "autoaxe_app_runtime"), None, None, None, None, None)
+    if mismatch:
+        with pytest.raises(store.Conflict, match="group reference checksum mismatch"):
+            store.reserve_run(conn, "owner", "run", root.workflow_id, 1, root.approval_hash())
+        assert not any(
+            "INSERT INTO control.run_imports" in call.args[0]
+            for call in conn.execute.call_args_list
+        )
+    else:
+        payload = store.reserve_run(conn, "owner", "run", root.workflow_id, 1, root.approval_hash())
+        assert payload.graph == root and payload.groups == (group,)
+        assert payload.children == ((leaf,) if nested else ())
+        assert any(
+            "INSERT INTO control.run_imports" in call.args[0]
+            for call in conn.execute.call_args_list
+        )

@@ -910,8 +910,16 @@ a {
 }
 .strategy-member {
   display: grid;
-  grid-template-columns: minmax(90px, 2fr) repeat(3, minmax(65px, 1fr)) auto;
+  grid-template-columns: minmax(90px, 2fr) repeat(3, minmax(65px, 1fr)) repeat(
+      3,
+      auto
+    );
   gap: 6px;
+}
+.strategy-editor-fieldset {
+  padding: 0;
+  margin: 0;
+  border: 0;
 }
 .strategy-list-item {
   display: flex;

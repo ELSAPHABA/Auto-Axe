@@ -245,6 +245,127 @@ def test_speed_duplicate_unresolved_crossing_remains_unknown():
     assert repeated.nodes["g"].effective == Truth.FALSE
 
 
+@pytest.mark.parametrize("kind", ["group_condition", "group_member_condition", "group_comparison"])
+def test_group_crossing_cannot_bridge_stale_gap(kind):
+    group = group_definition()
+    bench = group.model_copy(update={"group_id": "benchmark"})
+    policy, samples = group_inputs(group)
+    policy = policy.model_copy(update={"max_age_seconds": 5})
+    cfg = dict(pin(group, policy), freshness_seconds=5, threshold="1", trigger="cross_up")
+    if kind == "group_member_condition":
+        cfg.update(aggregation="ANY")
+    else:
+        cfg.update(metric="GROUP_AVG_RETURN")
+    if kind == "group_comparison":
+        cfg.update(benchmark=pin(bench, policy))
+    wf = graph(kind, **cfg)
+    defs = {(group.group_id, 1): group, (bench.group_id, 1): bench}
+
+    def step(state, offset, price):
+        stamp = NOW + timedelta(seconds=offset)
+        current = tuple(
+            s.model_copy(
+                update={
+                    "price": price,
+                    "source_event_at": stamp,
+                    "available_at": stamp,
+                    "observation_id": f"{offset}-{i}",
+                }
+            )
+            for i, s in enumerate(samples)
+        )
+        frames = [frame(group, policy, current, offset)]
+        if kind == "group_comparison":
+            flat = tuple(
+                s.model_copy(update={"price": "100", "observation_id": f"bench-{offset}-{i}"})
+                for i, s in enumerate(current)
+            )
+            frames.append(frame(bench, policy, flat, offset))
+        return evaluate(wf, state, tick(offset, *frames), defs)
+
+    first = step(RunState(run_id="gap"), 0, "100")
+    saved = RunState.model_validate_json(first.state.model_dump_json())
+    recovered = step(saved, 6, "103")
+    assert recovered.nodes["out"].effective == Truth.UNKNOWN
+    low = step(recovered.state, 7, "100")
+    crossed = step(low.state, 8, "103")
+    assert crossed.nodes["out"].effective == Truth.TRUE
+
+
+def test_group_speed_cannot_bridge_stale_denominator():
+    group = group_definition()
+    policy, samples = group_inputs(group)
+    policy = policy.model_copy(update={"max_age_seconds": 5})
+    wf = graph(
+        "group_condition",
+        **pin(group, policy),
+        freshness_seconds=5,
+        metric="GROUP_RETURN_SPEED",
+        threshold="2",
+    )
+    defs = {(group.group_id, 1): group}
+
+    def step(state, offset, price):
+        stamp = NOW + timedelta(seconds=offset)
+        current = tuple(
+            s.model_copy(
+                update={
+                    "price": price,
+                    "source_event_at": stamp,
+                    "available_at": stamp,
+                    "observation_id": f"{offset}-{i}",
+                }
+            )
+            for i, s in enumerate(samples)
+        )
+        return evaluate(wf, state, tick(offset, frame(group, policy, current, offset)), defs)
+
+    first = step(RunState(run_id="gap"), 0, "100")
+    saved = RunState.model_validate_json(first.state.model_dump_json())
+    recovered = step(saved, 6, "103")
+    assert recovered.nodes["g"].effective == Truth.UNKNOWN
+    assert recovered.state.memory["g"].last_sample_at == NOW + timedelta(seconds=6)
+    assert step(recovered.state, 7, "104").nodes["g"].effective == Truth.TRUE
+
+
+@pytest.mark.parametrize("latched", [False, True])
+def test_group_wait_stale_gap_respects_live_latch(latched):
+    group = group_definition()
+    policy, samples = group_inputs(group)
+    policy = policy.model_copy(update={"max_age_seconds": 5})
+    source = node(
+        "g",
+        "group_condition",
+        **pin(group, policy),
+        freshness_seconds=5,
+        metric="GROUP_AVG_RETURN",
+        threshold="1",
+    )
+    wf = Graph.model_validate(
+        {
+            **graph_data(),
+            "nodes": [source, node("wait", "wait", seconds=10), node("out", "condition_result")]
+            + ([node("l", "latch", hits=1, expires_seconds=30)] if latched else []),
+            "edges": [edge("wait", "out")]
+            + ([edge("g", "l"), edge("l", "wait")] if latched else [edge("g", "wait")]),
+        }
+    )
+    defs = {(group.group_id, 1): group}
+    first = evaluate(wf, RunState(run_id="gap"), tick(0, frame(group, policy, samples)), defs)
+    saved = RunState.model_validate_json(first.state.model_dump_json())
+    at = NOW + timedelta(seconds=11)
+    newer = tuple(
+        s.model_copy(
+            update={"source_event_at": at, "available_at": at, "observation_id": f"new-{i}"}
+        )
+        for i, s in enumerate(samples)
+    )
+    recovered = evaluate(wf, saved, tick(11, frame(group, policy, newer, 11)), defs)
+    assert recovered.nodes["g"].effective == Truth.TRUE
+    assert recovered.nodes["out"].effective == (Truth.TRUE if latched else Truth.FALSE)
+    assert recovered.state.memory["wait"].since == (NOW if latched else at)
+
+
 def test_same_epoch_late_and_equal_time_conflicting_observation():
     wf = Graph.model_validate(graph_data())
     a = evaluate(wf, RunState(run_id="replay"), event(0, signal="9"))

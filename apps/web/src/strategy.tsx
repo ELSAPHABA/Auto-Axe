@@ -49,6 +49,12 @@ import { ServerDrafts } from "./strategy-drafts";
 import { edgeStatus, sameDefinition } from "./strategy-paths";
 import { NodeSettings } from "./strategy-node-settings";
 import {
+  groupIssue,
+  moveGroupMember,
+  aggregateInput,
+  assertAggregateResult,
+} from "./strategy-group-editor";
+import {
   captureSelection,
   pasteSelection,
   removeSelection,
@@ -100,30 +106,42 @@ export function GroupsPage() {
   const [sample, setSample] = useState("");
   const [benchmarkId, setBenchmarkId] = useState("");
   const [metrics, setMetrics] = useState<GroupSnapshot | null>(null);
+  const previewRevision = useRef({ value: 0 });
+  const listRevision = useRef({ value: 0 });
+  const [listedSearch, setListedSearch] = useState("");
+  const [memberSearch, setMemberSearch] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const draftIssue = groupIssue(draft);
 
   async function list(after = "") {
+    const revision = ++listRevision.current.value;
+    const query = after ? listedSearch : search;
     const page = await strategyRequest<GroupPage>(
-      "/groups?" + new URLSearchParams({ search, after }),
+      "/groups?" + new URLSearchParams({ search: query, after }),
     );
+    if (revision !== listRevision.current.value) return;
     setItems((old) => (after ? [...old, ...page.data] : page.data));
     setCursor(page.next_cursor);
+    setListedSearch(query);
   }
   useEffect(() => {
-    let active = true;
+    const listEpoch = listRevision.current;
+    const previewEpoch = previewRevision.current;
+    const revision = ++listEpoch.value;
     strategyRequest<GroupPage>("/groups")
       .then((page) => {
-        if (active) {
+        if (revision === listRevision.current.value) {
           setItems(page.data);
           setCursor(page.next_cursor);
         }
       })
       .catch((e: unknown) => {
-        if (active) setError(message(e));
+        if (revision === listRevision.current.value) setError(message(e));
       });
     return () => {
-      active = false;
+      listEpoch.value++;
+      previewEpoch.value++;
     };
   }, []);
   async function act(fn: () => Promise<void>) {
@@ -138,18 +156,23 @@ export function GroupsPage() {
     }
   }
   function load(record: GroupRecord) {
+    previewRevision.current.value++;
     setSaved(record);
     setDraft(record.data);
+    setMemberSearch("");
     setMetrics(null);
     setSample("");
   }
   function fresh() {
+    previewRevision.current.value++;
     setSaved(null);
     setDraft(initialGroup());
+    setMemberSearch("");
     setMetrics(null);
     setSample("");
   }
   function clone() {
+    previewRevision.current.value++;
     setDraft({
       ...draft,
       group_id: newId("group"),
@@ -157,6 +180,7 @@ export function GroupsPage() {
       name: draft.name + " 복제",
     });
     setSaved(null);
+    setMemberSearch("");
     setMetrics(null);
     setSample("");
   }
@@ -173,6 +197,8 @@ export function GroupsPage() {
   }
   function exampleSamples() {
     if (!saved) return;
+    previewRevision.current.value++;
+    setMetrics(null);
     const asof = "2026-11-27T15:00:00Z",
       baseline = "2026-11-27T14:00:00Z";
     const prior = "2026-11-27T14:59:30Z";
@@ -262,12 +288,15 @@ export function GroupsPage() {
             <button disabled={busy} onClick={() => void act(() => list())}>
               검색
             </button>
-            <button onClick={fresh}>새 그룹</button>
+            <button disabled={busy} onClick={fresh}>
+              새 그룹
+            </button>
           </div>
           {items.map((record) => (
             <button
               className="strategy-list-item"
               key={record.data.group_id}
+              disabled={busy}
               onClick={() => load(record)}
             >
               {record.data.name} · v{record.data.version}
@@ -285,224 +314,277 @@ export function GroupsPage() {
           {!items.length && <p>저장된 그룹이 없거나 조회 권한이 없습니다.</p>}
         </section>
         <section className="panel strategy-stack">
-          <h2>
-            구성 편집{" "}
-            {saved ? "(v" + saved.data.version + " 기반)" : "(새 그룹)"}
-          </h2>
-          <label>
-            그룹 이름
-            <input
-              value={draft.name}
-              onChange={(e) => setDraft({ ...draft, name: e.target.value })}
-            />
-          </label>
-          <label>
-            설명
-            <input
-              value={draft.description}
-              onChange={(e) =>
-                setDraft({ ...draft, description: e.target.value })
-              }
-            />
-          </label>
-          <label>
-            태그 (쉼표 구분)
-            <input
-              value={draft.tags.join(",")}
-              onChange={(e) =>
-                setDraft({
-                  ...draft,
-                  tags: e.target.value.split(",").filter(Boolean),
-                })
-              }
-            />
-          </label>
-          <label>
-            가중치 방식
-            <select
-              value={draft.weighting_method}
-              onChange={(e) =>
-                setDraft({
-                  ...draft,
-                  weighting_method:
-                    e.target.value === "fixed" ? "fixed" : "equal",
-                  members:
-                    e.target.value === "equal"
-                      ? draft.members.map((m) => ({ ...m, weight: "1" }))
-                      : draft.members,
-                })
-              }
-            >
-              <option value="equal">동일</option>
-              <option value="fixed">고정</option>
-            </select>
-          </label>
-          {draft.members.map((member, i) => (
-            <div className="strategy-member" key={i}>
+          <fieldset
+            className="strategy-stack strategy-editor-fieldset"
+            disabled={busy}
+          >
+            <h2>
+              구성 편집{" "}
+              {saved ? "(v" + saved.data.version + " 기반)" : "(새 그룹)"}
+            </h2>
+            <label>
+              그룹 이름
               <input
-                aria-label={"종목 ID " + (i + 1)}
-                value={member.instrument_id}
+                value={draft.name}
+                onChange={(e) => setDraft({ ...draft, name: e.target.value })}
+              />
+            </label>
+            <label>
+              설명
+              <input
+                value={draft.description}
                 onChange={(e) =>
-                  updateMember(i, { instrument_id: e.target.value })
+                  setDraft({ ...draft, description: e.target.value })
                 }
               />
-              <select
-                aria-label={"거래소 " + (i + 1)}
-                value={member.exchange}
+            </label>
+            <label>
+              태그 (쉼표 구분)
+              <input
+                value={draft.tags.join(",")}
                 onChange={(e) =>
-                  updateMember(i, {
-                    exchange:
-                      e.target.value === "XNAS"
-                        ? "XNAS"
-                        : e.target.value === "ARCX"
-                          ? "ARCX"
-                          : "XNYS",
+                  setDraft({
+                    ...draft,
+                    tags: e.target.value.split(",").filter(Boolean),
+                  })
+                }
+              />
+            </label>
+            <label>
+              가중치 방식
+              <select
+                value={draft.weighting_method}
+                onChange={(e) =>
+                  setDraft({
+                    ...draft,
+                    weighting_method:
+                      e.target.value === "fixed" ? "fixed" : "equal",
+                    members:
+                      e.target.value === "equal"
+                        ? draft.members.map((m) => ({ ...m, weight: "1" }))
+                        : draft.members,
                   })
                 }
               >
-                <option>XNYS</option>
-                <option>XNAS</option>
-                <option>ARCX</option>
+                <option value="equal">동일</option>
+                <option value="fixed">고정</option>
+                <option value="market_cap" disabled>
+                  시가총액 (검증된 입력 미지원)
+                </option>
               </select>
-              <select
-                aria-label={"상품 유형 " + (i + 1)}
-                value={member.instrument_type}
-                onChange={(e) =>
-                  updateMember(i, {
-                    instrument_type:
-                      e.target.value === "etf" ? "etf" : "equity",
-                  })
-                }
-              >
-                <option value="equity">주식</option>
-                <option value="etf">ETF</option>
-              </select>
+            </label>
+            <label>
+              구성종목 검색
               <input
-                aria-label={"가중치 " + (i + 1)}
-                value={member.weight}
-                disabled={draft.weighting_method === "equal"}
-                onChange={(e) => updateMember(i, { weight: e.target.value })}
+                value={memberSearch}
+                onChange={(e) => setMemberSearch(e.target.value)}
+                placeholder="종목 ID 또는 거래소"
               />
+            </label>
+            {draft.members.map(
+              (member, i) =>
+                (member.instrument_id + " " + member.exchange)
+                  .toLowerCase()
+                  .includes(memberSearch.trim().toLowerCase()) && (
+                  <div className="strategy-member" key={i}>
+                    <input
+                      aria-label={"종목 ID " + (i + 1)}
+                      value={member.instrument_id}
+                      onChange={(e) =>
+                        updateMember(i, { instrument_id: e.target.value })
+                      }
+                    />
+                    <select
+                      aria-label={"거래소 " + (i + 1)}
+                      value={member.exchange}
+                      onChange={(e) =>
+                        updateMember(i, {
+                          exchange:
+                            e.target.value === "XNAS"
+                              ? "XNAS"
+                              : e.target.value === "ARCX"
+                                ? "ARCX"
+                                : "XNYS",
+                        })
+                      }
+                    >
+                      <option>XNYS</option>
+                      <option>XNAS</option>
+                      <option>ARCX</option>
+                    </select>
+                    <select
+                      aria-label={"상품 유형 " + (i + 1)}
+                      value={member.instrument_type}
+                      onChange={(e) =>
+                        updateMember(i, {
+                          instrument_type:
+                            e.target.value === "etf" ? "etf" : "equity",
+                        })
+                      }
+                    >
+                      <option value="equity">주식</option>
+                      <option value="etf">ETF</option>
+                    </select>
+                    <input
+                      aria-label={"가중치 " + (i + 1)}
+                      value={member.weight}
+                      disabled={draft.weighting_method === "equal"}
+                      onChange={(e) =>
+                        updateMember(i, { weight: e.target.value })
+                      }
+                    />
+                    <button
+                      aria-label={"종목 위로 이동 " + (i + 1)}
+                      disabled={busy || i === 0 || !!memberSearch.trim()}
+                      onClick={() => setDraft(moveGroupMember(draft, i, -1))}
+                    >
+                      ↑
+                    </button>
+                    <button
+                      aria-label={"종목 아래로 이동 " + (i + 1)}
+                      disabled={
+                        busy ||
+                        i === draft.members.length - 1 ||
+                        !!memberSearch.trim()
+                      }
+                      onClick={() => setDraft(moveGroupMember(draft, i, 1))}
+                    >
+                      ↓
+                    </button>
+                    <button
+                      aria-label={"종목 삭제 " + (i + 1)}
+                      disabled={busy}
+                      onClick={() =>
+                        setDraft({
+                          ...draft,
+                          members: draft.members.filter((_, j) => i !== j),
+                        })
+                      }
+                    >
+                      ×
+                    </button>
+                  </div>
+                ),
+            )}
+            <div className="strategy-toolbar">
               <button
-                aria-label={"종목 삭제 " + (i + 1)}
+                disabled={busy || draft.members.length >= 100}
                 onClick={() =>
                   setDraft({
                     ...draft,
-                    members: draft.members.filter((_, j) => i !== j),
+                    members: [
+                      ...draft.members,
+                      {
+                        instrument_id: newId("fixture:NEW") + ":equity",
+                        exchange: "XNYS",
+                        currency: "USD",
+                        instrument_type: "equity",
+                        weight: "1",
+                      },
+                    ],
                   })
                 }
               >
-                ×
+                종목 추가
+              </button>
+              <button disabled={busy} onClick={clone}>
+                복제
+              </button>
+              <button
+                disabled={busy || !!draftIssue}
+                onClick={() =>
+                  void act(async () => {
+                    const expected = saved?.data.version ?? 0;
+                    const result = await strategyRequest<GroupRecord>(
+                      "/groups/" + enc(draft.group_id),
+                      "PUT",
+                      {
+                        expected_version: expected,
+                        definition: { ...draft, version: expected + 1 },
+                      },
+                    );
+                    if (
+                      result.data.group_id !== draft.group_id ||
+                      result.data.version !== expected + 1 ||
+                      groupIssue(result.data) ||
+                      !/^[a-f0-9]{64}$/.test(result.checksum)
+                    )
+                      throw Error(
+                        "그룹 저장 응답의 ID 또는 버전이 일치하지 않습니다.",
+                      );
+                    load(result);
+                    await list();
+                  })
+                }
+              >
+                버전 저장
+              </button>
+              <button
+                disabled={!saved || busy}
+                onClick={() =>
+                  void act(async () => {
+                    if (
+                      !saved ||
+                      !window.confirm(
+                        "이 그룹을 보관 처리하시겠습니까? 참조 중이면 거부됩니다.",
+                      )
+                    )
+                      return;
+                    await strategyRequest(
+                      "/groups/" +
+                        enc(saved.data.group_id) +
+                        "?expected_version=" +
+                        saved.data.version,
+                      "DELETE",
+                    );
+                    fresh();
+                    await list();
+                  })
+                }
+              >
+                보관
               </button>
             </div>
-          ))}
-          <div className="strategy-toolbar">
-            <button
-              onClick={() =>
-                setDraft({
-                  ...draft,
-                  members: [
-                    ...draft.members,
-                    {
-                      instrument_id: "fixture:NEW:equity",
-                      exchange: "XNYS",
-                      currency: "USD",
-                      instrument_type: "equity",
-                      weight: "1",
-                    },
-                  ],
-                })
-              }
-            >
-              종목 추가
-            </button>
-            <button onClick={clone}>복제</button>
-            <button
-              disabled={busy}
-              onClick={() =>
-                void act(async () => {
-                  const expected = saved?.data.version ?? 0;
-                  const result = await strategyRequest<GroupRecord>(
-                    "/groups/" + enc(draft.group_id),
-                    "PUT",
-                    {
-                      expected_version: expected,
-                      definition: { ...draft, version: expected + 1 },
-                    },
-                  );
-                  load(result);
-                  await list();
-                })
-              }
-            >
-              버전 저장
-            </button>
-            <button
-              disabled={!saved || busy}
-              onClick={() =>
-                void act(async () => {
-                  if (
-                    !saved ||
-                    !window.confirm(
-                      "이 그룹을 보관 처리하시겠습니까? 참조 중이면 거부됩니다.",
-                    )
-                  )
-                    return;
-                  await strategyRequest(
-                    "/groups/" +
-                      enc(saved.data.group_id) +
-                      "?expected_version=" +
-                      saved.data.version,
-                    "DELETE",
-                  );
-                  fresh();
-                  await list();
-                })
-              }
-            >
-              보관
-            </button>
-          </div>
-          <label>
-            JSON 가져오기 / 내보내기
-            <textarea
-              rows={5}
-              value={json}
-              onChange={(e) => setJson(e.target.value)}
-            />
-          </label>
-          <div className="strategy-toolbar">
-            <button onClick={() => setJson(pretty(draft))}>
-              JSON 내보내기
-            </button>
-            <button
-              onClick={() => {
-                try {
-                  const parsed = JSON.parse(json) as StockGroup;
-                  if (
-                    parsed.schema_version !== 1 ||
-                    typeof parsed.name !== "string" ||
-                    !Array.isArray(parsed.members) ||
-                    !Array.isArray(parsed.tags) ||
-                    parsed.members.some(
-                      (m) =>
-                        !m ||
-                        typeof m.instrument_id !== "string" ||
-                        typeof m.weight !== "string",
-                    )
-                  )
-                    throw Error("그룹 JSON 구조 오류");
-                  setDraft({ ...parsed, group_id: newId("group"), version: 1 });
-                  setSaved(null);
-                  setMetrics(null);
-                } catch (e) {
-                  setError(message(e));
-                }
-              }}
-            >
-              새 그룹으로 가져오기
-            </button>
-          </div>
+            {draftIssue && <small role="alert">{draftIssue}</small>}
+            <label>
+              JSON 가져오기 / 내보내기
+              <textarea
+                aria-label="JSON 가져오기 / 내보내기"
+                rows={5}
+                value={json}
+                onChange={(e) => setJson(e.target.value)}
+              />
+            </label>
+            <div className="strategy-toolbar">
+              <button onClick={() => setJson(pretty(draft))}>
+                JSON 내보내기
+              </button>
+              <button
+                disabled={busy}
+                onClick={() => {
+                  try {
+                    const parsed: unknown = JSON.parse(json);
+                    const issue = groupIssue(parsed);
+                    if (issue) throw Error(issue);
+                    previewRevision.current.value++;
+                    setMemberSearch("");
+                    setSample("");
+                    setDraft({
+                      ...(parsed as StockGroup),
+                      group_id: newId("group"),
+                      version: 1,
+                    });
+                    setSaved(null);
+                    setMetrics(null);
+                  } catch (e) {
+                    setError(message(e));
+                  }
+                }}
+              >
+                새 그룹으로 가져오기
+              </button>
+            </div>
+          </fieldset>
         </section>
       </div>
       <section className="panel strategy-stack">
@@ -511,12 +593,23 @@ export function GroupsPage() {
           저장된 버전과 명시적으로 제공한 합성 가격만 사용합니다. 실제 시장
           데이터가 아닙니다.
         </p>
+        {saved && (
+          <p>
+            계산 대상: {saved.data.name} v{saved.data.version} · 편집 중인
+            미저장 구성은 계산에 반영하지 않습니다.
+          </p>
+        )}
         <div className="strategy-toolbar">
           <label>
             비교 그룹 (합성 예제)
             <select
               value={benchmarkId}
-              onChange={(e) => setBenchmarkId(e.target.value)}
+              onChange={(e) => {
+                previewRevision.current.value++;
+                setBenchmarkId(e.target.value);
+                setSample("");
+                setMetrics(null);
+              }}
             >
               <option value="">선택 안 함</option>
               {items
@@ -535,14 +628,22 @@ export function GroupsPage() {
             disabled={!saved || busy || !sample}
             onClick={() =>
               void act(async () => {
-                if (saved)
-                  setMetrics(
-                    await strategyRequest<GroupSnapshot>(
-                      "/groups/" + enc(saved.data.group_id) + "/aggregate",
-                      "POST",
-                      JSON.parse(sample),
-                    ),
+                if (!saved) return;
+                const revision = ++previewRevision.current.value;
+                setMetrics(null);
+                try {
+                  const input = aggregateInput(saved, sample);
+                  const result = await strategyRequest<GroupSnapshot>(
+                    "/groups/" + enc(saved.data.group_id) + "/aggregate",
+                    "POST",
+                    input,
                   );
+                  if (revision !== previewRevision.current.value) return;
+                  assertAggregateResult(saved, input, result);
+                  setMetrics(result);
+                } catch (e) {
+                  if (revision === previewRevision.current.value) throw e;
+                }
               })
             }
           >
@@ -553,14 +654,18 @@ export function GroupsPage() {
           aria-label="합성 그룹 입력 JSON"
           rows={6}
           value={sample}
-          onChange={(e) => setSample(e.target.value)}
+          onChange={(e) => {
+            previewRevision.current.value++;
+            setMetrics(null);
+            setSample(e.target.value);
+          }}
         />
         {metrics && (
           <>
             <p>
               품질: {metrics.quality} · {metrics.valid_count}/
-              {metrics.total_count} · coverage {metrics.coverage}% ·{" "}
-              {metrics.reason ?? "유효"}
+              {metrics.total_count} · coverage {metrics.coverage}% · 가중치
+              coverage {metrics.weight_coverage}% · {metrics.reason ?? "유효"}
             </p>
             <div className="strategy-metrics">
               {Object.entries(metrics.metrics).map(([key, value]) => (

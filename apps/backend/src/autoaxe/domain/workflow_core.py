@@ -969,9 +969,13 @@ def evaluate_group(
     old: Memory,
     groups: dict[tuple[str, int], StockGroup],
     frames: dict[tuple[str, int], GroupFrame],
+    *,
+    gap: bool = False,
 ) -> tuple[NodeResult, Memory]:
     cfg = node.config
     first = group_snapshot(cfg, cfg.freshness_seconds, groups, frames)
+    if gap and not (isinstance(node, GroupNode) and node.config.metric == "GROUP_RETURN_SPEED"):
+        old = Memory()
     if isinstance(node, GroupMemberNode):
         mc = node.config
         group = groups.get((mc.group_id, mc.group_version))
@@ -1048,6 +1052,8 @@ def evaluate_group(
         # baseline reset. An invalid frame must not become the next reference.
         if old.group_snapshot is not None and speed_observation_conflict(first, old.group_snapshot):
             return sample_condition(gc, None, (), old)
+        if gap:
+            old = Memory()
         old = baseline_memory(old, first_baselines)
         # Use source timestamps, not evaluation frequency, and only distinct
         # complete observations. Never move the baseline on an identical frame.
@@ -1196,6 +1202,7 @@ def evaluate(
     *,
     invocation_trace: dict[tuple[str, ...], EvaluationResult] | None = None,
     invocation_path: tuple[str, ...] = (),
+    discontinuity_out: set[str] | None = None,
 ) -> EvaluationResult:
     if isinstance(event, CommittedSequenceEvaluation) and (
         not supports_committed_sequence(graph)
@@ -1681,7 +1688,30 @@ def evaluate(
                     now,
                 )
             else:
-                results[i], memory[i] = evaluate_group(node, old, group_defs, frames)
+                gap = session_crossed
+                for pin in group_pins(node):
+                    group_key = (pin.group_id, pin.group_version)
+                    current_frame = frames.get(group_key)
+                    if current_frame is None:
+                        continue
+                    gap |= any(
+                        (now - prior_mark[0]).total_seconds() > current_frame.policy.max_age_seconds
+                        for sample in current_frame.samples
+                        if (
+                            prior_mark := state.watermarks.get(
+                                canonical_sha256(["group", *group_key, sample.instrument_id])
+                            )
+                        )
+                        is not None
+                    )
+                if old.group_snapshot is not None:
+                    gap |= any(
+                        (now - stamp).total_seconds() > old.group_snapshot.policy.max_age_seconds
+                        for stamp in old.group_snapshot.source_times.values()
+                    )
+                results[i], memory[i] = evaluate_group(node, old, group_defs, frames, gap=gap)
+                if gap or results[i].effective == Truth.UNKNOWN:
+                    discontinuous.add(i)
         elif isinstance(node, LoopNode):
             loop_cfg = node.config
             child = workflow_defs[(loop_cfg.workflow_id, loop_cfg.workflow_version)]
@@ -1773,6 +1803,7 @@ def evaluate(
                     "observations": tuple(o for o in obs.values() if o.series_id in child_series),
                     "snapshots": tuple(s for k, s in mixed_groups.items() if k in child_groups),
                 }
+            child_discontinuous: set[str] = set()
             evaluated = evaluate(
                 child,
                 child_state,
@@ -1781,6 +1812,7 @@ def evaluate(
                 workflow_defs,
                 invocation_trace=invocation_trace,
                 invocation_path=(*invocation_path, i),
+                discontinuity_out=child_discontinuous,
             )
             if invocation_trace is not None:
                 invocation_trace[(*invocation_path, i)] = evaluated
@@ -1788,6 +1820,11 @@ def evaluate(
             child_quality[i] = evaluated.source_quality_ok
             result_id = next(n.node_id for n in child.nodes if n.node_type == "condition_result")
             result = evaluated.nodes[result_id]
+            if (
+                result_id in child_discontinuous
+                or evaluated.state.reset_epoch != child_state.reset_epoch
+            ):
+                discontinuous.add(i)
             results[i] = result.model_copy(update={"reason": "child:" + result.reason})
         elif isinstance(node, SwitchNode):
             selected_port = "default"
@@ -2116,6 +2153,8 @@ def evaluate(
             record(i, Truth.UNKNOWN, "refresh_rearm_required", prior.input_refs)
     if stopped:
         pending.clear()
+    if discontinuity_out is not None:
+        discontinuity_out.update(discontinuous)
     return EvaluationResult(
         state=state.model_copy(
             update={

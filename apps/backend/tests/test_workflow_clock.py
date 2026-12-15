@@ -3,7 +3,7 @@
 from datetime import timedelta
 
 import pytest
-from test_workflow_core import NOW, edge, event, graph_data, node
+from test_workflow_core import NOW, edge, event, graph_data, nested_wait_graph, node
 
 from autoaxe.domain.workflow_clock import clock_transition, next_due
 from autoaxe.domain.workflow_core import Graph, RunState, Truth, evaluate
@@ -149,3 +149,66 @@ def test_fixture_clock_live_latch_barrier(activation):
         expired = clock_transition(graph, completed.state, NOW + timedelta(seconds=30))
         assert expired.state.memory["l2"].hits == 0
         assert expired.state.memory["wait"].since is None
+
+
+@pytest.mark.parametrize("parent_latch", [False, True])
+def test_nested_child_clock_expiry_parent_continuity(parent_latch):
+    graph, workflows = nested_wait_graph(parent_latch=parent_latch)
+    first = evaluate(graph, RunState(run_id="clock"), event(0), workflows=workflows)
+    state = evaluate(graph, first.state, event(1, signal="9"), workflows=workflows).state
+    saved = RunState.model_validate_json(state.model_dump_json())
+    deadline = NOW + timedelta(seconds=10)
+    assert next_due(saved, graph, workflows=workflows) == deadline
+    tick = clock_transition(graph, saved, deadline, workflows=workflows)
+    child = tick.state.children["child"]
+    assert child.memory["l"].hits == 0 and child.memory["l"].expires is None
+    assert child.memory["l"].armed
+    assert tick.state.memory["wait"].since == (NOW if parent_latch else None)
+    assert not tick.refresh_requests and not tick.new_intents
+    assert all(n.effective == Truth.UNEVALUATED for n in tick.nodes.values())
+    restored = RunState.model_validate_json(tick.state.model_dump_json())
+    recovered = evaluate(graph, restored, event(11), workflows=workflows)
+    assert recovered.nodes["wait"].effective == (Truth.TRUE if parent_latch else Truth.FALSE)
+    assert recovered.state.children["child"].memory["l"].hits == 1
+
+
+def test_nested_child_clock_deep_reset_and_pinned_definitions():
+    parent, workflows = nested_wait_graph()
+    leaf = next(iter(workflows.values()))
+    raw = parent.model_dump(mode="json")
+    raw["reset_policy"]["business_days"] = 5
+    middle = Graph.model_validate({**raw, "workflow_id": "middle"})
+    raw["nodes"] = [
+        node(
+            "child",
+            "workflow_condition",
+            workflow_id=middle.workflow_id,
+            workflow_version=middle.workflow_version,
+            approval_hash=middle.approval_hash(),
+        )
+        if n["node_id"] == "child"
+        else n
+        for n in raw["nodes"]
+    ]
+    parent = Graph.model_validate(raw)
+    workflows[(middle.workflow_id, middle.workflow_version)] = middle
+    start = 3 * 3600 - 10
+    first = evaluate(parent, RunState(run_id="clock"), event(start), workflows=workflows)
+    saved = RunState.model_validate_json(first.state.model_dump_json())
+    close = NOW + timedelta(hours=3)
+    assert next_due(saved, parent, workflows=workflows) == close
+    with pytest.raises(ValueError, match="missing or mismatched child"):
+        next_due(saved, parent)
+    bad = dict(workflows)
+    bad[(leaf.workflow_id, leaf.workflow_version)] = leaf.model_copy(update={"name": "tampered"})
+    with pytest.raises(ValueError, match="missing or mismatched child"):
+        clock_transition(parent, saved, close, workflows=bad)
+    reset = clock_transition(parent, saved, close, workflows=workflows)
+    assert reset.state.reset_epoch == 0
+    middle_state = reset.state.children["child"]
+    assert middle_state.reset_epoch == 0
+    leaf_state = middle_state.children["child"]
+    assert leaf_state.reset_epoch == 1 and not leaf_state.memory
+    assert reset.state.memory["wait"].since is None
+    assert not reset.refresh_requests and not reset.new_intents
+    assert next_due(reset.state, parent, workflows=workflows) == leaf_state.cycle.last_close

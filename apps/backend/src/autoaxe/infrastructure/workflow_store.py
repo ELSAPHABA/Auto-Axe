@@ -473,16 +473,16 @@ def reserve_run(
     if graph.approval_hash() != approval_hash:
         raise Conflict("run approval hash mismatch")
     children = _children(conn, owner, graph)
-    refs = {
-        (pin.group_id, pin.group_version)
-        for g in (graph, *children)
-        for n in g.nodes
-        for pin in group_pins(n)
+    pins = [pin for g in (graph, *children) for n in g.nodes for pin in group_pins(n)]
+    refs = {(pin.group_id, pin.group_version) for pin in pins}
+    groups = {
+        (gid, gv): cast(StockGroup, get_definition(conn, owner, "group", gid, gv))
+        for gid, gv in sorted(refs)
     }
-    groups = tuple(
-        cast(StockGroup, get_definition(conn, owner, "group", gid, gv)) for gid, gv in sorted(refs)
-    )
-    payload = Imported(graph=graph, groups=groups, children=children)
+    for pin in pins:
+        if groups[(pin.group_id, pin.group_version)].checksum() != pin.group_checksum:
+            raise Conflict("group reference checksum mismatch")
+    payload = Imported(graph=graph, groups=tuple(groups.values()), children=children)
     value = payload.model_dump(mode="json")
     conn.execute(
         """INSERT INTO control.run_imports
@@ -675,13 +675,22 @@ def enable_clock(
     conn.execute(
         "INSERT INTO workflow.clock_schedules(run_id,auth_version,status,next_due) "
         "VALUES (%s,%s,'active',%s)",
-        (run_id, auth_version, next_due(state, payload.graph) or now),
+        (
+            run_id,
+            auth_version,
+            next_due(
+                state,
+                payload.graph,
+                workflows={(g.workflow_id, g.workflow_version): g for g in payload.children},
+            )
+            or now,
+        ),
     )
     return clock_status(conn, owner, run_id, digest)
 
 
 def _reschedule_clock(
-    conn: Connection[Any], state: RunState, graph: Graph, *, tick: bool = False
+    conn: Connection[Any], state: RunState, payload: Imported, *, tick: bool = False
 ) -> None:
     # The run lock precedes the schedule lock everywhere except short claims,
     # which never lock a run. Manual transitions invalidate an outstanding lease.
@@ -692,7 +701,11 @@ def _reschedule_clock(
         "WHERE run_id=%s AND status='active'",
         (
             "stopped" if state.stopped else "active",
-            next_due(state, graph),
+            next_due(
+                state,
+                payload.graph,
+                workflows={(g.workflow_id, g.workflow_version): g for g in payload.children},
+            ),
             "run_stopped" if state.stopped else None,
             tick,
             state.evaluation_at,
@@ -785,7 +798,12 @@ def consume_clock(conn: Connection[Any], lease: ClockLease, *, authorized: bool)
         reason = "evaluation_capacity"
     else:
         try:
-            result = clock_transition(payload.graph, state, now)
+            result = clock_transition(
+                payload.graph,
+                state,
+                now,
+                workflows={(g.workflow_id, g.workflow_version): g for g in payload.children},
+            )
         except ValueError:
             reason = "clock_or_calendar_invalid"
     if reason is not None:
@@ -806,7 +824,7 @@ def consume_clock(conn: Connection[Any], lease: ClockLease, *, authorized: bool)
     _persist_result(conn, state, event, result)
     if db_now(conn) >= row[5]:
         raise ClockLeaseLost("clock lease expired before commit")
-    _reschedule_clock(conn, result.state, payload.graph, tick=True)
+    _reschedule_clock(conn, result.state, payload, tick=True)
     return clock_status(conn, lease.owner, lease.run_id, lease.digest)
 
 
@@ -1094,7 +1112,7 @@ def commit_evaluation(
     _check_wall_input(conn, state, payload.graph, event, auth_version)
     if result.state.stopped:
         _cancel_inbox(conn, run_id, inbox_lease.event_id if inbox_lease else None)
-    _reschedule_clock(conn, result.state, payload.graph)
+    _reschedule_clock(conn, result.state, payload)
     return result
 
 

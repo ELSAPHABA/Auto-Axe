@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import type { Graph } from "../src/strategy-api";
+import type { Graph, GroupRecord, StockGroup } from "../src/strategy-api";
 
 test("Phase 3 group and graph editing fixture UI", async ({ page }) => {
   await page.route("**/api/v1/auth/session", (route) =>
@@ -146,4 +146,176 @@ test("multi-selection copies internal wiring, deletes atomically and undoes move
   expect(moved.presentation).not.toEqual(original.presentation);
   await page.getByRole("button", { name: "실행 취소", exact: true }).click();
   expect((await readDraft()).presentation).toEqual(original.presentation);
+});
+
+test("group editing validates weights, reorders members and rejects stale aggregate responses", async ({
+  page,
+}) => {
+  const record: GroupRecord = {
+    checksum: "a".repeat(64),
+    data: {
+      schema_version: 1,
+      group_id: "fixture-group",
+      version: 2,
+      name: "Pinned group",
+      description: "",
+      tags: [],
+      weighting_method: "fixed",
+      members: [
+        {
+          instrument_id: "XNAS:NVDA:equity",
+          exchange: "XNAS",
+          currency: "USD",
+          instrument_type: "equity",
+          weight: "1",
+        },
+        {
+          instrument_id: "ARCX:QLD:etf",
+          exchange: "ARCX",
+          currency: "USD",
+          instrument_type: "etf",
+          weight: "2",
+        },
+      ],
+    },
+  };
+  await page.route("**/api/v1/auth/session", (r) =>
+    r.fulfill({ status: 401, json: {} }),
+  );
+  await page.route("**/api/v1/strategy/**", (r) =>
+    r.fulfill({ json: { data: [], next_cursor: null } }),
+  );
+  await page.route("**/api/v1/strategy/groups", (r) =>
+    r.fulfill({ json: { data: [record], next_cursor: null } }),
+  );
+  // This is an entirely mocked HTTP preview, not an authenticated HTTPS
+  // roundtrip. Inject only the fixture cookie accessor; production cookie
+  // and CSRF enforcement are exercised by the separate actual HTTPS test.
+  await page.addInitScript(() => {
+    Object.defineProperty(document, "cookie", {
+      configurable: true,
+      get: () => "__Host-autoaxe-csrf=fixture-test",
+    });
+  });
+  await page.goto("/groups");
+  await page.getByRole("button", { name: /Pinned group · v2/ }).click();
+  await page.getByRole("button", { name: "종목 위로 이동 2" }).click();
+  expect(await page.getByLabel("종목 ID 1", { exact: true }).inputValue()).toBe(
+    "ARCX:QLD:etf",
+  );
+  await page.getByLabel("구성종목 검색").fill("NVDA");
+  await expect(page.getByLabel("종목 ID 1", { exact: true })).toHaveCount(0);
+  await expect(page.getByLabel("종목 ID 2", { exact: true })).toHaveValue(
+    "XNAS:NVDA:equity",
+  );
+  await page.getByLabel("구성종목 검색").fill("");
+  await page.getByLabel("가중치 1").fill("1000000000000.0000000001");
+  await expect(
+    page.getByRole("button", { name: "버전 저장", exact: true }),
+  ).toBeDisabled();
+  await page.getByLabel("가중치 1").fill("2");
+  await expect(
+    page.getByRole("button", { name: "버전 저장", exact: true }),
+  ).toBeEnabled();
+  await page
+    .getByRole("button", { name: "JSON 내보내기", exact: true })
+    .click();
+  const exported = JSON.parse(
+    await page
+      .getByLabel("JSON 가져오기 / 내보내기", { exact: true })
+      .inputValue(),
+  ) as StockGroup;
+  expect(exported.members.map((m) => m.instrument_id)).toEqual([
+    "ARCX:QLD:etf",
+    "XNAS:NVDA:equity",
+  ]);
+  await page.getByRole("button", { name: "예제 입력 생성" }).click();
+  const sample = page.getByLabel("합성 그룹 입력 JSON");
+  const body = JSON.parse(await sample.inputValue());
+  expect(
+    body.samples.map((m: { instrument_id: string }) => m.instrument_id),
+  ).toEqual(record.data.members.map((m) => m.instrument_id));
+  const response = {
+    group_id: record.data.group_id,
+    version: 2,
+    group_checksum: record.checksum,
+    policy_checksum: "b".repeat(64),
+    policy: {
+      ...body.policy,
+      adjustment: "unadjusted",
+      max_age_seconds: 60,
+      max_skew_seconds: 5,
+      partial: false,
+      min_count: 1,
+      min_coverage: "100",
+      min_weight_coverage: "100",
+      epsilon: "0",
+      threshold: "0",
+      threshold_operator: "GTE",
+    },
+    quality: "fixture",
+    reason: null,
+    valid_count: 2,
+    total_count: 2,
+    coverage: "100",
+    weight_coverage: "100",
+    excluded: {},
+    input_refs: {},
+    returns: {},
+    metrics: { GROUP_AVG_RETURN: "1" },
+  };
+  let release: () => void = () => {};
+  const delayed = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let requested: () => void = () => {};
+  const started = new Promise<void>((resolve) => {
+    requested = resolve;
+  });
+  await page.route(
+    "**/api/v1/strategy/groups/fixture-group/aggregate",
+    async (route) => {
+      expect(route.request().headers()["x-csrf-token"]).toBe("fixture-test");
+      requested();
+      await delayed;
+      await route.fulfill({ json: response });
+    },
+    { times: 1 },
+  );
+  const calculate = page.getByRole("button", { name: "계산", exact: true });
+  await calculate.click();
+  await started;
+  await sample.fill(
+    JSON.stringify({
+      ...body,
+      policy: { ...body.policy, max_age_seconds: 120 },
+    }),
+  );
+  release();
+  await expect(calculate).toBeEnabled();
+  await expect(page.getByText(/품질: fixture/)).toHaveCount(0);
+  await sample.fill(JSON.stringify(body));
+  await page.route(
+    "**/api/v1/strategy/groups/fixture-group/aggregate",
+    (r) => r.fulfill({ json: { ...response, version: 1 } }),
+    { times: 1 },
+  );
+  await calculate.click();
+  await expect(
+    page.getByText("합성 그룹 응답의 버전 또는 평가 정책이 일치하지 않습니다."),
+  ).toBeVisible();
+  await expect(page.getByText(/품질: fixture/)).toHaveCount(0);
+  await page.route(
+    "**/api/v1/strategy/groups/fixture-group/aggregate",
+    (r) => r.fulfill({ json: response }),
+    { times: 1 },
+  );
+  await calculate.click();
+  await expect(page.getByText(/품질: fixture/)).toBeVisible();
+  await sample.fill(JSON.stringify({ ...body, version: 1 }));
+  await expect(page.getByText(/품질: fixture/)).toHaveCount(0);
+  await calculate.click();
+  await expect(
+    page.getByText("합성 입력은 현재 저장된 그룹 버전과 일치해야 합니다."),
+  ).toBeVisible();
 });
