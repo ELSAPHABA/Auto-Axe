@@ -37,6 +37,11 @@ def main() -> None:
         default=[],
         help="opt in to fixed official indices for the selected sources; never promotes data",
     )
+    parser.add_argument(
+        "--recheck-revisions",
+        action="store_true",
+        help="revisit one known indexed URL when no new document is available; review only",
+    )
     args = parser.parse_args()
     dsn = os.getenv("AUTOAXE_MARKET_RUNTIME_DSN")
     if not args.execute_approved or not dsn:
@@ -46,6 +51,8 @@ def main() -> None:
     automatic = set(args.discover)
     if not automatic <= set(args.sources):
         parser.error("discovery sources must be selected in --sources")
+    if args.recheck_revisions and not automatic:
+        parser.error("revision recheck requires --discover")
     requested = set(args.sources).intersection(NEW_SOURCES) - automatic
     plan = {}
     if requested or args.policy_plan:
@@ -87,6 +94,7 @@ def main() -> None:
                         policy_plan=plan.get(source, ()),
                         ir_plan=ir_plan if source == "nvda_ir" else (),
                         automatic=source in automatic,
+                        recheck_revisions=args.recheck_revisions and source in automatic,
                     )
                     status = result.capture.parse_status if result.capture else "no_new_document"
                     print(f"{source}: {status}", flush=True)

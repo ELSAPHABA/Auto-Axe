@@ -1,5 +1,20 @@
 # Phase 2 최종 검수 — P2-R15 (2026-12-12 KST)
 
+**2026-12-15 실제 source 감사 최신 판정:** [source/revision 세션](../../.ai-context/phases/phase-02/2026-12-15-P2-R15-source-audit-revisions.md). Fed 실제 index48 및 body identity 수정 후 실제 pass; ECB 실제 RSS15/정책0 → strict valid-empty 수정 후 pass(실제 body 미실측); NVIDIA 실제 RSS20/실적1/body pass; BoE 실제 기존302 및 별도 공식 list200/정적 canonical 링크0, 자동 탐색 BLOCKED. 9 read-only public GET, 권리/저장/운영 승인 아님. 선택적 --recheck-revisions, migration0076, 4-source 실제 폐기 PG17 synthetic A→B→B→A/round-robin/revoke/오류/검수 경계 1/1; Backend952/10 skip/89 deselected, static453/mypy190/schema, Web99/5 fixture Chromium. 기존 scoped UI/History/명시 URL 유지. 현재 목록 밖/동일 hash 재게시 chronology/전체 정정 coverage 미지원; 실제 공급원 원문 및 권리, BoE official machine-readable 날짜 계약, 실제 ECB 결정문, 날짜 고정된 CME/OCC/Cboe 계약 근거 별도. R15 OPEN/Phase2 VALIDATION_PENDING, Pool NO-GO/default Direct, 시간 이관6개 유지. 기존 하단 행은 이전 당시 상태로 보존.
+
+| 최신 전체 요구 대조 | 이번 추가 증거 / 별도 미충족 |
+|---|---|
+| P2.1 인증/SEC | 기존 격리 기능 유지; 실제 IdP/edge/TLS/secret/운영 revoke/복구 별도 |
+| P2.2 주식/ETF | 기존 기능·합성 증거 유지; 실제 정규장 NVDA/QLD transport Phase3, 실제 원본/권리 별도 |
+| P2.3 경제/정책 | Fed 표본 통과, ECB 정상 빈 RSS, BoE actual blocked; 실제 발표/발효/vintage/권리·ECB body 별도 |
+| P2.4 일정/가이던스/만기 | NVIDIA 실제 표본 + 4 source recheck 합성, 기존 review/expiry 계약; 실제 날짜별 SSF/AM/PM/settlement 및 권리 검수 별도 |
+| P2.5 격리 scraper | 기존 mTLS/lease/nonce/권한 증거 유지, 실제 network zone/egress/DNS/TLS 별도 |
+| P2.6 산업/심리 | 기존 source별 실제/합성/검수 범위 유지, 미확인 실제 DOM/권리/운영 별도 |
+| P2.7 대시보드 | 이전 History/ratio/options 등 유지, 전체 Web99/fixture5 회귀; 실제 공급원 데이터 저장/전체 UI 종단 승인 별도 |
+| P2.8 SSE | 기존 current grant/reconnect/gap/refresh 유지, 장시간/부하/실제 플랫폼 P2-DEFER 및 운영 gate |
+
+이번 확인된 구현 격차와 합성 회귀의 통과만 인정; 실제 공급원/운영 및 별도 Linux 이관 검증을 합쳐 완료로 간주하지 않는다. 104logical/91physical(합성 포함)/90 nonfixture physical/24 dedicated logical 기존 범위 보존. 최종 회귀 및 publication 정확한 증거는 세션 기록.
+
 **2026-12-15 최신 후속 — 공식 문서 자동 탐색·잔여 UI:** FR-211/303/305/306 네 공식 index opt-in, 기존 explicit/BOJ/SEC 및 독립 review/PIT 유지. 실제 격리 PG17 합성 통합1/1, 기존 관련 통합4개 최초3 pass/1 fail(R15-B 시각/권한 guard), 시험용 DB clock 통일 후 같은 R15-B 1/1 pass; 최초 원인은 소급 미입증. P2.7 상품별 비율·상세 독립 switch, Binance Options snapshot-pinned page, 정책 evidence/available_at 표시 보완. Backend940 pass/10 skip/89 deselected, static/schema, Web99/15 files/build/fixture Chromium5/5. 실제 provider index/layout·권리·정정 자동 추적·전체 운영/플랫폼 검증은 별도, R15 formal OPEN/Phase2 VALIDATION_PENDING/Pool NO-GO/Direct default. [상세 세션](../../.ai-context/phases/phase-02/2026-12-15-P2-R15-document-discovery.md).
 
 ### 최신 P2.1~P2.8 대조 (2026-12-15)

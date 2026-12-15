@@ -99,6 +99,8 @@ python docs/examples/realtime_collector.py sec-8k --interval 90
 - 일본은행 What's New: `https://www.boj.or.jp/en/rss/whatsnew.xml`
 - ECB 보도자료: `https://www.ecb.europa.eu/rss/press.html`
 
+2026-12-15 공개 응답 감사: NVIDIA press RSS20개 중 실적 발표 canonical 후보1개와 실제 해당 HTML identity 표본 통과; ECB press RSS15개 중 결정문0개인 정상 feed를 확인. 이 두 rolling RSS는 전체 이력이나 정정/공시 부재의 증거가 아니며, 운영 권리 및 source별 cadence 검토가 별도이다. 실제 backend의 승인형 --discover/--recheck-revisions는 기존 6h source slot 및 독립 검수 inbox만 사용한다. 아래 예제 스크립트를 운영 승인이나 원문 수집 허가의 대용으로 사용하지 않는다. [세션](../../.ai-context/phases/phase-02/2026-12-15-P2-R15-source-audit-revisions.md).
+
 위 공식 RSS는 다음 명령으로 직접 감시할 수 있다.
 
 ```bash

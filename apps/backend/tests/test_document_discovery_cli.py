@@ -26,6 +26,7 @@ def invoke(monkeypatch, args, scan):
         ["--execute-approved", "--sources", "fed"],
         ["--execute-approved", "--sources", "nvda_ir"],
         ["--execute-approved", "--sources", "boj", "--discover", "boj"],
+        ["--execute-approved", "--sources", "boj", "--recheck-revisions"],
     ],
 )
 def test_invalid_discovery_selection_has_no_io(monkeypatch, args):
@@ -106,3 +107,27 @@ def test_legacy_unavailable_exit_behavior_unchanged(monkeypatch, capsys):
 
     invoke(monkeypatch, ["--execute-approved", "--sources", "boj"], scan)
     assert capsys.readouterr().out.strip() == "boj: not_due_or_unavailable"
+
+
+def test_revision_recheck_only_applies_to_selected_automatic_sources(monkeypatch):
+    calls = {}
+
+    def scan(dsn, client, source, **kwargs):
+        calls[source] = kwargs
+        return Scan("2025", None)
+
+    invoke(
+        monkeypatch,
+        [
+            "--execute-approved",
+            "--sources",
+            "boj",
+            "fed",
+            "--discover",
+            "fed",
+            "--recheck-revisions",
+        ],
+        scan,
+    )
+    assert calls["fed"]["automatic"] and calls["fed"]["recheck_revisions"]
+    assert not calls["boj"]["automatic"] and not calls["boj"]["recheck_revisions"]

@@ -1,5 +1,13 @@
 # Phase 2 트러블슈팅
 
+## TS-02-165 — 실제 공식 문서 layout 및 보도자료 빈 feed (2026-12-15)
+
+- Fed 공식 calendar 실제48 후보, 실제 statement 첫1500자 navigation으로 identity 실패. 유일한 정확한 standalone 제목/인접 명시 날짜/후속 rate marker로 수정, 실제 동일 두 번째 응답에서 old false/new true. Fed 두 raw SHA 차이, Last-Modified/length 동일로 의미 정정 증거 아님. ECB actual RSS15/0 정책 후보, 정상 nonempty RSS2의 무관 항목만 있을 때 empty tuple 허용, malformed/empty channel/인식한 유형과 URL 불일치는 차단; 실제 재검증 pass. BoE old302 /error/404.html, distinct official list200/163 anchors0 candidate, 실제 discovery blocked; 발행일→회의 종료일 추정 금지, endpoint 교체/리디렉션 추적 없음. NVIDIA RSS20→1 canonical body actual pass, 기존 parser 유지. [수치·해시·조건](../../.ai-context/phases/phase-02/2026-12-15-P2-R15-source-audit-revisions.md). 실제 수집/저장 권리 미승인.
+
+## TS-02-166 — 동일 URL 재확인 중복·cursor 및 fixture interval (2026-12-15)
+
+- 기존 new-only scan은 동일 URL 정정을 재수집하지 않음. --recheck-revisions opt-in, current index 내 known URL 순환, 기존 source slot/circuit/current grant, migration0076 source-scoped full URL hash cursor, raw hash 동일 historical duplicate, 변경본 independent review_required만. 실패·revoke cursor/inbox 불변; A→B→A occurrence 별도 chronology는 아님. 실제 Fed raw bytes variation에도 의미 정정 추정 금지. 최초 확장 PG fixture 정확한 예약 delta=6h assert에서 6h+1µs 실패(별도 clock_timestamp SQL); test-only delta≥6h 및≤6h+100ms로 수정, 동일 전체 fixture session4243 1 pass91.93s, runtime cadence/guard/시간 기준 불변. 최초 in-progress Ruff E501 수정. [증거](../../.ai-context/phases/phase-02/2026-12-15-P2-R15-source-audit-revisions.md). 시간/Pool 최종 이관6개 유지.
+
 ## TS-02-163 — 공식 문서 discovery/부분 실패 및 Phase2 잔여 UI (2026-12-15)
 
 - 자동 신규 문서 발견은 고정 공식 index4개 및 정확한 URL/종류/명시 날짜·본문 근거, current grant의 양방향 중복/충돌, RSS2/DTD 금지, existing 6h reservation/permit/circuit/inbox만 사용. 잘못된 index/본문, HTTP429/403/redirect, revoke/rotation 시 저장/승격 차단. --discover one-shot 일부 실패 후 나머지 source 계속 검사하고 exit1, legacy explicit 동작 유지. 실제 PG17 합성 four-source 1/1, Fed/IR review/PIT 통과. 최신 unseen 문서 실패 시 같은 slot 우회 없음(뒤 후보 지연 가능), 실제 index layout/coverage 및 same-URL 자동 정정은 미검증/미구현. Initial Ruff I001/E501/B023 수정; ratio 제품/품질 fence, options pinned paging, available_at/proof 표시. Frontend test TS2353 ByRoleOptions exact→동일 이름 regex 수정 후 전체99/Chromium5 pass. [상세 로그](../../.ai-context/phases/phase-02/2026-12-15-P2-R15-document-discovery.md).

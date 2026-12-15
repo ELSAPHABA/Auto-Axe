@@ -128,8 +128,7 @@ def test_ecb_rss_exact_document_identity_and_no_publication_timestamp_inference(
     raw = rss(
         ("Monetary policy decisions", ECB),
         ("Monetary policy decisions", ECB),
-        ("Speech", ECB.replace("251218", "251217")),
-        ("Monetary policy decisions", ECB.replace("2025/html", "2024/html")),
+        ("Speech", "https://www.ecb.europa.eu/press/key/date/2025/html/example.en.html"),
     )
     assert parse_policy_index("ecb", raw, NOW) == ((date(2025, 12, 18), ECB),)
     with pytest.raises(ValueError, match="conflicting"):
@@ -143,6 +142,27 @@ def test_ecb_rss_exact_document_identity_and_no_publication_timestamp_inference(
         )
 
 
+def test_ecb_valid_general_press_feed_can_have_no_decision_items():
+    # A short rolling press feed need not include the last monetary decision.
+    raw = rss(("Speech", "https://www.ecb.europa.eu/press/key/date/2025/html/example.en.html"))
+    assert parse_policy_index("ecb", raw, NOW) == ()
+
+
+@pytest.mark.parametrize(
+    ("title", "url"),
+    [
+        ("Speech", ECB),
+        ("Monetary policy decisions", ECB.replace("2025/html", "2024/html")),
+        ("Monetary policy decisions", ECB.replace("www.ecb.europa.eu", "evil.test")),
+        ("Monetary policy decisions", ECB + "?x=1"),
+        ("Monetary policy decisions", "not-a-document"),
+    ],
+)
+def test_ecb_recognized_decision_identity_mismatch_is_not_successful_empty_feed(title, url):
+    with pytest.raises(ValueError, match="identity mismatch"):
+        parse_policy_index("ecb", rss((title, url)), NOW)
+
+
 @pytest.mark.parametrize(
     "raw",
     [
@@ -151,6 +171,9 @@ def test_ecb_rss_exact_document_identity_and_no_publication_timestamp_inference(
         b"<rss><channel><item><title>x</title><link></item></channel></rss>",
         b'<html><a href="https://evil.test/">Monetary policy decisions</a></html>',
         b"<rss><channel/><channel/></rss>",
+        b'<rss version="2.0"><channel/></rss>',
+        b'<rss version="2.0"><channel><item><title>Speech</title></item></channel></rss>',
+        b'<rss version="2.0"><channel><item><title>Speech</title><link/></item></channel></rss>',
     ],
 )
 def test_ecb_invalid_xml_or_unsupported_format_fails_closed(raw):
@@ -234,3 +257,37 @@ def test_document_identity_requires_matching_url_date_heading_and_rate_context(
     assert not is_policy_document(source, unrelated, url, day)
     assert not is_policy_document(source, "1 January 2024\n" + body, url, day)
     assert not is_policy_document(source, body + "\x00", url, day)
+
+
+def test_fed_and_ecb_press_identity_after_navigation_preamble():
+    # Synthetic navigation, not a stored provider page. Actual public Fed
+    # rendered text had no title/date within the former 1500-character limit.
+    navigation = "Navigation item with irrelevant menu text\n\n" * 100
+    for source, url, day, header, context in (
+        (
+            "fed",
+            FED,
+            date(2025, 12, 10),
+            "December 10, 2025\n\nFederal Reserve issues FOMC statement",
+            "For release at 2:00 p.m. EST\n\nThe federal funds rate is unchanged.",
+        ),
+        (
+            "ecb",
+            ECB,
+            date(2025, 12, 18),
+            "Monetary policy decisions\n\n18 December 2025",
+            "The deposit facility rate is unchanged.",
+        ),
+    ):
+        body = f"{navigation}{header}\n\n{context}"
+        assert is_policy_document(source, body, url, day)
+        assert not is_policy_document(source, f"{header}\n{body}", url, day)
+        # A date far from the heading cannot establish the document identity.
+        date_line, title = (
+            header.split("\n\n") if source == "fed" else reversed(header.split("\n\n"))
+        )
+        assert not is_policy_document(
+            source, f"{date_line}\n{navigation}{title}\n{context}", url, day
+        )
+        # A substantive rate mention preceding rather than following the heading fails.
+        assert not is_policy_document(source, f"{context}\n{navigation}{header}", url, day)

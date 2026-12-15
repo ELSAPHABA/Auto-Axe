@@ -115,6 +115,31 @@ def _seen(conn: Connection[Any], source: str, version: int, keys: list[str]) -> 
     return {str(row[0]) for row in rows}
 
 
+def _revision_scope(url: str) -> str:
+    return "revision:" + hashlib.sha256(url.encode()).hexdigest()
+
+
+def _next_revision_url(conn: Connection[Any], source: str, urls: tuple[str, ...]) -> str:
+    """Rotate only over canonical identities in the current validated index."""
+    by_scope = {_revision_scope(url): url for url in urls}
+    previous = conn.execute(
+        "SELECT last_scope FROM ops.official_document_scan_cursor WHERE source_id=%s",
+        (source,),
+    ).fetchone()
+    return by_scope[next_scope(tuple(by_scope), str(previous[0]) if previous else None)]
+
+
+def _revision_scan(conn: Connection[Any], item: DocumentCapture, version: int) -> Scan:
+    """Preserve immutable historical captures; identical evidence is not a new revision."""
+    existing = conn.execute(
+        """SELECT 1 FROM ops.official_document_inbox
+           WHERE source_id=%s AND permission_version=%s AND document_key=%s
+             AND source_url=%s AND raw_sha256=%s LIMIT 1""",
+        (item.source_id, version, item.document_key, item.source_url, item.raw_sha256),
+    ).fetchone()
+    return Scan(_revision_scope(item.source_url), None if existing else item)
+
+
 def save_scan(conn: Connection[Any], source: str, scan: Scan, version: int) -> None:
     """Called inside the source lock/permission fence, never publishes values."""
     if require_event_permission(conn, source) != version:
@@ -229,6 +254,7 @@ def scan_once(
     policy_plan: tuple[tuple[date, str], ...] = (),
     ir_plan: tuple[str, ...] = (),
     automatic: bool = False,
+    recheck_revisions: bool = False,
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
 ) -> Scan:
     """One bounded scan per reserved source slot, rotating SEC issuers durably."""
@@ -236,6 +262,8 @@ def scan_once(
         raise ValueError("unsupported document source")
     if automatic and source not in DISCOVERY_SOURCES:
         raise ValueError("automatic discovery not applicable")
+    if recheck_revisions and not automatic:
+        raise ValueError("revision recheck requires automatic discovery")
     if automatic and (policy_plan or ir_plan):
         raise ValueError("explicit plan and automatic discovery are exclusive")
     if source == "nvda_ir" and not automatic:
@@ -282,6 +310,12 @@ def scan_once(
                         if automatic and not is_ir_document(item.text, url):
                             raise OfficialSourceError("issuer document identity mismatch")
                         return Scan("NVDA", item)
+                if recheck_revisions and urls:
+                    url = _next_revision_url(conn, source, urls)
+                    item = capture_nvda_ir(client, url, permit, clock=clock)
+                    if not is_ir_document(item.text, url):
+                        raise OfficialSourceError("issuer document identity mismatch")
+                    return _revision_scan(conn, item, version)
                 return Scan("NVDA", None)
             if source in NEW_SOURCES:
                 selected_plan = policy_plan
@@ -321,6 +355,14 @@ def scan_once(
                         if automatic and not is_policy_document(source, item.text, url, day):
                             raise OfficialSourceError("policy document identity mismatch")
                         return Scan(str(day.year), item)
+                if recheck_revisions and due_plan:
+                    days = {url: day for day, url in due_plan}
+                    url = _next_revision_url(conn, source, tuple(days))
+                    day = days[url]
+                    item = capture_policy_document(client, source, url, day, permit, clock=clock)
+                    if not is_policy_document(source, item.text, url, day):
+                        raise OfficialSourceError("policy document identity mismatch")
+                    return _revision_scan(conn, item, version)
                 return Scan(str(now.year), None)
             if source == "boj":
                 year = now.year

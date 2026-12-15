@@ -125,10 +125,13 @@ def _rss_links(text: str) -> list[tuple[str, str]]:
             raise ValueError("oversized policy RSS")
         urls, titles = item.findall("link"), item.findall("title")
         if len(urls) != 1 or len(titles) != 1 or len(urls[0]) or len(titles[0]):
-            continue
+            raise ValueError("ambiguous policy RSS item")
         href, label = urls[0].text or "", titles[0].text or ""
-        if len(href) <= MAX_HREF and len(label) <= MAX_LABEL:
-            links.append((href, label))
+        if not href.strip() or not label.strip() or len(href) > MAX_HREF or len(label) > MAX_LABEL:
+            raise ValueError("invalid policy RSS item")
+        links.append((href, label))
+    if not links:
+        raise ValueError("empty policy RSS channel")
     return links
 
 
@@ -196,6 +199,13 @@ def parse_policy_index(source: str, raw: bytes, now: datetime) -> tuple[tuple[da
     for href, label in links:
         candidate = _candidate(source, href, label)
         if candidate is None:
+            # A rolling general press feed can legitimately contain no decisions.
+            # However a recognizable decision item with inconsistent identity is
+            # a changed or ambiguous contract, not a successful empty scan.
+            if source == "ecb" and (
+                _plain(label) == "monetary policy decisions" or _ECB.search(href)
+            ):
+                raise ValueError("policy RSS decision identity mismatch")
             continue
         day, url = candidate
         if day > today:
@@ -206,9 +216,29 @@ def parse_policy_index(source: str, raw: bytes, now: datetime) -> tuple[tuple[da
         by_url[url] = day
         if len(by_day) > MAX_CANDIDATES:
             raise ValueError("policy index candidate limit exceeded")
-    if not by_day:
+    if not by_day and source != "ecb":
         raise ValueError("no recognized policy decisions in index")
     return tuple(sorted(by_day.items(), reverse=True))
+
+
+def _press_identity(text: str, day: date, headings: set[str], rate_marker: str) -> bool:
+    # The official page may prepend several thousand characters of navigation.
+    # Locate the unique exact heading, then require an explicit date in the
+    # adjacent header lines, not an arbitrary date elsewhere on the page.
+    lines = [_plain(line) for line in text.splitlines() if line.strip()]
+    matches = [i for i, line in enumerate(lines) if line in headings]
+    if len(matches) != 1:
+        return False
+    i = matches[0]
+    nearby = lines[max(0, i - 2) : i] + lines[i + 1 : i + 3]
+    if not any(_DATE.fullmatch(line) and _dates(line) == {day} for line in nearby):
+        return False
+    # Conflicting dates in the same bounded header neighborhood are ambiguous.
+    if _dates(" ".join(nearby)) != {day}:
+        return False
+    # The substantive rate marker must follow the document heading; a mention
+    # elsewhere in the site navigation or related links is not sufficient.
+    return rate_marker in " ".join(lines[i + 1 :])[:16_000]
 
 
 def is_policy_document(source: str, text: str, url: str, day: date) -> bool:
@@ -225,6 +255,15 @@ def is_policy_document(source: str, text: str, url: str, day: date) -> bool:
             or "\x00" in text
         ):
             return False
+        if source == "fed":
+            return _press_identity(
+                text,
+                day,
+                {"fomc statement", "federal reserve issues fomc statement"},
+                "federal funds rate",
+            )
+        if source == "ecb":
+            return _press_identity(text, day, {"monetary policy decisions"}, "deposit facility")
         # A reference in an unrelated article is not a statement heading.
         # The bounded text renderer emits line/paragraph breaks for headings.
         heading = text[:1500]
@@ -232,14 +271,8 @@ def is_policy_document(source: str, text: str, url: str, day: date) -> bool:
         body = _plain(text)
         if _dates(heading) != {day}:
             return False
-        if source == "fed":
-            return bool(lines & {"fomc statement", "federal reserve issues fomc statement"}) and (
-                "federal funds rate" in body
-            )
         if source == "boe":
             return "monetary policy summary and minutes" in lines and "bank rate" in body
-        if source == "ecb":
-            return "monetary policy decisions" in lines and "deposit facility" in body
         return False
     except (ValueError, TypeError):
         return False

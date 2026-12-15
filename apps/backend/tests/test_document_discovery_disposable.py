@@ -145,7 +145,15 @@ def test_automatic_document_discovery_four_sources(monkeypatch):
                     (source,),
                 ).fetchone()
 
-        def call(source, *, expected, error=None, fault=None, automatic=True):
+        def cursor(source):
+            with psycopg.connect(writer) as conn:
+                return conn.execute(
+                    "SELECT last_scope,checked_at FROM ops.official_document_scan_cursor "
+                    "WHERE source_id=%s",
+                    (source,),
+                ).fetchone()
+
+        def call(source, *, expected, error=None, fault=None, automatic=True, recheck=False):
             calls = []
 
             def handler(req):
@@ -177,18 +185,35 @@ def test_automatic_document_discovery_four_sources(monkeypatch):
             with httpx.Client(trust_env=False, transport=httpx.MockTransport(handler)) as client:
                 if error is None:
                     result = scan_once(
-                        writer, client, source, automatic=automatic, clock=now, **plan
+                        writer,
+                        client,
+                        source,
+                        automatic=automatic,
+                        recheck_revisions=recheck,
+                        clock=now,
+                        **plan,
                     )
                 else:
                     with pytest.raises(error):
-                        scan_once(writer, client, source, automatic=automatic, clock=now, **plan)
+                        scan_once(
+                            writer,
+                            client,
+                            source,
+                            automatic=automatic,
+                            recheck_revisions=recheck,
+                            clock=now,
+                            **plan,
+                        )
                     result = None
             assert calls == expected
             return result
 
         def reserved(source):
             last, nxt, version = reservation(source)
-            assert nxt - last == timedelta(hours=6)
+            # The INSERT evaluates two separate clock_timestamp() calls.
+            # A tiny positive SQL evaluation delay is valid; never accept a
+            # shorter reservation or conceal a large clock discontinuity.
+            assert timedelta(hours=6) <= nxt - last <= timedelta(hours=6, milliseconds=100)
             return version
 
         def approve(candidate):
@@ -320,6 +345,140 @@ def test_automatic_document_discovery_four_sources(monkeypatch):
             (ir,) = read(guidance)
             assert ir["source_id"] == "nvda_ir" and ir["low"] == "10" and ir["high"] == "20"
             assert ir["accession"] is ir["sec_accepted_at"] is ir["issued_at"] is None
+            # Rechecks are opt-in and retain the same version and review boundary.
+            # A -> B -> B -> A: only the previously unseen body hash is appended.
+            for source in INDEX:
+                old = inbox(source)
+                version = reserved(source)
+                expected = [INDEX[source], URL[source]]
+                scope = "revision:" + hashlib.sha256(URL[source].encode()).hexdigest()
+                due(source)
+                assert call(source, expected=expected, recheck=True).capture is None
+                assert cursor(source)[0] == scope and inbox(source) == old
+                changed_body = BODY[source] + b"<p>Synthetic corrected document.</p>"
+
+                def changed(url, source=source, changed_body=changed_body):
+                    if url == URL[source]:
+                        return httpx.Response(
+                            200,
+                            stream=httpx.ByteStream(changed_body),
+                            headers={"content-type": "text/html"},
+                        )
+
+                due(source)
+                revision = call(source, expected=expected, recheck=True, fault=changed).capture
+                assert revision is not None and revision.candidate is None
+                assert revision.parse_status == "review_required"
+                new = inbox(source)
+                assert len(new) == len(old) + 1 and all(row in new for row in old)
+                (added,) = [row for row in new if row not in old]
+                assert added[1:4] == (
+                    old[0][1],
+                    URL[source],
+                    hashlib.sha256(changed_body).hexdigest(),
+                )
+                assert added[5:] == (revision.captured_at, version, "review_required", None, None)
+                for fault in (changed, None):
+                    due(source)
+                    assert (
+                        call(source, expected=expected, recheck=True, fault=fault).capture is None
+                    )
+                    assert inbox(source) == new and cursor(source)[0] == scope
+                assert reserved(source) == version
+                # No implicit review or publication, despite a different body hash.
+                assert read(events) == official and read(guidance) == [ir]
+
+            # Two visible canonical IR release identities: unseen discovery takes
+            # priority; once both are captured, recheck rotates in fiscal order.
+            previous_url = URL["nvda_ir"].replace("third-quarter", "second-quarter")
+            previous_title = IR_TITLE.replace("Third Quarter", "Second Quarter")
+            previous_body = BODY["nvda_ir"].replace(b"Third Quarter", b"Second Quarter")
+            both_index = (
+                f'<rss version="2.0"><channel><item><title>{IR_TITLE}</title>'
+                f"<link>{URL['nvda_ir']}</link></item><item><title>{previous_title}</title>"
+                f"<link>{previous_url}</link></item></channel></rss>"
+            ).encode()
+
+            def two_issuer_documents(url):
+                if url == INDEX["nvda_ir"]:
+                    return httpx.Response(
+                        200,
+                        stream=httpx.ByteStream(both_index),
+                        headers={"content-type": "application/rss+xml"},
+                    )
+                if url == previous_url:
+                    return httpx.Response(
+                        200,
+                        stream=httpx.ByteStream(previous_body),
+                        headers={"content-type": "text/html"},
+                    )
+
+            due("nvda_ir")
+            discovered = call(
+                "nvda_ir",
+                expected=[INDEX["nvda_ir"], previous_url],
+                recheck=True,
+                fault=two_issuer_documents,
+            ).capture
+            assert discovered is not None and discovered.source_url == previous_url
+            assert cursor("nvda_ir")[0] == "NVDA"
+            issuer_rows = inbox("nvda_ir")
+            for url in (URL["nvda_ir"], previous_url, URL["nvda_ir"]):
+                due("nvda_ir")
+                assert (
+                    call(
+                        "nvda_ir",
+                        expected=[INDEX["nvda_ir"], url],
+                        recheck=True,
+                        fault=two_issuer_documents,
+                    ).capture
+                    is None
+                )
+                assert (
+                    cursor("nvda_ir")[0] == "revision:" + hashlib.sha256(url.encode()).hexdigest()
+                )
+                assert inbox("nvda_ir") == issuer_rows
+
+            # The next recheck targets the older release. Failed body and
+            # mid-flight grant revocation cannot advance durable rotation.
+            old_cursor = cursor("nvda_ir")
+
+            def bad_revision(url):
+                if url == previous_url:
+                    return httpx.Response(
+                        200,
+                        stream=httpx.ByteStream(b"<p>Wrong document.</p>"),
+                        headers={"content-type": "text/html"},
+                    )
+                return two_issuer_documents(url)
+
+            due("nvda_ir")
+            call(
+                "nvda_ir",
+                expected=[INDEX["nvda_ir"], previous_url],
+                recheck=True,
+                error=OfficialSourceError,
+                fault=bad_revision,
+            )
+            assert cursor("nvda_ir") == old_cursor and inbox("nvda_ir") == issuer_rows
+            assert circuit("nvda_ir") is not None
+            assert read(guidance) == [ir]
+
+            def revoked_revision(url):
+                if url == previous_url:
+                    grant("nvda_ir", False)
+                return two_issuer_documents(url)
+
+            due("nvda_ir", clear_circuit=True)
+            call(
+                "nvda_ir",
+                expected=[INDEX["nvda_ir"], previous_url],
+                recheck=True,
+                error=PermissionDenied,
+                fault=revoked_revision,
+            )
+            assert cursor("nvda_ir") == old_cursor and inbox("nvda_ir") == issuer_rows
+            assert not read(guidance)
             for cutoff in (before_review, before_promote):
                 assert not read(events, as_of=cutoff.isoformat())
                 assert not read(guidance, as_of=cutoff.isoformat())
