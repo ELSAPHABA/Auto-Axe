@@ -1,5 +1,10 @@
 # Phase 2 트러블슈팅
 
+## TS-02-158 — CI #192 lexical false positive; inventory diagnostic stopped by guest time recurrence (2026-12-15)
+
+- Exact local historical Gitleaks report comparison (83089) confirms captured 19-character text is ordinary slash-separated HBA, TLS and certificate terminology, not an API credential. Independent worker reviewed same prose and runtime literal absence. Original/rephrased stdin exits1/0 (5947); one document phrase changed, no scanner config, ignore, range, history or credential change. #192 failed history retained; #194 secret-scan pass different range.
+- Test-only --inventory-profile actual33072 exit1 at seed clock check before app startup or workload. Relative monitor298 checks wall step1.310476s; WSL NTP offset+1.310475s then+1.336089s, no journal entries in queried interval; no proven time writer. Matched30s native Windows exit0 rate+0.001855%/step0.014241s; WSL exit1 rate−3.939795%/step1.348233s; Docker exit1 rate−3.927714%/step1.348237s. Shared guest anomaly, not evidence of Pool performance. No remediation without host authorization, no retry to green. Latest lazy stats gate and unit verification102 pass/Ruff; no valid actual inventory report, unchanged runtime/default Direct/NO-GO. [Detailed evidence](../../.ai-context/phases/phase-02/2026-12-15-P2-R15-inventory-clock.md).
+
 ## TS-02-157 — remote main CI secret scan failure reproduced (2026-12-15)
 
 - CI #192 run 49499854280, secret-scan job 152387250328 step3, exit1 and one finding in 20-commit range; other three jobs green. Pinned local no-network read-only gitleaks scan same range reproduced generic-api-key in pool-rotation log line20 at 9fa68a97; only safe detector/location retained, no raw match. Actual secret vs false positive unresolved; do not suppress, rerun to green, publish pending source or rewrite history. PR #4 prior CI #193 passed separate context-only range, not main remediation. [Audit and exact commands/scope](../../.ai-context/phases/phase-02/2026-12-15-reentry-evening.md).
