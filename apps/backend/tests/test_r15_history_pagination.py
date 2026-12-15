@@ -128,7 +128,8 @@ def _page(api, series="VIX", **params):
 
 
 @pytest.mark.integration
-def test_history_pagination_pit_quality_and_authority(monkeypatch):
+@pytest.mark.parametrize("pool_enabled", [False, True], ids=["direct", "pool"])
+def test_history_pagination_pit_quality_and_authority(monkeypatch, pool_enabled):
     for key in tuple(os.environ):
         if key.startswith("AUTOAXE_"):
             monkeypatch.delenv(key)
@@ -259,8 +260,13 @@ def test_history_pagination_pit_quality_and_authority(monkeypatch):
         monkeypatch.setenv("AUTOAXE_OWNER_SUBJECT_REF", owner)
         monkeypatch.setenv("AUTOAXE_APP_RUNTIME_DSN", app)
         monkeypatch.setenv("AUTOAXE_MARKET_READ_DSN", reader)
+        # Optional pool is exercised only in this disposable functional fixture.
+        # This is not a throughput or clock-qualification benchmark.
+        monkeypatch.setenv("AUTOAXE_BFF_POOL_ENABLED", str(pool_enabled).lower())
         params = {"as_of": _stamp(cutoff), "limit": 200}
-        with TestClient(create_app(), base_url="https://testserver") as api:
+        application = create_app()
+        with TestClient(application, base_url="https://testserver") as api:
+            assert (application.state.bff_pool is not None) == pool_enabled
             assert api.get(PREFIX + "VIX", params={"paged": "true"}).status_code == 401
             api.cookies.set("__Host-autoaxe-sid", other_sid)
             assert api.get(PREFIX + "VIX", params={"paged": "true"}).status_code == 403
@@ -409,6 +415,7 @@ def test_history_pagination_pit_quality_and_authority(monkeypatch):
             with psycopg.connect(app) as conn:
                 revoke(conn, sid)
             assert api.get(PREFIX + "VIX", params=continuation).status_code == 401
+        assert application.state.bff_pool is None
 
 
 @pytest.mark.parametrize(

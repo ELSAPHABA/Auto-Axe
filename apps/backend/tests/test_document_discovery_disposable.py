@@ -9,7 +9,11 @@ from pathlib import Path
 import httpx
 import psycopg
 import pytest
+from alembic import command
+from alembic.config import Config
 from fastapi.testclient import TestClient
+from sqlalchemy import URL as DatabaseURL
+from sqlalchemy import create_engine
 from testcontainers.postgres import PostgresContainer
 
 from autoaxe.application.document_scheduler import scan_once
@@ -25,7 +29,7 @@ from autoaxe.infrastructure.sessions import create_session
 IMAGE = "postgres:17@sha256:87c8b42f423b45d5247e6aa8fdb2e7762fec164c68a50fe3eb07e7bfcaf4dbcf"
 INDEX = {
     "fed": "https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm",
-    "boe": "https://www.bankofengland.co.uk/monetary-policy-summary-and-minutes",
+    "boe": "https://www.bankofengland.co.uk/rss/news",
     "ecb": "https://www.ecb.europa.eu/rss/press.html",
     "nvda_ir": "https://nvidianews.nvidia.com/cats/press_release.xml",
 }
@@ -41,7 +45,10 @@ IR_TITLE = "NVIDIA Announces Financial Results for Third Quarter Fiscal 2025"
 BODY = {
     "fed": b"<h1>Federal Reserve issues FOMC statement</h1><p>December 10, 2025</p>"
     b"<p>Synthetic federal funds rate context.</p>",
-    "boe": b"<h1>Monetary Policy Summary and minutes</h1><p>17 December 2025</p>"
+    "boe": b"<h1>December 2025 Monetary Policy Summary and minutes</h1>"
+    b"<p>Published on 18 December 2025</p><h2>Monetary Policy Summary, December 2025</h2>"
+    b"<p>At its meeting ending on 17 December 2025, the MPC voted to maintain Bank Rate.</p>"
+    b"<h2>Minutes of the Monetary Policy Committee meeting ending on 17 December 2025</h2>"
     b"<p>Synthetic Bank Rate context.</p>",
     "ecb": b"<h1>Monetary policy decisions</h1><p>18 December 2025</p>"
     b"<p>Synthetic deposit facility rate context.</p>",
@@ -52,12 +59,13 @@ BODY = {
 def index_body(source):
     title = {
         "fed": "FOMC statement",
-        "boe": "Monetary Policy Summary and minutes — 17 December 2025",
+        "boe": "December 2025 Monetary Policy Summary and minutes",
         "ecb": "Monetary policy decisions",
         "nvda_ir": IR_TITLE,
     }[source]
-    if source in ("ecb", "nvda_ir"):
-        entry = f"<item><title>{title}</title><link>{URL[source]}</link></item>"
+    if source in ("boe", "ecb", "nvda_ir"):
+        published = "<pubDate>Thu, 18 Dec 2025 12:00:00 GMT</pubDate>" if source == "boe" else ""
+        entry = f"<item><title>{title}</title><link>{URL[source]}</link>{published}</item>"
         return f'<rss version="2.0"><channel>{entry}{entry}</channel></rss>'.encode()
     entry = f'<a href="{URL[source]}">{title}</a>'
     return (entry * 2).encode()
@@ -77,7 +85,24 @@ def test_automatic_document_discovery_four_sources(monkeypatch):
         admin = psycopg.conninfo.make_conninfo(
             **address, dbname="postgres", user=pg.username, password=pg.password
         )
-        passwords = provision(admin, Path(__file__).resolve().parents[1] / "alembic.ini")
+        migrations = Path(__file__).resolve().parents[1] / "alembic.ini"
+        upgrade = command.upgrade
+
+        def provision_previous_market(config, revision):
+            connection = config.attributes["connection"]
+            if (
+                connection.exec_driver_sql("SELECT current_database()").scalar_one()
+                == "autoaxe_market"
+            ):
+                assert revision == "head"
+                revision = "0075_nq_delayed_reference"
+            return upgrade(config, revision)
+
+        # Exercise the real upgrade from the populated previous schema, without
+        # downgrading a database or changing the production bootstrap contract.
+        with monkeypatch.context() as patch:
+            patch.setattr(command, "upgrade", provision_previous_market)
+            passwords = provision(admin, migrations)
 
         def dsn(db, suffix):
             user = db + "_" + suffix
@@ -153,7 +178,34 @@ def test_automatic_document_discovery_four_sources(monkeypatch):
                     (source,),
                 ).fetchone()
 
-        def call(source, *, expected, error=None, fault=None, automatic=True, recheck=False):
+        def schema_revision():
+            with psycopg.connect(admin, dbname="autoaxe_market") as conn:
+                return conn.execute("SELECT version_num FROM ops.alembic_version").fetchone()[0]
+
+        def reject_scope(source, scope):
+            with (
+                psycopg.connect(writer) as conn,
+                pytest.raises(psycopg.errors.CheckViolation) as failure,
+            ):
+                conn.execute(
+                    "UPDATE ops.official_document_scan_cursor SET last_scope=%s WHERE source_id=%s",
+                    (scope, source),
+                )
+            assert failure.value.diag.constraint_name == (
+                "official_document_scan_cursor_last_scope_check"
+            )
+
+        def call(
+            source,
+            *,
+            expected,
+            error=None,
+            fault=None,
+            automatic=True,
+            recheck=False,
+            policy_day=None,
+            policy_url=None,
+        ):
             calls = []
 
             def handler(req):
@@ -166,7 +218,7 @@ def test_automatic_document_discovery_four_sources(monkeypatch):
                 raw = index_body(source) if url == INDEX[source] else BODY[source]
                 media = (
                     "application/rss+xml"
-                    if url == INDEX[source] and source in ("ecb", "nvda_ir")
+                    if url == INDEX[source] and source in ("boe", "ecb", "nvda_ir")
                     else "text/html"
                 )
                 return httpx.Response(
@@ -179,7 +231,7 @@ def test_automatic_document_discovery_four_sources(monkeypatch):
                 else (
                     {"ir_plan": (URL[source],)}
                     if source == "nvda_ir"
-                    else {"policy_plan": ((DAYS[source], URL[source]),)}
+                    else {"policy_plan": ((policy_day or DAYS[source], policy_url or URL[source]),)}
                 )
             )
             with httpx.Client(trust_env=False, transport=httpx.MockTransport(handler)) as client:
@@ -311,6 +363,54 @@ def test_automatic_document_discovery_four_sources(monkeypatch):
                     )
                 )
 
+        # Existing captures and legacy cursors must survive the actual migration.
+        assert schema_revision() == "0075_nq_delayed_reference"
+        with psycopg.connect(writer) as conn:
+            conn.execute(
+                "INSERT INTO ops.official_document_scan_cursor(source_id,last_scope) "
+                "VALUES ('boj','2025'),('sec_edgar','0001045810')"
+            )
+        scopes_before = {source: cursor(source) for source in (*INDEX, "boj", "sec_edgar")}
+        captures_before = {source: inbox(source) for source in INDEX}
+        revision_scope = "revision:" + hashlib.sha256(URL["ecb"].encode()).hexdigest()
+        reject_scope("ecb", revision_scope)
+        engine = create_engine(
+            DatabaseURL.create(
+                "postgresql+psycopg",
+                username="autoaxe_market_migration",
+                password=passwords["autoaxe_market_migration"],
+                host=address["host"],
+                port=int(address["port"]),
+                database="autoaxe_market",
+            ),
+            connect_args={"options": "-c role=autoaxe_market_owner"},
+        )
+        try:
+            with engine.begin() as connection:
+                config = Config(str(migrations))
+                config.attributes["connection"] = connection
+                command.upgrade(config, "0076_document_revision_cursor")
+        finally:
+            engine.dispose()
+        assert schema_revision() == "0076_document_revision_cursor"
+        for source, old_cursor in scopes_before.items():
+            assert cursor(source) == old_cursor
+        for source, old_rows in captures_before.items():
+            assert inbox(source) == old_rows
+        for source in ("boj", "sec_edgar"):
+            reject_scope(source, revision_scope)
+        for scope in (
+            "",
+            "x" * 17,
+            "revision:" + "a" * 63,
+            "revision:" + "a" * 65,
+            "revision:" + "A" * 64,
+            "revision:" + "g" * 64,
+        ):
+            reject_scope("ecb", scope)
+        for source, old_cursor in scopes_before.items():
+            assert cursor(source) == old_cursor
+
         with TestClient(create_app(), base_url="https://testserver") as api:
             events, guidance = (
                 "/api/v1/dashboard/official-events",
@@ -387,6 +487,95 @@ def test_automatic_document_discovery_four_sources(monkeypatch):
                 assert reserved(source) == version
                 # No implicit review or publication, despite a different body hash.
                 assert read(events) == official and read(guidance) == [ir]
+
+            # A valid rolling ECB feed may contain no decision at all. It must
+            # not recheck a stored URL that has disappeared from the current feed.
+            older_ecb = (
+                "https://www.ecb.europa.eu/press/pr/date/2025/html/ecb.mp251030~0123456789.en.html"
+            )
+            older_day = "2025-10-30"
+            older_body = BODY["ecb"].replace(b"18 December 2025", b"30 October 2025")
+
+            def ecb_feed(*urls):
+                items = "".join(
+                    f"<item><title>Monetary policy decisions</title><link>{url}</link></item>"
+                    for url in urls
+                ) or (
+                    "<item><title>Synthetic unrelated press release</title>"
+                    "<link>https://www.ecb.europa.eu/press/pr/date/2025/html/"
+                    "ecb.pr251218~0123456789.en.html</link></item>"
+                )
+                raw = f'<rss version="2.0"><channel>{items}</channel></rss>'.encode()
+
+                def response(url):
+                    if url == INDEX["ecb"]:
+                        return httpx.Response(
+                            200,
+                            stream=httpx.ByteStream(raw),
+                            headers={"content-type": "application/rss+xml"},
+                        )
+                    if url == older_ecb:
+                        return httpx.Response(
+                            200,
+                            stream=httpx.ByteStream(older_body),
+                            headers={"content-type": "text/html"},
+                        )
+
+                return response
+
+            def ecb_scan(urls, body_url=None, *, recheck=True):
+                due("ecb")
+                result = call(
+                    "ecb",
+                    expected=[INDEX["ecb"]] + ([body_url] if body_url else []),
+                    recheck=recheck,
+                    fault=ecb_feed(*urls),
+                )
+                assert circuit("ecb") is None
+                reserved("ecb")
+                return result
+
+            original = inbox("ecb")
+            newest_ecb = URL["ecb"]
+            both_ecb = (older_ecb, newest_ecb)  # Deliberately oldest first in RSS.
+            assert ecb_scan(()).capture is None
+            assert cursor("ecb")[0] == str(now().year) and inbox("ecb") == original
+            capture = ecb_scan(both_ecb, older_ecb).capture
+            assert capture is not None and capture.document_key == older_day
+            assert capture.source_url == older_ecb and capture.candidate is None
+            rows = inbox("ecb")
+            assert len(rows) == len(original) + 1 and all(row in rows for row in original)
+
+            def check_ecb_recheck(urls, selected):
+                old_rows = inbox("ecb")
+                assert ecb_scan(urls, selected).capture is None
+                assert (
+                    cursor("ecb")[0] == "revision:" + hashlib.sha256(selected.encode()).hexdigest()
+                )
+                assert inbox("ecb") == old_rows
+
+            check_ecb_recheck(both_ecb, newest_ecb)
+            check_ecb_recheck(both_ecb, older_ecb)
+            # Current cursor refers to a URL which is no longer present.
+            check_ecb_recheck((newest_ecb,), newest_ecb)
+            check_ecb_recheck(both_ecb, older_ecb)
+            assert ecb_scan(()).capture is None and inbox("ecb") == rows
+            check_ecb_recheck(both_ecb, newest_ecb)
+
+            # A fresh grant cannot inherit prior captures or their revision
+            # deduplication. Both current documents are unseen again.
+            version = grant("ecb")
+            for url in (newest_ecb, older_ecb):
+                capture = ecb_scan(both_ecb, url).capture
+                assert capture is not None and capture.source_url == url
+                assert capture.parse_status == "review_required" and capture.candidate is None
+            new_rows = inbox("ecb")
+            assert len(new_rows) == len(rows) + 2 and all(row in new_rows for row in rows)
+            assert {row[2] for row in new_rows if row[6] == version} == set(both_ecb)
+            assert all(row[7:] == ("review_required", None, None) for row in new_rows)
+            check_ecb_recheck(both_ecb, newest_ecb)
+            check_ecb_recheck(both_ecb, older_ecb)
+            assert read(events) == official and read(guidance) == [ir]
 
             # Two visible canonical IR release identities: unseen discovery takes
             # priority; once both are captured, recheck rotates in fiscal order.
@@ -492,27 +681,240 @@ def test_automatic_document_discovery_four_sources(monkeypatch):
                 with psycopg.connect(writer) as conn, pytest.raises(PermissionDenied):
                     promote_review(conn, rid)
 
-        # An existing reviewed-plan/automatic capture for BoE's month-only URL
-        # must not be reinterpreted as a different exact decision date.
+        # Publication day in the feed and page is not the meeting-ending day.
+        # A known URL skips the body by default; opt-in recheck must never allow
+        # a stored document to be reinterpreted as a different decision day.
         old = inbox("boe")
+        assert {row[1] for row in old} == {"2025-12-17"}
+
+        def boe_index(raw):
+            def response(url):
+                if url == INDEX["boe"]:
+                    return httpx.Response(
+                        200,
+                        stream=httpx.ByteStream(raw),
+                        headers={"content-type": "application/rss+xml"},
+                    )
+
+            return response
+
+        def boe_body(raw):
+            def response(url):
+                if url == URL["boe"]:
+                    return httpx.Response(
+                        200, stream=httpx.ByteStream(raw), headers={"content-type": "text/html"}
+                    )
+
+            return response
+
+        # A rolling general news feed can contain no policy candidate. A
+        # mismatched candidate title/URL, however, must open the circuit.
+        unrelated = (
+            b'<rss version="2.0"><channel><item><title>Synthetic unrelated news</title>'
+            b"<link>https://www.bankofengland.co.uk/news/2025/december/fixture</link>"
+            b"</item></channel></rss>"
+        )
         due("boe")
+        assert (
+            call(
+                "boe",
+                expected=[INDEX["boe"]],
+                recheck=True,
+                fault=boe_index(unrelated),
+            ).capture
+            is None
+        )
+        assert inbox("boe") == old and circuit("boe") is None
+        assert cursor("boe")[0] == str(now().year)
+        old_cursor = cursor("boe")
+        due("boe")
+        call(
+            "boe",
+            expected=[INDEX["boe"]],
+            error=OfficialSourceError,
+            fault=boe_index(index_body("boe").replace(b"December 2025", b"November 2025")),
+        )
+        assert inbox("boe") == old and cursor("boe") == old_cursor
+        assert circuit("boe") is not None
 
-        def conflicting_boe_index(url):
-            assert url == INDEX["boe"]
-            raw = index_body("boe").replace(b"17 December 2025", b"18 December 2025")
-            return httpx.Response(
-                200, stream=httpx.ByteStream(raw), headers={"content-type": "text/html"}
-            )
-
-        call("boe", expected=[INDEX["boe"]], error=OfficialSourceError, fault=conflicting_boe_index)
-        assert inbox("boe") == old and circuit("boe") is not None
         due("boe", clear_circuit=True)
+        call(
+            "boe",
+            expected=[INDEX["boe"], URL["boe"]],
+            recheck=True,
+            error=OfficialSourceError,
+            fault=boe_body(BODY["boe"].replace(b"17 December 2025", b"18 December 2025")),
+        )
+        assert inbox("boe") == old and cursor("boe") == old_cursor
+        assert circuit("boe") is not None
+
+        # Fresh grants make the original URL unseen again. Malformed or
+        # inconsistent meeting identity must fail before persistence.
+        version = grant("boe")
+        for raw in (
+            b"<h1>Unrelated news</h1><p>Published on 18 December 2025</p>",
+            BODY["boe"].replace(b"17 December 2025", b"December 2025"),
+            BODY["boe"].replace(b"17 December 2025", b"17 November 2025"),
+            BODY["boe"].replace(
+                b"Committee meeting ending on 17 December",
+                b"Committee meeting ending on 18 December",
+            ),
+        ):
+            due("boe", clear_circuit=True)
+            call(
+                "boe",
+                expected=[INDEX["boe"], URL["boe"]],
+                error=OfficialSourceError,
+                fault=boe_body(raw),
+            )
+            assert inbox("boe") == old and cursor("boe") == old_cursor
+            assert reserved("boe") == version and circuit("boe") is not None
+
+        due("boe", clear_circuit=True)
+        fresh = call("boe", expected=[INDEX["boe"], URL["boe"]], recheck=True).capture
+        assert fresh is not None and fresh.document_key == "2025-12-17"
+        new = inbox("boe")
+        assert len(new) == len(old) + 1 and all(row in new for row in old)
+        (added,) = [row for row in new if row not in old]
+        assert added[1:4] == ("2025-12-17", URL["boe"], hashlib.sha256(BODY["boe"]).hexdigest())
+        assert added[6:] == (version, "review_required", None, None)
+        due("boe")
+        assert call("boe", expected=[INDEX["boe"]]).capture is None
+        due("boe")
+        assert call("boe", expected=[INDEX["boe"], URL["boe"]], recheck=True).capture is None
+        assert inbox("boe") == new and circuit("boe") is None
+
+        # Two canonical monthly URLs: the new, older URL wins over a revision
+        # fetch; after discovery, rotation follows newest-first month order.
+        older_boe = URL["boe"].replace("december-2025", "november-2025")
+        older_body = BODY["boe"].replace(b"December 2025", b"November 2025")
+        both_boe = (
+            '<rss version="2.0"><channel>'
+            f"<item><title>November 2025 Monetary Policy Summary and minutes</title>"
+            f"<link>{older_boe}</link></item>"
+            f"<item><title>December 2025 Monetary Policy Summary and minutes</title>"
+            f"<link>{URL['boe']}</link></item></channel></rss>"
+        ).encode()
+
+        def two_boe_documents(url):
+            if url == older_boe:
+                return httpx.Response(
+                    200,
+                    stream=httpx.ByteStream(older_body),
+                    headers={"content-type": "text/html"},
+                )
+            return boe_index(both_boe)(url)
+
+        due("boe")
+        older = call(
+            "boe",
+            expected=[INDEX["boe"], older_boe],
+            recheck=True,
+            fault=two_boe_documents,
+        ).capture
+        assert older is not None and older.document_key == "2025-11-17"
+        assert older.source_url == older_boe and older.candidate is None
+        new_pair = inbox("boe")
+        assert len(new_pair) == len(new) + 1 and all(row in new_pair for row in new)
+        for selected in (URL["boe"], older_boe, URL["boe"]):
+            due("boe")
+            assert (
+                call(
+                    "boe",
+                    expected=[INDEX["boe"], selected],
+                    recheck=True,
+                    fault=two_boe_documents,
+                ).capture
+                is None
+            )
+            assert cursor("boe")[0] == "revision:" + hashlib.sha256(selected.encode()).hexdigest()
+            assert inbox("boe") == new_pair and circuit("boe") is None
+        due("boe")
+        assert call("boe", expected=[INDEX["boe"]], fault=two_boe_documents).capture is None
+        assert inbox("boe") == new_pair
+
+        # Explicit operator plans remain index-free, even if the specified day
+        # differs from the body. Automatic recheck must reject that conflict.
+        version = grant("boe")
+        due("boe")
+        wrong_day = date(2025, 12, 18)
+        explicit = call(
+            "boe",
+            expected=[URL["boe"]],
+            automatic=False,
+            policy_day=wrong_day,
+        ).capture
+        assert explicit is not None and explicit.document_key == wrong_day.isoformat()
+        old = inbox("boe")
+        (explicit_row,) = [row for row in old if row[6] == version]
+        assert explicit_row[1:4] == (
+            wrong_day.isoformat(),
+            URL["boe"],
+            hashlib.sha256(BODY["boe"]).hexdigest(),
+        )
+        assert explicit_row[7:] == ("review_required", None, None)
+        due("boe")
+        assert call("boe", expected=[], automatic=False, policy_day=wrong_day).capture is None
+        due("boe")
+        assert call("boe", expected=[INDEX["boe"]]).capture is None
+        old_cursor = cursor("boe")
+        due("boe")
+        call("boe", expected=[INDEX["boe"], URL["boe"]], recheck=True, error=OfficialSourceError)
+        assert inbox("boe") == old and cursor("boe") == old_cursor
+        assert circuit("boe") is not None
+
+        # Same-day alternate URL cannot be a valid BoE identity: its exact
+        # canonical URL is determined by year/month. No HTTP or reservation.
+        before = reservation("boe")
+        call(
+            "boe",
+            expected=[],
+            automatic=False,
+            policy_day=wrong_day,
+            policy_url=URL["boe"].replace("december-2025", "november-2025"),
+            error=ValueError,
+        )
+        assert reservation("boe") == before and inbox("boe") == old
+        # Legacy explicit captures can contain two operator-selected days for
+        # one monthly URL. Detect this historical ambiguity at the index stage.
+        due("boe", clear_circuit=True)
+        explicit = call(
+            "boe",
+            expected=[URL["boe"]],
+            automatic=False,
+        ).capture
+        assert explicit is not None and explicit.document_key == DAYS["boe"].isoformat()
+        new = inbox("boe")
+        assert len(new) == len(old) + 1 and all(row in new for row in old)
+        old_cursor = cursor("boe")
+        due("boe")
+        call("boe", expected=[INDEX["boe"]], error=OfficialSourceError)
+        assert inbox("boe") == new and cursor("boe") == old_cursor
+        assert circuit("boe") is not None
+
+        # An older permission version's ambiguous legacy dates cannot poison
+        # the current version's independently verified body identity.
+        version = grant("boe")
+        due("boe", clear_circuit=True)
+        fresh = call("boe", expected=[INDEX["boe"], URL["boe"]], recheck=True).capture
+        assert fresh is not None and fresh.document_key == DAYS["boe"].isoformat()
+        final = inbox("boe")
+        assert len(final) == len(new) + 1 and all(row in final for row in new)
+        (added,) = [row for row in final if row[6] == version]
+        assert added[1:4] == (
+            DAYS["boe"].isoformat(),
+            URL["boe"],
+            hashlib.sha256(BODY["boe"]).hexdigest(),
+        )
+        assert added[7:] == ("review_required", None, None)
+        assert circuit("boe") is None
 
         # Renew permission so old captures do not satisfy the new grant version.
         # Rotate or revoke during actual index/body transport; never persist the result.
         for source, stage, enable in (
             ("fed", "index", True),
             ("boe", "index", False),
+            ("boe", "body", True),
             ("ecb", "body", True),
             ("nvda_ir", "body", False),
         ):

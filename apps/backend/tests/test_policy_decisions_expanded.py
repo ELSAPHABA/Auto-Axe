@@ -171,13 +171,13 @@ def test_three_decisions_review_revision_and_owner_api(monkeypatch):
 
             with httpx.Client(trust_env=False, transport=httpx.MockTransport(response)) as client:
                 item = (
-                    scan_once(writer, client, source, policy_plan=((day, url),)).capture
+                    scan_once(writer, client, source, policy_plan=((day, url),), clock=now).capture
                     if scheduled
-                    else capture_policy_once(writer, client, source, url, day).capture
+                    else capture_policy_once(writer, client, source, url, day, clock=now).capture
                 )
                 assert item is not None and item.candidate is None
                 with pytest.raises(PermissionDenied, match="not due"):
-                    capture_policy_once(writer, client, source, url, day)
+                    capture_policy_once(writer, client, source, url, day, clock=now)
                 assert calls == [url]
             with psycopg.connect(writer) as conn:
                 row = conn.execute(
@@ -220,7 +220,14 @@ def test_three_decisions_review_revision_and_owner_api(monkeypatch):
                     lambda _: pytest.fail("already captured document must not refetch")
                 ),
             ) as client:
-                assert scan_once(writer, client, source, policy_plan=((day, url),)).capture is None
+                assert (
+                    scan_once(writer, client, source, policy_plan=((day, url),), clock=now).capture
+                    is None
+                )
+            # The disposable DB clock is the authority for review/PIT checks.
+            # Explicitly retain future-capture rejection without relying on host skew.
+            with pytest.raises(PermissionDenied, match="source permission or capture time invalid"):
+                approve(candidate.model_copy(update={"first_seen_at": now() + timedelta(days=1)}))
             with pytest.raises(PermissionDenied, match="capture evidence"):
                 approve(candidate.model_copy(update={"capture_id": uuid4()}))
             with pytest.raises(PermissionDenied, match="capture evidence"):

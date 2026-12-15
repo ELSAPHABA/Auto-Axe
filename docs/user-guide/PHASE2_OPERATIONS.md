@@ -116,7 +116,7 @@ python -m autoaxe.entrypoints.document_scheduler_cli --execute-approved --source
 | source | 정확한 공식 index | 후보 범위 |
 |---|---|---|
 | fed | https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm | 기존 monetaryYYYYMMDDa.htm 결정 성명 |
-| boe | https://www.bankofengland.co.uk/monetary-policy-summary-and-minutes | 기존 월별 MPC URL 및 링크의 명시적 완전한 결정일 |
+| boe | https://www.bankofengland.co.uk/rss/news | RSS 월별 MPC 제목·canonical URL, 한 번의 본문 요청으로 명시적 회의 종료일 확인(공개일과 분리) |
 | ecb | https://www.ecb.europa.eu/rss/press.html | RSS 2.0의 Monetary policy decisions와 기존 ecb.mp 날짜/해시/영문 HTML |
 | nvda_ir | https://nvidianews.nvidia.com/cats/press_release.xml | RSS 2.0의 NVIDIA 분기 실적 제목 및 정확히 일치하는 canonical URL |
 
@@ -125,6 +125,8 @@ python -m autoaxe.entrypoints.document_scheduler_cli --execute-approved --source
 기본 자동 탐색은 동일 current grant의 기존 결정일/URL 또는 issuer URL key를 재수집하지 않는다. 같은 결정일에 다른 URL 또는 같은 URL에 다른 결정일이 나오면 자동 탐색을 거부한다. 새 grant에서 재확인하며 기존 grant를 재사용하지 않는다. 선택적으로 migration0076 적용 후 `--discover ... --recheck-revisions`를 함께 지정하면 신규 후보가 없을 때 현재 목록의 기존 URL을 slot당 하나씩 순환 재확인한다. 동일 raw hash(역사 hash 포함)는 중복, 새로운 hash는 immutable review_required capture. 검수 전 공개 값은 유지하고 정정 확인·승격은 기존 독립 절차로 수행한다. 실패 시 cursor 전진 및 capture 없음, 동일 slot 우회 없음. 목록에서 사라진 URL/신규 지속/실패로 인한 재확인 지연, 동일 hash 재게시 시각의 별도 표현 미지원, 동적 HTML hash 차이의 잡음 가능성을 고려하여 기존 명시 capture-policy/capture-ir 및 독립 검수를 유지한다.
 
 2026-12-15 공개 endpoint 읽기 전용 감사: Fed index48 후보/본문의 긴 navigation 수정 후 identity 통과; ECB RSS15 항목 중 정책0개, 정상 빈 후보와 malformed 구분; NVIDIA RSS20 항목/실적1개와 해당 body identity 통과. BoE 기존 목록 HTTP302 오류 경로, 별도 공식 list HTTP200이나 정적 canonical 결정문 링크0개, 실제 자동 탐색 BLOCKED. BoE 회의 종료일과 공개일은 별개이며 날짜가 불충분하면 중단. 별도 링크/동적 source 계약 및 실제 날짜 근거 검증 전 endpoint 변경·리디렉션 추적 금지. 빈 ECB/IR 목록은 실제 결정/공시 부재 증명 아님. 공개 응답 검증은 자동 수집·원문 저장/재배포·자동매매 권리나 운영 egress 검증이 아니다. [상세 및 공급원별 조건](../../.ai-context/phases/phase-02/2026-12-15-P2-R15-source-audit-revisions.md).
+
+같은 날 후속: BoE 공식 `/rss` 목록에서 News RSS를 확인했고 실제 RSS50개 중 월별 결정문2개 및 11월 canonical 본문을 별도 검증했다. 본문 회의 종료일 11/4, 공개일 11/5로 다르므로 자동 탐색에서 pubDate나 월별 URL로 결정일을 만들지 않는다. 위 표의 새 RSS는 기존 오류 경로의 redirect를 따라간 것이 아니라 공식 링크/본문을 독립 확인한 뒤 변경한 고정 index이다. 기존 명시 plan/one-shot, 현재 grant·독립 검수·PIT·6h 예약 및 index≤1/body≤1 유지. 알려진 URL은 기본 scan에서 body 없이 skip, --recheck-revisions에서만 기존 key의 body date/hash를 확인하고 충돌은 중단한다. 정상 unrelated-only feed의 빈 결과는 실제 공시 부재 증거가 아니다. ECB 10/29 실제 본문은 undated navigation 중복 제목 때문에 최초 실패했으나 날짜 적격 제목 단일성 보완 후 실제 표본 재검증 통과했다. 자동 금융값 승격·실제 공개/발효시각 추정·운영 수집 승인은 없음. [후속 기록](../../.ai-context/phases/phase-02/2026-12-15-P2-R15-official-policy-followup.md).
 
 --discover가 포함된 one-shot은 하나라도 처리 불가/미도래이면 다른 source를 계속 검사한 후 exit1, 모두 검사 성공 시 exit0(새 문서 없음 포함). daemon은 기존 주기로 계속 확인하며 미도래/오류에 따른 durable slot/circuit을 우회하지 않는다. 기존 explicit-only CLI 종료 동작은 유지. [기술 계약](../tech-stack/contracts.md) 및 [후속 검증](../../.ai-context/phases/phase-02/2026-12-15-P2-R15-document-discovery.md) 참조.
 

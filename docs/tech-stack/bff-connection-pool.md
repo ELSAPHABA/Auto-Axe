@@ -1,5 +1,7 @@
 # ADR-011 — Phase 2 BFF Connection Pool 도입 (2026-12-14)
 
+2026-12-15 후속: opt-in Pool 경로의 FR-006 paged History PIT/quality/time basis/late revision/권한·회수/커서 및 lifespan 종료를 격리 PG17에서 통과(1/1, 53.34s). 이는 기능 증거이며 성능·시계·운영 적격성 검증 아님. [세션](../../.ai-context/phases/phase-02/2026-12-15-P2-R15-official-policy-followup.md). Direct 기본, Pool NO-GO 및 P2-DEFER-01..06 유지.
+
 > 최신 일정 결정(2026-12-15 사용자 승인): 현 WSL/Docker 시간 신뢰성 문제와 R15 실제 성능/인벤토리/최적화 및 시간 의존 운영 검증은 [최종 필수 검증 P2-DEFER-01~06](../development/PHASE_02_DEFERRED_FINAL_VALIDATION.md)으로 이관한다. 성능 NOT MET/Pool NO-GO/Direct 기본, guard/reset/6s cap 및 수용 기준 불변. 현재 나머지 Phase 2 개발을 계속하며 종료 전 별도 Linux 실제 검증 필수.
 
 ## 1. 결정 및 배경

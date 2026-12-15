@@ -21,6 +21,7 @@ from pypdf.errors import PdfReadError
 from autoaxe.application.official_macro import OfficialSourceError
 from autoaxe.domain.canonical import strict_json
 from autoaxe.domain.policy_decision_scope import validate_decision_url
+from autoaxe.domain.policy_discovery import boe_document_day, boe_url_month
 from autoaxe.domain.reviewed_documents import (
     BOJ_PATH,
     SEC_PATH,
@@ -281,6 +282,25 @@ def capture_policy_document(
     validate_decision_url(source, url, day)
     if day > utc_datetime(clock()).date():
         raise ValueError("future policy decision")
+    raw, text, received = _capture_policy_text(client, url, permit, clock)
+    return DocumentCapture(
+        source,
+        day.isoformat(),
+        url,
+        hashlib.sha256(raw).hexdigest(),
+        text,
+        received,
+        None,
+        "review_required",
+    )
+
+
+def _capture_policy_text(
+    client: httpx.Client,
+    url: str,
+    permit: Callable[[], None],
+    clock: Callable[[], datetime],
+) -> tuple[bytes, str, datetime]:
     raw = _get_bytes(client, url, HTML, permit, "Auto-Axe/0.1 educational collector")
     received = utc_datetime(clock())
     text = ""
@@ -290,8 +310,28 @@ def capture_policy_document(
             text = ""
     except (ValueError, UnicodeError):
         text = ""
+    return raw, text, received
+
+
+def capture_boe_discovered(
+    client: httpx.Client,
+    url: str,
+    permit: Callable[[], None],
+    *,
+    clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+) -> DocumentCapture:
+    """Capture an RSS-discovered monthly URL using its verified body identity."""
+    if boe_url_month(url) > utc_datetime(clock()).date():
+        raise ValueError("future BoE decision month")
+    raw, text, received = _capture_policy_text(client, url, permit, clock)
+    try:
+        day = boe_document_day(text, url)
+        if day > received.date():
+            raise ValueError("future BoE meeting-ending day")
+    except (ValueError, UnicodeError) as exc:
+        raise OfficialSourceError("BoE document identity mismatch") from exc
     return DocumentCapture(
-        source,
+        "boe",
         day.isoformat(),
         url,
         hashlib.sha256(raw).hexdigest(),

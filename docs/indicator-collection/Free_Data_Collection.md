@@ -136,12 +136,14 @@ SEIBro의 국가·조회기간별 해외주식 TOP50 매수·매도·순매수 �
 |---|---|---|---|
 | 미국 Fed | FOMC 공식 성명 HTML/일정 감시 | 결정문 목표구간 숫자 수집, 이후 원기관/FRED 보조 확인 | 목표 하단·상단/실효금리 다름 |
 | 일본 BOJ | 무료 [2026 BOJ 통계 API](https://www.stat-search.boj.or.jp/info/api_manual_en.pdf) 실효 콜금리 | [통화정책 결정문](https://www.boj.or.jp/en/mopo/mpmdeci/) 공개 HTML·PDF 수집 | overnight 실효금리와 목표정책 별개 |
-| 영국 BoE | 공개 통계 `IUDBEDR` [CSV 다운로드](https://www.bankofengland.co.uk/boeapps/database/Bank-Rate.asp) | [MPC 결정문](https://www.bankofengland.co.uk/monetary-policy-summary-and-minutes) 파싱 | 결정 발표/적용일 분리 |
+| 영국 BoE | 공개 통계 `IUDBEDR` [CSV 다운로드](https://www.bankofengland.co.uk/boeapps/database/Bank-Rate.asp) | [공식 News RSS](https://www.bankofengland.co.uk/rss/news) → canonical MPC 결정문, 독립 검수 | 회의 종료/공개/적용일 분리 |
 | 유로존 ECB | [SDMX API](https://data.ecb.europa.eu/help/api/data), 키 `FM.D.U2.EUR.4F.KR.DFR.LEV` | [ECB RSS](https://www.ecb.europa.eu/home/html/rss.en.html) 발표 감시 | DFR은 유로존; EU 전체 아님 |
 
 예시: `https://data-api.ecb.europa.eu/service/data/FM/D.U2.EUR.4F.KR.DFR.LEV?lastNObservations=5&format=csvdata`. BOJ: `https://www.stat-search.boj.or.jp/api/v1/getDataCode?format=json&lang=en&db=FM01&code=STRDCLUCON,STRDCLUCONH,STRDCLUCONL&startDate=202501` (정책 결정 목표가 아닌 시장 실효율). 변동이 없는 결정도 `no_change` 이벤트로 남긴다.
 
-2026-12-15 실제 공개 응답 감사: 위 BoE MPC 목록 URL은 302 오류 경로를 반환했고, 별도 공식 목록 `https://www.bankofengland.co.uk/monetary-policy-summary-and-minutes/monetary-policy-summary-and-minutes`의 정적 HTML에는 수집 가능한 결정문 링크가 없었다. 자동 발견은 실제 미수용, 현재 승인된 명시 문서 경로 유지. 회의 종료일/공개일/발효일을 구분하며 월별 URL이나 발행 일정으로 결정일을 추정하지 않는다. Fed 실제 calendar/statement 판별은 수정 후 표본 통과; ECB 일반 press RSS는 정책 결정문이 없는 정상 feed일 수 있다(공시 부재 증명 아님). 정책 수치는 기존 독립 검수 후에만 승격하며 이 공개 페이지 감사 자체는 수집·저장·배포·거래 권한이 아니다. [실제 증거](../../.ai-context/phases/phase-02/2026-12-15-P2-R15-source-audit-revisions.md).
+2026-12-15 이전 실제 공개 응답 감사(아래 후속 결과로 갱신): 당시 BoE MPC 목록 URL은 302 오류 경로를 반환했고, 별도 공식 목록 `https://www.bankofengland.co.uk/monetary-policy-summary-and-minutes/monetary-policy-summary-and-minutes`의 정적 HTML에는 수집 가능한 결정문 링크가 없었다. 자동 발견은 실제 미수용, 현재 승인된 명시 문서 경로 유지. 회의 종료일/공개일/발효일을 구분하며 월별 URL이나 발행 일정으로 결정일을 추정하지 않는다. Fed 실제 calendar/statement 판별은 수정 후 표본 통과; ECB 일반 press RSS는 정책 결정문이 없는 정상 feed일 수 있다(공시 부재 증명 아님). 정책 수치는 기존 독립 검수 후에만 승격하며 이 공개 페이지 감사 자체는 수집·저장·배포·거래 권한이 아니다. [실제 증거](../../.ai-context/phases/phase-02/2026-12-15-P2-R15-source-audit-revisions.md).
+
+동일일 후속: [BoE 공식 RSS 안내](https://www.bankofengland.co.uk/rss)에서 연결한 News RSS와 11월 canonical 결정문을 실제 읽기 전용 확인했다. RSS 제목은 월·연도만, pubDate는 공개일이며 결정문은 별도로 명시한 meeting-ending day를 사용한다(11/4 vs 11/5). 새로운 고정 RSS 경로는 자동 탐색용 URL 후보만 제공하고 body identity로 결정일을 검증한다. 명시 URL 경로 유지, 독립 금융값/공개/발효 검수와 권한 별도. ECB 실제 10/29 결정문 표본에서 navigation 제목 반복 처리 보완 후 본문 identity 통과. ECB 별도 [MID 서비스](https://www.ecb.europa.eu/press/html/mid.en.html)는 공식 자동 처리용이지만 별도 host/format/release identity/egress 계약이 필요하므로 현 수집기에는 추가하지 않는다. [후속 증거](../../.ai-context/phases/phase-02/2026-12-15-P2-R15-official-policy-followup.md).
 
 ### 4.3 파생상품 만기 및 위칭 이벤트
 

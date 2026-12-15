@@ -167,7 +167,7 @@ python docs/examples/realtime_collector.py fred --series DFEDTARU
 
 - Fed 결정: `https://www.federalreserve.gov/feeds/press_monetary.xml` + [FOMC 일정](https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm).
 - BOJ 발표: `https://www.boj.or.jp/en/rss/whatsnew.xml` + [BOJ 무료 API](https://www.stat-search.boj.or.jp/info/api_manual_en.pdf). **실효 콜금리와 정책 목표금리 분리**.
-- BoE 일별 Bank Rate: `https://www.bankofengland.co.uk/boeapps/database/fromshowcolumns.asp?CSVF=TN&Datefrom=01%2FJan%2F1975&Dateto=now&SeriesCodes=IUDBEDR&UsingCodes=Y&html.x=yes`; MPC 결정 성명 HTML에서 발표일과 발효일 추출.
+- BoE 일별 Bank Rate: `https://www.bankofengland.co.uk/boeapps/database/fromshowcolumns.asp?CSVF=TN&Datefrom=01%2FJan%2F1975&Dateto=now&SeriesCodes=IUDBEDR&UsingCodes=Y&html.x=yes`; 결정문 자동 탐색 고정 index는 [공식 News RSS](https://www.bankofengland.co.uk/rss/news). 월별 제목/URL은 후보만 제공하며 canonical 본문의 명시적 회의 종료일을 확인한다. RSS pubDate는 결정일이나 발효일 근거가 아니다. 독립 검수 후에만 실제 공개/발효시점 및 금리 사용, 권한 별도.
 - ECB 무료 DFR SDMX: `https://data-api.ecb.europa.eu/service/data/FM/D.U2.EUR.4F.KR.DFR.LEV?lastNObservations=5&format=csvdata`; [공식 ECB 데이터 API](https://data.ecb.europa.eu/help/api/data).
 - 파생 만기: [OCC/OIC](https://www.optionseducation.org/referencelibrary/expiration-calendar), [CME 만기](https://www.cmegroup.com/tools-information/calendars/expiration-calendar.html) 공식 무료 공개 달력에서 날짜/최종거래/처리/결제를 별도 저장. 2026-06-19 Juneteenth의 옵션 처리일은 2026-06-18인 사례가 있다 ([OCC 공식 메모](https://infomemo.theocc.com/infomemos?number=59161)).
 

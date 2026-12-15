@@ -16,7 +16,7 @@ from autoaxe.domain.types import utc_datetime
 
 POLICY_INDEX_URLS = {
     "fed": "https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm",
-    "boe": "https://www.bankofengland.co.uk/monetary-policy-summary-and-minutes",
+    "boe": "https://www.bankofengland.co.uk/rss/news",
     "ecb": "https://www.ecb.europa.eu/rss/press.html",
 }
 MAX_INDEX_BYTES = 4_000_000
@@ -35,6 +35,22 @@ _DATE = re.compile(
 )
 _FED = re.compile(r"/newsevents/pressreleases/monetary([0-9]{8})a\.htm")
 _ECB = re.compile(r"/press/pr/date/([0-9]{4})/html/ecb\.mp([0-9]{6})~[a-f0-9]{10}\.en\.html")
+_BOE_URL = re.compile(
+    rf"https://www\.bankofengland\.co\.uk/monetary-policy-summary-and-minutes/"
+    rf"([0-9]{{4}})/({_MONTH})-([0-9]{{4}})"
+)
+_BOE_TITLE = re.compile(
+    rf"(?:[^\n]+ - )?({_MONTH}) ([0-9]{{4}}) monetary policy summary and minutes"
+)
+_BOE_MEETING_DATE = rf"[0-9]{{1,2}} (?:{_MONTH}) [0-9]{{4}}"
+_BOE_SUMMARY = re.compile(rf"monetary policy summary, (?:{_MONTH}) [0-9]{{4}}")
+_BOE_OPENING = re.compile(
+    rf"at its meeting ending on ({_BOE_MEETING_DATE}), "
+    r"the (?:mpc|monetary policy committee(?: \(mpc\))?) voted\b.+"
+)
+_BOE_MINUTES = re.compile(
+    rf"minutes of the monetary policy committee meeting ending on ({_BOE_MEETING_DATE})"
+)
 
 
 def _plain(value: str) -> str:
@@ -135,6 +151,73 @@ def _rss_links(text: str) -> list[tuple[str, str]]:
     return links
 
 
+def boe_url_month(url: str) -> date:
+    """Validate the canonical monthly URL without inventing a meeting day."""
+    match = _BOE_URL.fullmatch(url)
+    if not match or match[1] != match[3]:
+        raise ValueError("unrecognized BoE monthly document URL")
+    month = date(int(match[1]), MONTHS.index(match[2]) + 1, 1)
+    # Day 1 is only a month representation for exact path validation, never
+    # a decision date. Reuse the explicit URL contract before any body GET.
+    validate_decision_url("boe", url, month)
+    return month
+
+
+def parse_boe_news_index(raw: bytes, now: datetime) -> tuple[str, ...]:
+    """Official rolling news RSS; identify monthly URLs, never use pubDate."""
+    today = utc_datetime(now).date()
+    if not isinstance(raw, bytes) or not 1 <= len(raw) <= MAX_INDEX_BYTES:
+        raise ValueError("invalid BoE news index size")
+    text = raw.decode("utf-8-sig", errors="strict")
+    if "\x00" in text:
+        raise ValueError("invalid BoE news index encoding")
+    by_month: dict[date, str] = {}
+    for href, label in _rss_links(text):
+        title = _plain(label)
+        if (
+            "monetary policy summary and minutes" not in title
+            and "/monetary-policy-summary-and-minutes/" not in href.casefold()
+        ):
+            continue
+        month = boe_url_month(href)
+        match = _BOE_TITLE.fullmatch(title)
+        if not match or date(int(match[2]), MONTHS.index(match[1]) + 1, 1) != month:
+            raise ValueError("BoE news decision identity mismatch")
+        if month > today:
+            continue
+        by_month[month] = href
+        if len(by_month) > MAX_CANDIDATES:
+            raise ValueError("BoE news candidate limit exceeded")
+    return tuple(by_month[month] for month in sorted(by_month, reverse=True))
+
+
+def boe_document_day(text: str, url: str) -> date:
+    """Derive a meeting-ending day only from corroborating document body lines."""
+    month = boe_url_month(url)
+    if not 1 <= len(text.encode("utf-8")) <= 1_000_000 or "\x00" in text:
+        raise ValueError("invalid BoE decision text")
+    lines = [_plain(line) for line in text.splitlines() if line.strip()]
+    heading = f"monetary policy summary, {MONTHS[month.month - 1]} {month.year}"
+    headings = [i for i, line in enumerate(lines) if _BOE_SUMMARY.fullmatch(line)]
+    minutes = [
+        (i, match) for i, line in enumerate(lines) if (match := _BOE_MINUTES.fullmatch(line))
+    ]
+    if len(headings) != 1 or lines[headings[0]] != heading or len(minutes) != 1:
+        raise ValueError("ambiguous BoE decision headings")
+    i = headings[0]
+    if i + 1 >= minutes[0][0]:
+        raise ValueError("missing BoE decision summary")
+    opening = _BOE_OPENING.fullmatch(lines[i + 1])
+    if not opening or "bank rate" not in lines[i + 1]:
+        raise ValueError("missing BoE meeting-ending identity")
+    days = _dates(opening[1])
+    if len(days) != 1 or days != _dates(minutes[0][1][1]):
+        raise ValueError("conflicting BoE meeting-ending dates")
+    day = next(iter(days))
+    validate_decision_url("boe", url, day)
+    return day
+
+
 def _candidate(source: str, href: str, label: str) -> tuple[date, str] | None:
     if not href or len(href) > MAX_HREF or any(c.isspace() or ord(c) < 32 for c in href):
         return None
@@ -179,7 +262,10 @@ def _candidate(source: str, href: str, label: str) -> tuple[date, str] | None:
 
 
 def parse_policy_index(source: str, raw: bytes, now: datetime) -> tuple[tuple[date, str], ...]:
-    """Return strictly scoped, deduplicated candidate identities, newest first."""
+    """Return date-labelled identities; legacy BoE HTML is offline compatibility only.
+
+    Automatic BoE collection exclusively uses parse_boe_news_index and body identity.
+    """
     if source not in POLICY_INDEX_URLS or not isinstance(raw, bytes):
         raise ValueError("unsupported policy discovery source")
     today = utc_datetime(now).date()
@@ -221,24 +307,42 @@ def parse_policy_index(source: str, raw: bytes, now: datetime) -> tuple[tuple[da
     return tuple(sorted(by_day.items(), reverse=True))
 
 
-def _press_identity(text: str, day: date, headings: set[str], rate_marker: str) -> bool:
+def _press_identity(
+    text: str,
+    day: date,
+    headings: set[str],
+    rate_marker: str,
+    *,
+    allow_undated_navigation: bool = False,
+) -> bool:
     # The official page may prepend several thousand characters of navigation.
     # Locate the unique exact heading, then require an explicit date in the
     # adjacent header lines, not an arbitrary date elsewhere on the page.
     lines = [_plain(line) for line in text.splitlines() if line.strip()]
     matches = [i for i, line in enumerate(lines) if line in headings]
-    if len(matches) != 1:
+    if not allow_undated_navigation and len(matches) != 1:
         return False
-    i = matches[0]
-    nearby = lines[max(0, i - 2) : i] + lines[i + 1 : i + 3]
-    if not any(_DATE.fullmatch(line) and _dates(line) == {day} for line in nearby):
-        return False
-    # Conflicting dates in the same bounded header neighborhood are ambiguous.
-    if _dates(" ".join(nearby)) != {day}:
+    qualified: list[int] = []
+    for i in matches:
+        nearby = lines[max(0, i - 2) : i] + lines[i + 1 : i + 3]
+        dates = _dates(" ".join(nearby))
+        # The observed ECB layout repeats the exact heading in undated
+        # navigation. Ignore only that case; any dated conflicting or
+        # ambiguous heading still fails closed.
+        if allow_undated_navigation and not dates:
+            continue
+        if dates != {day} or not any(
+            _DATE.fullmatch(line) and _dates(line) == {day} for line in nearby
+        ):
+            return False
+        qualified.append(i)
+    if len(qualified) != 1:
         return False
     # The substantive rate marker must follow the document heading; a mention
     # elsewhere in the site navigation or related links is not sufficient.
-    return rate_marker in " ".join(lines[i + 1 :])[:16_000]
+    i = qualified[0]
+    end = next((other for other in matches if other > i), len(lines))
+    return rate_marker in " ".join(lines[i + 1 : end])[:16_000]
 
 
 def is_policy_document(source: str, text: str, url: str, day: date) -> bool:
@@ -263,7 +367,13 @@ def is_policy_document(source: str, text: str, url: str, day: date) -> bool:
                 "federal funds rate",
             )
         if source == "ecb":
-            return _press_identity(text, day, {"monetary policy decisions"}, "deposit facility")
+            return _press_identity(
+                text,
+                day,
+                {"monetary policy decisions"},
+                "deposit facility",
+                allow_undated_navigation=True,
+            )
         # A reference in an unrelated article is not a statement heading.
         # The bounded text renderer emits line/paragraph breaks for headings.
         heading = text[:1500]

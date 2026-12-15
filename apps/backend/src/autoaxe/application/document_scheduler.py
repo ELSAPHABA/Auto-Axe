@@ -17,6 +17,7 @@ from autoaxe.adapters.official_documents import (
     HTML,
     DocumentCapture,
     _get_bytes,
+    capture_boe_discovered,
     capture_boj,
     capture_nvda_ir,
     capture_policy_document,
@@ -32,6 +33,7 @@ from autoaxe.domain.policy_decision_scope import NEW_SOURCES, validate_decision_
 from autoaxe.domain.policy_discovery import (
     POLICY_INDEX_URLS,
     is_policy_document,
+    parse_boe_news_index,
     parse_policy_index,
 )
 from autoaxe.domain.reviewed_documents import CompanyGuidance, boj_date, validate_ir_url
@@ -57,7 +59,7 @@ def _discovery_index(
 ) -> bytes:
     """Only the reviewed, fixed index endpoints; no arbitrary URL traversal."""
     url = IR_INDEX_URL if source == "nvda_ir" else POLICY_INDEX_URLS[source]
-    media = RSS_MEDIA if source in ("nvda_ir", "ecb") else HTML
+    media = RSS_MEDIA if source in ("nvda_ir", "ecb", "boe") else HTML
     return _get_bytes(client, url, media, permit, "Auto-Axe/0.1 educational collector")
 
 
@@ -138,6 +140,60 @@ def _revision_scan(conn: Connection[Any], item: DocumentCapture, version: int) -
         (item.source_id, version, item.document_key, item.source_url, item.raw_sha256),
     ).fetchone()
     return Scan(_revision_scope(item.source_url), None if existing else item)
+
+
+def _scan_boe_news(
+    conn: Connection[Any],
+    client: httpx.Client,
+    version: int,
+    now: datetime,
+    permit: Callable[[], None],
+    clock: Callable[[], datetime],
+    *,
+    recheck_revisions: bool,
+) -> Scan:
+    """URL-first discovery; day identity is established by the one body GET."""
+    raw = _discovery_index(client, "boe", permit)
+    try:
+        urls = parse_boe_news_index(raw, now)
+    except (ValueError, UnicodeError) as exc:
+        raise OfficialSourceError("BoE news discovery index contract changed") from exc
+    if not urls:
+        return Scan(str(now.year), None)
+    rows = conn.execute(
+        """SELECT DISTINCT document_key,source_url FROM ops.official_document_inbox
+           WHERE source_id='boe' AND permission_version=%s
+             AND (source_url=ANY(%s) OR document_key IN (
+               SELECT document_key FROM ops.official_document_inbox
+               WHERE source_id='boe' AND permission_version=%s AND source_url=ANY(%s)
+             ))""",
+        (version, list(urls), version, list(urls)),
+    ).fetchall()
+    seen = {url: key for key, url in rows}
+    by_day = {key: url for key, url in rows}
+    if len(seen) != len(rows) or len(by_day) != len(rows):
+        raise OfficialSourceError("conflicting policy document identity")
+    url = next((candidate for candidate in urls if candidate not in seen), None)
+    revision = url is None and recheck_revisions
+    if url is None:
+        if not revision:
+            return Scan(str(now.year), None)
+        url = _next_revision_url(conn, "boe", urls)
+    item = capture_boe_discovered(client, url, permit, clock=clock)
+    day = date.fromisoformat(item.document_key)
+    if day > now.date():
+        raise OfficialSourceError("BoE document identity mismatch")
+    conflicts = conn.execute(
+        """SELECT DISTINCT document_key,source_url FROM ops.official_document_inbox
+           WHERE source_id='boe' AND permission_version=%s
+             AND (document_key=%s OR source_url=%s)""",
+        (version, item.document_key, url),
+    ).fetchall()
+    if any((key, old_url) != (item.document_key, url) for key, old_url in conflicts):
+        raise OfficialSourceError("conflicting policy document identity")
+    if revision:
+        return _revision_scan(conn, item, version)
+    return Scan(str(day.year), item)
 
 
 def save_scan(conn: Connection[Any], source: str, scan: Scan, version: int) -> None:
@@ -292,6 +348,16 @@ def scan_once(
             verify_connection(conn, write=True)
             version = require_event_permission(conn, source)
             now = clock()
+            if source == "boe" and automatic:
+                return _scan_boe_news(
+                    conn,
+                    client,
+                    version,
+                    now,
+                    permit,
+                    clock,
+                    recheck_revisions=recheck_revisions,
+                )
             if source == "nvda_ir":
                 urls = ir_plan
                 if automatic:

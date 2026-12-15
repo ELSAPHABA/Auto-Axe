@@ -35,7 +35,7 @@ def rss(*items):
 def test_documented_index_urls_are_exact():
     assert POLICY_INDEX_URLS == {
         "fed": "https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm",
-        "boe": "https://www.bankofengland.co.uk/monetary-policy-summary-and-minutes",
+        "boe": "https://www.bankofengland.co.uk/rss/news",
         "ecb": "https://www.ecb.europa.eu/rss/press.html",
     }
 
@@ -291,3 +291,30 @@ def test_fed_and_ecb_press_identity_after_navigation_preamble():
         )
         # A substantive rate mention preceding rather than following the heading fails.
         assert not is_policy_document(source, f"{context}\n{navigation}{header}", url, day)
+
+
+def test_ecb_undated_navigation_heading_does_not_hide_dated_release():
+    # Synthetic equivalent of the observed ECB navigation and release headings.
+    nav = "Monetary policy decisions\n" + "Navigation menu\n" * 20
+    release = "Monetary policy decisions\n18 December 2025\nDeposit facility rate unchanged."
+    day = date(2025, 12, 18)
+    assert is_policy_document("ecb", nav + release, ECB, day)
+    # Undated headings alone cannot qualify; nor can conflicting dated headings.
+    assert not is_policy_document("ecb", nav + "Deposit facility rate unchanged.", ECB, day)
+    assert not is_policy_document("ecb", release + "\n" + release, ECB, day)
+    assert not is_policy_document(
+        "ecb", release.replace("18 December", "17 December") + "\n" + nav + release, ECB, day
+    )
+    assert not is_policy_document(
+        "ecb",
+        nav + "Monetary policy decisions\n18 December 2025\n17 December 2025\n"
+        "Deposit facility rate unchanged.",
+        ECB,
+        day,
+    )
+    assert not is_policy_document(
+        "ecb",
+        "Deposit facility rate unchanged.\n" + nav + "Monetary policy decisions\n18 December 2025",
+        ECB,
+        day,
+    )

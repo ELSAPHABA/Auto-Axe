@@ -1,5 +1,17 @@
 # Phase 2 트러블슈팅
 
+## TS-02-167 — ECB 실제 본문 중복 navigation / BoE 공식 RSS 경로 (2026-12-15)
+
+- ECB 실제 문서 제목 2개(324 undated menu, 521 dated body)로 기존 identity false. ECB만 날짜 없는 heading 제외, 정확한 인접 날짜 및 날짜 충돌/후속 금리 문맥 검사 유지; red3207, scoped88 pass69181, 실제 재검증7788 pass. BoE 이전 HTML 302는 이력 보존; 공식 RSS 안내의 News RSS 실제 50항목 중 2후보, canonical 본문 회의 종료 11/4와 발표11/5 구분. 고정 RSS/정확한 URL/summary·minutes 동일 명시 날짜로 구현; 실제 재검증57702 pass. Zero-padded 연도 validator 격차 red84212 후 기존 exact URL validator 재사용. 초기 MockTransport consumed stream 14 fail은 test ByteStream 수정 후110 pass, 초기 static F841/F821 test 위치 오류 수정 후 전체1001 pass. [증거](../../.ai-context/phases/phase-02/2026-12-15-P2-R15-official-policy-followup.md).
+
+## TS-02-168 — 정정 재확인·populated migration·Pool History 후속 (2026-12-15)
+
+- 실제 격리 PG17 기존 0075 inbox4/cursor6 보존 및 0076 음성 제약, ECB 빈 feed/회전/URL 이탈·복귀/current grant, 새 BoE 본문/발행일/충돌/중복/오류 검증: 37662 1 pass87.60s, 최종90154 1 pass110.10s. Worker 소유 session 읽기 거부는 원 소유자에게 결과 회수, 테스트 재실행으로 우회하지 않음. History opt-in Pool 4271 1 pass53.34s. 권한/시간/성능 수용 기준은 불변. [증거](../../.ai-context/phases/phase-02/2026-12-15-P2-R15-official-policy-followup.md).
+
+## TS-02-169 — R15-A legacy capture/review clock guard 재발 (2026-12-15)
+
+- 실제 폐기 PG17 legacy serial 37940 1 fail/2 pass: wrong capture ID 검수에서 기대 capture evidence 대신 source permission or capture time invalid. 해당 guard 최초 operand 미기록으로 시계 차이 원인 확정 불가. 테스트만 기존 DB now() 주입 및 미래 first_seen 거부 추가; 같은 3개 시험21677 모두 통과59.45s, Ruff 통과. 운영 clock/guard/PIT 불변; 이전 실패 보존, 절대 UTC/장시간 적격성 이관 유지. [상세](../../.ai-context/phases/phase-02/2026-12-15-P2-R15-official-policy-followup.md).
+
 ## TS-02-165 — 실제 공식 문서 layout 및 보도자료 빈 feed (2026-12-15)
 
 - Fed 공식 calendar 실제48 후보, 실제 statement 첫1500자 navigation으로 identity 실패. 유일한 정확한 standalone 제목/인접 명시 날짜/후속 rate marker로 수정, 실제 동일 두 번째 응답에서 old false/new true. Fed 두 raw SHA 차이, Last-Modified/length 동일로 의미 정정 증거 아님. ECB actual RSS15/0 정책 후보, 정상 nonempty RSS2의 무관 항목만 있을 때 empty tuple 허용, malformed/empty channel/인식한 유형과 URL 불일치는 차단; 실제 재검증 pass. BoE old302 /error/404.html, distinct official list200/163 anchors0 candidate, 실제 discovery blocked; 발행일→회의 종료일 추정 금지, endpoint 교체/리디렉션 추적 없음. NVIDIA RSS20→1 canonical body actual pass, 기존 parser 유지. [수치·해시·조건](../../.ai-context/phases/phase-02/2026-12-15-P2-R15-source-audit-revisions.md). 실제 수집/저장 권리 미승인.

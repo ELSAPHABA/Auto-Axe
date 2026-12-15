@@ -2,6 +2,8 @@
 
 > 기능 요구사항 기준선. 수집 예제와 운영 기능 구현 상태를 구분한다.
 
+2026-12-15 추가 검증(요구사항 변경 아님): FR-305 BoE 공식 News RSS 후보 월/연도와 canonical URL 및 본문 명시 회의 종료일+minutes 동일 날짜를 검증한다. 공개일에서 결정일을 추정하지 않으며 명시 URL/독립 review 계약 유지. FR-306 ECB 날짜 없는 navigation 중복 제목과 날짜가 명시된 결정문을 구분한다. 두 실제 표본 판별 및 FR-006 opt-in Pool History/4-source 정정 재확인 격리 PG17 통과. 실제 공급원 운영 권리·독립 공개/발효 및 개별 계약 근거는 별도. [상세](../development/PHASE_02_FINAL_REVIEW_20261212.md).
+
 2026-12-15 실제 공급원 감사 후속(요구사항 변경 아님): Fed 실제 HTML 긴 navigation 대응 및 ECB 정상 empty candidate feed 처리 수정/실제 응답 재검증, NVIDIA RSS→실적 body 표본 통과. BoE index 오류 리디렉션/대체 list 정적 링크 부재로 자동 탐색 실제 미수용(명시 URL 경로 유지). FR-005/211/303/305/306 선택적 동일 URL 재확인은 기존 current-grant/source slot, 원본 hash 중복 제거 및 독립 검수 경계로 제한한다. 현재 목록 밖 정정·동일 hash 재게시 이력/실제 source 권리 및 운영은 별도. [상세](../development/PHASE_02_FINAL_REVIEW_20261212.md).
 
 2026-12-15 후속 구현(요구사항 변경 아님): FR-211/303/305/306 Fed·BoE·ECB·NVIDIA IR 고정 공식 index 신규 문서 자동 탐색 및 기존 explicit/독립 review 경계 통합. 합성 HTTP→폐기 PG17의 네 source capture/중복/권한/실패와 Fed·IR 독립 review→Owner/PIT 검증을 수행했다. 아래 R15-A/B 초기 상태의 자동 발견 미구현은 이 구현 범위에서 보완되었으며 실제 공급원 layout/권리/독립 공개·발효 근거 및 자동 동일 URL 정정 추적은 별도이다. [상세](../development/PHASE_02_FINAL_REVIEW_20261212.md).
