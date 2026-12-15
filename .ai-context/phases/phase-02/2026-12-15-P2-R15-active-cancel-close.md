@@ -23,3 +23,6 @@
 
 ## Reproduction
 From repository root with existing locked wheel/images and local Python environment, explicitly set process-scoped `AUTOAXE_R15_POOL_FAULTS=1`, run `apps/backend/.venv/Scripts/python.exe apps/backend/tests/r15_linux_pool_faults.py`, remove env in finally. No host ports published. Check entire host exit0, six cases, final result and exact fixture disposal; do not count partial evidence as pass. Publication result recorded separately.
+
+## Publication
+- Local commit `9758802` saves all seven intended test/docs files; staged diff check and Ruff pass. Ordinary noninteractive push23346 exited128: `Cannot prompt because user interactivity has been disabled`, `could not read Username for 'https://github.com'`. No forced/alternate push, credential mutation or new hosted CI. Save this outcome in local follow-up and verify actual HEAD/remote; prior pending OFF/ON/monitored commits remain preserved. Authorized Git authentication must be restored before ordinary publication.
