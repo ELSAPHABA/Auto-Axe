@@ -23,3 +23,6 @@
 
 ## Reproduction
 Root with pinned local images and verified wheel, process-scoped `AUTOAXE_R15_POOL_BLACKHOLE=1`, run `apps/backend/.venv/Scripts/python.exe apps/backend/tests/r15_linux_pool_blackhole.py`, remove env in finally. This diagnostic specifically expects deadline NOT MET plus external rescue, not a future acceptance harness. Entire host exit0 and final report/fixture absence required. Never target existing containers. Publication recorded separately.
+
+## Publication
+- Local commit `c3dcb6c` saves seven intended test/docs files; Ruff/format/staged diff pass. Ordinary noninteractive push session81261 exit128 (`Cannot prompt because user interactivity has been disabled`, `could not read Username for 'https://github.com'`). No credentials changed, forced/alternate publication or new hosted CI. Earlier pending records preserved. Local follow-up records blocker; recheck actual local/remote HEAD before normal authorized push.
