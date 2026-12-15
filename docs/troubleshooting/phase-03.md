@@ -1,5 +1,9 @@
 # Phase 3 트러블슈팅
 
+## TS-03-94 — Session96 hosted multi-selection browser timeout (OPEN, re-entry)
+
+- [Actions #221](https://github.com/ELSAPHABA/Auto-Axe/actions/runs/49632159835), job152855907988 Ubuntu: Vitest118 pass, Playwright7 pass/1 fail, test strategy.spec.ts:96:1 30000ms timeout, error-context path printed but no uploaded artifacts at inspection. Read actual test and config: Control selection, clipboard/internal edge remap, atomic delete/undo, drag/presentation undo; exact blocked interaction unknown. ECONNREFUSED monitor proxy warnings are not proven causal. Local same case3.0s, #220 and context-only d299219 frontend success; inconsistent outcomes do not establish fix or root cause. No Windows-specific deferral, no retry/timeout weakening or code change. Reproduce full hosted-like suite and isolate exact step on next authorized Session97. [Re-entry evidence](../../.ai-context/phases/phase-03/2026-12-16-reentry-0459.md).
+
 ## TS-03-93 — Session96 중첩 만료/참조 예약 및 그룹 편집
 
 - 자식의 연속성 단절/epoch 변경이 부모 Wait에 전달되지 않고 fixture clock에서 child latch deadline 누락; group fixture stale gap도 edge/Wait를 이어갈 수 있었음. red41829 11 fail/5 pass → green98043 16 pass, final81656 related153 pass. Transient output discontinuity, exact pinned child recursion, fixture group watermark TTL and speed trusted denominator fence, retained latch barrier. Loop body/committed group precision 별도 잔여. 원본 receipt 재작성 금지. mypy local variable collisions6 수정.
