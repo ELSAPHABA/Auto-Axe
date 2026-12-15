@@ -1,5 +1,20 @@
 # Phase 3 트러블슈팅
 
+## TS-03-92 — Session95 통합 후속: 상태 연속성, 편집 계약, 시험 불안정성
+
+- 정규 세션 외 원본을 cycle 범위만으로 허용, TTL/세션 단절 후 Wait/edge가 잘못 이어짐, fixture clock root latch expiry 미예약: red83296 16 fail/1 pass →50814 17 pass; reviewed calendar 및 source timestamp fence, continuity/expiry/reset 수정. 이후 유효 LATCHED까지 discontinuity가 전파되어 Wait 재시작하는 결함 red20912 5 fail/2 pass →60167 7 pass, 조건-only 단절은 unexpired saturated latch에서 차단(activation/true expiry 유지), risk/Stop/committed wrapper 보존. 과거 receipt mismatch fail closed, 원본 변경 금지.
+- UI raw JSON의 역전 BETWEEN/동일 benchmark 등 red28881 2 fail→green, exact decimal/contract, existing wire validation, picker/clipboard/undo. tsc fixture shape, lint ternary, format 초기 오류 수정. 실제 HTTPS/PG typed latch + continuous 7 evaluations/0 intents, 브라우저 reload/state/expiry/reset 검증.
+- 기존 dashboard 5s timeout 두 건 exact 재현은 아니나 2 Vitest workers71067 MEXC default lookup deadline fail, catalog pass. 테스트만 실제 lazy module preload/cache clear/scoped queries/direct catalog route, 기존 탐색은 sorting test 보존. Same command42444 4 pass; final16499 115 pass, target1081/399ms. Timeout/production code 불변, 일반 contention-sensitive 불안정성, Windows-specific 미입증.
+- Actual PG clock DB89439 fixed sleep2.1s 후 replacement None. 원래 실패 시 SQL time evidence 없음, 특정 clock drift/Windows 원인 단정 금지. 기존 test에 lease_until<=clock_timestamp()/next_due/owner/fence 관측, bounded10s/50ms poll, runtime/lease duration/기존 assertions 불변. Retest24760 1 pass26.43s. 기존 Windows pre-op defer만 보존. [상세 명령과 수용 기준](../../.ai-context/phases/phase-03/2026-12-16-95.md).
+
+## TS-03-91 — Session95 duplicate UNKNOWN / registry identity / typed editor (2026-12-16)
+
+- 동일 첫 crossing 관측의 UNKNOWN을 같은 원본 재평가가 FALSE로 바꿔 NOT/독립 Stop gate에 잘못된 의미를 부여했다. scalar 및 fixture group speed 경로에서 unresolved UNKNOWN 보존, 실제 완료 edge의 중복 FALSE 유지. red22547 6 fail, green6400 73 pass; 이전 immutable 평가/receipt mismatch는 검수 및 fail closed, 자동 rewrite 금지.
+- 정확한 hash를 갖더라도 저장 JSON의 ID/version이 relational registry key와 다를 경우 기존 get_definition과 reserve_run retry가 이를 허용했다. 잘못된 저장 상태를 scripted DB rows로 재현한 무결성 결함이며 정상 API 우회나 실제 DB 침해 증거는 아니다. v.version·본문 identity 및 retry root identity 검사, red97566 10 fail/5 pass, green80347 15 pass. 정상 lifecycle/삭제 경쟁 전체 수용은 별도.
+- 노드 설정 UI 신설 red35688 missing module, green74658 unit4 pass; tsc strict index/fixture shape 오류 수정. 초기 전체38966 dashboard timeout2/105 pass, 동시 backend 부하 종료 후75620 unchanged107 pass, timeout 변경 없음; Windows 고유 원인 미입증. 첫 실제 browser drag75620 fail 및 instrument80660 no drag events; 전용 draggable span과 fixture viewport 수정, switch handle internals 갱신 후53815 실제 dragstart/dragover/drop/dragend 및 config/undo/export pass. 단일 원인을 분리 입증한 것은 아니다. 이전 fixture monitor API ECONNREFUSED는 운영 E2E 미검증을 뜻한다.
+- [Session95 상세 구현·명령·실제 검증과 제한](../../.ai-context/phases/phase-03/2026-12-16-95.md). 기존 Windows TLS 실패와 Phase2 gate는 그대로 보존; 새 실패를 Windows-specific으로 가정하지 않음.
+- 통합 회귀: selected backend1350 pass/10 skip/103 deselect, PG17 registry/draft2 pass, final web53184 107 pass 및 fixture browser2 pass, typecheck/lint/format 및 build53815 pass. 실제 통합 browser+API+DB/운영 검증은 별도.
+
 ## TS-03-90 — Session94 group speed / latch expiry / editor edge validation (2026-12-16)
 
 - 동일 observation ID의 timestamp 또는 fixed-basis return 변경이 fixture derived speed/evaluator TRUE에 반영됨(red45128,89216). 동일 ID 충돌 검사, trusted denominator 유지/UNKNOWN 및 same-ref fast path 보호,34 pass1868, static2449. 일반 upstream watermark·실제 source/committed proof는 별도.

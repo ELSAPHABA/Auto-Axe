@@ -12,6 +12,12 @@ import { afterEach, expect, test, vi } from "vitest";
 import { App } from "./App";
 import { useUi } from "./store";
 
+// JSDOM tests the chart fallbacks, not chart bundle loading time. Load the
+// actual lazy modules once before timing individual dashboard interactions.
+await Promise.all([import("./cnn-panel"), import("./fixture-chart")]);
+
+let queryClient: QueryClient | undefined;
+
 const fake = [
   {
     indicator_id: "PENTAGON_PIZZA_PIZZINT",
@@ -83,6 +89,7 @@ function setup(
   mexc = false,
   qqq = false,
   paginated = false,
+  initialPath = "/",
 ) {
   const oilSeries =
     oilHistory === "legacy"
@@ -493,17 +500,14 @@ function setup(
           }),
     ),
   );
+  queryClient = new QueryClient({
+    defaultOptions: {
+      queries: { retry: false },
+    },
+  });
   render(
-    <QueryClientProvider
-      client={
-        new QueryClient({
-          defaultOptions: {
-            queries: { retry: false },
-          },
-        })
-      }
-    >
-      <MemoryRouter>
+    <QueryClientProvider client={queryClient}>
+      <MemoryRouter initialEntries={[initialPath]}>
         <App />
       </MemoryRouter>
     </QueryClientProvider>,
@@ -512,6 +516,8 @@ function setup(
 
 afterEach(() => {
   cleanup();
+  queryClient?.clear();
+  queryClient = undefined;
   vi.unstubAllGlobals();
   useUi.setState({
     favoriteIndicatorIds: [],
@@ -579,11 +585,12 @@ test("retired Yahoo oil WS selection never displays an active quote", async () =
 
 test("MEXC REST and Protobuf are separate authorized watchlist quotes", async () => {
   setup(false, true, undefined, false, true);
+  const watchlist = within(screen.getByRole("region", { name: "롱숏 비율" }));
   for (const [label, price, id] of [
     ["REST", "26859", "NASDAQ100_MEXC_PERP_USDT"],
     ["Protobuf", "26862", "NASDAQ100_MEXC_PERP_USDT_WS"],
   ] as const) {
-    const card = await screen.findByRole("article", {
+    const card = await watchlist.findByRole("article", {
       name: `MEXC Nasdaq 연동 영구선물 (${label})`,
     });
     expect(await within(card).findByText(price)).toBeVisible();
@@ -709,24 +716,27 @@ test("home DOUGHCON is independent of the general catalog cursor", async () => {
 });
 
 test("catalog search includes the second page and keeps missing values unverified", async () => {
-  setup(false, false, undefined, false, false, false, true);
-  fireEvent.click(screen.getByRole("link", { name: "전체 지표" }));
-  expect(await screen.findByRole("article", { name: "BTCUSDT" })).toBeVisible();
-  expect(screen.getByRole("button", { name: "더 보기" })).toBeVisible();
-  const search = screen.getByRole("searchbox", { name: "지표 검색" });
+  // Route transitions are covered by the sorting/favorites test below.
+  setup(false, false, undefined, false, false, false, true, "/indicators");
+  const catalog = within(screen.getByRole("main"));
+  expect(
+    await catalog.findByRole("article", { name: "BTCUSDT" }),
+  ).toBeVisible();
+  expect(catalog.getByRole("button", { name: "더 보기" })).toBeVisible();
+  const search = catalog.getByRole("searchbox", { name: "지표 검색" });
   fireEvent.change(search, { target: { value: "ｐｉｚｚｉｎｔ" } });
-  const card = await screen.findByRole("article", { name: "DOUGHCON" });
+  const card = await catalog.findByRole("article", { name: "DOUGHCON" });
   expect(card).toBeVisible();
   expect(within(card).queryByText("5")).not.toBeInTheDocument();
   expect(
-    screen.queryByRole("article", { name: "BTCUSDT" }),
+    catalog.queryByRole("article", { name: "BTCUSDT" }),
   ).not.toBeInTheDocument();
-  expect(screen.getByText("검색 결과 1개")).toBeVisible();
+  expect(catalog.getByText("검색 결과 1개")).toBeVisible();
   expect(
-    screen.queryByRole("button", { name: "더 보기" }),
+    catalog.queryByRole("button", { name: "더 보기" }),
   ).not.toBeInTheDocument();
   fireEvent.change(search, { target: { value: "no-such-indicator" } });
-  expect(screen.getByText(/조건에 맞는 지표가 없습니다/)).toBeVisible();
+  expect(catalog.getByText(/조건에 맞는 지표가 없습니다/)).toBeVisible();
 });
 
 test("catalog sorting and favorites work across pages and route changes", async () => {

@@ -31,7 +31,13 @@ from autoaxe.domain.stock_groups import (
     speed_observation_conflict,
 )
 from autoaxe.domain.types import decimal_string
-from autoaxe.domain.workflow_calendar import SUPPORTED_VERSIONS, Cycle, advance
+from autoaxe.domain.workflow_calendar import (
+    NY,
+    SUPPORTED_VERSIONS,
+    Cycle,
+    advance,
+    in_regular_session,
+)
 
 Hash = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
 PositiveSeconds = Annotated[int, Field(strict=True, ge=1, le=86400)]
@@ -842,6 +848,15 @@ def fresh(
     )
 
 
+def repeated_sample_truth(cfg: Comparison, old: Memory) -> Truth:
+    # Replaying an unresolved observation cannot establish a negative edge.
+    # Completed edge events are still consumed only once; level conditions
+    # preserve their current truth while the evidence remains fresh.
+    if old.last_raw == Truth.UNKNOWN or cfg.trigger in {"level", "change_pct"}:
+        return old.last_raw
+    return Truth.FALSE
+
+
 def sample_condition(
     cfg: Comparison, value: str | None, refs: tuple[str, ...], old: Memory
 ) -> tuple[NodeResult, Memory]:
@@ -863,7 +878,7 @@ def sample_condition(
     v = Decimal(value)
     key = canonical_sha256(refs)
     if key == old.last_ref:
-        result = old.last_raw if cfg.trigger in {"level", "change_pct"} else Truth.FALSE
+        result = repeated_sample_truth(cfg, old)
         return NodeResult(
             raw=result, effective=result, reason="same_observation", input_refs=refs, value=value
         ), old
@@ -1039,11 +1054,7 @@ def evaluate_group(
         frame = frames[(gc.group_id, gc.group_version)]
         stamp = max(s.source_event_at for s in frame.samples)
         if refs_tuple == old.group_refs:
-            same_result = (
-                old.last_raw
-                if gc.trigger == "level"
-                else (Truth.FALSE if old.last_value is not None else Truth.UNKNOWN)
-            )
+            same_result = repeated_sample_truth(gc, old)
             return NodeResult(
                 raw=same_result,
                 effective=same_result,
@@ -1301,14 +1312,26 @@ def evaluate(
     requests: list[RefreshRequest] = []
     intents: list[Intent] = []
     nodes = {n.node_id: n for n in graph.nodes}
+    calendar_version = graph.reset_policy.calendar_version
+    session_crossed = bool(
+        state.evaluation_at is not None
+        and (
+            state.evaluation_at.astimezone(NY).date() != now.astimezone(NY).date()
+            or not in_regular_session(state.evaluation_at, calendar_version)
+        )
+    )
+
+    def eligible_source(at: datetime) -> bool:
+        return cycle.first_open <= at <= now and in_regular_session(at, calendar_version)
+
     obs = {
         o.series_id: o
         for o in event.observations
-        if o.source_event_at is not None and o.source_event_at >= cycle.first_open
+        if o.source_event_at is not None and eligible_source(o.source_event_at)
     }
     frames = {
         (f.group_id, f.version): f.model_copy(
-            update={"samples": tuple(s for s in f.samples if s.source_event_at >= cycle.first_open)}
+            update={"samples": tuple(s for s in f.samples if eligible_source(s.source_event_at))}
         )
         for f in event.groups
     }
@@ -1386,7 +1409,7 @@ def evaluate(
                 if isinstance(n, GroupNode)
             )
             or not all(
-                cycle.first_open <= t <= now
+                eligible_source(t)
                 and accept(
                     canonical_sha256(["group", *group_key, ident]),
                     t,
@@ -1503,8 +1526,7 @@ def evaluate(
                     and (stamp - prior_mark[0]).total_seconds() > snap.policy.max_age_seconds
                 )
                 invalid |= not (
-                    cycle.first_open <= stamp <= now
-                    and accept(mark, stamp, snap.input_refs[ident][0])
+                    eligible_source(stamp) and accept(mark, stamp, snap.input_refs[ident][0])
                 )
         if invalid:
             return EvaluationResult(
@@ -1563,12 +1585,15 @@ def evaluate(
             raw=raw or value, effective=value, reason=reason, input_refs=refs, hits=hits
         )
 
+    discontinuous: set[str] = set()
     for i in graph.order():
         node = nodes[i]
         if stopped:
             record(i, Truth.SKIPPED, "stopped")
             continue
         edges = [e for e in graph.edges if e.target_node_id == i]
+        if any(e.source_node_id in discontinuous and output(e) != Truth.SKIPPED for e in edges):
+            discontinuous.add(i)
         active = [output(e) for e in edges if e.target_port == "activation"]
         if active and active[0] != Truth.TRUE:
             memory.pop(i, None)
@@ -1599,8 +1624,21 @@ def evaluate(
             observation = obs.get(c.series_id)
             value = None
             source_refs: tuple[str, ...] = ()
+            previous = state.watermarks.get(canonical_sha256(["series", c.series_id]))
+            # A fresh current sample cannot establish continuity across an
+            # unobserved interval after the previous sample's validity ended.
+            if (
+                old.last_ref
+                and previous
+                and ((now - previous[0]).total_seconds() > c.freshness_seconds or session_crossed)
+            ):
+                discontinuous.add(i)
+                if c.trigger != "level":
+                    old = Memory()
             if observation and fresh(observation, now, c.unit, c.freshness_seconds):
                 value, source_refs = observation.value, (observation.observation_id,)
+            else:
+                discontinuous.add(i)
             results[i], memory[i] = sample_condition(c, value, source_refs, old)
         elif isinstance(node, (GroupNode, GroupMemberNode, GroupCompareNode)):
             if isinstance(event, CommittedMixedEvaluation):
@@ -1788,6 +1826,13 @@ def evaluate(
             hits, armed, expiry = old.hits, old.armed, old.expires
             if expiry and now >= expiry:
                 hits, expiry = 0, None
+                discontinuous.add(i)
+            elif hits >= node.config.hits and not any(
+                e.target_port == "activation" and e.source_node_id in discontinuous for e in edges
+            ):
+                # A retained latch proves effective continuity despite a gap
+                # in its raw condition. Activation gaps and actual expiry do not.
+                discontinuous.discard(i)
             key = canonical_sha256(refs)
             if raw == Truth.FALSE:
                 armed = True
@@ -1826,6 +1871,8 @@ def evaluate(
                 continue
             since = old.since
             if node.node_type == "wait":
+                if session_crossed or i in discontinuous:
+                    since = None
                 since = (since or now) if raw == Truth.TRUE else None
                 v = truth((now - since).total_seconds() >= node.config.seconds) if since else raw
             elif node.node_type == "timeout":

@@ -203,6 +203,48 @@ def test_speed_uses_distinct_source_time_not_poll_time():
     assert late.nodes["g"].effective == Truth.UNKNOWN
 
 
+def test_speed_duplicate_unresolved_crossing_remains_unknown():
+    group = group_definition()
+    policy, samples = group_inputs(group)
+    wf = graph(
+        "group_condition",
+        **pin(group, policy),
+        metric="GROUP_RETURN_SPEED",
+        threshold="3",
+        trigger="cross_up",
+    )
+    defs = {(group.group_id, 1): group}
+
+    def advance(offset, increment):
+        at = NOW + timedelta(seconds=offset)
+        return tuple(
+            s.model_copy(
+                update={
+                    "price": str(int(s.price) + increment),
+                    "source_event_at": at,
+                    "available_at": at,
+                    "observation_id": f"{offset}-{i}",
+                }
+            )
+            for i, s in enumerate(samples)
+        )
+
+    first = evaluate(wf, RunState(run_id="speed"), tick(0, frame(group, policy, samples)), defs)
+    second_samples = advance(15, 0)
+    second = evaluate(wf, first.state, tick(15, frame(group, policy, second_samples, 15)), defs)
+    assert second.nodes["g"].value == "0"
+    assert second.nodes["g"].effective == Truth.UNKNOWN
+    saved = RunState.model_validate_json(second.state.model_dump_json())
+    duplicate = evaluate(wf, saved, tick(16, frame(group, policy, second_samples, 16)), defs)
+    assert duplicate.nodes["g"].effective == Truth.UNKNOWN
+    assert duplicate.state.memory["g"] == saved.memory["g"]
+    third_samples = advance(30, 1)
+    crossed = evaluate(wf, duplicate.state, tick(30, frame(group, policy, third_samples, 30)), defs)
+    assert crossed.nodes["g"].value == "4" and crossed.nodes["g"].effective == Truth.TRUE
+    repeated = evaluate(wf, crossed.state, tick(31, frame(group, policy, third_samples, 31)), defs)
+    assert repeated.nodes["g"].effective == Truth.FALSE
+
+
 def test_same_epoch_late_and_equal_time_conflicting_observation():
     wf = Graph.model_validate(graph_data())
     a = evaluate(wf, RunState(run_id="replay"), event(0, signal="9"))

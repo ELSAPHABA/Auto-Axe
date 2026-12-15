@@ -6,7 +6,14 @@ import pytest
 from test_workflow_core import NOW, edge, event, graph_data, node
 
 from autoaxe.domain.workflow_calendar import XNYS_VERSION, advance, bounds, new_cycle
-from autoaxe.domain.workflow_core import Graph, RunState, Truth, evaluate
+from autoaxe.domain.workflow_core import (
+    CommittedObservation,
+    CommittedSequenceEvaluation,
+    Graph,
+    RunState,
+    Truth,
+    evaluate,
+)
 
 
 @pytest.mark.parametrize(
@@ -114,3 +121,107 @@ def test_legacy_hash_shape_and_one_intent_run():
     later = evaluate(graph, done.state, event(3 * 86400))
     assert later.nodes["intent"].reason == "intent_already_emitted"
     assert not later.refresh_requests
+
+
+def offset(at):
+    return int((datetime.fromisoformat(at) - NOW).total_seconds())
+
+
+@pytest.mark.parametrize("committed", [False, True])
+@pytest.mark.parametrize(
+    "source_at,evaluate_at",
+    [
+        ("2026-11-29T23:00:00+00:00", "2026-11-30T14:30:00+00:00"),
+        ("2026-11-30T14:29:59+00:00", "2026-11-30T14:30:00+00:00"),
+        ("2026-11-30T21:00:00+00:00", "2026-12-01T14:30:00+00:00"),
+    ],
+)
+def test_off_session_source_cannot_count_latch_within_multi_day_cycle(
+    committed, source_at, evaluate_at
+):
+    data = graph_data()
+    data["reset_policy"]["business_days"] = 5
+    data["nodes"] = [
+        node(
+            "c",
+            "indicator",
+            series_id="signal",
+            unit="index",
+            threshold="10",
+            freshness_seconds=86400,
+        ),
+        node("l", "latch", hits=2),
+        node("out", "condition_result"),
+    ]
+    data["edges"] = [edge("c", "l"), edge("l", "out")]
+    graph = Graph.model_validate(data)
+
+    def step(state, i, value="11", stamp=None):
+        fixture = event(i, signal=value, stamp=stamp)
+        if not committed:
+            return evaluate(graph, state, fixture)
+        return evaluate(
+            graph,
+            state,
+            CommittedSequenceEvaluation(
+                event_id=fixture.event_id,
+                evaluation_at=fixture.evaluation_at,
+                observations=(
+                    CommittedObservation.model_validate(
+                        fixture.observations[0].model_dump(exclude={"quality"})
+                    ),
+                ),
+            ),
+        )
+
+    first = step(RunState(run_id="run"), 0)
+    assert first.nodes["l"].hits == 1
+    rearmed = step(first.state, 1, "9")
+    saved = RunState.model_validate_json(rearmed.state.model_dump_json())
+    rejected = step(saved, offset(evaluate_at), stamp=offset(source_at))
+    assert rejected.state.reset_epoch == 0
+    assert rejected.nodes["c"].effective == Truth.UNKNOWN
+    assert rejected.nodes["l"].hits == 1
+    assert rejected.nodes["out"].effective == Truth.UNKNOWN
+    assert rejected.state.watermarks == saved.watermarks
+    fresh = step(rejected.state, offset(evaluate_at) + 1)
+    assert fresh.nodes["l"].hits == 2
+    assert fresh.nodes["out"].effective == Truth.TRUE
+    # The final close clears latch state exactly, independent of its raw value.
+    reset = step(fresh.state, offset("2026-12-03T21:00:00+00:00"))
+    assert reset.state.reset_epoch == 1 and not reset.state.memory
+    assert reset.nodes["out"].effective == Truth.UNEVALUATED
+
+
+@pytest.mark.parametrize("explicit_close", [False, True])
+def test_continuous_wait_cannot_span_missed_session_close(explicit_close):
+    data = graph_data()
+    data["reset_policy"]["business_days"] = 5
+    data["nodes"] = [
+        node(
+            "c",
+            "indicator",
+            series_id="signal",
+            unit="index",
+            threshold="10",
+            freshness_seconds=86400,
+        ),
+        node("wait", "wait", seconds=30),
+        node("out", "condition_result"),
+    ]
+    data["edges"] = [edge("c", "wait"), edge("wait", "out")]
+    graph = Graph.model_validate(data)
+    first = evaluate(graph, RunState(run_id="run"), event(offset("2026-11-30T20:59:50+00:00")))
+    assert first.nodes["wait"].effective == Truth.FALSE
+    state = first.state
+    if explicit_close:
+        state = evaluate(graph, state, event(offset("2026-11-30T21:00:00+00:00"))).state
+    saved = RunState.model_validate_json(state.model_dump_json())
+    opening = offset("2026-12-01T14:30:00+00:00")
+    reopened = evaluate(graph, saved, event(opening))
+    assert reopened.state.reset_epoch == 0
+    assert reopened.nodes["c"].effective == Truth.TRUE
+    assert reopened.nodes["wait"].effective == Truth.FALSE
+    assert reopened.state.memory["wait"].since == NOW + timedelta(seconds=opening)
+    completed = evaluate(graph, reopened.state, event(opening + 30))
+    assert completed.nodes["out"].effective == Truth.TRUE

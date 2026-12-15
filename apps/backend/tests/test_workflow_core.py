@@ -431,6 +431,80 @@ def test_latch_saturated_rearm_does_not_count_repeated_true_after_expiry(
     assert new_hit.nodes["l"].effective == (Truth.TRUE if required_hits == 1 else Truth.FALSE)
 
 
+@pytest.mark.parametrize("committed", [False, True])
+@pytest.mark.parametrize(
+    "trigger,before,after", [("cross_up", "9", "11"), ("cross_down", "11", "9")]
+)
+def test_duplicate_unresolved_crossing_cannot_prove_false(committed, trigger, before, after):
+    graph = Graph.model_validate(
+        {
+            **graph_data(),
+            "nodes": [
+                node(
+                    "c",
+                    "indicator",
+                    series_id="signal",
+                    unit="index",
+                    threshold="10",
+                    trigger=trigger,
+                ),
+                node("not", "logic", operator="NOT"),
+                node("out", "condition_result"),
+            ],
+            "edges": [edge("c", "not"), edge("not", "out")],
+        }
+    )
+
+    def step(state, i, value, stamp=None):
+        fixture = event(i, signal=value, stamp=stamp)
+        if not committed:
+            return evaluate(graph, state, fixture)
+        observation = fixture.observations[0]
+        return evaluate(
+            graph,
+            state,
+            CommittedSequenceEvaluation(
+                event_id=fixture.event_id,
+                evaluation_at=fixture.evaluation_at,
+                observations=(
+                    CommittedObservation.model_validate(
+                        observation.model_dump(exclude={"quality"})
+                    ),
+                ),
+            ),
+        )
+
+    first = step(RunState(run_id="cross"), 0, before)
+    assert first.nodes["c"].effective == first.nodes["out"].effective == Truth.UNKNOWN
+    saved = RunState.model_validate_json(first.state.model_dump_json())
+    repeated = step(saved, 1, before, stamp=0)
+    assert repeated.nodes["c"].effective == repeated.nodes["out"].effective == Truth.UNKNOWN
+    assert repeated.state.memory["c"] == saved.memory["c"]
+    crossed = step(repeated.state, 2, after)
+    assert crossed.nodes["c"].effective == Truth.TRUE
+    assert crossed.nodes["out"].effective == Truth.FALSE
+    duplicate_crossing = step(crossed.state, 3, after, stamp=2)
+    assert duplicate_crossing.nodes["c"].effective == Truth.FALSE
+    assert duplicate_crossing.nodes["out"].effective == Truth.TRUE
+
+
+def test_duplicate_unresolved_stop_crossing_cannot_open_refresh_gate():
+    data = graph_data()
+    data["nodes"][1]["config"]["trigger"] = "cross_up"
+    graph = Graph.model_validate(data)
+    first = evaluate(graph, RunState(run_id="stop-cross"), event(0))
+    assert first.nodes["stop"].effective == Truth.UNKNOWN
+    assert first.nodes["intent"].reason == "stop_gate"
+    duplicate = evaluate(graph, first.state, event(1, stamp=0))
+    assert duplicate.nodes["stop"].effective == Truth.UNKNOWN
+    assert duplicate.nodes["intent"].reason == "stop_gate"
+    assert not duplicate.refresh_requests and not duplicate.new_intents
+    valid = evaluate(graph, duplicate.state, event(2))
+    assert valid.nodes["stop"].effective == Truth.FALSE
+    assert len(valid.refresh_requests) == 1
+    assert not valid.new_intents
+
+
 def test_latch_expiry_breaks_wait_before_dry_run_refresh():
     data = graph_data()
     data["nodes"] += [
@@ -456,6 +530,216 @@ def test_latch_expiry_breaks_wait_before_dry_run_refresh():
     assert not after_wait.state.pending
     assert not after_wait.refresh_requests and not after_wait.new_intents
     assert not after_wait.state.emitted
+
+
+@pytest.mark.parametrize("committed", [False, True])
+def test_continuous_wait_restarts_after_unobserved_source_ttl_gap(committed):
+    graph = Graph.model_validate(
+        {
+            **graph_data(),
+            "nodes": [
+                node(
+                    "c",
+                    "indicator",
+                    series_id="signal",
+                    unit="index",
+                    threshold="10",
+                    freshness_seconds=5,
+                ),
+                node("wait", "wait", seconds=10),
+                node("out", "condition_result"),
+            ],
+            "edges": [edge("c", "wait"), edge("wait", "out")],
+        }
+    )
+
+    def step(state, i):
+        fixture = event(i)
+        if not committed:
+            return evaluate(graph, state, fixture)
+        return evaluate(
+            graph,
+            state,
+            CommittedSequenceEvaluation(
+                event_id=fixture.event_id,
+                evaluation_at=fixture.evaluation_at,
+                observations=(
+                    CommittedObservation.model_validate(
+                        fixture.observations[0].model_dump(exclude={"quality"})
+                    ),
+                ),
+            ),
+        )
+
+    first = step(RunState(run_id="run"), 0)
+    assert first.nodes["wait"].effective == Truth.FALSE
+    saved = RunState.model_validate_json(first.state.model_dump_json())
+    recovered = step(saved, 11)
+    assert recovered.nodes["c"].effective == Truth.TRUE
+    assert recovered.nodes["wait"].effective == Truth.FALSE
+    assert recovered.state.memory["wait"].since == NOW + timedelta(seconds=11)
+    continuous = step(recovered.state, 16)
+    assert continuous.nodes["wait"].effective == Truth.FALSE
+    completed = step(continuous.state, 21)
+    assert completed.nodes["out"].effective == Truth.TRUE
+
+
+@pytest.mark.parametrize(
+    "trigger,before,after,extra",
+    [
+        ("cross_up", "9", "11", {}),
+        ("cross_down", "11", "9", {}),
+        ("reverse_down", "12", "10", {"reversal": "1"}),
+        ("reverse_up", "8", "10", {"reversal": "1"}),
+    ],
+)
+def test_scalar_edge_cannot_bridge_unobserved_ttl_gap(trigger, before, after, extra):
+    graph = Graph.model_validate(
+        {
+            **graph_data(),
+            "nodes": [
+                node(
+                    "c",
+                    "indicator",
+                    series_id="signal",
+                    unit="index",
+                    threshold="10",
+                    freshness_seconds=5,
+                    trigger=trigger,
+                    **extra,
+                ),
+                node("out", "condition_result"),
+            ],
+            "edges": [edge("c", "out")],
+        }
+    )
+    first = evaluate(graph, RunState(run_id="run"), event(0, signal=before))
+    saved = RunState.model_validate_json(first.state.model_dump_json())
+    recovered = evaluate(graph, saved, event(6, signal=after))
+    assert recovered.nodes["c"].effective != Truth.TRUE
+    assert recovered.state.memory["c"].baseline == after
+    assert recovered.state.memory["c"].extreme == after
+    prepared = evaluate(graph, recovered.state, event(7, signal=before))
+    crossed = evaluate(graph, prepared.state, event(8, signal=after))
+    assert crossed.nodes["c"].effective == Truth.TRUE
+
+
+def test_new_hit_at_latch_expiry_restarts_downstream_continuous_wait():
+    graph = Graph.model_validate(
+        {
+            **graph_data(),
+            "nodes": [
+                node("c", "indicator", series_id="signal", unit="index", threshold="10"),
+                node("l", "latch", hits=1, expires_seconds=10),
+                node("wait", "wait", seconds=10),
+                node("out", "condition_result"),
+            ],
+            "edges": [edge("c", "l"), edge("l", "wait"), edge("wait", "out")],
+        }
+    )
+    first = evaluate(graph, RunState(run_id="run"), event(0))
+    rearmed = evaluate(graph, first.state, event(1, signal="9"))
+    assert rearmed.nodes["l"].effective == Truth.TRUE
+    saved = RunState.model_validate_json(rearmed.state.model_dump_json())
+    relatch = evaluate(graph, saved, event(10))
+    assert relatch.nodes["l"].hits == 1
+    assert relatch.nodes["l"].effective == Truth.TRUE
+    assert relatch.state.memory["l"].expires == NOW + timedelta(seconds=20)
+    assert relatch.nodes["wait"].effective == Truth.FALSE
+    assert relatch.state.memory["wait"].since == NOW + timedelta(seconds=10)
+
+
+@pytest.mark.parametrize("committed", [False, True])
+@pytest.mark.parametrize("missing", [False, True])
+def test_live_latch_preserves_wait_across_condition_gap(committed, missing):
+    graph = Graph.model_validate(
+        {
+            **graph_data(),
+            "nodes": [
+                node(
+                    "c",
+                    "indicator",
+                    series_id="signal",
+                    unit="index",
+                    threshold="10",
+                    freshness_seconds=5,
+                ),
+                node("l", "latch", hits=1, expires_seconds=30),
+                node("wait", "wait", seconds=10),
+                node("out", "condition_result"),
+            ],
+            "edges": [edge("c", "l"), edge("l", "wait"), edge("wait", "out")],
+        }
+    )
+
+    def step(state, i, absent=False):
+        fixture = event(i)
+        observations = () if absent else (fixture.observations[0],)
+        if not committed:
+            return evaluate(graph, state, fixture.model_copy(update={"observations": observations}))
+        return evaluate(
+            graph,
+            state,
+            CommittedSequenceEvaluation(
+                event_id=fixture.event_id,
+                evaluation_at=fixture.evaluation_at,
+                observations=tuple(
+                    CommittedObservation.model_validate(o.model_dump(exclude={"quality"}))
+                    for o in observations
+                ),
+            ),
+        )
+
+    first = step(RunState(run_id="run"), 0)
+    assert first.nodes["wait"].effective == Truth.FALSE
+    saved = RunState.model_validate_json(first.state.model_dump_json())
+    if missing:
+        gap = step(saved, 6, absent=True)
+        assert gap.nodes["l"].raw == Truth.UNKNOWN
+        assert gap.nodes["l"].effective == Truth.TRUE
+        assert not gap.source_quality_ok
+        assert not gap.refresh_requests and not gap.new_intents
+        assert gap.state.memory["wait"].since == NOW
+        saved = RunState.model_validate_json(gap.state.model_dump_json())
+    recovered = step(saved, 11)
+    assert recovered.source_quality_ok
+    assert recovered.nodes["out"].effective == Truth.TRUE
+    assert recovered.state.memory["wait"].since == NOW
+    assert recovered.state.memory["l"] == first.state.memory["l"]
+
+
+def test_live_latch_does_not_mask_activation_gap():
+    graph = Graph.model_validate(
+        {
+            **graph_data(),
+            "nodes": [
+                node("c", "indicator", series_id="signal", unit="index", threshold="10"),
+                node(
+                    "gate",
+                    "indicator",
+                    series_id="halt",
+                    unit="index",
+                    threshold="1",
+                    freshness_seconds=5,
+                ),
+                node("l", "latch", hits=1, expires_seconds=30),
+                node("wait", "wait", seconds=10),
+                node("out", "condition_result"),
+            ],
+            "edges": [
+                edge("c", "l"),
+                edge("gate", "l", target_port="activation"),
+                edge("l", "wait"),
+                edge("wait", "out"),
+            ],
+        }
+    )
+    first = evaluate(graph, RunState(run_id="run"), event(0, halt="1"))
+    saved = RunState.model_validate_json(first.state.model_dump_json())
+    recovered = evaluate(graph, saved, event(11, halt="1"))
+    assert recovered.nodes["l"].effective == Truth.TRUE
+    assert recovered.nodes["wait"].effective == Truth.FALSE
+    assert recovered.state.memory["wait"].since == NOW + timedelta(seconds=11)
 
 
 def test_group_condition_pins_both_group_and_policy():

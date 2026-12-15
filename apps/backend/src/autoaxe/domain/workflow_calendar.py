@@ -41,6 +41,11 @@ def bounds(day: date, version: str) -> tuple[datetime, datetime] | None:
     return opening, close
 
 
+def in_regular_session(at: datetime, version: str) -> bool:
+    session = bounds(at.astimezone(NY).date(), version)
+    return bool(session and session[0] <= at < session[1])
+
+
 def new_cycle(start: datetime, days: int, version: str) -> Cycle:
     """Find first eligible session, count the requested sessions inclusively."""
     day = start.astimezone(NY).date()

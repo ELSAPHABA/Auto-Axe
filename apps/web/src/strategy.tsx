@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Background,
   Controls,
@@ -6,11 +6,13 @@ import {
   MiniMap,
   Position,
   ReactFlow,
+  useUpdateNodeInternals,
   type Connection,
   type EdgeChange,
   type Node,
   type NodeChange,
   type NodeProps,
+  type ReactFlowInstance,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import {
@@ -45,6 +47,14 @@ import {
 } from "./strategy-group-market";
 import { ServerDrafts } from "./strategy-drafts";
 import { edgeStatus, sameDefinition } from "./strategy-paths";
+import { NodeSettings } from "./strategy-node-settings";
+import {
+  captureSelection,
+  pasteSelection,
+  removeSelection,
+  replaceConfig,
+  type DraftSelection,
+} from "./strategy-draft-edit";
 import {
   activationKinds,
   connectionIssue,
@@ -639,11 +649,15 @@ type CanvasNode = Node<
   },
   "workflow"
 >;
-function WorkflowBlock({ data }: NodeProps<CanvasNode>) {
+function WorkflowBlock({ id, data }: NodeProps<CanvasNode>) {
+  const updateInternals = useUpdateNodeInternals();
   const caseCount = Math.max(
     2,
     Math.min(8, Math.floor(Number(data.caseCount) || 2)),
   );
+  useEffect(() => {
+    if (data.kind === "switch") updateInternals(id);
+  }, [id, data.kind, caseCount, updateInternals]);
   return (
     <div
       className={
@@ -859,7 +873,17 @@ export function WorkflowsPage() {
   const [cursor, setCursor] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [kind, setKind] = useState<Kind>("indicator");
+  const [paletteSearch, setPaletteSearch] = useState("");
+  const matchingKinds = palette.filter((k) =>
+    k.includes(paletteSearch.trim().toLowerCase()),
+  );
+  const selectedKind = matchingKinds.includes(kind) ? kind : matchingKinds[0];
+  const [flow, setFlow] = useState<ReactFlowInstance<CanvasNode> | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [clipboard, setClipboard] = useState<DraftSelection | null>(null);
+  const dragBefore = useRef<Graph | null>(null);
+  const [snap, setSnap] = useState(false);
   const [config, setConfig] = useState("");
   const [risk, setRisk] = useState("{}");
   const [json, setJson] = useState("");
@@ -953,6 +977,9 @@ export function WorkflowsPage() {
     setRegisteredDraft(null);
     setDraftBase(record?.data.workflow_version ?? 0);
     setSelected(null);
+    setSelectedIds([]);
+    setClipboard(null);
+    dragBefore.current = null;
     setConfig("");
     setRisk(pretty(next.risk ?? {}));
     setPast([]);
@@ -968,48 +995,85 @@ export function WorkflowsPage() {
   }
   function pick(id: string | null) {
     setSelected(id);
+    setSelectedIds(id ? [id] : []);
     setConfig(pretty(draft.nodes.find((n) => n.node_id === id)?.config ?? {}));
   }
-  function removeNode(id: string) {
-    const presentation = { ...draft.presentation };
-    delete presentation[id];
-    edit({
-      ...draft,
-      nodes: draft.nodes.filter((n) => n.node_id !== id),
-      edges: draft.edges.filter(
-        (e) => e.source_node_id !== id && e.target_node_id !== id,
-      ),
-      presentation,
-    });
-    if (selected === id) pick(null);
+  function removeNodes(ids: string[], edgeIds: string[] = []) {
+    edit(removeSelection(draft, ids, edgeIds));
+    pick(null);
+  }
+  function copyNodes() {
+    if (selectedIds.length) setClipboard(captureSelection(draft, selectedIds));
+  }
+  function pasteNodes() {
+    if (!clipboard) return;
+    try {
+      const next = pasteSelection(draft, clipboard, newId);
+      edit(next.graph);
+      setSelectedIds(next.ids);
+      const only = next.ids.length === 1 ? next.ids[0]! : null;
+      setSelected(only);
+      setConfig(
+        pretty(next.graph.nodes.find((n) => n.node_id === only)?.config ?? {}),
+      );
+      setError("");
+    } catch (e) {
+      setError(message(e));
+    }
   }
   function onNodesChange(changes: NodeChange<CanvasNode>[]) {
-    const removal = changes.find((c) => c.type === "remove");
-    if (removal?.type === "remove") {
-      removeNode(removal.id);
+    const removed = changes.filter((c) => c.type === "remove").map((c) => c.id);
+    if (removed.length) {
+      removeNodes(removed);
       return;
     }
-    const position = changes.find(
-      (c) => c.type === "position" && c.position && c.dragging === false,
+    const selections = changes.filter((c) => c.type === "select");
+    if (selections.length) {
+      const ids = new Set(selectedIds);
+      for (const c of selections) {
+        if (c.selected) ids.add(c.id);
+        else ids.delete(c.id);
+      }
+      const next = [...ids];
+      setSelectedIds(next);
+      const only = next.length === 1 ? next[0]! : null;
+      if (only !== selected) {
+        setSelected(only);
+        setConfig(
+          pretty(draft.nodes.find((n) => n.node_id === only)?.config ?? {}),
+        );
+      }
+    }
+    const positions = changes.filter(
+      (c) => c.type === "position" && c.position,
     );
-    if (position?.type === "position" && position.position)
-      edit({
-        ...draft,
-        presentation: {
-          ...draft.presentation,
-          [position.id]: position.position,
-        },
-      });
-    else {
-      const movement = changes.find((c) => c.type === "position" && c.position);
-      if (movement?.type === "position" && movement.position)
-        setDraft((d) => ({
-          ...d,
-          presentation: {
-            ...d.presentation,
-            [movement.id]: movement.position!,
-          },
-        }));
+    if (positions.length) {
+      const presentation = { ...draft.presentation };
+      for (const c of positions) {
+        if (c.type === "position" && c.position)
+          presentation[c.id] = c.position;
+      }
+      const next = { ...draft, presentation };
+      if (positions.some((c) => c.type === "position" && c.dragging)) {
+        dragBefore.current ??= draft;
+        setDraft(next);
+      } else if (dragBefore.current) {
+        const before = dragBefore.current;
+        dragBefore.current = null;
+        setPast((p) => [...p.slice(-49), before]);
+        setFuture([]);
+        setDraft(next);
+      } else if (
+        positions.some(
+          (c) =>
+            c.type === "position" &&
+            c.position &&
+            (draft.presentation?.[c.id]?.x !== c.position.x ||
+              draft.presentation?.[c.id]?.y !== c.position.y),
+        )
+      ) {
+        edit(next);
+      }
     }
   }
   function onEdgesChange(changes: EdgeChange[]) {
@@ -1041,20 +1105,29 @@ export function WorkflowsPage() {
     setError("");
     edit({ ...draft, edges: [...draft.edges, edge] });
   }
-  function add(kind: Kind, copy?: GraphNode) {
+  function add(
+    kind: Kind,
+    copy?: GraphNode,
+    position?: { x: number; y: number },
+  ) {
+    if (draft.nodes.length >= 100) {
+      setError("노드는 최대 100개입니다.");
+      return;
+    }
     const n = copy ? { ...copy, node_id: newId("n") } : createNode(kind);
     edit({
       ...draft,
       nodes: [...draft.nodes, n],
       presentation: {
         ...draft.presentation,
-        [n.node_id]: {
+        [n.node_id]: position ?? {
           x: 50 + (draft.nodes.length % 3) * 210,
           y: 50 + Math.floor(draft.nodes.length / 3) * 120,
         },
       },
     });
     setSelected(n.node_id);
+    setSelectedIds([n.node_id]);
     setConfig(pretty(n.config));
   }
   function exampleEvaluation() {
@@ -1185,6 +1258,7 @@ export function WorkflowsPage() {
   const flowNodes: CanvasNode[] = draft.nodes.map((n, i) => ({
     id: n.node_id,
     type: "workflow",
+    selected: selectedIds.includes(n.node_id),
     position: draft.presentation?.[n.node_id] ?? { x: i * 180, y: 50 },
     data: {
       title: n.node_id.slice(0, 12),
@@ -1319,16 +1393,41 @@ export function WorkflowsPage() {
           </label>
         </div>
         <div className="strategy-toolbar">
+          <input
+            aria-label="노드 검색"
+            placeholder="노드 종류 검색"
+            value={paletteSearch}
+            onChange={(e) => setPaletteSearch(e.target.value)}
+          />
           <select
             aria-label="노드 종류"
-            value={kind}
+            value={selectedKind ?? ""}
+            disabled={!selectedKind}
             onChange={(e) => setKind(e.target.value as Kind)}
           >
-            {palette.map((k) => (
+            {!selectedKind && <option value="">검색 결과 없음</option>}
+            {matchingKinds.map((k) => (
               <option key={k}>{k}</option>
             ))}
           </select>
-          <button onClick={() => add(kind)}>노드 추가</button>
+          <button
+            disabled={!selectedKind}
+            onClick={() => selectedKind && add(selectedKind)}
+          >
+            노드 추가
+          </button>
+          <span
+            className="strategy-drag-source"
+            aria-disabled={!selectedKind}
+            draggable={!!selectedKind}
+            onDragStart={(e) => {
+              if (!selectedKind) return;
+              e.dataTransfer.setData("application/autoaxe-node", selectedKind);
+              e.dataTransfer.effectAllowed = "copy";
+            }}
+          >
+            캔버스로 끌기
+          </span>
           <button
             disabled={!past.length}
             onClick={() => {
@@ -1367,11 +1466,26 @@ export function WorkflowsPage() {
             노드 복제
           </button>
           <button
-            disabled={!selected}
-            onClick={() => selected && removeNode(selected)}
+            disabled={!selectedIds.length}
+            onClick={() => removeNodes(selectedIds)}
           >
             노드 삭제
           </button>
+          <button disabled={!selectedIds.length} onClick={copyNodes}>
+            선택 복사
+          </button>
+          <button disabled={!clipboard?.nodes.length} onClick={pasteNodes}>
+            붙여넣기
+          </button>
+          <label>
+            <input
+              type="checkbox"
+              checked={snap}
+              onChange={(e) => setSnap(e.target.checked)}
+            />{" "}
+            격자 스냅
+          </label>
+          <small>Ctrl/Shift로 다중 선택 · 선택 {selectedIds.length}개</small>
           <button
             onClick={() =>
               load(
@@ -1468,7 +1582,27 @@ export function WorkflowsPage() {
           }}
         />
         <div className="workflow-editor">
-          <div className="workflow-canvas">
+          <div
+            className="workflow-canvas"
+            onDragOver={(e) => {
+              if (!e.dataTransfer.types.includes("application/autoaxe-node"))
+                return;
+              e.preventDefault();
+              e.dataTransfer.dropEffect = "copy";
+            }}
+            onDrop={(e) => {
+              const candidate = e.dataTransfer.getData(
+                "application/autoaxe-node",
+              );
+              if (!flow || !palette.includes(candidate as Kind)) return;
+              e.preventDefault();
+              add(
+                candidate as Kind,
+                undefined,
+                flow.screenToFlowPosition({ x: e.clientX, y: e.clientY }),
+              );
+            }}
+          >
             <small className="workflow-path-legend">
               {canvasResult
                 ? "마지막 합성 평가 · 녹색: 평가 경로 · 점선: 미선택 · 회색: 미평가"
@@ -1496,10 +1630,19 @@ export function WorkflowsPage() {
                   e.source_port !== "result",
               }))}
               nodeTypes={nodeTypes}
+              onInit={setFlow}
               onNodesChange={onNodesChange}
               onEdgesChange={onEdgesChange}
               onConnect={connect}
-              onNodeClick={(_, n) => pick(n.id)}
+              onBeforeDelete={async ({ nodes, edges }) => {
+                removeNodes(
+                  nodes.map((n) => n.id),
+                  edges.map((e) => e.id),
+                );
+                return false;
+              }}
+              snapToGrid={snap}
+              snapGrid={[15, 15]}
               fitView
               colorMode="dark"
               deleteKeyCode={["Backspace", "Delete"]}
@@ -1512,33 +1655,25 @@ export function WorkflowsPage() {
           <div className="strategy-stack">
             <h3>노드 설정</h3>
             <p>{selected ?? "노드 선택"}</p>
-            <textarea
-              aria-label="노드 설정 JSON"
-              rows={9}
-              value={config}
-              onChange={(e) => setConfig(e.target.value)}
-              disabled={!selected}
-            />
-            <button
-              disabled={!selected}
-              onClick={() => {
-                try {
-                  const value = JSON.parse(config) as GraphNode["config"];
-                  edit({
-                    ...draft,
-                    nodes: draft.nodes.map((n) =>
-                      n.node_id === selected
-                        ? ({ ...n, config: value } as GraphNode)
-                        : n,
-                    ),
-                  });
-                } catch (e) {
-                  setError(message(e));
+            {draft.nodes.find((n) => n.node_id === selected) && (
+              <NodeSettings
+                key={selected}
+                workflowId={draft.workflow_id}
+                kind={
+                  draft.nodes.find((n) => n.node_id === selected)!.node_type
                 }
-              }}
-            >
-              설정 적용
-            </button>
+                value={config}
+                onChange={setConfig}
+                onApply={(value) => {
+                  try {
+                    if (selected) edit(replaceConfig(draft, selected, value));
+                    setError("");
+                  } catch (e) {
+                    setError(message(e));
+                  }
+                }}
+              />
+            )}
             <label>
               위험 정책 JSON
               <textarea

@@ -63,7 +63,7 @@ def transition(
         raise ValueError("mixed clock requires due condition-only state")
     mixed_sources(graph, state, definitions)
     reset, active, crossed = boundary(graph, state, at)
-    result = clock_transition(graph, state, at)
+    result = clock_transition(graph, state, at, fixture_temporal=False)
     if reset:
         return result
     memory = dict(result.state.memory)

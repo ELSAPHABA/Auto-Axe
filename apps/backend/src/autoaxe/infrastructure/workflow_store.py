@@ -166,7 +166,7 @@ def get_definition(
     _app(conn)
     table, versions, col = _tables(kind)
     row = conn.execute(
-        sql.SQL("""SELECT v.definition,v.checksum FROM {} d JOIN {} v USING({})
+        sql.SQL("""SELECT v.definition,v.checksum,v.version FROM {} d JOIN {} v USING({})
           WHERE d.{}=%s AND d.owner_ref=%s AND (d.retired_at IS NULL OR %s)
           AND v.version=COALESCE(%s,d.latest_version)""").format(table, versions, col, col),
         (id_, owner, allow_retired, version),
@@ -174,6 +174,15 @@ def get_definition(
     if row is None:
         raise KeyError("definition not found")
     definition = _parse(kind, row[0])
+    # The digest protects the body, but reference and retirement guards use
+    # the registry key. Never accept a valid body under a different key.
+    identity = (
+        (definition.group_id, definition.version)
+        if isinstance(definition, StockGroup)
+        else (definition.workflow_id, definition.workflow_version)
+    )
+    if identity != (id_, row[2]):
+        raise Conflict("definition identity mismatch")
     if (
         isinstance(definition, Graph)
         and not allow_retired
@@ -452,7 +461,10 @@ def reserve_run(
         ).fetchone():
             raise Conflict("run reservation terminal")
         payload = Imported.model_validate(old[3])
-        if canonical_sha256(payload.model_dump(mode="json")) != old[4]:
+        if canonical_sha256(payload.model_dump(mode="json")) != old[4] or (
+            payload.graph.workflow_id,
+            payload.graph.workflow_version,
+        ) != (workflow_id, version):
             raise Conflict("reservation integrity mismatch")
         if payload.graph.approval_hash() != approval_hash:
             raise Conflict("run approval hash mismatch")

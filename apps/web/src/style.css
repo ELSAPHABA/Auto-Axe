@@ -871,6 +871,17 @@ a {
   gap: 8px;
   align-items: center;
 }
+.strategy-drag-source {
+  cursor: grab;
+  user-select: none;
+  border: 1px dashed #345478;
+  border-radius: 6px;
+  padding: 7px 12px;
+}
+.strategy-drag-source[aria-disabled="true"] {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
 .strategy-stack input,
 .strategy-stack select,
 .strategy-stack textarea {

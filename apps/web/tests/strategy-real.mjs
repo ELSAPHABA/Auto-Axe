@@ -3,8 +3,16 @@ import { readFileSync } from "node:fs";
 import console from "node:console";
 import { chromium, expect } from "@playwright/test";
 
-const { origin, sid, csrf, spki, committedRun, groupRun, mixedRun } =
-  JSON.parse(readFileSync(0, "utf8"));
+const {
+  origin,
+  sid,
+  csrf,
+  spki,
+  committedRun,
+  groupRun,
+  mixedRun,
+  statefulEditor,
+} = JSON.parse(readFileSync(0, "utf8"));
 if (!/^https:\/\/127\.0\.0\.1:\d+$/.test(origin))
   throw Error("fixture origin required");
 const browser = await chromium.launch({
@@ -32,7 +40,147 @@ try {
       ? route.continue()
       : route.abort(),
   );
-  if (mixedRun) {
+  if (statefulEditor) {
+    // Exercise typed editor -> owner session/CSRF -> immutable save -> actual
+    // PG-backed synthetic evaluation, including recovery through a new page.
+    await page.setViewportSize({ width: 1440, height: 1100 });
+    await page.goto(origin + "/workflows");
+    await page.getByRole("button", { name: "JSON 내보내기" }).click();
+    const json = page.getByLabel("Workflow JSON 가져오기 / 내보내기");
+    const graph = JSON.parse(await json.inputValue());
+    const node = (node_id, node_type, config) => ({
+      node_id,
+      node_type,
+      node_schema_version: 1,
+      config,
+    });
+    const edge = (source_node_id, target_node_id) => ({
+      edge_id: source_node_id + "-" + target_node_id,
+      source_node_id,
+      target_node_id,
+      source_port: "result",
+      target_port: "condition",
+    });
+    const definition = {
+      ...graph,
+      name: "Session95 stateful editor",
+      nodes: [
+        node("raw", "indicator", {
+          series_id: "fixture-signal",
+          unit: "index",
+          threshold: "10",
+        }),
+        node("latch", "latch", { hits: 1, expires_seconds: 60 }),
+        node("continuous", "condition_result", {}),
+        node("latched", "condition_result", {}),
+      ],
+      edges: [
+        edge("raw", "latch"),
+        edge("raw", "continuous"),
+        edge("latch", "latched"),
+      ],
+      presentation: {
+        raw: { x: 40, y: 100 },
+        latch: { x: 300, y: 100 },
+        continuous: { x: 300, y: 300 },
+        latched: { x: 560, y: 100 },
+      },
+    };
+    await json.fill(JSON.stringify(definition));
+    await page.getByRole("button", { name: "새 Workflow로 가져오기" }).click();
+    await page.locator('.react-flow__node[data-id="latch"]').click();
+    await page.getByLabel("필요 달성 횟수").fill("2");
+    await page.getByLabel("유효 기한 (초, 비우면 리셋까지)").fill("5");
+    await page.getByRole("button", { name: "설정 적용", exact: true }).click();
+    await page.getByRole("button", { name: "버전 저장", exact: true }).click();
+    await page
+      .getByRole("button", {
+        name: "Session95 stateful editor v1",
+        exact: true,
+      })
+      .waitFor();
+    const started = page.waitForResponse(
+      (r) =>
+        r.request().method() === "POST" &&
+        r.url().endsWith("/api/v1/strategy/dry-runs"),
+    );
+    await page
+      .getByRole("button", { name: "합성 실행 시작", exact: true })
+      .click();
+    const start = await started;
+    expect(start.ok()).toBeTruthy();
+    const run = await start.json();
+    const runId = run.run_id;
+    const base = Date.parse("2026-11-27T15:00:00Z");
+    let ordinal = 0;
+    async function step(at, value, observation, sourceAt = at) {
+      const event = {
+        event_id: "editor-event-" + ++ordinal,
+        evaluation_at: new Date(at).toISOString(),
+        observations: [
+          {
+            series_id: "fixture-signal",
+            observation_id: observation,
+            unit: "index",
+            value,
+            source_event_at: new Date(sourceAt).toISOString(),
+            available_at: new Date(sourceAt).toISOString(),
+            quality: "fixture",
+          },
+        ],
+        groups: [],
+        refresh: null,
+      };
+      await page.getByLabel("합성 평가 입력 JSON").fill(JSON.stringify(event));
+      const response = page.waitForResponse(
+        (r) => r.request().method() === "POST" && r.url().endsWith("/evaluate"),
+      );
+      await page.getByRole("button", { name: "평가", exact: true }).click();
+      const result = await response;
+      if (!result.ok())
+        throw Error("stateful editor evaluation failed: " + result.status());
+      const body = await result.json();
+      expect(body.new_intents).toEqual([]);
+      expect(body.refresh_requests).toEqual([]);
+      await expect(
+        page.getByText(new RegExp("실행 .*평가 #" + ordinal)).first(),
+      ).toBeVisible();
+      return body;
+    }
+    let result = await step(base, "11", "obs-one");
+    expect(result.nodes.continuous.effective).toBe("TRUE");
+    expect(result.nodes.latch.hits).toBe(1);
+    expect(result.nodes.latched.effective).toBe("FALSE");
+    // Reload UI and the actual persisted run before replaying an observation.
+    await page.reload();
+    await page.getByLabel("실행 ID").fill(runId);
+    await page.getByRole("button", { name: "실행 조회", exact: true }).click();
+    await expect(page.getByText(/실행 .*평가 #1/).first()).toBeVisible();
+    result = await step(base + 1000, "11", "obs-one", base);
+    expect(result.nodes.latch.hits).toBe(1);
+    result = await step(base + 2000, "9", "obs-two");
+    expect(result.nodes.continuous.effective).toBe("FALSE");
+    result = await step(base + 3000, "11", "obs-three");
+    expect(result.nodes.latch.hits).toBe(2);
+    expect(result.nodes.latched.effective).toBe("TRUE");
+    result = await step(base + 4000, "9", "obs-four");
+    expect(result.nodes.continuous.effective).toBe("FALSE");
+    expect(result.nodes.latched.effective).toBe("TRUE");
+    result = await step(base + 8000, "9", "obs-five");
+    expect(result.nodes.latch.hits).toBe(0);
+    expect(result.nodes.latched.effective).toBe("FALSE");
+    const priorEpoch = result.state.reset_epoch;
+    result = await step(
+      Date.parse("2026-11-30T15:00:00Z"),
+      "11",
+      "obs-next-session",
+    );
+    expect(result.state.reset_epoch).toBeGreaterThan(priorEpoch);
+    expect(result.nodes.latch.hits).toBe(1);
+    await page.getByRole("button", { name: "Stop", exact: true }).click();
+    await page.getByText(/STOPPED/).waitFor();
+    console.log("Session95 stateful editor HTTPS/PG roundtrip passed");
+  } else if (mixedRun) {
     await page.goto(origin + "/workflows");
     await page.getByRole("button", { name: new RegExp(mixedRun) }).click();
     const monitor = page.getByRole("region", {

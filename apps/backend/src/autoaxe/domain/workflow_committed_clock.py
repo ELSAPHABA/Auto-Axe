@@ -123,7 +123,7 @@ def transition(
     ):
         raise ValueError("committed clock requires condition-only state")
     reset, active, crossed = boundary(graph, state, at)
-    result = clock_transition(graph, state, at)
+    result = clock_transition(graph, state, at, fixture_temporal=False)
     if reset:
         return result
     memory = dict(result.state.memory)

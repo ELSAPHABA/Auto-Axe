@@ -111,7 +111,24 @@ def test_clock_worker_lease_recovery_and_stop(monkeypatch):
             assert sum(x is not None for x in leases) == 1
             old = next(x for x in leases if x is not None)
             assert old.run_id == "worker-run"
-            time.sleep(2.1)
+            # Lease expiry is governed by PostgreSQL clock_timestamp(), not
+            # the host process sleep duration. Observe the actual persisted
+            # lease and due time before asserting fencing/reacquisition.
+            deadline = time.monotonic() + 10
+            with psycopg.connect(dry) as c:
+                while True:
+                    expired, due, owner, fence = c.execute(
+                        "SELECT lease_until<=clock_timestamp(),next_due<=clock_timestamp(),"
+                        "lease_owner,fence FROM workflow.clock_schedules WHERE run_id=%s",
+                        (old.run_id,),
+                    ).fetchone()
+                    assert owner == old.worker and fence == old.fence and due
+                    if expired:
+                        break
+                    assert time.monotonic() < deadline, (
+                        "database lease did not expire within bounded observation"
+                    )
+                    time.sleep(0.05)
             with psycopg.connect(dry) as c:
                 replacement = store.claim_clock(c, "replacement")
             assert replacement and replacement.fence > old.fence

@@ -51,7 +51,8 @@ from autoaxe.infrastructure.workflow_mixed_preview import MixedPreviewInput, Pin
 @pytest.mark.skipif(
     os.getenv("AUTOAXE_PHASE3_BROWSER") != "1", reason="explicit local browser opt-in"
 )
-def test_real_browser_https_roundtrip(monkeypatch, tmp_path):
+@pytest.mark.parametrize("stateful_only", [False, True], ids=["existing", "stateful-editor"])
+def test_real_browser_https_roundtrip(monkeypatch, tmp_path, stateful_only):
     root = Path(__file__).resolve().parents[3]
     web = root / "apps/web"
     dist = web / "dist"
@@ -153,6 +154,42 @@ def test_real_browser_https_roundtrip(monkeypatch, tmp_path):
                     time.sleep(0.1)
                 else:
                     pytest.fail("HTTPS fixture not ready")
+                if stateful_only:
+                    result = subprocess.run(
+                        ["node", "tests/strategy-real.mjs"],
+                        cwd=web,
+                        input=json.dumps(
+                            {
+                                "origin": origin,
+                                "sid": sid,
+                                "csrf": csrf,
+                                "spki": spki,
+                                "statefulEditor": True,
+                            }
+                        ),
+                        capture_output=True,
+                        encoding="utf-8",
+                        errors="replace",
+                        timeout=90,
+                        check=False,
+                    )
+                    assert result.returncode == 0, (result.stderr or "")[:3000]
+                    assert "Session95 stateful editor HTTPS/PG roundtrip passed" in result.stdout
+                    with psycopg.connect(app_dsn) as conn:
+                        assert conn.execute(
+                            "SELECT count(*) FROM control.workflows"
+                        ).fetchone() == (1,)
+                    with psycopg.connect(dry_dsn) as conn:
+                        assert conn.execute(
+                            "SELECT count(*) FROM workflow.runs WHERE stopped"
+                        ).fetchone() == (1,)
+                        assert conn.execute(
+                            "SELECT count(*) FROM workflow.evaluations"
+                        ).fetchone() == (7,)
+                        assert conn.execute("SELECT count(*) FROM workflow.intents").fetchone() == (
+                            0,
+                        )
+                    return
                 worker = subprocess.Popen(
                     [
                         sys.executable,
