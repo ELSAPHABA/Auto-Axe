@@ -24,6 +24,8 @@
 
 후속 Pool driver wait당6초 cap(locked psycopg3.3.9) 및 같은 thread에서 물리 discard 보완 이후 실제 Linux established-flow ACKing relay 시험 session23240 전체 exit0/자체 SSE terminal5.990s·History5036.003s/no rescue, 동일 Pool 새 PID/DB0/permits8. 실제 transaction `--lease-checks`30558 4/4 및 ordinary cancel/lifespan96764 6/6 통과. COMMIT acknowledgement 유실은 결과 불명이며 이미 커밋될 수 있으므로 동일 업무 자동 retry 금지; reset 오류도 이전 commit을 되돌리지 않는다. per-wait cap은 전체 HTTP/서버 작업/HTTP disconnect/Direct의 응답 보장이 아니다. 새로운 runtime 기준 성능 ABBA/장시간/actual native PG/운영 이미지/CI/UTC 및 다른 운영 게이트 남음, 운영 설정 false 유지. [ADR-011 §15](../tech-stack/bff-connection-pool.md) · [상세 증거](../../.ai-context/phases/phase-02/2026-12-15-P2-R15-pool-io-deadline.md).
 
+후속 actual monitored ABBA43943 전체 exit0/all4 기능 및 상대 시계 통과이나 **성능 기준 미충족**. D/P/P/D physical1518/80/80/1420, 정순 p95 Snapshot +56.08%, History +65.21%로 실패. 역순 p95 개선은 Direct466 REST vs Pool480으로 동일 부하 비교 수용 불가. 변동의 원인을 I/O deadline으로 단정하지 않으며 기존 장애 대응을 제거하지 않는다. 다음 stage profiling/동일 realized work/원인 분석, 장시간·이미지·CI·UTC 등 남음. 운영 설정 false 유지. [ADR-011 §16](../tech-stack/bff-connection-pool.md) · [상세 증거](../../.ai-context/phases/phase-02/2026-12-15-P2-R15-post-deadline-balanced.md).
+
 2026-12-14~15 후속 profile은 direct/max4/max2 세 arm 모두 통과했으나 직접 연결/동일 writer 경로의 성능 편차가 커 앞선 회귀 판정을 면제하지 않는다. max2의 Market Read 대기열 증가를 근거로 실험 기본 max4를 유지하고 실제 운영은 false 유지. 중단된 guard/reset 연결 폐기·원래 오류 보존·commit 결과 불명 시 재시도 금지 보완 후 실제 PG17/단위46 pass 및 기본 direct 전체 비통합796 pass. 기존 Windows 종료 경고와 실제 DB 취소/회전/장시간/재빌드 검증은 남아 있다. [ADR-011 §8](../tech-stack/bff-connection-pool.md).
 
 ```dotenv
