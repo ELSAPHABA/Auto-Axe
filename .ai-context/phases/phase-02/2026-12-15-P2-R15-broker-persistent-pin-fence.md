@@ -1,0 +1,40 @@
+# Phase 02 — P2.1/P2.5 persistent TLS peer pin admission fence
+
+## METADATA / TASK / USER SPECIFICATION
+- ELSAPHABA/Auto-Axe, main, Windows checkout `/elsaphaba/Auto-Axe`, 2026-12-15 KST, base HEAD `f6547cb`; concurrent changes outside assigned scope preserved. P2.1/P2.5 narrowly scoped VERIFIED, R15 OPEN/Phase2 VALIDATION_PENDING. [CONTEXT](../../CONTEXT.md), [Phase plan](../../../docs/development/PHASE_PLAN.md), [security SEC-04/05](../../../docs/tech-stack/security.md), [contracts §7](../../../docs/tech-stack/contracts.md), [operations](../../../docs/user-guide/PHASE2_OPERATIONS.md), [prior TLS rotation](2026-12-15-P2-R15-tls-rotation-fixture.md).
+- Prime assigned narrow integration gap: VerifiedTLSProtocol binds sentinel at connection admission, investigate whether a persistent connection survives narrowing of current fingerprint set, inspect actual rotation contract, demonstrate via actual loopback TLS/no PG with disposable certificates; if relevant fix pre-request and post-body admission. Preserve CA/mTLS, no trust/host/ops changes, live traffic, Docker, previously accepted TLS rerun, commit/push or shared docs. Own broker entrypoint/new test/dedicated log only.
+
+## CURRENT STATE / ARCHITECTURE / DECISIONS
+- Existing `main()` configures Uvicorn `VerifiedTLSProtocol`, TLS `CERT_REQUIRED`, CA file, server cert/key, `proxy_headers=False`, `ws='none'`, 2s keep-alive, 16 concurrency, no access log. `_allowed_fingerprints()` reads one or two comma-separated SHA256 hex pins from process environment. Compose passes environment at startup; review found no supported hot-reload control plane. Previous accepted TLS fixture demonstrates explicit restarts, fresh connection CA+pin overlap/removal, not in-process policy mutation or instant active request cancellation. Actual operational rotation still requires admission/drain/restart/trust verification. New scope is defensive request admission when the *current in-process* allowlist changes, not a promise of dynamic configuration reload from outside the process.
+- Original `connection_made` obtains real TLS peer DER only if `tls.context.verify_mode == ssl.CERT_REQUIRED`, checks configured pin, captures original ASGI app, and installs bound closure. Closure injects sentinel before reading body, with no current pin recheck; a previously admitted persistent connection can retain application service identity after its pin is removed. Body bounded at 262144 bytes/10s. Demonstrated against actual native Uvicorn/TLS, not a mocked transport.
+- New `_pin_allowed(fingerprint)` uses existing validated pin parser, constant-time digest comparison, invalid config returns false. At handshake preserve cert-required/actual peer check and transport close on absent or unpinned peer. Capture actual verified leaf fingerprint once from DER. Bound wrapper checks current pin before body read and again after complete body read, before injecting sentinel. If no longer authorized, respond fixed HTTP403 `{"detail":"scraper certificate no longer authorized"}`, `Connection: close`, do not call original app. Retain same body size/time limits, service_identity check, CA verification, no header trust or auth bypass. A request already dispatched before a later policy change is not canceled; no claim revalidation of live CA trust or certificate expiration during existing TLS session, immediate revocation of idle sockets before next request, or atomic multi-process rollout. No new operational reload interface.
+
+## DONE / FILES
+- `apps/backend/src/autoaxe/entrypoints/scrape_broker.py`: `_pin_allowed`, bound admission/deny closure, sentinel delayed to final check. Only assigned runtime file changed.
+- New `apps/backend/tests/test_broker_persistent_pin_fence.py`: reuses existing disposable independent CA/server/worker generator only, no previous test execution. Actual Uvicorn listener on prebound ephemeral 127.0.0.1 socket, CA bundle trusts both temporary worker issuers, real TLS client contexts verify old server and present worker certs, same runtime protocol/config security flags. No broker DSN, test replaces `broker_dsn` with fail assertion so reaching DB fails; request `pizzint` intentionally reaches existing source guard only when identity admitted, exact HTTP403 `source not enabled for generic HTTP worker` differs from new identity deny. Test-only process-local monkeypatch changes fingerprint environment; no operating environment/secret files or machine trust changes. `finally` closes HTTPS connections, server.should_exit and join asserted; socket context closes owned listener. No external HTTP or provider.
+- Test1 two already established HTTP/1.1 sockets, both old/new peers admitted during overlap; remove old pin, assert same old socket at request dispatch, exact identity deny and socket closed, new peer stays on same authenticated socket and reaches source guard. Test2 sends request headers with `Expect: 100-continue` and bounded Content-Length, reads actual interim 100 (Uvicorn emits only after ASGI receive), removes old pin before sending body; exact deny/closed socket after body, current peer still admitted. No timing sleep used to infer body boundary; startup poll bounded only. Server thread stops after each test. No actual PG or live source request.
+
+## VERIFICATION / FAILED EVIDENCE
+| Requirement | Exact command / environment | Result |
+|---|---|---|
+| Baseline regression, before runtime correction | apps/backend session37036 `.venv/Scripts/ruff.exe format tests/test_broker_persistent_pin_fence.py`; `.venv/Scripts/python.exe -m pytest tests/test_broker_persistent_pin_fence.py -q --tb=short -p no:cacheprovider` | Format0, pytest1, **2 failed in3.12s**. Both actual old sockets reached existing source guard after pin removal; expected identity deny. First output retrieval was blocked by tool security-status error; subsequent same-session ordinary poll returned completed actual result. No inferred result from blocked retrieval. |
+| Corrected targeted actual TLS | apps/backend session93161 `.venv/Scripts/ruff.exe check src/autoaxe/entrypoints/scrape_broker.py tests/test_broker_persistent_pin_fence.py`; same paths `ruff format --check`; `.venv/Scripts/python.exe -m pytest tests/test_broker_persistent_pin_fence.py -q --tb=short -p no:cacheprovider` | All exit0, **2 passed in2.93s**, no warnings. Same listener/CA/body/connection assertions; current peer continues. |
+| Static/checksum | root session14003 `git diff --check -- apps/backend/src/autoaxe/entrypoints/scrape_broker.py`; `Get-FileHash -Algorithm SHA256 apps/backend/tests/test_broker_persistent_pin_fence.py \| Select-Object -ExpandProperty Hash`; `git diff --stat -- apps/backend/src/autoaxe/entrypoints/scrape_broker.py` | All exit0, CRLF warnings only; runtime +32/-10, test SHA256 `40c71e3eb7a1bbac182a95106a458668487079f330a9898555585d7decc8afb2`. |
+
+Baseline exact assertion distinction (both tests):
+```text
+E At index 1 diff: b'{"detail":"source not enabled for generic HTTP worker"}' != b'{"detail":"scraper certificate no longer authorized"}'
+FAILED ...::test_persistent_peer_rechecked_after_pin_removal
+FAILED ...::test_pin_removed_while_body_is_pending
+2 failed in 3.12s
+```
+Corrected raw result:
+```text
+All checks passed!
+2 files already formatted
+.. [100%]
+2 passed in 2.93s
+```
+
+## UNRESOLVED / NEXT
+- Verified existing authenticated connection cannot reach application on a new request or after a pending-body pin removal under the tested in-process mutation; no unsupported hot reload, trust change, global OS/host/operational settings, provider traffic, DB, Docker or full accepted TLS rerun. No production drain/multireplica/cert rotation, old idle socket close before next request, cancellation after dispatch, or instantaneous CA revocation claim. Actual SEC operating gates, independent Linux P2-DEFER-01..06 remain open, Direct default/Pool NO-GO, LIVE OFF, no Phase3. Prime notified exact baseline failure and corrected result; integrated docs/publication owned by prime. No commit/push.

@@ -12,6 +12,7 @@ from psycopg.types.json import Jsonb
 
 from autoaxe.domain.canonical import canonical_sha256
 from autoaxe.domain.catalog import SOURCE_URLS, catalog
+from autoaxe.domain.equity_finality import BINDING_KEYS, binding_valid
 from autoaxe.domain.equity_price import validate_candidate as validate_equity_price
 from autoaxe.domain.fedwatch import ARCHIVE_SID, ARCHIVE_SOURCE, archive_details
 from autoaxe.domain.fedwatch import SID as FEDWATCH_SID
@@ -275,6 +276,20 @@ def ingest(conn: Connection[Any], item: Candidate) -> tuple[str, int, bool]:
         "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("source:" + series.source_id,)
     )
     permitted = gate(conn, item.series_id)
+    if (
+        series.source_id == "yfinance"
+        and item.series_id.endswith("_DAILY_OHLCV")
+        and any(key in item.metadata for key in BINDING_KEYS)
+    ):
+        if not binding_valid(series.symbol, item.key, item.metadata):
+            raise ValueError("invalid stored daily bar review binding")
+        if (
+            item.metadata.get("capture_permission_version") != permitted["permission_version"]
+            or item.metadata.get("finality_grant_ref") != permitted["evidence_ref"]
+        ):
+            raise PermissionDenied("daily bar review grant changed")
+        if item.value != item.metadata["close"]:
+            raise ValueError("bound daily bar value mismatch")
     if series.source_id == "yfinance_equity_price":
         gate(conn, item.series_id, "fetch")
     if series.source_id == "toss" and item.metadata["automated_trading_allowed"]:

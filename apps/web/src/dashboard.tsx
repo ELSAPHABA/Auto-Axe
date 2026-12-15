@@ -924,6 +924,7 @@ function MarketThermometer() {
 }
 
 function OfficialEventsPanel() {
+  const [source, setSource] = useState("");
   const session = useQuery({
     queryKey: ["auth", "session"],
     queryFn: hasAuthorizedSession,
@@ -931,8 +932,8 @@ function OfficialEventsPanel() {
     staleTime: 30_000,
   });
   const events = useQuery({
-    queryKey: ["official-events", "approved"],
-    queryFn: getOfficialEvents,
+    queryKey: ["official-events", "approved", source],
+    queryFn: ({ signal }) => getOfficialEvents(source || undefined, signal),
     enabled: session.data === true && !session.isError,
     retry: false,
     staleTime: 60_000,
@@ -945,6 +946,30 @@ function OfficialEventsPanel() {
         이용 목적에 맞는 공식 데이터 보관·열람 권한과 계정 인증을 확인합니다.
         발표 시각이 확인되지 않으면 임의로 채우지 않습니다.
       </p>
+      <label>
+        공식 공급원{" "}
+        <select
+          value={source}
+          onChange={(event) => setSource(event.target.value)}
+        >
+          <option value="">전체 (최근 수신 30건)</option>
+          {[
+            "bls",
+            "bea",
+            "census",
+            "fred",
+            "fed",
+            "boe",
+            "ecb",
+            "boj",
+            "sec_edgar",
+          ].map((id) => (
+            <option key={id} value={id}>
+              {id}
+            </option>
+          ))}
+        </select>
+      </label>
       {session.data !== true || session.isError ? (
         <p className="panel-empty">
           인증 및 제공자 권한 확인 전 — 표시 가능한 공식 발표값이 없습니다.
@@ -968,6 +993,22 @@ function OfficialEventsPanel() {
               BLS API 조회일은 각 행의 개정별 최초 관측(UTC)을 참고하십시오.
               BLS.gov cannot vouch for the data or analyses derived from these
               data after the data have been retrieved from BLS.gov.
+            </p>
+          )}
+          {events.data.data.some((event) => event.source_id === "ecb") && (
+            <p className="subline">
+              Source: ECB statistics. 원본 관측값·단위 유지.
+            </p>
+          )}
+          {events.data.data.some(
+            (event) =>
+              event.event_key.startsWith("BOJ_EFFECTIVE_CALL_RATE:") &&
+              event.source_id === "boj",
+          ) && (
+            <p className="subline">
+              This service uses the API provided by the "Bank of Japan
+              Time-Series Data Search." The Bank of Japan does not guarantee the
+              content of the service.
             </p>
           )}
           <Suspense fallback={<p role="status">경제 지표 그래프 로딩 중…</p>}>
@@ -1075,6 +1116,13 @@ function OfficialEventsPanel() {
                         <div title={event.policy_document_sha256}>
                           문서 SHA-256:{" "}
                           {event.policy_document_sha256.slice(0, 12)}…
+                        </div>
+                      )}
+                      {event.response_sha256 && (
+                        <div title={event.response_sha256}>
+                          응답 SHA-256: {event.response_sha256.slice(0, 12)}…
+                          {" · 수집 권한 버전: "}
+                          {event.capture_permission_version}
                         </div>
                       )}
                       {event.fred_realtime_start && event.fred_realtime_end && (

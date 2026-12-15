@@ -1,5 +1,11 @@
 # Phase 2 트러블슈팅
 
+## TS-02-173 (2026-12-15) — integrated runtime correctness / teardown
+
+- ECB/BOJ wire provenance/strict shape/unit/status/source filter; actual 62212 58 rows/HTTPS UI/SSE grant revoke/reapprove. Equity v1 date-only new finality unsafe, v2 exact original review+generation+grant binding, PG exact/changed/rotate 및 impacted R03 pass. Expiry checked same-contract conflict unsafe definitive classification/DTE: shared conflict fence, PG revision/PIT/revoke.
+- Official/document/PizzINT late errors/success stale slot/circuit: reservation+grant/circuit prefetch/admission; real PG three process exit17 and recovery36936. SSE failed send/cancel omitted iterator close: red90064 2 fail, green93428 22 pass. Playwright standalone sync readiness20409 reproduces pending task/TargetClosedError without browser; async preparation9 pass39188. Distinct Windows Proactor10022/Uvicorn transport timeout cause not established.
+- Sustained first41950 fixture expected not_due, real fail-closed busy duplicate; corrected to allow busy/not_due with forbidden callback, 2017 64s 8 cycles/two streams, DB authority fault/recovery pass, 8 permits/0 DB connections, shutdown 0 app conn/tasks but 3 asyncio transports, traced memory 189060→1541436 bytes; no leak-free claim. Broker established pin narrowed baseline37036 2 fail, current pin body pre/post recheck93161 2 pass; restart-only operational contract unchanged. [Detailed commands/actual raw evidence and remaining](../../.ai-context/phases/phase-02/2026-12-15-P2-R15-integrated-runtime-pass.md).
+
 ## TS-02-172 (2026-12-15) — 실제 BLS 및 dedicated SEIBro 경계 결함
 
 - BLS Results null/list AttributeError, malformed value/duplicate group/JSON 허용: strict shape/value/UTF8/JSON/identity encoding 검사로 fail closed. red91772 8 fail/4 pass, 94188 39 pass. 동일 receipt 105행 이전 page30이 CPI만 표시: 정확한 BLS 월간 키만 기간 내림차순 tie break, 기존 PIT/권한 유지. 실제 53124 105 저장/30 표시/철회·재연결 pass.

@@ -1,5 +1,13 @@
 # Auto-Axe operational context — authoritative re-entry handoff
 
+## 2026-12-15 R15 integrated runtime pass (latest)
+
+- Entry clean f6547cb, actual remote b2d984c; preserve prior acceptance. [Integrated implementation, actual evidence, final regression/Git and remaining gates](phases/phase-02/2026-12-15-P2-R15-integrated-runtime-pass.md). R15 OPEN/Phase2 VALIDATION_PENDING, LIVE OFF, Direct default/Pool NO-GO, no Phase3 start.
+- Actual ECB DFR30 + BOJ effective28 one private public-statistics GET each, actual PG17/PIT/HTTPS Chromium/native SSE incl revoke/reapproval; response SHA/capture grant version immutable provenance, source-filtered UI, strict shape/unit/status. Actual receipt not first-publication/effective date; synthetic correction labelled. No provider operating license or actual vintage-chain claim.
+- Equity v2 exact per-session original numeric+timestamp/generation SHA review, v1 date-only ref cannot newly finalize, current grant/normalized binding before store/cache; legacy existing rows unchanged. Actual PG synthetic exact/changed/rotation and R03 owner/400-bar regression pass. Expiry shared offline/runtime same-contract conflict fence PENDING/UNKNOWN, unsafe DTE withheld; synthetic PG correction/PIT/revoke pass. Actual rights/originals absent.
+- Official/document/PizzINT exact slot/grant/circuit fence, late error/success cannot replace newer denial or slot; actual PG three abrupt exit17/next fixture slot recovery. SSE suspended generator closed before permit return; 64s eight two-source cycles/two streams and DB authority fault/recovery pass, 8 permits and 0 DB sessions returned; Windows transport timeout and increasing traced Python memory remain unresolved. Playwright readiness-only pending task/TargetClosedError reproduced and async fixture fix verified. mTLS established socket checks current pins before/after body, actual local test; restart-only operating rotation unchanged.
+- No newly qualified independent Linux/operating credentials/permissions; P2-DEFER-01..06 unchanged. No repeat failed push absent new authentication, no force/bypass. Two existing workers reused, max2. Final regression/publication in linked log; inspect actual HEAD and remote before next work.
+
 ## 2026-12-15 R15 actual BLS / SEIBro recovery / executable evidence pass
 
 - Entry clean b2d984c, actual remote also b2d984c (prior six pending commits reached remote; mechanism unknown). New pass [evidence, commands, hashes and blockers](phases/phase-02/2026-12-15-P2-R15-bls-seibro-evidence-pass.md). R15 OPEN / Phase2 VALIDATION_PENDING. LIVE OFF, Pool NO-GO/default Direct, no Phase3 start.

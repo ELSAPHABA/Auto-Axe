@@ -10,7 +10,7 @@ import hashlib
 import json
 import os
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -21,7 +21,14 @@ from urllib.parse import quote
 import httpx
 
 from autoaxe.application.collection import FetchError
+from autoaxe.domain.canonical import strict_json
 from autoaxe.domain.catalog import YAHOO
+from autoaxe.domain.equity_finality import (
+    FinalBarReview,
+    decode_original_chart,
+    normalized_bar_sha256,
+    original_bar_sha256,
+)
 from autoaxe.domain.market import YAHOO_NQ_ID, Candidate
 from autoaxe.domain.types import decimal_string, utc_datetime
 from autoaxe.domain.volume import NEW_YORK, SYMBOLS
@@ -29,6 +36,7 @@ from autoaxe.domain.volume import NEW_YORK, SYMBOLS
 CHART = "https://query2.finance.yahoo.com/v8/finance/chart"
 SUMMARY = "https://query2.finance.yahoo.com/v10/finance/quoteSummary"
 MAX_BODY = 1_000_000
+MAX_CONTRACT = 1_000_000
 
 
 class DailyTransportUnavailable(RuntimeError):
@@ -40,9 +48,9 @@ class ApprovedHTTP:
     evidence_ref: str
     expires_at: datetime
     adjustment_generation: str
-    # Exact session-date evidence supplied by a separately reviewed provider
-    # document. Do not mark dates final merely because a bar was returned.
+    # Legacy date-only references retain transport compatibility, not finality.
     final_sessions: dict[str, dict[str, str]]
+    exact_final_sessions: dict[str, dict[str, FinalBarReview]] = field(default_factory=dict)
 
     def check(self, now: datetime) -> None:
         if (
@@ -64,12 +72,13 @@ def load_approved_http() -> ApprovedHTTP | None:
         if not path or not digest:
             raise ValueError("incomplete contract")
         with Path(path).open("rb") as file:
-            raw = file.read(65537)
-        if len(raw) > 65536 or hashlib.sha256(raw).hexdigest() != digest:
+            raw = file.read(MAX_CONTRACT + 1)
+        if len(raw) > MAX_CONTRACT or hashlib.sha256(raw).hexdigest() != digest:
             raise ValueError("contract digest mismatch")
-        doc = json.loads(raw)
+        doc = strict_json(raw.decode("utf-8"))
         if (
-            set(doc)
+            not isinstance(doc, dict)
+            or set(doc)
             != {
                 "version",
                 "evidence_ref",
@@ -79,7 +88,9 @@ def load_approved_http() -> ApprovedHTTP | None:
                 "summary_url",
                 "final_sessions",
             }
-            or doc["version"] != 1
+            or type(doc["version"]) is not int
+            or doc["version"] not in (1, 2)
+            or (doc["version"] == 1 and len(raw) > 65536)
             or doc["chart_url"] != CHART
             or doc["summary_url"] != SUMMARY
         ):
@@ -87,25 +98,39 @@ def load_approved_http() -> ApprovedHTTP | None:
         final = doc["final_sessions"]
         if not isinstance(final, dict) or not set(final) <= set(SYMBOLS):
             raise ValueError("invalid finality evidence")
-        for sessions in final.values():
+        legacy: dict[str, dict[str, str]] = {}
+        exact: dict[str, dict[str, FinalBarReview]] = {}
+        for symbol, sessions in final.items():
             if not isinstance(sessions, dict) or len(sessions) > 2000:
                 raise ValueError("invalid finality evidence")
             for day, evidence in sessions.items():
-                if (
-                    date.fromisoformat(day).isoformat() != day
-                    or not isinstance(evidence, str)
-                    or not 1 <= len(evidence.strip()) <= 512
-                ):
+                if date.fromisoformat(day).isoformat() != day:
                     raise ValueError("invalid finality evidence")
+                if doc["version"] == 1:
+                    if not isinstance(evidence, str) or not 1 <= len(evidence.strip()) <= 512:
+                        raise ValueError("invalid legacy finality evidence")
+                    legacy.setdefault(symbol, {})[day] = evidence
+                else:
+                    if not isinstance(evidence, dict) or set(evidence) != {
+                        "evidence_ref",
+                        "original_bar_sha256",
+                        "adjustment_generation",
+                    }:
+                        raise ValueError("invalid exact finality evidence")
+                    review = FinalBarReview(**evidence)
+                    if review.adjustment_generation != doc["adjustment_generation"]:
+                        raise ValueError("review generation mismatch")
+                    exact.setdefault(symbol, {})[day] = review
         contract = ApprovedHTTP(
             doc["evidence_ref"],
             datetime.fromisoformat(doc["expires_at"]),
             doc["adjustment_generation"],
-            final,
+            legacy,
+            exact,
         )
         contract.check(datetime.now(UTC))
         return contract
-    except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError) as exc:
         raise DailyTransportUnavailable("Yahoo HTTP transport not verified") from exc
 
 
@@ -115,6 +140,8 @@ def _get(
     params: dict[str, str],
     permit: Callable[[], None],
     contract: ApprovedHTTP,
+    *,
+    exact_chart: bool = False,
 ) -> Any:
     if client.trust_env or client.follow_redirects:
         raise ValueError("Yahoo HTTP proxy/redirect disabled")
@@ -147,7 +174,11 @@ def _get(
                     raise ValueError("Yahoo HTTP response exceeds bound")
         permit()
         contract.check(datetime.now(UTC))
-        return json.loads(raw, parse_float=Decimal)
+        return (
+            decode_original_chart(bytes(raw))
+            if exact_chart
+            else json.loads(raw, parse_float=Decimal)
+        )
     except httpx.HTTPError:
         raise ConnectionError("Yahoo HTTP transport failed") from None
 
@@ -198,23 +229,46 @@ def chart_rows(
             continue
         o, h, low, close, volume = map(_number, values)
         adj_close = _number(adj)
-        if close <= 0 or adj_close <= 0 or volume < 0 or volume != volume.to_integral_value():
+        if not (
+            0 < low <= o <= h
+            and low <= close <= h
+            and adj_close > 0
+            and volume >= 0
+            and volume == volume.to_integral_value()
+        ):
             raise ValueError("invalid Yahoo adjusted OHLCV")
         factor = adj_close / close
-        final = contract.final_sessions.get(symbol, {}).get(day.isoformat())
-        rows.append(
-            {
-                "session_at": at,
-                "open": decimal_string(o * factor),
-                "high": decimal_string(h * factor),
-                "low": decimal_string(low * factor),
-                "close": decimal_string(adj_close),
-                "volume": decimal_string(volume),
-                "provider_final": final is not None,
-                "provider_final_evidence": final,
-                "adjustment_generation": contract.adjustment_generation,
-            }
+        review = contract.exact_final_sessions.get(symbol, {}).get(day.isoformat())
+        fingerprint = original_bar_sha256(
+            symbol, contract.adjustment_generation, stamp, (o, h, low, close, volume), adj_close
         )
+        final = (
+            review is not None
+            and all(type(v) is int or isinstance(v, Decimal) for v in [*values, adj])
+            and review.adjustment_generation == contract.adjustment_generation
+            and review.original_bar_sha256 == fingerprint
+        )
+        row = {
+            "session_at": at,
+            "open": decimal_string(o * factor),
+            "high": decimal_string(h * factor),
+            "low": decimal_string(low * factor),
+            "close": decimal_string(adj_close),
+            "volume": decimal_string(volume),
+            "provider_final": final,
+            "provider_final_evidence": review.evidence_ref if final and review else None,
+            "adjustment_generation": contract.adjustment_generation,
+        }
+        if final and review:
+            row.update(
+                finality_binding_version=2,
+                original_bar_sha256=fingerprint,
+                reviewed_bar_sha256=review.original_bar_sha256,
+                finality_grant_ref=contract.evidence_ref,
+                original_session_timestamp=stamp,
+            )
+            row["normalized_bar_sha256"] = normalized_bar_sha256(symbol, day.isoformat(), row)
+        rows.append(row)
     return rows
 
 
@@ -239,7 +293,11 @@ def fetch_chart(
         "includeAdjustedClose": "true",
     }
     return chart_rows(
-        _get(client, f"{CHART}/{symbol}", params, permit, contract), symbol, start, end, contract
+        _get(client, f"{CHART}/{symbol}", params, permit, contract, exact_chart=True),
+        symbol,
+        start,
+        end,
+        contract,
     )
 
 

@@ -5,11 +5,11 @@ operator-supplied metadata, not cryptographic authentication of source documents
 """
 
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import datetime
 
 from autoaxe.domain.calendars import FamilyState
 from autoaxe.domain.expiry_dte import ProductSessionCalendar
-from autoaxe.domain.expiry_evidence import ET, ReviewedExpiry
+from autoaxe.domain.expiry_evidence import ReviewedExpiry, consistent_contract_dates
 from autoaxe.domain.types import utc_datetime
 
 
@@ -21,24 +21,6 @@ class CrossDocumentCheck:
     source_authenticity_verified: bool = False
     current_rights_verified: bool = False
     promotion_authorized: bool = False
-
-
-def _unique[T](values: list[T | None], name: str) -> T | None:
-    present = {value for value in values if value is not None}
-    if len(present) > 1:
-        raise ValueError(f"conflicting {name} evidence")
-    return next(iter(present), None)
-
-
-def _date_and_stamp(
-    dates: list[date | None], stamps: list[datetime | None], name: str
-) -> tuple[date | None, datetime | None]:
-    stamp = _unique(stamps, name + " timestamp")
-    day = _unique(
-        dates + [value.astimezone(ET).date() for value in stamps if value is not None],
-        name + " date",
-    )
-    return day, stamp
 
 
 def audit_contract_evidence(
@@ -78,42 +60,18 @@ def audit_contract_evidence(
         # Fragments of a single document must not count as independent URLs.
         urls.add(claim.source_url.split("#", 1)[0])
         refs.add(claim.evidence_ref)
-    claims = [record.claim for record in records]
-    session = _unique([claim.session_date for claim in claims], "effective session")
-    assert session is not None
-    _unique([claim.nominal_expiry_date for claim in claims], "nominal expiry")
-    last_day, last_stamp = _date_and_stamp(
-        [claim.last_trade_date for claim in claims],
-        [claim.last_trade_at for claim in claims],
-        "last trade",
-    )
-    _date_and_stamp(
-        [claim.processing_date for claim in claims],
-        [claim.processing_at for claim in claims],
-        "processing",
-    )
-    settle_day, settle_stamp = _date_and_stamp(
-        [claim.settlement_date for claim in claims],
-        [claim.settlement_at for claim in claims],
-        "settlement",
-    )
-    bases: list[str | None] = [claim.settlement_basis for claim in claims]
-    basis = _unique(bases, "settlement basis")
-    if last_day is not None and last_day > session:
-        raise ValueError("last trade after effective session")
-    if settle_day is not None and settle_day != session:
-        raise ValueError("settlement disagrees with effective session")
+    facts = consistent_contract_dates([record.claim for record in records])
     # Do not require processing on the expiry day; holiday/exercise processing
     # can differ. Date-only evidence is not manufactured into a timestamp.
     missing: list[str] = []
     if len(urls) < 2 or len(refs) < 2:
         missing.append("distinct_document_references")
     for value, name in (
-        (last_day, "last_trade_date"),
-        (last_stamp, "last_trade_timestamp"),
-        (settle_day, "settlement_date"),
-        (settle_stamp, "settlement_timestamp"),
-        (basis, "settlement_basis"),
+        (facts.last_day, "last_trade_date"),
+        (facts.last_stamp, "last_trade_timestamp"),
+        (facts.settle_day, "settlement_date"),
+        (facts.settle_stamp, "settlement_timestamp"),
+        (facts.basis, "settlement_basis"),
     ):
         if value is None:
             missing.append(name)
@@ -127,7 +85,7 @@ def audit_contract_evidence(
             or calendar.available_at > as_of
         ):
             raise ValueError("inconsistent contract calendar scope, grant version or PIT")
-        for day in (session, last_day):
+        for day in (facts.session, facts.last_day):
             if day is None:
                 continue
             if not calendar.coverage_start <= day <= calendar.coverage_end:

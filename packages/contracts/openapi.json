@@ -7634,6 +7634,17 @@
               }
             ]
           },
+          "capture_permission_version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Capture Permission Version"
+          },
           "event_key": {
             "title": "Event Key",
             "type": "string"
@@ -7824,6 +7835,17 @@
               }
             ],
             "title": "Released At"
+          },
+          "response_sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Response Sha256"
           },
           "revision": {
             "title": "Revision",

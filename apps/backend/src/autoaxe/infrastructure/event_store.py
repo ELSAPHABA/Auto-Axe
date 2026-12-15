@@ -80,6 +80,11 @@ def persist_event(
         and expected_permission_version != permission_version
     ):
         raise PermissionDenied("official source approval changed during collection")
+    if (
+        event.capture_permission_version is not None
+        and event.capture_permission_version != permission_version
+    ):
+        raise PermissionDenied("official response grant mismatch")
     metric = event.event_key.partition(":")[0]
     if any(metric in metrics for metrics in METRICS.values()) and metric not in METRICS.get(
         event.source_id, {}
@@ -163,7 +168,11 @@ def persist_event(
     ):
         raise ValueError("official correction regresses observation time")
     revision = (int(previous["revision"]) if previous else 0) + 1
-    result = replace(event, revision=revision)
+    result = replace(
+        event,
+        revision=revision,
+        capture_permission_version=permission_version if event.response_sha256 else None,
+    )
     conn.execute(
         """INSERT INTO indicators.event_calendar(
            id,source_id,event_uid,revision,scheduled_at,released_at,first_seen_at,
@@ -187,6 +196,11 @@ def persist_event(
                 {
                     "content_hash": content_hash,
                     "permission_version": permission_version,
+                    **(
+                        {"response_sha256": event.response_sha256}
+                        if event.response_sha256 is not None
+                        else {}
+                    ),
                     **(
                         {
                             "policy_review": {
@@ -257,6 +271,10 @@ def _event_from_row(row: dict[str, Any]) -> EventRevision:
         )
         if review is not None
         else None,
+        row["provenance"].get("response_sha256"),
+        row["provenance"].get("permission_version")
+        if row["provenance"].get("response_sha256") is not None
+        else None,
     )
 
 
@@ -294,7 +312,12 @@ def query_events(
     ) current_rows ORDER BY available_at DESC,source_id,
       CASE WHEN source_id='bls' AND event_uid ~
         '^(US_CPI|US_NONFARM_PAYROLL|US_UNEMPLOYMENT):[0-9]{4}-(0[1-9]|1[0-2])$'
-        THEN right(event_uid,7) END DESC NULLS LAST,
+        THEN right(event_uid,7)
+        WHEN ((source_id='ecb' AND split_part(event_uid,':',1)='ECB_DFR')
+           OR (source_id='boj' AND split_part(event_uid,':',1)='BOJ_EFFECTIVE_CALL_RATE')
+           OR (source_id='boe' AND split_part(event_uid,':',1)='BOE_BANK_RATE'))
+        AND event_uid ~ ':[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+        THEN right(event_uid,10) END DESC NULLS LAST,
       event_uid LIMIT %s
     """
     with conn.cursor(row_factory=dict_row) as cur:

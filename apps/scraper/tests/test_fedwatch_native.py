@@ -19,7 +19,8 @@ from unittest.mock import MagicMock
 from urllib.parse import parse_qs, quote, urlsplit
 
 import pytest
-from playwright.sync_api import BrowserType, sync_playwright
+from browser_readiness import require_chromium
+from playwright.sync_api import BrowserType
 
 from autoaxe_scraper import fedwatch
 from autoaxe_scraper import fedwatch_browser as browser
@@ -355,9 +356,7 @@ def exercise_v6_fixture(
     meeting_count=None,
 ):
     """Shared offline upstream for parser tests and the actual worker smoke."""
-    with sync_playwright() as pw:
-        if not Path(pw.chromium.executable_path).is_file():
-            pytest.skip("pinned Chromium not installed")
+    require_chromium()
     # OpenSSL generates an ephemeral certificate; no provider requests, no
     # persistent key or trust-store modification. Map both names to loopback.
     openssl = shutil.which("openssl")

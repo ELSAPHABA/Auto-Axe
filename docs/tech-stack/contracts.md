@@ -1,5 +1,7 @@
 # 공통 기술 계약
 
+> R15 runtime 보완(2026-12-15): official GET 수신 원본 SHA-256 및 수집 당시 grant version은 개정 provenance에 nullable 보존(이전 레코드 소급 금지, 동일 의미 개정 dedup, 현재 조회권한 별도), API/UI 전달; 동일 receipt ECB/BOJ/BoE 관측일 최신순 및 source filter. Equity v1 transport 호환이나 date-only 신규 확정 불가, v2 원본 숫자 OHLCV/adjusted close/timestamp/symbol/generation fingerprint 독립 검수 및 current grant/정규화 binding 검사. Reviewed expiry 동일 계약 사실 충돌 시 확정 분류 보류/DTE 억제. Official/document/PizzINT committed exact slot/version/circuit 전후 fence, SSE suspended generator 정리 후 capacity 반환. [변경·검증](../../.ai-context/phases/phase-02/2026-12-15-P2-R15-integrated-runtime-pass.md).
+
 > 구현 기준. REST/MCP, Workflow, 이벤트, 데이터 및 서비스 경계를 정의한다. 실제 OpenAPI 파일·JSON Schema·migration·코드 생성물은 관련 Phase에서 본 계약에 따라 작성·검증한다. 예시는 합성 데이터이며 실제 시세·거래가 아니다. 기존 기능·거래 승인·수집 권한 정책을 변경하지 않는다.
 
 ## 1. REST API 및 공통 DTO

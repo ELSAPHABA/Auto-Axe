@@ -1,5 +1,7 @@
 # Auto-Axe 기능 명세서
 
+> 2026-12-15 구현/검증 보완(요구사항 변경 아님): FR-201~211 exact daily-bar review/runtime grant binding, FR-307~310 reviewed expiry conflict fail closed, FR-301~306 actual ECB/BOJ observation/provenance/API/UI source filter, FR-401~404 및 SEC current reservation/circuit, SSE iterator teardown와 recovery. 실제 권리/최초 발표·정정/계약/운영 및 독립 Linux 종료 기준은 유지. [통합 증거](../development/PHASE_02_FINAL_REVIEW_20261212.md).
+
 > 기능 요구사항 기준선. 수집 예제와 운영 기능 구현 상태를 구분한다.
 
 2026-12-15 추가 검증(요구사항 변경 아님): FR-305 BoE 공식 News RSS 후보 월/연도와 canonical URL 및 본문 명시 회의 종료일+minutes 동일 날짜를 검증한다. 공개일에서 결정일을 추정하지 않으며 명시 URL/독립 review 계약 유지. FR-306 ECB 날짜 없는 navigation 중복 제목과 날짜가 명시된 결정문을 구분한다. 두 실제 표본 판별 및 FR-006 opt-in Pool History/4-source 정정 재확인 격리 PG17 통과. 실제 공급원 운영 권리·독립 공개/발효 및 개별 계약 근거는 별도. [상세](../development/PHASE_02_FINAL_REVIEW_20261212.md).

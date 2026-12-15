@@ -7,6 +7,7 @@ from threading import Thread
 from unittest.mock import MagicMock
 
 import pytest
+from browser_readiness import require_chromium
 
 from autoaxe_scraper import worker
 from autoaxe_scraper.policy import fixed_target
@@ -455,9 +456,7 @@ def test_actual_fetcher_loopback_stream_and_no_redirect(monkeypatch):
 
 
 def test_actual_scrapling_dynamic_fallback(monkeypatch):
-    with sync_playwright() as pw:
-        if not Path(pw.chromium.executable_path).is_file():
-            pytest.skip("pinned Chromium binary is not installed")
+    require_chromium()
     stub_http(monkeypatch, DYNAMIC)
     requests = []
 

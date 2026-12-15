@@ -71,15 +71,23 @@ def capture_once[T](
                   next_requested_at=EXCLUDED.next_requested_at,
                   permission_version=EXCLUDED.permission_version
                 WHERE ops.official_poll_slots.next_requested_at<=clock_timestamp()
-                RETURNING permission_version""",
+                RETURNING last_requested_at""",
                 ("document:" + source, source, seconds, version),
             ).fetchone()
             if row is None:
                 raise PermissionDenied("document capture not due")
+            reserved_at = row[0]
 
         def permit() -> None:
             if _grant(conn, source) != version:
                 raise PermissionDenied("document permission changed")
+            slot = conn.execute(
+                "SELECT last_requested_at,permission_version FROM ops.official_poll_slots "
+                "WHERE task_id=%s AND source_id=%s",
+                ("document:" + source, source),
+            ).fetchone()
+            if slot != (reserved_at, version):
+                raise PermissionDenied("document reservation changed")
 
         try:
             permit()
@@ -97,8 +105,12 @@ def capture_once[T](
                 conn.execute(
                     "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("source:" + source,)
                 )
-                if require_event_permission(conn, source) != version:
-                    raise PermissionDenied("document permission changed") from None
+                # Preserve a newer denial/cooldown rather than replacing it
+                # with this request's stale error report.
+                try:
+                    permit()
+                except PermissionDenied as denied:
+                    raise denied from None
                 now = conn.execute("SELECT clock_timestamp()").fetchone()
                 assert now is not None
                 delay = max(seconds, retry_after(1, exc.retry_header, now[0]))

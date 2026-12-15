@@ -23,6 +23,7 @@ from autoaxe.application import equity_worker
 from autoaxe.domain import equity_price
 from autoaxe.domain.equity_cache import expected_sessions
 from autoaxe.domain.equity_calendar import ReviewedCalendar, YearSchedule, load_calendar
+from autoaxe.domain.equity_finality import FinalBarReview, original_bar_sha256
 from autoaxe.domain.equity_samples import fundamentals_candidate
 from autoaxe.domain.market import Candidate, Quality
 from autoaxe.domain.types import utc_string
@@ -64,11 +65,31 @@ def test_equity_daily_volume_and_regular_price_owner_e2e(monkeypatch, tmp_path):
         symbol: expected_sessions(symbol, datetime.now(UTC), calendar, {}) for symbol in SYMBOLS
     }
     assert all(len(rows) == 200 for rows in days.values())
+    generation = "r03-fixture-adjustment"
+    reviews = {}
+    for symbol, sessions in days.items():
+        first = 100 if symbol == "NVDA" else 50
+        reviews[symbol] = {}
+        for i, day in enumerate(sessions):
+            x = first + i
+            stamp = int(datetime.combine(day, time.min, NEW_YORK).timestamp())
+            reviews[symbol][day.isoformat()] = FinalBarReview(
+                "fixture final evidence",
+                original_bar_sha256(
+                    symbol,
+                    generation,
+                    stamp,
+                    tuple(map(Decimal, (2 * x, 2 * (x + 1), 2 * (x - 1), 2 * x, 500 + i))),
+                    Decimal(x),
+                ),
+                generation,
+            )
     contract = ApprovedHTTP(
         EVIDENCE,
         datetime.now(UTC) + timedelta(hours=1),
-        "r03-fixture-adjustment",
-        {s: {d.isoformat(): "fixture final evidence" for d in ds} for s, ds in days.items()},
+        generation,
+        {},
+        reviews,
     )
     calls = []
 

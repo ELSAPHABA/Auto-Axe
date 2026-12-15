@@ -95,10 +95,10 @@ def test_pizzint_http_418_opens_persistent_circuit(monkeypatch):
         def execute(self, sql, params=None):
             calls.append((sql, params))
 
-    monkeypatch.setattr(pizzint_poll, "_permission", lambda conn: 7)
+    monkeypatch.setattr(pizzint_poll, "_permit", lambda conn, version, reserved_at: None)
     monkeypatch.setattr(pizzint_poll, "_clock", lambda conn: datetime.now(UTC))
     monkeypatch.setattr(pizzint_poll, "record_health", lambda *args: None)
-    result = pizzint_poll._failure(FakeConnection(), 7, FetchError(418))
+    result = pizzint_poll._failure(FakeConnection(), 7, datetime.now(UTC), FetchError(418))
     assert result == "http_error"
     circuit = [params for sql, params in calls if "INSERT INTO ops.poll_circuits" in sql]
     assert circuit == [(7, True, None, "http_418")]

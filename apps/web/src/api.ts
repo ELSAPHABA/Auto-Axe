@@ -354,10 +354,16 @@ export async function hasAuthorizedSession(): Promise<boolean> {
   return payload.meta?.authenticated === true;
 }
 
-export async function getOfficialEvents(): Promise<OfficialEventsPage> {
-  const response = await fetch("/api/v1/dashboard/official-events?limit=30", {
+export async function getOfficialEvents(
+  source?: string,
+  signal?: AbortSignal,
+): Promise<OfficialEventsPage> {
+  const params = new URLSearchParams({ limit: "30" });
+  if (source) params.set("source_id", source);
+  const response = await fetch("/api/v1/dashboard/official-events?" + params, {
     credentials: "same-origin",
     cache: "no-store",
+    signal,
   });
   if (!response.ok)
     throw new Error("공식 데이터 권한 또는 연결을 확인할 수 없습니다.");

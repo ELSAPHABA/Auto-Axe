@@ -6,6 +6,7 @@ from decimal import Decimal
 from typing import Any
 
 from autoaxe.domain.equity_calendar import ReviewedCalendar
+from autoaxe.domain.equity_finality import BINDING_KEYS, binding_valid
 from autoaxe.domain.indicator_math import WINDOWS, ClosedBar, derive_features
 from autoaxe.domain.market import Candidate
 from autoaxe.domain.types import decimal_string, utc_datetime, utc_string
@@ -32,6 +33,10 @@ def displayable_daily(metadata: dict[str, Any] | None, value: object, event_key:
             or m.get("calendar_verified") is not True
             or m.get("close_confirmation") != "provider_final_and_scheduled_close"
             or m.get("invalidated") is True
+            or (
+                any(key in m for key in BINDING_KEYS)
+                and not binding_valid(m["symbol"], event_key, m)
+            )
         ):
             return False
         o, h, low, c, vol = (
@@ -76,6 +81,7 @@ def confirmed_cache(
                 or m.get("calendar_verified") is not True
                 or m.get("close_confirmation") != "provider_final_and_scheduled_close"
                 or m.get("invalidated") is True
+                or not binding_valid(symbol, row.key, m)
                 or m["calendar_version"] != calendar.year(symbol, day, as_of=today).version
             ):
                 continue

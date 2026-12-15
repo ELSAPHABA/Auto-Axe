@@ -65,6 +65,8 @@ class OfficialEventView(Contract):
     rate_effective_date: date | None = None
     policy_document_sha256: str | None = None
     policy_review_id: str | None = None
+    response_sha256: str | None = None
+    capture_permission_version: int | None = None
 
 
 def event_view(event: EventRevision, link: LinkResult) -> OfficialEventView:
@@ -89,6 +91,8 @@ def event_view(event: EventRevision, link: LinkResult) -> OfficialEventView:
         rate_effective_date=event.policy_review.effective_date if event.policy_review else None,
         policy_document_sha256=event.policy_review.document_sha256 if event.policy_review else None,
         policy_review_id=event.policy_review.review_id if event.policy_review else None,
+        response_sha256=event.response_sha256,
+        capture_permission_version=event.capture_permission_version,
         fred_realtime_start=event.fred_realtime_window.start
         if event.fred_realtime_window
         else None,

@@ -1,5 +1,12 @@
 # Phase 2 운영 환경 통합
 
+## R15 integrated runtime (2026-12-15)
+
+- ECB/BOJ actual opt-in: 공식 통계 재사용·출처 표시·API 접근 조건 재검토 후 필요한 경우만, apps/backend에서 process-local AUTOAXE_R15_RATES_LIVE=1, `.venv/Scripts/python.exe -m pytest tests/test_official_rates_live_integrated.py -m integration -q -s --tb=short -o faulthandler_timeout=180 -p no:cacheprovider`; finally 제거/exit 보존. 실제 2 GET, raw SHA·receipt·unit/grant/PIT/UI/SSE, synthetic correction separate. 실제 운영 승인 아님.
+- Equity v2 transport는 기존 digest pinned env 유지, final_sessions 각 날짜의 evidence_ref/original_bar_sha256/adjustment_generation exact review 입력. v1은 새 finality 없음. [스키마·원본/권한/실패 검증](../../.ai-context/phases/phase-02/2026-12-15-P2-R15-equity-runtime-finality-binding.md); 기존 offline audit→runtime 저장→PIT/API 확인, 실제 권리 없이 호출 금지. 만기 exact same-contract checked conflict는 PENDING/DTE 차단, 보완 원본/독립 검수 후 append revision.
+- 폐기 환경: `.venv/Scripts/python.exe -m pytest tests/test_poll_late_circuit_recovery_db.py tests/test_expiry_runtime_conflicts.py tests/test_equity_finality_binding.py -m integration -q -s --tb=short -p no:cacheprovider`. SSE 지속 부하 process-local AUTOAXE_R15_SUSTAINED_RECOVERY=1, 기존 test_r15_sse_db_recovery.py; 임시 slot advance only, 실제 provider cadence/clock/24h 아님. 8 permits/0 DB sessions, Windows transport/task/memory evidence separately. mTLS 기존 restart rotation 유지; loopback current pin check는 in-process narrowing 방어, 운영 hot reload 기능 아님.
+- [통합 로그](../../.ai-context/phases/phase-02/2026-12-15-P2-R15-integrated-runtime-pass.md) 및 기존 independent Linux 명령/threshold 유지; 인증·edge·egress·secret rotation 운영 승인 별도.
+
 ## R15 후속 실제 자료 검증 절차 (2026-12-15)
 
 승인된 원본·독립 검수 자료가 확보된 후 저장소 루트에서 실행한다. 아래 offline 도구는 권리 부여/운영 승격/공급원 호출을 하지 않는다.

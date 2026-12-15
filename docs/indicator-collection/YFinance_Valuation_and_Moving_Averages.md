@@ -1,5 +1,7 @@
 # yfinance 기업 가치·수익성 지표 및 이동평균선 수집·산출 명세
 
+> 2026-12-15 R15: 기존 승인 HTTP contract v1 날짜별 참조는 transport 호환이나 신규 확정봉 증거로 사용 불가. v2 exact reviewed original numeric OHLCV/adjclose/timestamp/symbol/generation fingerprint + evidence ref/current grant, 정규화 binding 보존 및 cache/display 검사, 기존 ledger 소급 변경 없음. [v2 명세·synthetic 실제 PG 검증](../../.ai-context/phases/phase-02/2026-12-15-P2-R15-equity-runtime-finality-binding.md). 실제 승인 NVDA/QLD 원본·권리는 여전히 미확보.
+
 > **2026-12-07 현재:** NVDA/QLD Yahoo **실제 WebSocket → `run_volume` → 폐기 PostgreSQL17 28개 관측값 저장**을 제한된 정규장 시험에서 검증했다. yfinance protobuf의 `market_hours` 정수 코드 호환성 및 동일 원본 timestamp 내 증가 거래량 누락을 수정했다. 로컬 1Hz는 공급자 1Hz 보장이 아니며 지연 없는 SIP·장기 운영·실제 daily/fundamentals HTTP·확정 일봉·PER/PBR/ROE 응답·운영 grant는 계속 미검증/차단 상태다. [실측 및 검증 로그](../../.ai-context/phases/phase-02/2026-12-07-yahoo-ws-live.md).
 
 ## 1. 기본 원칙

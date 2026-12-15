@@ -1,5 +1,7 @@
 # Auto-Axe 무료 데이터 수집 명세
 
+> R15 실제 통계 추가(2026-12-15): ECB DFR exact CSV 30개, BOJ STRDCLUCON daily percent per annum JSON 28개, 단일 GET 각각/원본 SHA/receipt/current capture grant/PG17/PIT/HTTPS UI/SSE 검증. 공식 통계 재사용 조건과 attribution/metadata 적용, 실제 운영 권한은 별도. 발표/발효·전체 정정 chronology 미확인, synthetic correction 별도. [상세](../../.ai-context/phases/phase-02/2026-12-15-P2-R15-integrated-runtime-pass.md).
+
 > 무료 데이터 수집 정책 및 지표 카탈로그. 구현·실측·권한 상태를 구분한다.
 
 ## 1. 공통 수집 정책

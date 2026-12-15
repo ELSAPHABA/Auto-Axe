@@ -6,6 +6,7 @@ import json
 import re
 from dataclasses import replace
 from datetime import date, datetime
+from decimal import Decimal
 from typing import Any
 
 from autoaxe.adapters.macro_sources import parse_official_ics, parse_sec_atom
@@ -15,6 +16,7 @@ from autoaxe.adapters.official_calendar_html import (
     parse_fed_calendar,
 )
 from autoaxe.domain.calendars import EventRevision, FredRealtimeWindow
+from autoaxe.domain.canonical import strict_json
 from autoaxe.domain.types import decimal_string
 
 BEA_URL = "https://apps.bea.gov/api/data"
@@ -152,18 +154,41 @@ def parse_fred(raw: bytes, now: datetime, *, series: str) -> list[EventRevision]
 
 
 def parse_ecb(raw: bytes, now: datetime) -> list[EventRevision]:
-    rows = []
-    for row in csv.DictReader(io.StringIO(raw.decode("utf-8-sig"))):
+    rows: list[EventRevision] = []
+    reader = csv.DictReader(io.StringIO(raw.decode("utf-8-sig")), strict=True)
+    fields = reader.fieldnames
+    if (
+        not fields
+        or len(set(fields)) != len(fields)
+        or not {"KEY", "TIME_PERIOD", "OBS_VALUE"} <= set(fields)
+    ):
+        raise ValueError("ECB CSV header mismatch")
+    for row in reader:
+        if None in row or any(value is None for value in row.values()):
+            raise ValueError("ECB CSV row mismatch")
         if row.get("KEY") != ECB_KEY:
             raise ValueError("ECB series identity mismatch")
+        # The registered exact series carries its unit even in legacy minimal
+        # extracts. A supplied metadata attribute must not contradict it.
+        if ("UNIT" in row and row["UNIT"] != "PCPA") or (
+            "UNIT_MULT" in row and row["UNIT_MULT"] != "0"
+        ):
+            raise ValueError("ECB unit metadata mismatch")
         stamp = date.fromisoformat(row["TIME_PERIOD"])
-        if stamp > now.date():
+        if stamp.isoformat() != row["TIME_PERIOD"] or stamp > now.date():
             raise ValueError("future ECB observation")
+        value = row["OBS_VALUE"]
+        if value != "" and not re.fullmatch(r"-?[0-9]+(?:\.[0-9]+)?", value):
+            raise ValueError("ECB numeric representation mismatch")
+        # Only the observed A-status numeric series is qualified. Do not
+        # convert an unsupported quality flag into an ordinary rate value.
+        if value and "OBS_STATUS" in row and row["OBS_STATUS"] != "A":
+            raise ValueError("unsupported ECB observation status")
         rows.append(
             event(
                 "ecb",
                 f"ECB_DFR:{stamp.isoformat()}",
-                row["OBS_VALUE"],
+                value if value != "" else None,
                 "percent",
                 now,
                 "https://data.ecb.europa.eu/data/datasets/FM/FM.D.U2.EUR.4F.KR.DFR.LEV",
@@ -216,10 +241,18 @@ def parse_sec_refs(raw: bytes, now: datetime) -> list[EventRevision]:
 
 def parse_boj_effective(raw: bytes, now: datetime) -> list[EventRevision]:
     """Official daily realized call rate, explicitly NOT the policy target."""
-    payload = json.loads(raw)
+    # Validate duplicate keys and nonfinite numbers, then preserve the exact
+    # decimal representation instead of normalizing binary floating point.
+    decoded = raw.decode("utf-8")
+    strict_json(decoded)
+    payload = json.loads(decoded, parse_float=Decimal)
     if payload["STATUS"] != 200 or payload["NEXTPOSITION"] is not None:
         raise ValueError("BOJ failed or incomplete response")
-    if payload["PARAMETER"]["DB"] != "FM01" or len(payload["RESULTSET"]) != 1:
+    if (
+        payload["PARAMETER"]["DB"] != "FM01"
+        or not isinstance(payload["RESULTSET"], list)
+        or len(payload["RESULTSET"]) != 1
+    ):
         raise ValueError("BOJ database mismatch")
     row = payload["RESULTSET"][0]
     if (
@@ -232,14 +265,24 @@ def parse_boj_effective(raw: bytes, now: datetime) -> list[EventRevision]:
     if not isinstance(dates, list) or not isinstance(values, list) or len(dates) > 100:
         raise ValueError("unexpected BOJ daily observation shape")
     events = []
+    seen: set[date] = set()
     for stamp, value in zip(dates, values, strict=True):
+        if type(stamp) not in (int, str) or not re.fullmatch(r"[0-9]{8}", str(stamp)):
+            raise ValueError("invalid BOJ observation date")
         parsed = datetime.strptime(str(stamp), "%Y%m%d").date()
+        if parsed in seen:
+            raise ValueError("duplicate BOJ observation date")
+        seen.add(parsed)
         # BOJ API manual p.20 documents null for missing observations. The
         # month-bounded request can contain dates without a published value.
         if value is None or value == "NA":
             continue
         if parsed > now.date():
             raise ValueError("future BOJ observation")
+        if type(value) not in (int, str, Decimal) or not re.fullmatch(
+            r"-?[0-9]+(?:\.[0-9]+)?", str(value)
+        ):
+            raise ValueError("BOJ numeric representation mismatch")
         events.append(
             event(
                 "boj",

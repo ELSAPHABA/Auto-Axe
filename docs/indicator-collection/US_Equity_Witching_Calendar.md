@@ -1,5 +1,7 @@
 # 미국 주식 파생상품 트리플·쿼드러플 위칭 캘린더
 
+> 2026-12-15 R15: 동일 exact source/family/contract의 현재 PIT independently checked 근거 간 세션/명목 만기/last-trade/processing/settlement/basis 충돌 시 확정 분류 PENDING/UNKNOWN, 관련 DTE 억제. 기존 calendar 예상 일정과 actual 계약 근거 분리. 검수 개정으로 해소, 과거 PIT 유지. [실제 PG synthetic 검증](../../.ai-context/phases/phase-02/2026-12-15-P2-R15-expiry-runtime-conflict-fence.md); 실제 거래소 원본·권리 미충족.
+
 > 2026-11-27 사용자 변경: 규칙 기반 표준 분기 만기 예상 일정이 기본. 공식 거래일 캘린더로 휴장일 자동 보정하며, 실제 계약별 만기 근거는 별도 검수한다. 직접 OCC/CME/Cboe 자동 취득은 기본 예상 일정의 선행 조건이 아니다.
 
 ## 0. 기본 예상 일정 (구현)

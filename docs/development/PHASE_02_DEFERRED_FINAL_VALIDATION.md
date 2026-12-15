@@ -1,5 +1,7 @@
 # 최종 개발 종료 전 필수 검증 — Phase 2 시간 신뢰성 이관 (2026-12-15)
 
+> 2026-12-15 integrated runtime pass: 독립 환경 변화 근거 없음, 이전 동일 boot ID/clocksource 증거 유지(동일 비교/planner 반복 안 함). 폐기 PG 64초 두 공급원 8회/두 SSE 및 실제 DB 장애·복구 PASS이나 Windows transport active3/shutdown timeout 및 증가한 traced Python memory 관찰; clock/Pool 성능/장시간 무누수/24h 합격 아님. P2-DEFER-01..06 OPEN/DEFERRED, 기존 명령/원시 증거/성공 기준 불변. [상세](../../.ai-context/phases/phase-02/2026-12-15-P2-R15-integrated-runtime-pass.md).
+
 > 2026-12-15 후속 실제 read-only 확인(session49435): Ubuntu WSL과 로컬 pinned Docker Desktop container의 kernel 5.15.167.4-microsoft-standard-WSL2, boot ID SHA256 f5f3fc2be2ee78b876867159dbfe1bee6622852a6ff6448d0d322aa96165e13e, clocksource hyperv_clocksource_tsc_page 모두 동일. 별도 승인 Linux 없음. 독립성 미충족이므로 기존 P2-DEFER-01~06 전부 OPEN/DEFERRED, 아래 실제 실행 명령·원시 증거·성공 기준 그대로. 새 BLS/SEIBro 검증은 폐기 환경의 기능 검증이며 시간 신뢰성/성능/24h 합격 아님. [증거](../../.ai-context/phases/phase-02/2026-12-15-P2-R15-bls-seibro-evidence-pass.md).
 
 > 2026-12-15 실제 환경 재확인: Windows Docker/WSL만 확인, 별도 승인 독립 Linux 없음. 실제 Keycloak MFA/PG17/SSE 및 browser sandbox 격리 컨테이너 시험은 각 기능 scope 통과이며 clock/boot/UTC 독립성, Pool 성능, packet partition/장시간/24h 수용 증거가 아니다. P2-DEFER-01..06 전부 기존 OPEN/DEFERRED, 계획 및 임계값 유지. [후속 근거](../../.ai-context/phases/phase-02/2026-12-15-P2-R15-auth-isolation-actual-followup.md).

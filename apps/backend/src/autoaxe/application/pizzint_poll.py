@@ -35,7 +35,30 @@ def _clock(conn: Connection[Any]) -> datetime:
     return row[0].astimezone(UTC)  # type: ignore[no-any-return]
 
 
-def _reserve(conn: Connection[Any]) -> int | str:
+def _cooldown(conn: Connection[Any], version: int, now: datetime) -> bool:
+    circuit = conn.execute(
+        "SELECT permission_version,blocked,retry_at FROM ops.poll_circuits "
+        "WHERE source_id='pizzint'"
+    ).fetchone()
+    return bool(
+        circuit
+        and (
+            (circuit[0] == version and circuit[1]) or (circuit[2] is not None and circuit[2] > now)
+        )
+    )
+
+
+def _permit(conn: Connection[Any], version: int, reserved_at: datetime) -> None:
+    if _permission(conn) != version or _cooldown(conn, version, _clock(conn)):
+        raise PermissionDenied("source approval changed or circuit open")
+    slot = conn.execute(
+        "SELECT last_enqueued_at FROM ops.poll_slots WHERE series_id=%s", (SERIES,)
+    ).fetchone()
+    if slot != (reserved_at,):
+        raise PermissionDenied("DOUGHCON reservation changed")
+
+
+def _reserve(conn: Connection[Any]) -> tuple[int, datetime] | str:
     """Commit an attempt before I/O. Crash/restart never replays a missed slot."""
     with conn.transaction():
         conn.execute("SELECT pg_advisory_xact_lock(hashtextextended('source:pizzint',0))")
@@ -45,13 +68,7 @@ def _reserve(conn: Connection[Any]) -> int | str:
             record_health(conn, SERIES, "blocked", "source_permission_required")
             return "permission_required"
         now = _clock(conn)
-        circuit = conn.execute(
-            "SELECT permission_version,blocked,retry_at FROM ops.poll_circuits "
-            "WHERE source_id='pizzint'"
-        ).fetchone()
-        if circuit and (
-            (circuit[0] == version and circuit[1]) or (circuit[2] is not None and circuit[2] > now)
-        ):
+        if _cooldown(conn, version, now):
             return "cooldown"
         old = conn.execute(
             "SELECT last_enqueued_at FROM ops.poll_slots WHERE series_id=%s", (SERIES,)
@@ -64,7 +81,7 @@ def _reserve(conn: Connection[Any]) -> int | str:
                last_enqueued_at=EXCLUDED.last_enqueued_at""",
             (SERIES, int(now.timestamp()) // PERIOD_SECONDS, now),
         )
-        return version
+        return version, now
 
 
 def _candidate(payload: Mapping[str, Any], received: datetime) -> Candidate:
@@ -94,14 +111,13 @@ def _candidate(payload: Mapping[str, Any], received: datetime) -> Candidate:
     )
 
 
-def _failure(conn: Connection[Any], version: int, exc: Exception) -> str:
+def _failure(conn: Connection[Any], version: int, reserved_at: datetime, exc: Exception) -> str:
     with conn.transaction():
         conn.execute("SELECT pg_advisory_xact_lock(hashtextextended('source:pizzint',0))")
         try:
-            if _permission(conn) != version:
-                raise PermissionDenied("source approval changed")
+            _permit(conn, version, reserved_at)
         except PermissionDenied:
-            record_health(conn, SERIES, "blocked", "source_permission_changed")
+            # A stale outcome cannot overwrite current circuit or health.
             return "permission_changed"
         if isinstance(exc, FetchError):
             now = _clock(conn)
@@ -140,13 +156,13 @@ def poll_once(dsn: str, fetch: Fetch) -> str:
         ).fetchone()
         if not locked or not locked[0]:
             return "busy"
-        version = _reserve(conn)
-        if isinstance(version, str):
-            return version
+        reservation = _reserve(conn)
+        if isinstance(reservation, str):
+            return reservation
+        version, reserved_at = reservation
 
         def permit() -> None:
-            if _permission(conn) != version:
-                raise PermissionDenied("source approval changed during request")
+            _permit(conn, version, reserved_at)
 
         try:
             permit()
@@ -162,4 +178,4 @@ def poll_once(dsn: str, fetch: Fetch) -> str:
                 )
             return "stored" if inserted else "no_update"
         except (FetchError, OSError, ValueError, RuntimeError) as exc:
-            return _failure(conn, version, exc)
+            return _failure(conn, version, reserved_at, exc)

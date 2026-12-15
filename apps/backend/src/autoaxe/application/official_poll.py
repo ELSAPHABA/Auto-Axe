@@ -1,8 +1,10 @@
 """Explicitly enabled fixed-source official polling with durable cadence."""
 
+import csv
+import hashlib
 import os
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -180,16 +182,31 @@ def fetch_release(
                 )
             if response.headers.get("content-type", "").split(";")[0].lower() not in task.media:
                 raise OfficialSourceError("unexpected official response media")
+            if response.headers.get("content-encoding", "identity").lower() != "identity":
+                raise OfficialSourceError("unexpected official content encoding")
             parts = bytearray()
             for part in response.iter_bytes():
                 parts.extend(part)
                 if len(parts) > 1_000_000:
                     raise OfficialSourceError("official response exceeds size limit")
         permit()
-        return parse_release(task_id, bytes(parts), clock())
+        raw = bytes(parts)
+        digest = hashlib.sha256(raw).hexdigest()
+        return [
+            replace(row, response_sha256=digest) for row in parse_release(task_id, raw, clock())
+        ]
     except PermissionDenied:
         raise
-    except (httpx.HTTPError, ValueError, TypeError, KeyError, IndexError, SyntaxError) as exc:
+    except (
+        httpx.HTTPError,
+        ValueError,
+        TypeError,
+        KeyError,
+        IndexError,
+        SyntaxError,
+        csv.Error,
+        AttributeError,
+    ) as exc:
         # Exception strings may contain key-bearing URLs. Do not propagate them.
         raise OfficialSourceError("official response contract or transport failed") from exc
 
@@ -206,7 +223,7 @@ def _grant(conn: Connection[Any], source: str) -> int:
     return version
 
 
-def reserve(conn: Connection[Any], task_id: str) -> int | None:
+def reserve(conn: Connection[Any], task_id: str) -> tuple[int, datetime] | None:
     """Called inside a transaction; commit before invoking the network."""
     verify_connection(conn, write=True)
     task = TASKS[task_id]
@@ -219,7 +236,7 @@ def reserve(conn: Connection[Any], task_id: str) -> int | None:
              next_requested_at=EXCLUDED.next_requested_at,
              permission_version=EXCLUDED.permission_version
            WHERE ops.official_poll_slots.next_requested_at<=clock_timestamp()
-           RETURNING permission_version""",
+           RETURNING last_requested_at""",
         (task_id, task.source, task.seconds, version),
     ).fetchone()
     if row is None:
@@ -228,7 +245,7 @@ def reserve(conn: Connection[Any], task_id: str) -> int | None:
         _, _, reserved_version = reserve_bls_v1(conn)
         if reserved_version != version:
             raise PermissionDenied("BLS approval changed")
-    return version
+    return version, row[0]
 
 
 def poll_once(
@@ -245,17 +262,26 @@ def poll_once(
             return "busy"
         try:
             with conn.transaction():
-                version = reserve(conn, task_id)
+                reservation = reserve(conn, task_id)
         except PermissionDenied:
             return "blocked"
-        if version is None:
+        if reservation is None:
             return "not_due"
+        version, reserved_at = reservation
 
         def permit() -> None:
             if _grant(conn, task.source) != version:
                 raise PermissionDenied("official approval changed")
+            slot = conn.execute(
+                "SELECT last_requested_at,permission_version FROM ops.official_poll_slots "
+                "WHERE task_id=%s AND source_id=%s",
+                (task_id, task.source),
+            ).fetchone()
+            if slot != (reserved_at, version):
+                raise PermissionDenied("official reservation changed")
 
         try:
+            permit()
             rows = fetch(permit)
             if not rows or len(rows) > 2000 or any(row.source_id != task.source for row in rows):
                 raise OfficialSourceError("official result scope mismatch")
@@ -279,7 +305,11 @@ def poll_once(
                     "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))",
                     ("source:" + task.source,),
                 )
-                if require_event_permission(conn, task.source) != version:
+                # A late error must not replace a newer circuit/slot or
+                # shorten a cooldown imposed while this request was in flight.
+                try:
+                    permit()
+                except PermissionDenied:
                     return "blocked"
                 now = conn.execute("SELECT clock_timestamp()").fetchone()
                 assert now is not None

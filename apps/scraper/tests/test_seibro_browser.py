@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
+from browser_readiness import require_chromium
 from scrapling.fetchers import DynamicFetcher, StealthyFetcher
 
 browser = pytest.importorskip("autoaxe_scraper.seibro_browser", exc_type=ImportError)
@@ -624,9 +625,7 @@ def test_daily_batch_chromium_all_15_scopes(monkeypatch):
 
     monkeypatch.setattr(browser, "configure_context", local_only)
     ticket = daily_ticket()
-    with sync_playwright() as pw:
-        if not Path(pw.chromium.executable_path).is_file():
-            pytest.skip("pinned Chromium binary is not installed")
+    require_chromium()
     result = browser.capture(ticket)
     assert set(result) == {"captures"}
     captures = result["captures"]

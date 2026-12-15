@@ -178,6 +178,84 @@ class ExpiryClassification:
     conflicted: bool
 
 
+def _unique[T](values: list[T | None], name: str) -> T | None:
+    present = {value for value in values if value is not None}
+    if len(present) > 1:
+        raise ValueError(f"conflicting {name} evidence")
+    return next(iter(present), None)
+
+
+def _date_and_stamp(
+    dates: list[date | None], stamps: list[datetime | None], name: str
+) -> tuple[date | None, datetime | None]:
+    stamp = _unique(stamps, name + " timestamp")
+    day = _unique(
+        dates + [value.astimezone(ET).date() for value in stamps if value is not None],
+        name + " date",
+    )
+    return day, stamp
+
+
+@dataclass(frozen=True)
+class ContractDates:
+    session: date
+    last_day: date | None
+    last_stamp: datetime | None
+    settle_day: date | None
+    settle_stamp: datetime | None
+    basis: str | None
+
+
+def consistent_contract_dates(claims: list[ExpiryClaim]) -> ContractDates:
+    """Check explicit facts of one exact contract; missing precision is not conflict."""
+    session = _unique([claim.session_date for claim in claims], "effective session")
+    if session is None:
+        raise ValueError("missing effective session")
+    _unique([claim.nominal_expiry_date for claim in claims], "nominal expiry")
+    last_day, last_stamp = _date_and_stamp(
+        [claim.last_trade_date for claim in claims],
+        [claim.last_trade_at for claim in claims],
+        "last trade",
+    )
+    _date_and_stamp(
+        [claim.processing_date for claim in claims],
+        [claim.processing_at for claim in claims],
+        "processing",
+    )
+    settle_day, settle_stamp = _date_and_stamp(
+        [claim.settlement_date for claim in claims],
+        [claim.settlement_at for claim in claims],
+        "settlement",
+    )
+    bases: list[str | None] = [claim.settlement_basis for claim in claims]
+    basis = _unique(bases, "settlement basis")
+    if last_day is not None and last_day > session:
+        raise ValueError("last trade after effective session")
+    if settle_day is not None and settle_day != session:
+        raise ValueError("settlement disagrees with effective session")
+    return ContractDates(session, last_day, last_stamp, settle_day, settle_stamp, basis)
+
+
+def conflicting_contracts(records: list[ReviewedExpiry]) -> set[tuple[Source, Family, str]]:
+    """Current visible records only; do not merge distinct source-local contract IDs."""
+    groups: dict[tuple[Source, Family, str], list[ReviewedExpiry]] = {}
+    for record in records:
+        claim = record.claim
+        if claim.status == FamilyState.YES and claim.contract_ref is not None:
+            groups.setdefault((claim.source_id, claim.family, claim.contract_ref), []).append(
+                record
+            )
+    conflicts = set()
+    for key, group in groups.items():
+        try:
+            if len({r.permission_version for r in group}) != 1:
+                raise ValueError("inconsistent contract grant version")
+            consistent_contract_dates([r.claim for r in group])
+        except ValueError:
+            conflicts.add(key)
+    return conflicts
+
+
 def classify_reviewed(
     candidate_date: date, records: list[ReviewedExpiry], as_of: datetime
 ) -> list[ExpiryClassification]:
@@ -199,6 +277,7 @@ def classify_reviewed(
             latest[key] = record
         elif previous.revision == record.revision and previous != record:
             raise ValueError("conflicting duplicate revision")
+    conflicts = conflicting_contracts(list(latest.values()))
     dates = sorted(
         {r.claim.session_date for r in latest.values() if r.claim.status == FamilyState.YES}
     )
@@ -213,6 +292,15 @@ def classify_reviewed(
         states = dict.fromkeys(FAMILIES, FamilyState.UNKNOWN)
         conflict = False
         for family in FAMILIES:
+            if any(
+                r.claim.session_date == day
+                and r.claim.family == family
+                and r.claim.contract_ref is not None
+                and (r.claim.source_id, r.claim.family, r.claim.contract_ref) in conflicts
+                for r in latest.values()
+            ):
+                conflict = True
+                continue
             values = {
                 r.claim.status
                 for r in latest.values()

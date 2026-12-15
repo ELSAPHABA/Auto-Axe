@@ -6,6 +6,7 @@ from decimal import Decimal
 from typing import Any, Literal, TypedDict
 
 from autoaxe.domain.equity_calendar import ReviewedCalendar, load_calendar
+from autoaxe.domain.equity_finality import BINDING_KEYS, binding_valid
 from autoaxe.domain.indicator_math import ClosedBar, derive_features, financial_snapshot
 from autoaxe.domain.market import Candidate, Quality
 from autoaxe.domain.types import decimal_string, utc_datetime, utc_string
@@ -206,6 +207,11 @@ def history_candidates(
         seen.add(session)
         if now < close_at or row.get("provider_final") is not True:
             continue
+        if not binding_valid(symbol, session, row) or (
+            "original_session_timestamp" in row
+            and stamp.timestamp() != row["original_session_timestamp"]
+        ):
+            raise ValueError("invalid exact daily bar review binding")
         values = {
             key: decimal_string(row[key]) for key in ("open", "high", "low", "close", "volume")
         }
@@ -226,7 +232,11 @@ def history_candidates(
                     **values,
                     **{
                         key: row[key]
-                        for key in ("adjustment_generation", "provider_final_evidence")
+                        for key in (
+                            "adjustment_generation",
+                            "provider_final_evidence",
+                            *BINDING_KEYS,
+                        )
                         if key in row
                     },
                 },
@@ -295,7 +305,11 @@ def history_candidates(
                     **dict(metadata),
                     **{
                         key: values[key]
-                        for key in ("adjustment_generation", "provider_final_evidence")
+                        for key in (
+                            "adjustment_generation",
+                            "provider_final_evidence",
+                            *BINDING_KEYS,
+                        )
                         if key in values
                     },
                 },

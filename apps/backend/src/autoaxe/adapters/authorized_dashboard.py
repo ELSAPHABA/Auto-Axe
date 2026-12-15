@@ -10,12 +10,13 @@ import json
 import logging
 import os
 import re
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator
 from dataclasses import dataclass, field
 from threading import BoundedSemaphore
 from typing import Annotated
 
 import psycopg
+from anyio import CancelScope
 from fastapi import APIRouter, Cookie, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from psycopg.rows import dict_row
@@ -617,13 +618,21 @@ async def market_stream(
 
 
 class CapacityResponse(StreamingResponse):
-    """Release admission even if ASGI disconnects before the first body yield."""
+    """Finalize the stream before returning admission, including failed sends."""
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         try:
             await super().__call__(scope, receive, send)
         finally:
-            _connections.release()
+            try:
+                # Starlette does not close a suspended async generator when
+                # send fails or its disconnect listener cancels the writer.
+                # Close before another subscriber acquires the permit.
+                if isinstance(self.body_iterator, AsyncGenerator):
+                    with CancelScope(shield=True):
+                        await self.body_iterator.aclose()
+            finally:
+                _connections.release()
 
 
 @router.get("/stream", include_in_schema=False)

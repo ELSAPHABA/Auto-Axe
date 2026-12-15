@@ -1,4 +1,5 @@
 from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 from unittest.mock import MagicMock
 
 import httpx
@@ -15,6 +16,7 @@ from autoaxe.domain.equity_cache import (
     missing_ranges,
 )
 from autoaxe.domain.equity_calendar import load_calendar
+from autoaxe.domain.equity_finality import FinalBarReview, original_bar_sha256
 from autoaxe.domain.equity_samples import history_candidates
 from autoaxe.domain.volume import NEW_YORK
 
@@ -23,11 +25,27 @@ CAL = load_calendar()
 
 
 def contract():
+    stamp = response()["chart"]["result"][0]["timestamp"][0]
     return ApprovedHTTP(
         "synthetic approved contract",
         datetime.now(UTC) + timedelta(days=1),
         "fixture-v1",
-        {"NVDA": {"2026-11-25": "fixture final evidence"}},
+        {},
+        {
+            "NVDA": {
+                "2026-11-25": FinalBarReview(
+                    "fixture final evidence",
+                    original_bar_sha256(
+                        "NVDA",
+                        "fixture-v1",
+                        stamp,
+                        tuple(map(Decimal, (100, 110, 90, 100, 500))),
+                        Decimal(50),
+                    ),
+                    "fixture-v1",
+                )
+            }
+        },
     )
 
 
@@ -86,7 +104,7 @@ def test_http_one_bounded_request_and_no_inferred_finality():
         assert rows[0]["close"] == "50" and rows[0]["high"] == "55"
         assert rows[0]["provider_final"] is True
         c = contract()
-        c.final_sessions.clear()
+        c.exact_final_sessions.clear()
         rows = fetch_daily(
             "NVDA",
             lambda: None,

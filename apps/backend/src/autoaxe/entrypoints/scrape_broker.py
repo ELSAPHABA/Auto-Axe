@@ -86,6 +86,14 @@ def _allowed_fingerprints() -> tuple[str, ...]:
     return pins
 
 
+def _pin_allowed(fingerprint: str) -> bool:
+    try:
+        pins = _allowed_fingerprints()
+    except ValueError:
+        return False
+    return any(hmac.compare_digest(fingerprint, pin) for pin in pins)
+
+
 class VerifiedTLSProtocol(H11Protocol):
     """Bind a per-connection ASGI app to the real, CA-verified TLS peer.
 
@@ -100,21 +108,29 @@ class VerifiedTLSProtocol(H11Protocol):
         if isinstance(tls, (ssl.SSLObject, ssl.SSLSocket)):
             if tls.context.verify_mode == ssl.CERT_REQUIRED:
                 cert = tls.getpeercert(binary_form=True)
-        try:
-            pins = _allowed_fingerprints()
-        except ValueError:
-            pins = ()
-        if not cert or not any(
-            hmac.compare_digest(hashlib.sha256(cert).hexdigest(), pin) for pin in pins
-        ):
+        if not cert:
+            transport.close()
+            return
+        fingerprint = hashlib.sha256(cert).hexdigest()
+        if not _pin_allowed(fingerprint):
             transport.close()
             return
         original = self.app
 
         async def bound(scope: Scope, receive: Receive, send: Send) -> None:
-            # The sentinel is injected in-process from the verified connection,
-            # not copied from any header or forwarded proxy metadata.
-            scope[_PEER_KEY] = _VERIFIED_PEER
+            async def deny() -> None:
+                await JSONResponse(
+                    {"detail": "scraper certificate no longer authorized"},
+                    403,
+                    headers={"Connection": "close"},
+                )(scope, receive, send)
+
+            # Existing TLS sessions retain their verified peer, not perpetual
+            # authorization. A malformed or narrowed current pin set denies
+            # admission even on a connection established during overlap.
+            if not _pin_allowed(fingerprint):
+                await deny()
+                return
             body = bytearray()
             try:
                 async with asyncio.timeout(10):
@@ -137,6 +153,12 @@ class VerifiedTLSProtocol(H11Protocol):
             async def replay() -> Message:
                 return {"type": "http.request", "body": bytes(body), "more_body": False}
 
+            if not _pin_allowed(fingerprint):
+                await deny()
+                return
+            # Inject only after the final admission check, never from HTTP
+            # headers or forwarded proxy metadata.
+            scope[_PEER_KEY] = _VERIFIED_PEER
             await original(scope, replay, send)
 
         self.app = bound

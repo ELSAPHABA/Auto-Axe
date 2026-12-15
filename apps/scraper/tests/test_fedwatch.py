@@ -6,6 +6,7 @@ from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
+from browser_readiness import require_chromium
 
 from autoaxe_scraper import fedwatch
 from autoaxe_scraper.parsers import SchemaChanged
@@ -432,15 +433,11 @@ def test_reviewed_postback_fails_closed(fixture, case):
 @pytest.mark.parametrize("session_path", [None, "/User/QuikStrikeView.aspx"])
 def test_reviewed_flow_real_browser_offline(monkeypatch, fixture, session_path):
     """Exercise the actual fence and normal browser form, no provider requests."""
-    from playwright.sync_api import sync_playwright
-
     from autoaxe_scraper import fedwatch_browser as browser
 
     contract, html = reviewed_fixture(fixture)
     contract = replace(contract, postback_target="fixture$probabilities", session_path=session_path)
-    with sync_playwright() as pw:
-        if not Path(pw.chromium.executable_path).is_file():
-            pytest.skip("pinned Chromium not installed")
+    require_chromium()
     assert contract.frame_url
     entry = contract.frame_url
     session = entry + "&insid=123&qsid=11111111-2222-3333-4444-555555555555"
@@ -595,14 +592,10 @@ def test_visible_iframe_dom_only(fixture):
 
 
 def test_scrapling_dynamic_session_offline(monkeypatch, fixture):
-    from playwright.sync_api import sync_playwright
-
     from autoaxe_scraper import fedwatch_browser as browser
 
     contract, html = reviewed_fixture(fixture)
-    with sync_playwright() as pw:
-        if not Path(pw.chromium.executable_path).is_file():
-            pytest.skip("pinned Chromium not installed")
+    require_chromium()
     html = (
         '<button id="probabilities" onclick="document.getElementById(\'rates\').hidden=false">'
         "Probabilities</button>" + html.replace('id="rates"', 'id="rates" hidden')
@@ -642,14 +635,10 @@ def test_scrapling_dynamic_session_offline(monkeypatch, fixture):
 def test_reviewed_meeting_tabs_real_browser(monkeypatch, fixture, stale, grouped):
     from urllib.parse import parse_qs
 
-    from playwright.sync_api import sync_playwright
-
     from autoaxe_scraper import fedwatch_browser as browser
     from autoaxe_scraper.transport import SourceBlocked
 
-    with sync_playwright() as pw:
-        if not Path(pw.chromium.executable_path).is_file():
-            pytest.skip("pinned Chromium not installed")
+    require_chromium()
     contract, _ = fixture
     targets = ("fixture$meetingA", "fixture$meetingB", "fixture$meetingC")
     contract = replace(

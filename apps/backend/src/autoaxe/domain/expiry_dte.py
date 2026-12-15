@@ -18,6 +18,7 @@ from autoaxe.domain.expiry_evidence import (
     Family,
     ReviewedExpiry,
     Source,
+    consistent_contract_dates,
 )
 from autoaxe.domain.types import utc_datetime
 
@@ -67,6 +68,10 @@ def calendar_expiry_dte(record: ReviewedExpiry, as_of: datetime) -> int | None:
     utc_datetime(as_of)
     if record.available_at > as_of or record.claim.status != FamilyState.YES:
         return None
+    try:
+        consistent_contract_dates([record.claim])
+    except ValueError:
+        return None
     return _days(as_of, record.claim.session_date)
 
 
@@ -88,6 +93,13 @@ def product_session_dte(
         or calendar.coverage_start > today
         or calendar.coverage_end < target
         or target not in calendar.sessions
+    ):
+        return None
+    last_day = consistent_contract_dates([claim]).last_day
+    if (
+        last_day is not None
+        and calendar.coverage_start <= last_day <= calendar.coverage_end
+        and last_day not in calendar.sessions
     ):
         return None
     return sum(today < day <= target for day in calendar.sessions)

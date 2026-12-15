@@ -49,7 +49,7 @@ try {
   });
   for await (const line of input) {
     const { stage, rows, resync, refresh } = JSON.parse(line);
-    const [{ ids, expected }] = rows;
+    const [{ ids, expected, source }] = rows;
     if (ids?.length) {
       await page.locator('a.nav-link[href="/indicators"]').click();
       await page.getByRole("button", { name: "전체", exact: true }).click();
@@ -101,6 +101,8 @@ try {
         .toBe(true);
       await expect(connected).toBeVisible({ timeout });
     }
+    if (source !== undefined)
+      await panel.getByLabel("공식 공급원").selectOption(source);
     if (!expected.length) {
       await expect(
         panel.getByText(
@@ -152,6 +154,11 @@ try {
         await expect(
           cells.nth(9).getByRole("link", { name: row.source_id, exact: true }),
         ).toHaveAttribute("href", row.source_url);
+        if (row.response_sha256) {
+          await expect(
+            cells.nth(9).locator("[title='" + row.response_sha256 + "']"),
+          ).toContainText("수집 권한 버전: " + row.capture_permission_version);
+        }
         if (row.rate_kind) {
           const roles = {
             target_lower: "정책 목표 하단",

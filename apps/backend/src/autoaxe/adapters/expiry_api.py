@@ -16,7 +16,13 @@ from autoaxe.domain.expiry_dte import (
     calendar_witching_dte,
     product_session_dte,
 )
-from autoaxe.domain.expiry_evidence import ExpiryClassification, Family, Source, classify_reviewed
+from autoaxe.domain.expiry_evidence import (
+    ExpiryClassification,
+    Family,
+    Source,
+    classify_reviewed,
+    conflicting_contracts,
+)
 from autoaxe.domain.expiry_projection import next_projection, project_expiry
 from autoaxe.domain.owner_access import is_configured_owner
 from autoaxe.entrypoints.auth import SESSION_COOKIE
@@ -141,6 +147,7 @@ def get_expiry_calendar(
                 private_use=is_configured_owner(grant.subject_ref),
             )
             sessions = classify_reviewed(candidate_date, evidence, cutoff)
+            conflicts = conflicting_contracts(evidence)
             evidence_views = []
             for record in evidence:
                 claim = record.claim
@@ -156,12 +163,35 @@ def get_expiry_calendar(
                     if claim.contract_ref
                     else None
                 )
-                trading_days = product_session_dte(record, calendar, cutoff)
+                conflicting = (
+                    claim.contract_ref is not None
+                    and (claim.source_id, claim.family, claim.contract_ref) in conflicts
+                )
+                trading_days = (
+                    None if conflicting else product_session_dte(record, calendar, cutoff)
+                )
+                # An omitted last-trade date in one document must not hide
+                # a calendar contradiction explicitly stated by another
+                # visible document of this same source-local contract.
+                if trading_days is not None and any(
+                    other.claim.status == FamilyState.YES
+                    and (
+                        other.claim.source_id,
+                        other.claim.family,
+                        other.claim.contract_ref,
+                    )
+                    == (claim.source_id, claim.family, claim.contract_ref)
+                    and product_session_dte(other, calendar, cutoff) is None
+                    for other in evidence
+                ):
+                    trading_days = None
                 evidence_views.append(
                     ReviewedExpiryView.model_validate(
                         {
                             **asdict(record),
-                            "calendar_days_to_expiry": calendar_expiry_dte(record, cutoff),
+                            "calendar_days_to_expiry": None
+                            if conflicting
+                            else calendar_expiry_dte(record, cutoff),
                             "trading_days_to_expiry": trading_days,
                             "trading_calendar_available_at": calendar.available_at
                             if calendar and trading_days is not None

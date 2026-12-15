@@ -338,6 +338,18 @@ def daily_symbol(
     )
     cached = confirmed_cache(local, symbol, now, calendar, generation)
     expected = expected_sessions(symbol, now, calendar, cached)
+    if contract is not None:
+        # A newly reviewed exact fingerprint for a session supersedes its
+        # previous cache basis even when the adjustment generation is unchanged.
+        for day, row in list(cached.items()):
+            review = contract.exact_final_sessions.get(symbol, {}).get(day.isoformat())
+            if review is not None and (
+                review.adjustment_generation != generation
+                or row.metadata.get("original_bar_sha256") != review.original_bar_sha256
+                or row.metadata.get("provider_final_evidence") != review.evidence_ref
+                or row.metadata.get("finality_grant_ref") != contract.evidence_ref
+            ):
+                del cached[day]
     gaps = missing_ranges(expected, cached)
     fundamental_due = _fundamental_due(conn, fid, now, version)
     fresh: list[Candidate] = []
@@ -350,6 +362,7 @@ def daily_symbol(
         )
 
         def permit() -> None:
+            contract.check(utc_now())
             _permit(conn, request_ids, version)
             for series in request_ids:
                 if gate(conn, series, "fetch")["evidence_ref"] != contract.evidence_ref:
@@ -366,6 +379,19 @@ def daily_symbol(
                 for candidate in candidates:
                     if candidate.key not in requested:
                         raise ValueError("Yahoo response includes unrequested session")
+                    review = contract.exact_final_sessions.get(symbol, {}).get(candidate.key)
+                    if (
+                        review is None
+                        or review.adjustment_generation != contract.adjustment_generation
+                        or candidate.metadata.get("finality_binding_version") != 2
+                        or candidate.metadata.get("original_bar_sha256")
+                        != review.original_bar_sha256
+                        or candidate.metadata.get("adjustment_generation")
+                        != contract.adjustment_generation
+                        or candidate.metadata.get("provider_final_evidence") != review.evidence_ref
+                        or candidate.metadata.get("finality_grant_ref") != contract.evidence_ref
+                    ):
+                        raise ValueError("unbound newly captured daily bar")
                     # Incremental response features must never be published alone.
                     fresh.append(
                         replace(

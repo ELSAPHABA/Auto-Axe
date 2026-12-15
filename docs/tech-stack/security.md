@@ -1,5 +1,7 @@
 # Auto-Axe 전체 플랫폼 보안 아키텍처
 
+> R15 integrated runtime: official/document/PizzINT late result/error는 current exact slot/grant/circuit을 덮어쓸 수 없으며 source lock에서 재확인. Equity exact review/current grant, expiry checked conflict를 저장/판정 경계에 적용. SSE 실패/취소 시 generator 정리 후 permit 반환. Broker TLS connection pin 확인에 더해 현재 pin set을 HTTP request body 전후에 재검사, 제거된 peer의 established socket 요청 fail closed; 운영 rotation은 기존 restart 절차, dispatch 이후 즉시 취소 보장 아님. 실제 격리 scope 및 미충족 [통합 기록](../../.ai-context/phases/phase-02/2026-12-15-P2-R15-integrated-runtime-pass.md). 운영 설정/자격증명/trust 변경 없음.
+
 > 2026-12-15 R15 추가: BLS malformed response fail closed, SEIBro dedicated reservation의 current grant/slot/version/clock/circuit을 launch 및 결과 admission 직전 재확인(외부 호출 순간의 취소 보장 아님). 독립 검수 SHA 고정 equity/expiry offline audit는 권리/진위/운영 승격을 부여하지 않는다. [실제 폐기 환경 증거 및 운영 blocker](../../.ai-context/phases/phase-02/2026-12-15-P2-R15-bls-seibro-evidence-pass.md).
 
 > 전체 플랫폼 보안 구현 기준. [MCP 보안 요구사항](../mcp/security.md), [주문 실행 명세](./trading-integration.md), 무료 수집 정책을 함께 적용한다. 보안 설정 배포·침투시험·운영 승인은 미완료이며 외부 MCP와 LIVE는 기본 비활성이다.

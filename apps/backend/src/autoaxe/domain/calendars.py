@@ -120,6 +120,8 @@ class EventRevision:
     calendar: CalendarEvidence | None = None
     fred_realtime_window: FredRealtimeWindow | None = None
     policy_review: PolicyReviewEvidence | None = None
+    response_sha256: str | None = None
+    capture_permission_version: int | None = None
 
     def __post_init__(self) -> None:
         for stamp in (self.first_seen_at, self.available_at, self.scheduled_at, self.released_at):
@@ -127,6 +129,16 @@ class EventRevision:
                 utc_datetime(stamp)
         if self.available_at < self.first_seen_at:
             raise ValueError("availability before first observation")
+        if self.response_sha256 is not None and not re.fullmatch(
+            r"[0-9a-f]{64}", self.response_sha256
+        ):
+            raise ValueError("invalid official response digest")
+        if self.capture_permission_version is not None and (
+            self.response_sha256 is None
+            or type(self.capture_permission_version) is not int
+            or self.capture_permission_version <= 0
+        ):
+            raise ValueError("invalid official response permission version")
         if self.fred_realtime_window is not None and (
             self.source_id != "fred"
             or self.calendar is not None

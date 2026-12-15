@@ -13,12 +13,16 @@ from dataclasses import replace
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal, DecimalException
 from pathlib import Path
-from typing import Any
 
 from autoaxe.adapters.equity_http import CHART, MAX_BODY, ApprovedHTTP, chart_rows
 from autoaxe.domain.canonical import strict_json
 from autoaxe.domain.equity_cache import confirmed_cache, feature_snapshot
 from autoaxe.domain.equity_calendar import ReviewedCalendar, load_calendar
+from autoaxe.domain.equity_finality import (
+    FinalBarReview,
+    decode_original_chart,
+    original_bar_sha256,
+)
 from autoaxe.domain.equity_samples import history_candidates
 from autoaxe.domain.types import decimal_string, utc_datetime
 from autoaxe.domain.volume import NEW_YORK, SYMBOLS
@@ -47,23 +51,6 @@ def _day(value: str) -> date:
     if parsed.isoformat() != value:
         raise ValueError("noncanonical evidence date")
     return parsed
-
-
-def _raw_json(raw: bytes) -> Any:
-    def pairs(items: list[tuple[str, Any]]) -> dict[str, Any]:
-        result: dict[str, Any] = {}
-        for key, value in items:
-            if key in result:
-                raise ValueError("duplicate JSON key")
-            result[key] = value
-        return result
-
-    def invalid(_: str) -> Any:
-        raise ValueError("nonfinite chart number")
-
-    return json.loads(
-        raw.decode("utf-8"), parse_float=Decimal, object_pairs_hook=pairs, parse_constant=invalid
-    )
 
 
 def _number(value: object) -> Decimal:
@@ -151,7 +138,7 @@ def qualify(
     evidence = doc["sessions"]
     if not isinstance(evidence, dict) or set(evidence) != {d.isoformat() for d in expected}:
         raise ValueError("missing or extra per-session finality evidence")
-    final = {}
+    final: dict[str, FinalBarReview] = {}
     for day, item in evidence.items():
         if not isinstance(item, dict) or set(item) != {
             "finality_ref",
@@ -160,14 +147,14 @@ def qualify(
             "calendar_version",
         }:
             raise ValueError("invalid per-session evidence")
-        final[day] = _reference(item["finality_ref"])
+        _reference(item["finality_ref"])
         if item["calendar_version"] != calendar.year(symbol, _day(day), as_of=review_day).version:
             raise ValueError("calendar version mismatch")
         for key in ("raw_close", "adjusted_close"):
             if not isinstance(item[key], str) or Decimal(decimal_string(item[key])) <= 0:
                 raise ValueError("invalid reviewed close")
 
-    payload = _raw_json(raw)
+    payload = decode_original_chart(raw)
     result = payload["chart"]["result"][0]
     stamps = result["timestamp"]
     quote = result["indicators"]["quote"][0]
@@ -196,12 +183,17 @@ def qualify(
         if c != Decimal(item["raw_close"]) or a != Decimal(item["adjusted_close"]):
             raise ValueError("original closes disagree with reviewed adjustment evidence")
         factor = a / c
+        final[day.isoformat()] = FinalBarReview(
+            item["finality_ref"],
+            original_bar_sha256(symbol, generation, stamp, (o, h, low, c, v), a),
+            generation,
+        )
         raw_rows.append((o * factor, h * factor, low * factor, a, v))
 
     # Reuse production transforms, not an alternative Yahoo parser. This
     # transient object is scoped to the audited exact response; no grant or
     # reusable operational HTTP contract is emitted or persisted.
-    contract = ApprovedHTTP(doc["rights_evidence_ref"], reviewed, generation, {symbol: final})
+    contract = ApprovedHTTP(doc["rights_evidence_ref"], reviewed, generation, {}, {symbol: final})
     rows = chart_rows(payload, symbol, start, end, contract)
     if len(rows) != len(expected):
         raise ValueError("normalizer dropped original session")

@@ -10,6 +10,8 @@ import json
 import os
 import secrets
 import socket
+import time
+import tracemalloc
 from contextlib import AsyncExitStack, contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -23,6 +25,8 @@ from psycopg import sql
 from testcontainers.postgres import PostgresContainer
 
 from autoaxe.adapters import authorized_dashboard as live
+from autoaxe.adapters.official_releases import ECB_KEY
+from autoaxe.application import official_poll, pizzint_poll
 from autoaxe.domain.market import Candidate
 from autoaxe.entrypoints.api import create_app
 from autoaxe.infrastructure.db_bootstrap import provision
@@ -58,6 +62,7 @@ class DiagnosticServer(uvicorn.Server):
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_pg17_authority_outages_terminal_resync_and_recovery(monkeypatch, caplog):
+    sustained = os.getenv("AUTOAXE_R15_SUSTAINED_RECOVERY") == "1"
     for key in tuple(os.environ):
         if key.startswith("AUTOAXE_"):
             monkeypatch.delenv(key)
@@ -98,6 +103,17 @@ async def test_pg17_authority_outages_terminal_resync_and_recovery(monkeypatch, 
                 evidence="disposable recovery fixture",
                 redistribution=False,
             )
+            if sustained:
+                for source in ("ecb", "pizzint"):
+                    set_permission(
+                        conn,
+                        source,
+                        approved=True,
+                        fetch=True,
+                        storage=True,
+                        evidence="synthetic sustained recovery fixture",
+                        redistribution=False,
+                    )
         with psycopg.connect(admin, dbname="autoaxe_app") as conn:
             conn.execute(
                 "INSERT INTO identity.user_grants(subject_ref,role,scopes) "
@@ -134,6 +150,60 @@ async def test_pg17_authority_outages_terminal_resync_and_recovery(monkeypatch, 
                 assert ingest(conn, Candidate("VIX", key, value, stamp, stamp, stamp))[2]
 
         append("before-outage", "23.12345")
+
+        def poll_pair(index):
+            # Advance only disposable reservation slots, never system clocks or
+            # actual provider cadence. Run the same runtime gates and stores.
+            with psycopg.connect(admin, dbname="autoaxe_market") as conn:
+                conn.execute(
+                    "UPDATE ops.official_poll_slots SET next_requested_at=clock_timestamp() "
+                    "WHERE task_id='ecb_dfr'"
+                )
+                conn.execute(
+                    "UPDATE ops.poll_slots SET last_enqueued_at=clock_timestamp()"
+                    "-interval '301 seconds' WHERE series_id=%s",
+                    (pizzint_poll.SERIES,),
+                )
+                now = conn.execute("SELECT clock_timestamp()").fetchone()[0]
+            stamp = min(now, datetime.now(UTC)) - timedelta(seconds=1)
+            raw = (
+                "KEY,TIME_PERIOD,OBS_VALUE,UNIT,UNIT_MULT,OBS_STATUS\n"
+                f"{ECB_KEY},{stamp.date() - timedelta(days=1)},2.{index:02},PCPA,0,A\n"
+            ).encode()
+
+            def fetch_pizza(permit):
+                permit()
+                return {
+                    "series_id": pizzint_poll.SERIES,
+                    "value": str(index % 5 + 1),
+                    "source_event_at": stamp.isoformat(),
+                    "quality": "manual_review_required",
+                    "automated_trading_allowed": False,
+                }
+
+            with httpx.Client(
+                transport=httpx.MockTransport(
+                    lambda _: httpx.Response(200, content=raw, headers={"content-type": "text/csv"})
+                ),
+                trust_env=False,
+            ) as provider:
+
+                def fetch_rate(permit):
+                    return official_poll.fetch_release(
+                        "ecb_dfr", provider, permit, clock=lambda: now
+                    )
+
+                assert official_poll.poll_once(market, "ecb_dfr", fetch_rate) == "stored"
+
+                def duplicate(_permit):
+                    pytest.fail("duplicate reservation dispatched")
+
+                assert official_poll.poll_once(market, "ecb_dfr", duplicate) in {"not_due", "busy"}
+            assert pizzint_poll.poll_once(market, fetch_pizza) == "stored"
+            assert pizzint_poll.poll_once(market, duplicate) in {"not_due", "busy"}
+
+        if sustained:
+            poll_pair(0)
 
         @contextmanager
         def interrupt(db, role, target_dsn):
@@ -292,6 +362,82 @@ async def test_pg17_authority_outages_terminal_resync_and_recovery(monkeypatch, 
                     await asyncio.sleep(0.1)
             print("R15 recovery: permits=8 runtime_connections=0")
 
+        async def sustained_pair(client, streams):
+            started = time.monotonic()
+            memory = []
+            tracemalloc.start()
+            try:
+                for index in range(1, 9):
+                    await asyncio.to_thread(poll_pair, index)
+
+                    async def observe(lines, index=index):
+                        found = False
+                        async with asyncio.timeout(18):
+                            while not found:
+                                name, payload = await event(lines)
+                                assert name in {"heartbeat", "market.refresh", "market.invalidate"}
+                                if name == "market.invalidate":
+                                    assert payload == {
+                                        **METADATA,
+                                        "aggregate_id": pizzint_poll.SERIES,
+                                        "aggregate_version": index + 1,
+                                        "event_type": "market.observation.recorded",
+                                    }
+                                    found = True
+                            # Drain the poll's final heartbeat before the fault.
+                            while True:
+                                name, payload = await event(lines)
+                                if name == "heartbeat":
+                                    assert payload == METADATA
+                                    break
+                                assert (name, payload) == ("market.refresh", METADATA)
+
+                    await asyncio.gather(*(observe(lines) for lines in streams))
+                    rate = await client.get("/api/v1/dashboard/official-events?source_id=ecb")
+                    assert rate.status_code == 200
+                    row = rate.json()["data"][0]
+                    assert row["revision"] == index + 1
+                    assert row["response_sha256"] and row["capture_permission_version"]
+                    snap = await client.get(PATH + "snapshot")
+                    assert snap.status_code == 200
+                    assert snap.json()["meta"]["versions"][pizzint_poll.SERIES] == index + 1
+                    with psycopg.connect(admin, autocommit=True) as control:
+                        counts = control.execute(
+                            "SELECT count(*),count(*) FILTER (WHERE state='idle in transaction') "
+                            "FROM pg_stat_activity WHERE usename=ANY(%s)",
+                            (
+                                [
+                                    "autoaxe_market_read",
+                                    "autoaxe_market_runtime",
+                                    "autoaxe_app_runtime",
+                                ],
+                            ),
+                        ).fetchone()
+                    memory.append(
+                        {
+                            "cycle": index,
+                            "python_bytes": tracemalloc.get_traced_memory()[0],
+                            "db_connections": counts[0],
+                            "idle_tx": counts[1],
+                            "tasks": len(server.server_state.tasks),
+                        }
+                    )
+                    await asyncio.sleep(max(0, started + index * 8 - time.monotonic()))
+                print(
+                    "R15_SUSTAINED_PAIR",
+                    json.dumps(
+                        {
+                            "elapsed_seconds": time.monotonic() - started,
+                            "cycles": 8,
+                            "samples": memory,
+                            "python_peak_bytes": tracemalloc.get_traced_memory()[1],
+                        }
+                    ),
+                    flush=True,
+                )
+            finally:
+                tracemalloc.stop()
+
         try:
             async with asyncio.timeout(10):
                 while not server.started:
@@ -315,6 +461,8 @@ async def test_pg17_authority_outages_terminal_resync_and_recovery(monkeypatch, 
                     first = await open_stream(streams, valid)
                     second = await open_stream(streams, invalid)
                     await snapshot(valid, 1, "23.12345", "before-outage")
+                    if sustained:
+                        await sustained_pair(valid, (first, second))
                     with interrupt("autoaxe_market", "autoaxe_market_read", reader):
                         await asyncio.gather(terminal(first), terminal(second))
                         await denied(valid, 503)

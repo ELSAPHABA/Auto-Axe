@@ -3670,6 +3670,8 @@ export interface components {
              */
             available_at: string;
             calendar?: components["schemas"]["OfficialCalendarView"] | null;
+            /** Capture Permission Version */
+            capture_permission_version?: number | null;
             /** Event Key */
             event_key: string;
             /**
@@ -3710,6 +3712,8 @@ export interface components {
             reference_period?: string | null;
             /** Released At */
             released_at: string | null;
+            /** Response Sha256 */
+            response_sha256?: string | null;
             /** Revision */
             revision: number;
             /** Scheduled At */
