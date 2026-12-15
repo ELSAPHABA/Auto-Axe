@@ -1,5 +1,10 @@
 # Auto-Axe operational context — authoritative re-entry handoff
 
+## LATEST DEVELOPMENT — 2026-12-15 R15 actual authentication and isolation follow-up
+
+- Entry clean 30fb663, remote 1d5cd36 ahead4, user directed preserve accepted evidence and close actual remaining gaps, two reused workers. [Actual follow-up and P2.1–8 remaining inputs/criteria](phases/phase-02/2026-12-15-P2-R15-auth-isolation-actual-followup.md). 실제 격리 Keycloak MFA/실패 state 단회 사용/세션 만료·SSE 회수·SSO 재접근 차단 42211 exit0; OIDC 입력/예외/transaction 보완. 실제 SEIBro Linux 격리/sandbox/redirect/WS 차단 45526 exit0; 세 browser adapter WS callback hang 수정. BLS 실제 날짜 고정 CPI archive identity(2 GET 동일 SHA), 권리/PIT/승격 별도; exact contract 교차 증거 preflight 추가, 실제 정산 미증명. Backend1087 pass/10 skip/91 deselected, schema/Ruff/mypy 통과. 실제 운영 IdP/edge/egress/공급권·전체 UI/장시간 및 독립 Linux6개는 OPEN; R15 OPEN/Phase2 VALIDATION_PENDING/Pool NO-GO/Direct 기본/LIVE OFF.
+- Prior BoE/ECB/revision/migration/Pool History/Treasury/TLS/FedWatch/source readiness/Linux planner preserved. No operating source grants or production changes, no Phase3 start. Windows-hosted Docker is not independently qualified Linux. Read latest log for exact commands, failure evidence, cleanup, regressions and actual Git publication status; never infer CI or closure from precommit text.
+
 ## LATEST DEVELOPMENT — 2026-12-15 R15 completion evidence pass
 
 - User directed actual completion-condition verification, preserving e14d651/5ac9105 and prior accepted tests absent new evidence. Entry clean 5ac9105, remote 1d5cd36 (ahead2), exactly two reused agents. [Pass log / P2.1–8 remaining gates](phases/phase-02/2026-12-15-P2-R15-completion-evidence-pass.md); [source-specific matrix](phases/phase-02/2026-12-15-P2-R15-retained-source-qualification.md); [TLS and Linux evidence planner](phases/phase-02/2026-12-15-P2-R15-tls-rotation-fixture.md).

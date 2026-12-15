@@ -236,6 +236,82 @@ def test_browser_fence_rejects_unexpected_navigation(fixture):
     route.abort.assert_called_once()
 
 
+@pytest.mark.parametrize("when", ["before", "after", "transport_error", "teardown"])
+def test_websocket_attempt_discards_capture_including_teardown(monkeypatch, fixture, when):
+    from autoaxe_scraper import fedwatch_browser as browser
+    from autoaxe_scraper.transport import SourceBlocked
+
+    contract, _ = reviewed_fixture(fixture)
+    context, page, ws = MagicMock(), MagicMock(), MagicMock()
+    page.context = context
+    candidate = MagicMock(return_value={"value": "7.0"})
+    monkeypatch.setattr(browser, "read_visible", candidate)
+    monkeypatch.setattr(browser, "public_addresses", lambda _host: ["203.0.113.1"])
+    monkeypatch.setenv("AUTOAXE_FEDWATCH_EGRESS_VERIFIED", "1")
+    monkeypatch.setenv("AUTOAXE_FEDWATCH_CN_EGRESS_VERIFIED", "1")
+
+    def deny():
+        pattern, handler = context.route_web_socket.call_args.args
+        assert pattern == "**/*"
+        handler(ws)
+
+    class Session:
+        def __init__(self, **kwargs):
+            self.context = context
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            if when == "teardown":
+                deny()
+
+        def fetch(self, url, *, page_setup, page_action):
+            page_setup(page)
+            if when == "before":
+                deny()
+            page_action(page)
+            if when in ("after", "transport_error"):
+                deny()
+            if when == "transport_error":
+                raise OSError("synthetic transport fault")
+            return MagicMock(status=200, url=url)
+
+    monkeypatch.setattr(browser, "DynamicSession", Session)
+    with pytest.raises(SourceBlocked, match="WebSocket outside reviewed scope"):
+        browser.fetch_rendered(contract, permit=lambda: None)
+    assert candidate.call_count == (0 if when == "before" else 1)
+    assert ws.mock_calls == []
+
+
+def test_websocket_fence_preserves_prior_failure_and_denies_later_requests(fixture):
+    from autoaxe_scraper import fedwatch_browser as browser
+    from autoaxe_scraper.transport import ProviderHTTPError, SourceBlocked
+
+    contract, _ = fixture
+    context, ws = MagicMock(), MagicMock()
+    fence = browser.Fence(contract.frame_url)
+    browser.configure(context, fence)
+    pattern, deny = context.route_web_socket.call_args.args
+    assert pattern == "**/*"
+    deny(ws)
+    first = fence.error
+    assert isinstance(first, SourceBlocked)
+    deny(ws)
+    assert fence.error is first
+    route = MagicMock()
+    route.request.url = browser.URL
+    route.request.method = "GET"
+    fence.handle(route)
+    route.fetch.assert_not_called()
+    route.abort.assert_called_once()
+    prior = ProviderHTTPError(429, "900")
+    fence.error = prior
+    deny(ws)
+    assert fence.error is prior
+    assert ws.mock_calls == []
+
+
 @pytest.mark.parametrize("key", ["insid", "qsid", "QSId", "%71sid"])
 def test_manifest_cannot_pin_session_identifier(fixture, key):
     contract, _ = fixture

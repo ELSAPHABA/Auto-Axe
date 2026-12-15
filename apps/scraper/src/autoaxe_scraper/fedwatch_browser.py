@@ -266,8 +266,14 @@ class Fence:
 
 
 def configure(context: BrowserContext, fence: Fence) -> None:
+    def deny_websocket(_route: Any) -> None:
+        # Never connect or synchronously close a routed socket. The local
+        # synthetic socket is not reviewed data; make capture failure sticky.
+        if fence.error is None:
+            fence.error = SourceBlocked("FedWatch WebSocket outside reviewed scope")
+
     context.route("**/*", fence.handle)
-    context.route_web_socket("**/*", lambda ws: ws.close(code=1008, reason="not required"))
+    context.route_web_socket("**/*", deny_websocket)
 
 
 def visible_one(locator: Locator) -> Locator:
@@ -573,5 +579,9 @@ def fetch_rendered(contract: DOMContract, *, permit: Callable[[], None]) -> dict
         if fence.error:
             raise fence.error from exc
         raise SourceBlocked("FedWatch browser unavailable") from exc
+    # Session teardown can dispatch a last routed socket after fetch returns.
+    # Never publish a candidate if that event invalidated the capture.
+    if fence.error:
+        raise fence.error
     permit()
     return results[0]

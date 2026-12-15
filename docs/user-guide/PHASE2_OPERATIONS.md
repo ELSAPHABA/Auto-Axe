@@ -1,5 +1,11 @@
 # Phase 2 운영 환경 통합
 
+## 실제 인증/격리 검증 후속 (2026-12-15)
+
+- 개발 환경 전용: apps/backend에서 process-local AUTOAXE_R15_OIDC_MFA=1, `.venv/Scripts/python.exe tests/r15_oidc_mfa_disposable.py`. 저장소 루트에서 AUTOAXE_P2_ISOLATION_FIXTURE=1, `apps/backend/.venv/Scripts/python.exe -B scripts/phase2_scraper_isolation.py`. 각 변수는 finally 제거 및 exit code 보존. 잠긴 로컬 이미지/lock wheel, 폐기 network/PG/IdP/browser, 운영 endpoint/credentials 불필요; exit0 및 CLEANED/scoped_pass/cleanup 확인. 실제 운영 IdP/edge/egress 및 독립 Linux 적격성 별도.
+- 권리 있는 원문을 보존한 경우에만 `python -m autoaxe.entrypoints.bls_cpi_archive_audit --archive-file <file> --source-url <exact archive URL> --received-at <independent receipt ISO UTC>` (backend venv). identity 확인용, 역사적 PIT/권리/승격 아님. 만기 자료는 기존 ReviewedExpiry/ProductSessionCalendar 입력과 as_of로 expiry_cross_document.audit_contract_evidence 실행, 불일치/누락 시 보완; complete도 원본·권리 인증 아님.
+- [실제 실행, 수용/실패 및 필요한 운영 입력](../../.ai-context/phases/phase-02/2026-12-15-P2-R15-auth-isolation-actual-followup.md). LIVE/Pool/운영 설정은 변경하지 않는다.
+
 ## R15 잔여 검증 준비 (2026-12-15)
 
 - 기존 승인된 운영 read DSN이 있는 경우에 한해 backend 환경에서 `python -m autoaxe.entrypoints.phase2_source_readiness --inspect-db` 실행. registry grant/version 및 현재 nonnull head의 PIT·mapping 일치 범위만 읽으며, 값/DSN/권리 증빙 본문을 출력하지 않는다. opt-in 또는 DSN 없으면 exit2, DB 연결 없음. 결과는 inventory_only이며 권리·완료 승인 아님. typed/event ledger 및 실제 운영 검증 별도.

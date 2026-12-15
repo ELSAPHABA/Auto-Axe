@@ -97,6 +97,13 @@ class RequestFence:
         self.failed = False
         self.deadline = deadline
 
+    def deny_websocket(self, _route: Any) -> None:
+        # Playwright's synchronous route.close() can hang inside the routing
+        # callback. A routed socket never connects unless explicitly connected.
+        # Do not close, connect, or send; reject the entire capture instead of
+        # accepting data from Playwright's synthetic page-side socket.
+        self.failed = True
+
     def handle(self, route: Route) -> None:
         req = route.request
         self.count += 1
@@ -155,7 +162,7 @@ class RequestFence:
 def configure_context(context: BrowserContext, deadline: datetime | None = None) -> RequestFence:
     fence = RequestFence(deadline)
     context.route("**/*", fence.handle)
-    context.route_web_socket("**/*", lambda ws: ws.close(code=1008, reason="blocked"))
+    context.route_web_socket("**/*", fence.deny_websocket)
     return fence
 
 

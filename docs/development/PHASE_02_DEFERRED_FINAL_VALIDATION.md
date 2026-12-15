@@ -1,5 +1,7 @@
 # 최종 개발 종료 전 필수 검증 — Phase 2 시간 신뢰성 이관 (2026-12-15)
 
+> 2026-12-15 실제 환경 재확인: Windows Docker/WSL만 확인, 별도 승인 독립 Linux 없음. 실제 Keycloak MFA/PG17/SSE 및 browser sandbox 격리 컨테이너 시험은 각 기능 scope 통과이며 clock/boot/UTC 독립성, Pool 성능, packet partition/장시간/24h 수용 증거가 아니다. P2-DEFER-01..06 전부 기존 OPEN/DEFERRED, 계획 및 임계값 유지. [후속 근거](../../.ai-context/phases/phase-02/2026-12-15-P2-R15-auth-isolation-actual-followup.md).
+
 > 2026-12-15 후속: 현재 Windows/WSL/Docker 외 별도 승인 Linux 접근 근거 없음. 새 오프라인 `apps/backend/tests/r15_linux_acceptance_plan.py`는 환경/boot hash/RAW/clean HEAD/lock/harness/검증 wheel과 고정 파일 증거를 묶고 기존 6개 gate 명령을 출력한다. 현재 Windows 실행 exit2 BLOCKED, 16개 시험 통과. 승인된 대상에서 checkout 및 의존성을 준비한 뒤 저장소 루트에서 `apps/backend/.venv/bin/python apps/backend/tests/r15_linux_acceptance_plan.py --run-id p2-final-001`로 binding/필수 파일을 확인하고, 독립 증거를 Git 외부에 보존한 뒤 `--evidence-dir <검토용 디렉터리>` 추가. 완전한 번들도 exit3 REVIEW_REQUIRED이며 실행 권한·절대 UTC·수용 통과를 선언하지 않는다. 기존 300초/rolling/독립 UTC 기준과 실패 기록 유지. [상세](../../.ai-context/phases/phase-02/2026-12-15-P2-R15-completion-evidence-pass.md).
 
 ## 1. 사용자 확정 결정과 효력

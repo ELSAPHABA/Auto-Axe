@@ -172,6 +172,35 @@ def test_seibro_fallback_never_enabled_after_fence_failure(monkeypatch):
         browser.capture(_single_ticket())
 
 
+@pytest.mark.parametrize("when", ["before", "after", "transport_error"])
+def test_websocket_attempt_discards_capture_and_never_falls_back(monkeypatch, when):
+    page, ws = MagicMock(), MagicMock()
+    page.url = browser.SOURCE_URL
+    candidate = MagicMock(return_value={"ok": True})
+    monkeypatch.setattr(browser, "capture_page", candidate)
+    monkeypatch.setattr(browser, "_preflight", lambda: None)
+    monkeypatch.setenv("AUTOAXE_SEIBRO_STEALTH_EGRESS_VERIFIED", "1")
+
+    def dynamic(url, **kwargs):
+        kwargs["page_setup"](page)
+        _, deny = page.context.route_web_socket.call_args.args
+        if when == "before":
+            deny(ws)
+        kwargs["page_action"](page)
+        if when != "before":
+            deny(ws)
+        if when == "transport_error":
+            raise OSError("synthetic transport fault")
+        return SimpleNamespace(status=200, url=url, history=False, headers={})
+
+    monkeypatch.setattr(DynamicFetcher, "fetch", dynamic)
+    monkeypatch.setattr(StealthyFetcher, "fetch", lambda *_a, **_k: pytest.fail("stealth"))
+    with pytest.raises(ValueError, match="fence|capture|blocked"):
+        browser.capture(_single_ticket())
+    assert candidate.call_count == (0 if when == "before" else 1)
+    assert ws.mock_calls == []
+
+
 def test_seibro_stealth_fetcher_uses_same_fenced_visible_page(monkeypatch):
     page = MagicMock()
     page.url = browser.SOURCE_URL
@@ -306,15 +335,21 @@ def test_one_year_live_budget_remains_bounded_without_retries():
     assert browser.MAX_TOTAL == 48 * 1024 * 1024
 
 
-def test_websocket_is_closed_and_no_cross_navigation():
+def test_websocket_denies_capture_without_connect_or_close_and_no_cross_navigation():
     context = MagicMock()
-    browser.configure_context(context)
+    fence = browser.configure_context(context)
     pattern, handler = context.route_web_socket.call_args.args
     assert pattern == "**/*"
     socket = MagicMock()
     handler(socket)
-    socket.close.assert_called_once()
-    socket.connect_to_server.assert_not_called()
+    assert fence.failed
+    assert socket.mock_calls == []
+    valid = MagicMock()
+    valid.request.url = browser.SOURCE_URL
+    valid.request.method = "GET"
+    fence.handle(valid)
+    valid.fetch.assert_not_called()
+    valid.abort.assert_called_once()
     route = MagicMock()
     route.request.url = "https://seibro.or.kr/other"
     route.request.method = "GET"

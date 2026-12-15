@@ -82,6 +82,7 @@ flowchart LR
 
 - Keycloak 계정은 초기 관리자 bootstrap 이후 임시 관리자 비밀 제거. 관리자 및 거래 승인자 MFA 필수, 일반 사용자는 MFA/passkey 권장 또는 정책상 강제. 공개 자가가입 기본 off. brute-force 제한·잠금 복구·감사.
 - 브라우저 BFF: Authorization Code + PKCE, state/nonce, redirect URI exact allowlist; 서버 세션, HttpOnly/Secure/SameSite cookie, 로그인 후 세션 ID 회전, CSRF token 및 Origin 검증. access/refresh token 서버측 보호, localStorage 금지. logout/계정 폐기·scope 변경 시 접근 회수.
+- 실패한 token 교환도 state를 되살리지 않도록 교환 전 단회 소비를 commit한다. 잘못된 서명/claim/JWKS/nonce/state/session 입력은 fail closed, 내부 오류/비밀 노출 금지. 실제 폐기 Keycloak MFA 및 SSE revoke 검증은 운영 edge/IdP 승인과 별개다.
 - 원격 MCP: 기존 [MCP 보안](./mcp-security.md) 적용. OAuth discovery/resource/audience, PKCE, issuer/signature/expiration/scope/client 검증, 클라이언트 승인 및 폐기. 세션 ID는 인증이 아니다. 신원 위임 및 서비스 계정 별도.
 - 초기 정책 목표(미검증·조정 가능): access token 5~15분, UI idle timeout 30분 및 absolute session 12시간, 민감 설정/승인 시 재인증. IdP 설정 및 Host 호환성 테스트 후 적용.
 
@@ -113,6 +114,7 @@ Pydantic strict schema, Decimal precision/범위/enum, query 기간·페이지·
 - broker는 제한된 내부 service identity로 typed job/result만 교환. worker는 arbitrary URL/path/SQL/commands를 받지 않는다. source 권한 취소/만료 시 job 발급·결과 반영 차단. scraper는 DB 연결정보와 브로커 secret을 보유하지 않는다.
 - HTTPS 및 유효한 인증서, DNS/URL 정규화·IDNA 및 정확 host 검사, 자동 redirect 기본 off 또는 매 hop 재검증. 허용 host가 사설/loopback/link-local/metadata/예약 주소로 resolve하면 거부; IPv4/IPv6 및 IPv4-mapped IPv6 포함. DNS rebinding 방지는 연결할 실제 destination 검증 및 강제 egress 정책으로 구현. 응답 검증만으로 SSRF 방어 완료로 간주하지 않는다.
 - 브라우저 하위 리소스/iframe/redirect/WS/download를 포함해 외부 트래픽은 전용 gateway만 통과, 고정 승인 도메인과 포트로 제한. 일반 outbound DNS/UDP/QUIC 및 직접 IP 통신 차단; gateway 자체가 private/metadata 접근 불가하도록 network policy 적용. HTTP proxy 환경변수만으로 강제했다고 가정하지 않는다. egress gateway는 TLS를 임의 복호화하지 않고 승인 host·실제 연결 주소를 제한하며 path 정책은 클라이언트에서도 적용한다.
+- SEIBro/Toss/reviewed FedWatch browser의 금지 WS route는 capture를 sticky 실패 처리하고 connect/close/send를 호출하지 않는다. 해당 capture 결과/후속 fallback은 거부하며 teardown 후에도 검증한다. 동기 close hang 방지이며 WS 허용이 아니다. 실제 폐기 network/sandbox의 synthetic 시험만 통과; 운영 gateway 및 기타 browser 경로는 별도 검증한다.
 - dedicated non-root container/VM, read-only rootfs, 제한 tmpfs, no privileged/host PID/network/Docker socket/host mounts, cap_drop, seccomp/AppArmor, CPU/RAM/PID/time/response/decompression/redirect 제한. 브라우저 sandbox를 끄는 방식으로 호환성을 해결하지 않는다. sandbox+격리가 입증되지 않으면 JS 기능 off, 필요 시 별도 VM.
 - 소스별 독립 ephemeral session, 불필요한 persistent cookie·download·clipboard·파일 접근 금지. 동작은 허용된 공개 UI와 고정 adapter만. 외부 페이지의 텍스트를 명령이나 tool 호출로 처리하지 않는다.
 - parser는 CSS/XPath 및 정확한 행/열/단위/원본 시각을 검증. adaptive match는 수동 검토용 후보로만 사용. 값 범위/변경률/원본 revision·freshness 검증; 실패 시 quarantine/UNKNOWN. raw HTML은 권한 있는 경우만 제한 보존, 악성 파일 실행 금지, HTML 그대로 UI 렌더링 금지. 수집 결과는 broker에서 schema·source identity·job nonce·권한/크기 재검증 후 별도 검증 writer가 적재한다.

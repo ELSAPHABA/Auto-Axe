@@ -1,5 +1,9 @@
 # Phase 2 트러블슈팅
 
+## TS-02-171 — OIDC 실패 경계/MFA와 실제 browser WS 격리 (2026-12-15)
+
+- OIDC red13349 12 fail(잘못된 토큰/nonce/state/JWKS 예외500 등); 입력 및 오류 정규화, 외부 교환 전 state commit, 62753 12 pass. 실제 IdP38516 준비 실패, 40599 wrong OTP까지 통과/정상 OTP 실패, fixture raw secret representation·준비 timeout 조정 후42211 모든 단계/cleanup pass. 실제 elapsed expiry/운영 IdP는 미검증. Browser 55869/6069 watchdog에서 동기 route.close pending, 정확한 내부 deadlock 원인은 미확정; 세 adapter sticky capture 거부/무연결/무fallback 및 teardown 재검사, unit77563 13 pass, 실제 격리45526 pass. BLS fixture CRLF와 expiry typing 오류 수정. Worker1 비의도 integration70830 중단, 해당 폐기 PG17만 5672 정리. [정확한 명령 및 실패/재검증](../../.ai-context/phases/phase-02/2026-12-15-P2-R15-auth-isolation-actual-followup.md).
+
 ## TS-02-170 — 실제 Treasury browser, source inventory 및 Linux 증거 준비 (2026-12-15)
 
 - 실제 Treasury XML→PG17→HTTPS Chromium 5 tenor/PIT/revoke 시험 통과61337, Uvicorn 종료 grace 초과 경고 보존(0 running tasks, 종료 성능 미인증). 신규 inventory 재실행1632의 synthetic fixture DB 시각 사용 시 host UTC future availability 거부(기존 guard 정상 작동, 시계 차이 원인 미확정); production guard 변경 없이 양쪽 시각보다 과거인 시험용 입력으로 수정 후45830 2 pass. 전체84253 1037 pass/1 fail(new loopback HTTPS response premature close), test-only HTTP/1.1 framing/Content-Length/buffering 수정 후 동일22992 1038 pass/10 skip/91 deselected. 실제 close 원인 미확정. 명시 CA/pin 교체 시험 및 Linux planner의 차단 판정은 운영 권한·시계·성능 통과 아님. [명령·오류·재검증·blocker](../../.ai-context/phases/phase-02/2026-12-15-P2-R15-completion-evidence-pass.md).

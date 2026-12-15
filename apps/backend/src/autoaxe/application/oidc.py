@@ -11,6 +11,7 @@ from urllib.parse import urlencode, urlsplit
 
 import httpx
 import jwt
+from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from psycopg import Connection
 
@@ -133,24 +134,30 @@ def finish(
     state: str,
 ) -> tuple[str, str]:
     """One-time state consumption; signed issuer/audience/nonce verification precedes session."""
-    if not code or len(code) > 4096 or not state or len(state) > 256:
+    if not code or len(code) > 4096 or not state or len(state) > 256 or not state.isascii():
         raise PermissionError("invalid OIDC callback")
-    row = conn.execute(
-        """SELECT nonce_hash,code_verifier_ciphertext FROM identity.oidc_states
-        WHERE state_hash=%s AND consumed_at IS NULL AND expires_at>clock_timestamp()
-        FOR UPDATE""",
-        (digest(state),),
-    ).fetchone()
-    if not row:
-        raise PermissionError("OIDC state expired/reused")
-    conn.execute(
-        "UPDATE identity.oidc_states SET consumed_at=clock_timestamp() WHERE state_hash=%s",
-        (digest(state),),
-    )
+    # The caller supplies a fresh connection. Consume in a separate committed
+    # transaction before calling the provider: failures cannot restore state.
+    with conn.transaction():
+        row = conn.execute(
+            """SELECT nonce_hash,code_verifier_ciphertext FROM identity.oidc_states
+            WHERE state_hash=%s AND consumed_at IS NULL AND expires_at>clock_timestamp()
+            FOR UPDATE""",
+            (digest(state),),
+        ).fetchone()
+        if not row:
+            raise PermissionError("OIDC state expired/reused")
+        conn.execute(
+            "UPDATE identity.oidc_states SET consumed_at=clock_timestamp() WHERE state_hash=%s",
+            (digest(state),),
+        )
     encrypted = bytes(row[1])
-    verifier = (
-        AESGCM(config.cipher_key).decrypt(encrypted[:12], encrypted[12:], None).decode("ascii")
-    )
+    try:
+        verifier = (
+            AESGCM(config.cipher_key).decrypt(encrypted[:12], encrypted[12:], None).decode("ascii")
+        )
+    except (InvalidTag, ValueError) as exc:
+        raise PermissionError("invalid OIDC state verifier") from exc
     data = {
         "grant_type": "authorization_code",
         "code": code,
@@ -165,24 +172,35 @@ def finish(
     if not isinstance(id_token, str) or len(id_token) > 16000:
         raise PermissionError("missing provider identity token")
     jwks = _json(client, metadata["jwks_uri"], issuer=config.issuer)
-    header = jwt.get_unverified_header(id_token)
-    if header.get("alg") != "RS256" or not isinstance(header.get("kid"), str):
-        raise PermissionError("unsupported OIDC signing key")
     keys = jwks.get("keys", [])
-    selected = [key for key in keys if key.get("kid") == header["kid"]]
-    if len(selected) != 1:
-        raise PermissionError("unknown OIDC signing key")
-    key = jwt.PyJWK.from_dict(selected[0]).key
-    payload = jwt.decode(
-        id_token,
-        key,
-        algorithms=["RS256"],
-        audience=config.client_id,
-        issuer=config.issuer,
-        options={"require": ["iss", "sub", "aud", "iat", "exp", "nonce"]},
-    )
+    if not isinstance(keys, list) or any(not isinstance(key, dict) for key in keys):
+        raise PermissionError("invalid OIDC key set")
+    try:
+        header = jwt.get_unverified_header(id_token)
+        if header.get("alg") != "RS256" or not isinstance(header.get("kid"), str):
+            raise PermissionError("unsupported OIDC signing key")
+        selected = [key for key in keys if key.get("kid") == header["kid"]]
+        if len(selected) != 1:
+            raise PermissionError("unknown OIDC signing key")
+        key = jwt.PyJWK.from_dict(selected[0]).key
+        payload = jwt.decode(
+            id_token,
+            key,
+            algorithms=["RS256"],
+            audience=config.client_id,
+            issuer=config.issuer,
+            options={"require": ["iss", "sub", "aud", "iat", "exp", "nonce"]},
+        )
+        expires = datetime.fromtimestamp(payload["exp"], tz=UTC)
+    except (jwt.PyJWTError, ValueError, TypeError, KeyError, OverflowError) as exc:
+        raise PermissionError("invalid OIDC identity token") from exc
     nonce = payload["nonce"]
-    if not isinstance(nonce, str) or not hmac.compare_digest(digest(nonce), row[0]):
+    if (
+        not isinstance(nonce, str)
+        or len(nonce) > 256
+        or not nonce.isascii()
+        or not hmac.compare_digest(digest(nonce), row[0])
+    ):
         raise PermissionError("OIDC nonce mismatch")
     subject = payload["sub"]
     if not isinstance(subject, str) or not subject or len(subject) > 256:
@@ -191,5 +209,5 @@ def finish(
         conn,
         config.issuer + "|" + subject,
         config.issuer,
-        datetime.fromtimestamp(payload["exp"], tz=UTC),
+        expires,
     )

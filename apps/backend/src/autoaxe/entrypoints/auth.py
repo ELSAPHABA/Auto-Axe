@@ -8,6 +8,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import httpx
+import jwt
 import psycopg
 from fastapi import APIRouter, Cookie, Header, HTTPException, Request, Response
 from fastapi.responses import RedirectResponse
@@ -45,7 +46,9 @@ def _trusted_origin(request: Request, *, mutation: bool) -> None:
     origin = os.environ.get("AUTOAXE_PUBLIC_ORIGIN")
     if not origin or urlsplit(origin).scheme != "https":
         raise HTTPException(503, "HTTPS origin not configured")
-    if mutation and not hmac.compare_digest(request.headers.get("origin", ""), origin):
+    if mutation and not hmac.compare_digest(
+        request.headers.get("origin", "").encode("utf-8"), origin.encode("utf-8")
+    ):
         raise HTTPException(403, "Origin mismatch")
 
 
@@ -90,7 +93,14 @@ def callback(
     browser_state: str | None = Cookie(None, alias=STATE_COOKIE),
 ) -> Response:
     _trusted_origin(request, mutation=False)
-    if not browser_state or not hmac.compare_digest(browser_state, state):
+    if (
+        not browser_state
+        or len(browser_state) > 256
+        or len(state) > 256
+        or not browser_state.isascii()
+        or not state.isascii()
+        or not hmac.compare_digest(browser_state, state)
+    ):
         raise HTTPException(403, "OIDC state cookie mismatch")
     config = _config()
     try:
@@ -98,7 +108,7 @@ def callback(
             metadata = discover(client, config)
             with psycopg.connect(_dsn()) as conn:
                 session_id, csrf = finish(conn, config, metadata, client, code, state)
-    except (httpx.HTTPError, psycopg.Error, ValueError, OSError) as exc:
+    except (httpx.HTTPError, psycopg.Error, jwt.PyJWTError, ValueError, OSError) as exc:
         raise HTTPException(403, "identity verification failed") from exc
     response = RedirectResponse("/", status_code=303)
     response.delete_cookie(STATE_COOKIE, path="/", secure=True, httponly=True, samesite="lax")
@@ -147,7 +157,15 @@ def logout(
     csrf_header: str | None = Header(None, alias="X-CSRF-Token"),
 ) -> Response:
     _trusted_origin(request, mutation=True)
-    if not csrf_header or not csrf_cookie or not hmac.compare_digest(csrf_header, csrf_cookie):
+    if (
+        not csrf_header
+        or not csrf_cookie
+        or len(csrf_header) > 256
+        or len(csrf_cookie) > 256
+        or not csrf_header.isascii()
+        or not csrf_cookie.isascii()
+        or not hmac.compare_digest(csrf_header, csrf_cookie)
+    ):
         raise HTTPException(403, "CSRF header/cookie mismatch")
     try:
         with psycopg.connect(_dsn(), connect_timeout=3) as conn:

@@ -239,6 +239,60 @@ def test_toss_schema_failure_does_not_invoke_stealth(monkeypatch):
     assert calls == [False]
 
 
+@pytest.mark.parametrize("when", ["before", "after", "transport_error"])
+def test_websocket_attempt_discards_quote_and_never_falls_back(monkeypatch, when):
+    stub_http(monkeypatch, DYNAMIC)
+    monkeypatch.setenv("AUTOAXE_TOSS_STEALTH_EGRESS_VERIFIED", "1")
+    page, ws = MagicMock(), MagicMock()
+    page.url = browser.URL
+    candidate = MagicMock(return_value={"value": "4.70"})
+    monkeypatch.setattr(browser, "read_visible", candidate)
+
+    def dynamic(url, **kwargs):
+        kwargs["page_setup"](page)
+        pattern, deny = page.context.route_web_socket.call_args.args
+        assert pattern == "**/*"
+        if when == "before":
+            deny(ws)
+        kwargs["page_action"](page)
+        if when != "before":
+            deny(ws)
+        if when == "transport_error":
+            raise OSError("synthetic transport fault")
+        return MagicMock(status=200, url=url, history=[])
+
+    monkeypatch.setattr(browser.DynamicFetcher, "fetch", dynamic)
+    monkeypatch.setattr(browser.StealthyFetcher, "fetch", lambda *_a, **_k: pytest.fail("stealth"))
+    with pytest.raises(SourceBlocked, match="WebSocket outside reviewed scope"):
+        browser.fetch_toss_two_year(permit=lambda: None)
+    assert candidate.call_count == (0 if when == "before" else 1)
+    assert ws.mock_calls == []
+
+
+def test_websocket_fence_preserves_prior_failure_and_denies_later_requests():
+    context, ws = MagicMock(), MagicMock()
+    fence = browser.Fence()
+    browser.configure(context, fence)
+    pattern, deny = context.route_web_socket.call_args.args
+    assert pattern == "**/*"
+    deny(ws)
+    first = fence.error
+    assert isinstance(first, SourceBlocked)
+    deny(ws)
+    assert fence.error is first
+    route = MagicMock()
+    route.request.url = browser.URL
+    route.request.method = "GET"
+    fence.handle(route)
+    route.fetch.assert_not_called()
+    route.abort.assert_called_once()
+    prior = ProviderHTTPError(429, "900")
+    fence.error = prior
+    deny(ws)
+    assert fence.error is prior
+    assert ws.mock_calls == []
+
+
 def test_toss_stealth_requires_explicit_egress_verification(monkeypatch):
     stub_http(monkeypatch, DYNAMIC)
     monkeypatch.delenv("AUTOAXE_TOSS_STEALTH_EGRESS_VERIFIED", raising=False)

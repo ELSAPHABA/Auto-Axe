@@ -89,8 +89,10 @@ def authorize(
 ) -> SessionGrant:
     """Check session and current principal version in DB for every protected request."""
     _check_app_role(conn)
-    if not session_id or len(session_id) > 256:
+    if not session_id or len(session_id) > 256 or not session_id.isascii():
         raise PermissionError("missing session")
+    if csrf is not None and (not csrf or len(csrf) > 256 or not csrf.isascii()):
+        raise PermissionError("invalid CSRF token")
     with conn.cursor(row_factory=dict_row) as cursor:
         row = cursor.execute(
             """SELECT s.*,g.role,g.scopes,g.auth_version AS current_version,

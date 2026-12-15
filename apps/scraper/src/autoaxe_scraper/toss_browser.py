@@ -76,6 +76,12 @@ class Fence:
         self.total = 0
         self.error: ProviderHTTPError | SourceBlocked | None = None
 
+    def deny_websocket(self, _route: Any) -> None:
+        # Never connect or synchronously close a routed socket. Reject the
+        # capture even if Playwright presents a local synthetic open event.
+        if self.error is None:
+            self.error = SourceBlocked("Toss WebSocket outside reviewed scope")
+
     def handle(self, route: Route) -> None:
         req = route.request
         parts = urlsplit(req.url)
@@ -138,7 +144,7 @@ class Fence:
 
 def configure(context: BrowserContext, fence: Fence) -> None:
     context.route("**/*", fence.handle)
-    context.route_web_socket("**/*", lambda ws: ws.close(code=1008, reason="not required"))
+    context.route_web_socket("**/*", fence.deny_websocket)
 
 
 def fetch_static() -> dict[str, Any] | None:

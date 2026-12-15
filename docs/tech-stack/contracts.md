@@ -133,6 +133,8 @@ Keycloak은 OIDC/OAuth 사용자 인증·MFA·토큰 발급 담당. FastAPI BFF�
 
 Valkey는 선택적 cache/알림이며 session authority가 아니다. 폐기된 세션을 캐시로 재허용하지 않는다. DB/인가 확인 불가 시 보호 요청 차단. MCP 원격 OAuth 및 stdio 신원은 BFF cookie와 분리하고 공통 권한 정책을 사용한다.
 
+- OIDC state는 유효성 검증 및 row lock으로 단회 소비하고 외부 token 교환 전에 독립 transaction으로 commit한다. 교환/검증 실패도 state 재사용을 허용하지 않는다. 잘못된 JWT/JWKS, 암호화 verifier, 비ASCII/초과 state·nonce 입력은 일반 인증 거부로 처리하고 내부 예외/비밀을 노출하지 않는다. 세션/CSRF 입력도 hash/비교 전에 검증한다. 기존 signature/issuer/audience/expiry와 현재 grant 검증은 유지한다.
+
 ### 6.1 Authorized Market History 페이지 계약 (2026-12-15, FR-006/P2.7)
 
 - 기존 GET /api/v1/dashboard/authorized/market/{series_id}의 기본 조회, limit 1~200, as_of, 시리즈별 순서 및 카드/FedWatch의 collector health는 유지한다. 선택적으로 paged=true 또는 range_days/start/end/quality/cursor를 전달하면 서버 필터·페이지 조회를 사용한다. 새 응답 meta 필드는 기존 응답에서 null이며, paged 모드에서는 next_cursor(종료 시 null), snapshot_version(정밀도를 보존한 10진 문자열), range_start/end, quality_filter, time_basis, scanned_count를 반환한다. paged 응답에는 현재 collector health를 역사적 상태로 섞지 않는다.
