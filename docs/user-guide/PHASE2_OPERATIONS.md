@@ -28,6 +28,8 @@
 
 후속 `--balanced-profile`98200 고정 작업량 4/4 및 시계 검사 통과, 각480 REST/72 commit/576 SSE, p95 양 비교쌍 개선과 physical94.7% 감소/VM CPU 감소 관측. 가장 느린 History의 checkout270ms 또는 guard/SQL/commit 복합 지연 확인. 별도 wait-cost30229에서 실제 양쪽6s cap 유지/real1600/synthetic16000, 큰 자체 deadline 비용 근거 없음. 이는 계측 진단이며 기존 비계측 성능 gate 실패를 면제하지 않는다. 실제 ingress/운영 검증 미완료, Guard/Reset/6s cap 유지, 다음 고정 SET LOCAL batch 안전성/성능 검증 후 판단. 운영 설정 false 유지. [ADR-011 §17](../tech-stack/bff-connection-pool.md) · [상세 증거](../../.ai-context/phases/phase-02/2026-12-15-P2-R15-balanced-profile-wait-cost.md).
 
+후속 fixed SET LOCAL batch test-only 후보 actual94956 20/20, 권한/rollback/timeout/폐기/6s batch response loss 동등 범위 검증, wait4→3 및 warm guard p50 119/295us 절감. 실제 혼합부하 개선 미확정으로 운영 반영 보류, 기존 guard/reset/6s cap 유지. 다음 동일 max4 baseline-vs-candidate 진단 후 결정; 이전 성능 gate 실패 및 운영 설정 false 유지. [ADR-011 §18](../tech-stack/bff-connection-pool.md) · [상세 증거](../../.ai-context/phases/phase-02/2026-12-15-P2-R15-guard-batch.md).
+
 2026-12-14~15 후속 profile은 direct/max4/max2 세 arm 모두 통과했으나 직접 연결/동일 writer 경로의 성능 편차가 커 앞선 회귀 판정을 면제하지 않는다. max2의 Market Read 대기열 증가를 근거로 실험 기본 max4를 유지하고 실제 운영은 false 유지. 중단된 guard/reset 연결 폐기·원래 오류 보존·commit 결과 불명 시 재시도 금지 보완 후 실제 PG17/단위46 pass 및 기본 direct 전체 비통합796 pass. 기존 Windows 종료 경고와 실제 DB 취소/회전/장시간/재빌드 검증은 남아 있다. [ADR-011 §8](../tech-stack/bff-connection-pool.md).
 
 ```dotenv
