@@ -17,3 +17,6 @@
 
 ## Cleanup / gates
 - 16:06:40 postflight confirmed AdGuard service/driver and processes Running, W32Time Stopped, WSL NTP synced/timesyncd active/enabled/clocksource unchanged. Recent 15min filtered journal returned no matching entries; not proof no adjustments. Original16 containers, two running, no owned network or dangling images, isolated probe removed automatically. No host settings/production source/test harness changes, no full ABBA or latency acceptance. Prior p95 regression, original source/24h/EC2/rotation/restart and LIVE gates unchanged. Phase2 VALIDATION_PENDING, experimental max4/default direct, Pool NO-GO. Record docs and ordinary Git publication outcome separately.
+
+## Publication
+- `git diff --check` and staged check passed; docs-only local commit `5940be5`. Normal process-scoped noninteractive push session45877 exit128: `Cannot prompt because user interactivity has been disabled`, `could not read Username for https://github.com`. No credential change/force/alternate publication/new CI. Prior OFF records and current ON records retained locally; next entry recheck actual remote and publish after authorized credentials restored. Worker-2 second wake still pending at last status; no fresh independent report used for ON conclusion.
