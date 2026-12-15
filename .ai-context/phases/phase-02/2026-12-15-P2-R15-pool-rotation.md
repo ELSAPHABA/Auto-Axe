@@ -21,3 +21,6 @@
 
 ## Reproduction
 From repository root with local pinned images/locked wheel, process-scoped `AUTOAXE_R15_POOL_ROTATION=1`, `apps/backend/.venv/Scripts/python.exe apps/backend/tests/r15_linux_pool_rotation.py`, remove env in finally. Require entire exit0, five case records and final report, fixture absence. Never run against existing cluster or copy random credentials/logs. Publication recorded separately.
+
+## Publication
+- Local commit `9fa68a9` saves seven intended test/docs files; Ruff and staged diff checks pass. Ordinary noninteractive push session60684 exit128 (`Cannot prompt because user interactivity has been disabled`, `could not read Username for 'https://github.com'`). No credential change, forced or alternate push, or new hosted CI. Prior pending records retained; verify actual local/remote HEAD on re-entry and restore authorized normal Git authentication before push.
