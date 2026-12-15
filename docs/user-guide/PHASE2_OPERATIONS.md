@@ -30,6 +30,8 @@
 
 후속 fixed SET LOCAL batch test-only 후보 actual94956 20/20, 권한/rollback/timeout/폐기/6s batch response loss 동등 범위 검증, wait4→3 및 warm guard p50 119/295us 절감. 실제 혼합부하 개선 미확정으로 운영 반영 보류, 기존 guard/reset/6s cap 유지. 다음 동일 max4 baseline-vs-candidate 진단 후 결정; 이전 성능 gate 실패 및 운영 설정 false 유지. [ADR-011 §18](../tech-stack/bff-connection-pool.md) · [상세 증거](../../.ai-context/phases/phase-02/2026-12-15-P2-R15-guard-batch.md).
 
+후속 동일 max4 `--guard-profile`44375 all4 기능·상대 시계 통과, guard 중앙값 38–53% 개선/reader queue 대기 감소에도 HTTP Snapshot p95 +13.28/+16.39%, 역순 History+11.33%로 양 pair 후보 채택 screen 실패. 후보는 test-only 보존, 기존 운영 guard/reset/6s 및 false 유지. 이전 formal 성능 gate 실패 면제 불가. [ADR-011 §19](../tech-stack/bff-connection-pool.md) · [상세 증거](../../.ai-context/phases/phase-02/2026-12-15-P2-R15-guard-profile.md).
+
 2026-12-14~15 후속 profile은 direct/max4/max2 세 arm 모두 통과했으나 직접 연결/동일 writer 경로의 성능 편차가 커 앞선 회귀 판정을 면제하지 않는다. max2의 Market Read 대기열 증가를 근거로 실험 기본 max4를 유지하고 실제 운영은 false 유지. 중단된 guard/reset 연결 폐기·원래 오류 보존·commit 결과 불명 시 재시도 금지 보완 후 실제 PG17/단위46 pass 및 기본 direct 전체 비통합796 pass. 기존 Windows 종료 경고와 실제 DB 취소/회전/장시간/재빌드 검증은 남아 있다. [ADR-011 §8](../tech-stack/bff-connection-pool.md).
 
 ```dotenv
