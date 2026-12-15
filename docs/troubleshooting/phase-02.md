@@ -1,5 +1,9 @@
 # Phase 2 트러블슈팅
 
+## TS-02-162 — History 페이지 권한 오류 및 sparse 필터 처리 (2026-12-15)
+
+- 기존 상세 화면은 최신200건만 가져와 기간을 필터링하여 과거 구간 누락. FR-006 서버 기간/품질/커서 조회 도입. 최신 PIT-visible revision 이전에 필터링하면 과거 유효 개정이 재등장하는 위험, 시각 기준만 고정하면 late commit 누출 위험 때문에 최신 revision 이후 filter와 committed series_version watermark를 결합. 품질은 Python 기존 display policy를 재사용하고 최대1000 후보 소비 기준 continuation(빈 페이지 포함). 초기 review에서 PermissionDenied가 ValueError 하위 클래스여서 신규 inner catch가 권한 거부를400으로 바꾸는 결함 확인: 명시 재전파 후 실제 PG17의 nonowner/revoke403, session401, rotation400 검증. 초기 Ruff E501 2건 SQL 줄 분리 수정. [상세](../../.ai-context/phases/phase-02/2026-12-15-P2-R15-history-pagination.md). 실제 부하·시간 신뢰성/Pool 최적화는 이관 유지.
+
 ## TS-02-161 — 사용자 승인 시간 의존 검증 이관 (2026-12-15)
 
 - TS-02-158~160의 WSL/Docker 시계 이상은 현재 개발 환경 제약으로 기록하고 원인 추가 추적 및 실제 성능·최적화는 다른 Linux 환경으로 이관한다. 나머지 Phase 2 개발·비시간 의존 검증 계속. [P2-DEFER-01~06 필수 체크리스트](../development/PHASE_02_DEFERRED_FINAL_VALIDATION.md)는 최종 개발 종료 전 반드시 실측/판정. 원래 실패 및 R14 단축 결과, runtime 안전장치/수용 기준, Pool NO-GO/default Direct 유지; 시간 환경 미적격/최종 성능 NOT MET. 별도 호스트/운영 권한 승인 아님.

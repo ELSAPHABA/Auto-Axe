@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useEffect, useId, useMemo, useState } from "react";
 import {
   useInfiniteQuery,
   useQuery,
@@ -10,9 +10,13 @@ import {
   getDashboardPage,
   getHealth,
   getOfficialEvents,
+  getPagedMarketSeries,
   hasAuthorizedSession,
+  historyQualities,
   type ApprovedMarketPage,
+  type HistoryQuality,
   type IndicatorView,
+  type PagedMarketPage,
 } from "./api";
 import { useAuthorizedSession, useAuthorizedSnapshot } from "./authorized-live";
 import { SnapshotGate, type Delta, type LiveStatus } from "./live";
@@ -1309,26 +1313,6 @@ export function MarketDetailPage() {
 function MarketDetail({ instrumentId }: { instrumentId?: string }) {
   const dashboard = useDashboard();
   const session = useAuthorizedSession();
-  const [range, setRange] = useState<HistoryRange>("all");
-  const history = useQuery({
-    queryKey: ["authorized", "history", instrumentId, "detail"],
-    queryFn: async () => {
-      const page = await getApprovedMarketSeries(instrumentId!);
-      if (page.meta?.series_id !== instrumentId || !Array.isArray(page.data))
-        throw new Error("시계열 계약 불일치");
-      return page;
-    },
-    enabled:
-      session.data === true &&
-      !session.isError &&
-      !!instrumentId &&
-      instrumentId !== "FIXTURE_PRICE",
-    retry: false,
-    refetchInterval: 15_000,
-  });
-  const visible = history.data
-    ? withinHistoryRange(history.data, range)
-    : undefined;
   const data = dashboard.data?.pages.flatMap((p) => p.data) ?? [];
   const selected = data.find((row) => row.indicator_id === instrumentId);
   return (
@@ -1355,74 +1339,223 @@ function MarketDetail({ instrumentId }: { instrumentId?: string }) {
           <Suspense fallback={<p>합성 차트 로딩 중…</p>}>
             <FixtureChart />
           </Suspense>
-        ) : session.data !== true || session.isError ? (
+        ) : session.data !== true ||
+          session.isError ||
+          !instrumentId ||
+          instrumentId === "FIXTURE_PRICE" ? (
           <p className="panel-empty">
             시세 내역은 인증 및 해당 계정의 열람 권한이 확인된 경우에만
             조회합니다.
           </p>
-        ) : history.isPending ? (
-          <p className="panel-empty" role="status">
-            승인된 시계열 조회 중…
-          </p>
-        ) : history.isError ? (
-          <p className="panel-empty" role="status">
-            해당 시계열의 제공 권한 또는 연결을 확인할 수 없습니다.
-          </p>
-        ) : history.data.data.length === 0 ? (
-          <p className="panel-empty">승인된 관측값이 없습니다.</p>
         ) : (
-          <>
+          <AuthorizedMarketHistory instrumentId={instrumentId} />
+        )}
+      </div>
+      <RatioPanel rows={data} />
+    </div>
+  );
+}
+
+type HistoryView = {
+  range: HistoryRange;
+  quality: HistoryQuality | "all";
+  cursor: string | null;
+  page: number;
+  generation: number;
+  anchor?: Pick<
+    PagedMarketPage["meta"],
+    "as_of" | "snapshot_version" | "range_start" | "range_end" | "time_basis"
+  >;
+};
+
+const historyTimeBasis = {
+  source_event_at: "원본 시각 (UTC)",
+  received_at: "수신 시각 (UTC)",
+  session_date: "거래 세션 날짜",
+};
+
+function AuthorizedMarketHistory({ instrumentId }: { instrumentId: string }) {
+  const instance = useId();
+  const queryClient = useQueryClient();
+  const [view, setView] = useState<HistoryView>({
+    range: "all",
+    quality: "all",
+    cursor: null,
+    page: 1,
+    generation: 0,
+  });
+  const reset = (
+    filters: Partial<Pick<HistoryView, "range" | "quality">> = {},
+  ) =>
+    setView((old) => ({
+      range: filters.range ?? old.range,
+      quality: filters.quality ?? old.quality,
+      cursor: null,
+      page: 1,
+      generation: old.generation + 1,
+    }));
+  const history = useQuery({
+    queryKey: [
+      "authorized",
+      "history",
+      instrumentId,
+      "paged",
+      instance,
+      view.range,
+      view.quality,
+      view.cursor,
+      view.generation,
+    ],
+    queryFn: async ({ signal }) => {
+      const authorized = () =>
+        queryClient.getQueryData(["auth", "session"]) === true &&
+        !signal.aborted;
+      if (!authorized()) throw new Error("시계열 권한 확인 필요");
+      const page = await getPagedMarketSeries(instrumentId, {
+        rangeDays: view.range === "all" ? undefined : Number(view.range),
+        quality: view.quality === "all" ? undefined : view.quality,
+        cursor: view.cursor,
+        signal,
+      });
+      if (!authorized()) throw new Error("시계열 권한 확인 필요");
+      const anchor = view.anchor;
+      if (
+        anchor &&
+        (page.meta.as_of !== anchor.as_of ||
+          page.meta.snapshot_version !== anchor.snapshot_version ||
+          page.meta.range_start !== anchor.range_start ||
+          page.meta.range_end !== anchor.range_end ||
+          page.meta.time_basis !== anchor.time_basis)
+      )
+        throw new Error("시계열 페이지 기준 불일치");
+      return page;
+    },
+    retry: false,
+    gcTime: 0,
+    refetchInterval: 15_000,
+  });
+  const visible = history.isError ? undefined : history.data;
+  const next = () => {
+    if (!visible?.meta.next_cursor || history.isFetching) return;
+    const {
+      as_of,
+      snapshot_version,
+      range_start,
+      range_end,
+      time_basis,
+      next_cursor,
+    } = visible.meta;
+    setView((old) => ({
+      ...old,
+      cursor: next_cursor,
+      page: old.page + 1,
+      anchor: { as_of, snapshot_version, range_start, range_end, time_basis },
+    }));
+  };
+  return (
+    <>
+      <div className="segment-tabs" role="group" aria-label="저장 이력 기간">
+        {(
+          [
+            ["1", "1일"],
+            ["30", "30일"],
+            ["90", "90일"],
+            ["365", "1년"],
+            ["all", "조회 전체"],
+          ] as const
+        ).map(([key, label]) => (
+          <button
+            key={key}
+            aria-pressed={view.range === key}
+            onClick={() => reset({ range: key })}
+          >
+            {label}
+          </button>
+        ))}
+        <button onClick={() => reset()}>저장 이력 새로고침</button>
+      </div>
+      <label>
+        저장 이력 품질{" "}
+        <select
+          value={view.quality}
+          onChange={(event) =>
+            reset({ quality: event.target.value as HistoryView["quality"] })
+          }
+        >
+          <option value="all">전체 품질</option>
+          {historyQualities.map((quality) => (
+            <option key={quality} value={quality}>
+              {quality}
+            </option>
+          ))}
+        </select>
+      </label>
+      <p className="indicator-note">
+        서버 기간·품질 필터 · 페이지당 최대 200건 · 전체 기간 수집을 보장하지
+        않음
+      </p>
+      <div className="segment-tabs" role="group" aria-label="저장 이력 페이지">
+        <button
+          disabled={view.page === 1 && !history.isError}
+          onClick={() => reset()}
+        >
+          처음/최신으로
+        </button>
+        <button
+          disabled={!visible?.meta.next_cursor || history.isFetching}
+          onClick={next}
+        >
+          이전 이력 더 보기
+        </button>
+      </div>
+      {history.isPending ? (
+        <p className="panel-empty" role="status">
+          승인된 시계열 조회 중…
+        </p>
+      ) : history.isError || !visible ? (
+        <p className="panel-empty" role="status">
+          해당 시계열의 제공 권한 또는 연결을 확인할 수 없습니다.
+        </p>
+      ) : (
+        <>
+          <p className="indicator-note">
+            승인된 저장 관측값 · {visible.meta.source_id} · {visible.meta.unit}
+            {" · 조회 기준 (UTC): "}
+            {visible.meta.as_of}
+          </p>
+          <p className="indicator-note">
+            기간 기준:{" "}
+            {visible.meta.time_basis
+              ? historyTimeBasis[visible.meta.time_basis]
+              : "미확인"}
+            {visible.meta.range_start && visible.meta.range_end
+              ? ` · ${visible.meta.range_start} 이상 ~ ${visible.meta.range_end} 미만`
+              : " · 조회 전체"}
+          </p>
+          <p role="status">
+            현재 페이지 {view.page} · 표시 {visible.data.length}건
+          </p>
+          {visible.meta.scanned_count !== null && (
             <p className="indicator-note">
-              승인된 저장 관측값 · {history.data.meta.source_id} ·{" "}
-              {history.data.meta.unit}
-              {" · 조회 기준 (UTC): "}
-              {history.data.meta.as_of}
+              현재 페이지 검사 {visible.meta.scanned_count}건 (전체 건수 아님)
             </p>
-            <div
-              className="segment-tabs"
-              role="group"
-              aria-label="저장 이력 기간"
-            >
-              {(
-                [
-                  ["1", "1일"],
-                  ["30", "30일"],
-                  ["90", "90일"],
-                  ["365", "1년"],
-                  ["all", "조회 전체"],
-                ] as const
-              ).map(([key, label]) => (
-                <button
-                  key={key}
-                  aria-pressed={range === key}
-                  onClick={() => setRange(key)}
-                >
-                  {label}
-                </button>
-              ))}
-              <button
-                disabled={history.isFetching}
-                onClick={() => void history.refetch()}
-              >
-                저장 이력 새로고침
-              </button>
-            </div>
+          )}
+          {visible.data.length === 0 ? (
+            <p className="panel-empty">
+              {visible.meta.next_cursor
+                ? "이 페이지에는 조건에 맞는 관측값이 없습니다. 이전 이력을 계속 조회할 수 있습니다."
+                : "승인된 관측값이 없습니다."}
+            </p>
+          ) : view.quality !== "all" ? (
             <p className="indicator-note">
-              최대 최근 200건 내 기간 필터 · 전체 기간 수집을 보장하지 않음
-              {instrumentId !== "UST_2Y_TOSS" &&
-                " · 원본 시각 미확인 값은 조회 전체에서 확인"}
+              품질 필터가 중간 관측값을 제외할 수 있어 표만 표시합니다.
             </p>
-            <p role="status">
-              표시 {visible?.data.length ?? 0} / 조회 {history.data.data.length}
-              건
-            </p>
-            {visible && visible.data.length > 0 ? (
-              <Suspense fallback={<p>승인된 차트 로딩 중…</p>}>
-                <ApprovedChart page={visible} />
-              </Suspense>
-            ) : (
-              <p className="panel-empty">선택 기간의 관측값이 없습니다.</p>
-            )}
+          ) : (
+            <Suspense fallback={<p>승인된 차트 로딩 중…</p>}>
+              <ApprovedChart page={visible} />
+            </Suspense>
+          )}
+          {visible.data.length > 0 && (
             <div className="official-events-table-wrap">
               <table className="official-events-table">
                 <thead>
@@ -1436,7 +1569,7 @@ function MarketDetail({ instrumentId }: { instrumentId?: string }) {
                   </tr>
                 </thead>
                 <tbody>
-                  {visible?.data.map((point) => (
+                  {visible.data.map((point) => (
                     <tr key={point.event_key + ":" + point.revision}>
                       <td>
                         {point.source_event_at ??
@@ -1447,7 +1580,7 @@ function MarketDetail({ instrumentId }: { instrumentId?: string }) {
                       <td>{point.received_at}</td>
                       <td>{point.available_at}</td>
                       <td>
-                        {point.value ?? "—"} {history.data.meta.unit}
+                        {point.value ?? "—"} {visible.meta.unit}
                         {!instrumentId?.startsWith("DRAM_DDR5_") &&
                           point.unit_basis === "user_configured" &&
                           point.source_unit_verified === false && (
@@ -1461,10 +1594,9 @@ function MarketDetail({ instrumentId }: { instrumentId?: string }) {
                 </tbody>
               </table>
             </div>
-          </>
-        )}
-      </div>
-      <RatioPanel rows={data} />
-    </div>
+          )}
+        </>
+      )}
+    </>
   );
 }

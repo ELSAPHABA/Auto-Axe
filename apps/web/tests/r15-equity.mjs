@@ -133,7 +133,7 @@ try {
         const first = id.startsWith("NVDA") ? 100 : 50;
         if (id.endsWith("DAILY_OHLCV")) {
           await expect(
-            main.getByText("표시 200 / 조회 200건", { exact: true }),
+            main.getByText("현재 페이지 1 · 표시 200건", { exact: true }),
           ).toBeVisible({ timeout });
           await expect(
             main.getByRole("cell", { name: first + 199 + " USD", exact: true }),

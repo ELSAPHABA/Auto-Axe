@@ -1,5 +1,7 @@
 # Phase 2 — 지표·격리 스크래퍼·대시보드 개발 결과
 
+**2026-12-15 FR-006/P2.7 History 후속:** 서버 기간·표시 품질·커서 페이지, PIT latest revision 및 version watermark/권한 fence, max200/scan1000+lookahead, 기존 카드·FedWatch 계약 유지. 실제 PG17 fixed fixture1105+개정본 통합1/1, Backend870/10 skip/88 deselected, static/schema, Web87/13 files/build/fixture Chromium5/5. 초기 권한 오류 status catch 수정; 실제 공급원·새 Pool 경로·전체 실운영/성능 미검증. [상세](../../.ai-context/phases/phase-02/2026-12-15-P2-R15-history-pagination.md). 기존 지표 탐색 후속 History 구현 완료 범위; Phase2 VALIDATION_PENDING/시간 의존 6개 이관 유지. 다음 공식 문서/IR 자동 발견 source contract 감사.
+
 **2026-12-15 P2.7 지표 탐색 보완:** 전체 metadata cursor 검색·정렬·탭 메모리 즐겨찾기, 중복/잘못된 cursor·fixture 계약·취소·오류 처리, 기본 더 보기 및 권한 유지. Backend842/10 skip/87 deselected, static/schema, web70/70, build 및 fixture Chromium5/5. 실제 DB/공급원/운영 검증 아님. [상세 기록](../../.ai-context/phases/phase-02/2026-12-15-P2-R15-deferred-catalog.md). History 기간·품질·페이지 서버 조회 후속; Phase2 VALIDATION_PENDING.
 
 **최신 2026-12-15 사용자 결정 — 시간 의존 검증 이관:** 2026-12-15 사용자 결정: 현재 WSL/Docker 시간 신뢰성 조사 및 이에 의존하는 R15 성능·최적화/운영 검증을 별도 Linux 환경으로 이관한다. 현재 개발에서는 환경 시간 오차를 감안하고 나머지 Phase 2 구현·비시간 의존 검증을 계속한다. [P2-DEFER-01~06 필수 종료 체크리스트](PHASE_02_DEFERRED_FINAL_VALIDATION.md)를 Phase 7 운영 검증에 포함하고 전체 개발 종료 전 반드시 실제 검증한다. 시계/성능/운영 실패를 PASS로 바꾸거나 UTC/PIT/권한/guard/timeout 등 runtime 안전장치를 완화하지 않는다. Phase 2 VALIDATION_PENDING/R15 formal OPEN/Pool NO-GO, Direct 기본 유지. 기존 R14 단축 결과 보존, 24h 별도; 기타 기능·SEC·source gate는 면제하지 않는다.
