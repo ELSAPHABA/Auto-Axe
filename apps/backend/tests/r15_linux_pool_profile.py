@@ -11,8 +11,9 @@ thread submission-to-start is a nested subset, NOT another additive component.
 from collections import Counter, defaultdict
 from contextvars import ContextVar
 from functools import wraps
+from pathlib import Path
 from threading import Lock
-from time import perf_counter
+from time import monotonic, perf_counter, process_time, thread_time
 
 MAX_SAMPLES_PER_LABEL = 50_000
 STAGES = ("connect", "checkout", "guard", "sql", "commit", "rollback", "reset", "return")
@@ -23,10 +24,135 @@ USERS = {
 }
 
 
-class StageProfile:
+def verify_equal_work(result):
+    """Strict fixed-count diagnostic gate; never relax the official ABBA."""
+    assert result["passed"] is True
+    for name in ("http.snapshot", "http.history"):
+        assert result["timings"][name]["n"] == 240, name
+    assert result["commits"] == dict.fromkeys(("VIX", "UST_10Y", "UST_3M_PAR_YIELD"), 24)
+    assert result["heads"] == dict.fromkeys(result["commits"], 444)
+    assert result["rollbacks"] == 15 and result["invalidations"] == 576
+    assert result["returned_permits"] == 8 and result["runtime_sessions_after_close"] == 0
+    stage = result["stage_profile"]
+    assert not stage["errors"]
+    assert all(not s["omitted_after_cap"] for s in stage["samples"].values())
+    for lane, count in (("snapshot", 240), ("history", 240), ("writer", 72)):
+        assert stage["samples"][f"handler.{lane}.wall"]["n"] == count
+    assert result["resources"]["sample_count"] >= 45
+    for role in result["official_workload_stats_including_startup"].values():
+        assert not role.get("connections_errors", 0) and not role.get("returns_bad", 0)
+
+
+class ResourceProfile:
+    """Low-rate numeric VM/runner and already-sampled PG occupancy evidence.
+
+    /proc/stat describes the Linux VM, not solely PostgreSQL or Windows.
+    cgroup counters are runner-only; missing pressure/cgroup fields stay absent.
+    Sample scope includes stream admission/workload/drain, not seeding.
+    """
+
     def __init__(self, summarize):
         self.summarize = summarize
+        self.samples = []
+        self.next_due = 0.0
+
+    @staticmethod
+    def read_optional(path):
+        try:
+            return Path(path).read_text(encoding="ascii")
+        except OSError:
+            return ""
+
+    def sample_if_due(self, rows):
+        now = monotonic()
+        if now < self.next_due or len(self.samples) >= 180:
+            return
+        self.next_due = now + 1.0
+        ticks = list(map(int, Path("/proc/stat").read_text().splitlines()[0].split()[1:9]))
+        memory = dict(line.split(":", 1) for line in Path("/proc/meminfo").read_text().splitlines())
+        cgroup = {}
+        for line in self.read_optional("/sys/fs/cgroup/cpu.stat").splitlines():
+            key, value = line.split()
+            if key in ("usage_usec", "nr_periods", "nr_throttled", "throttled_usec"):
+                cgroup[key] = int(value)
+        waits = Counter()
+        for role, state, wait, count in rows:
+            if role in USERS:
+                waits["total"] += count
+                if state == "active":
+                    waits["active"] += count
+                    waits[
+                        "active."
+                        + (
+                            wait
+                            if wait
+                            in (
+                                "CPU",
+                                "Lock",
+                                "IO",
+                                "LWLock",
+                                "IPC",
+                                "Client",
+                                "Timeout",
+                                "BufferPin",
+                                "Activity",
+                                "Extension",
+                            )
+                            else "none_or_other"
+                        )
+                    ] += count
+        self.samples.append(
+            {
+                "elapsed": now,
+                "ticks": ticks,
+                "runner_cpu": process_time(),
+                "available_kib": int(memory["MemAvailable"].split()[0]),
+                "swap_free_kib": int(memory["SwapFree"].split()[0]),
+                "cgroup": cgroup,
+                "waits": dict(waits),
+            }
+        )
+
+    def report(self):
+        if not self.samples:
+            return {"sample_count": 0}
+        first, last = self.samples[0], self.samples[-1]
+        elapsed = last["elapsed"] - first["elapsed"]
+        delta = [b - a for a, b in zip(first["ticks"], last["ticks"], strict=True)]
+        ticks = sum(delta)
+        waits = sorted({key for s in self.samples for key in s["waits"]})
+        return {
+            "sample_count": len(self.samples),
+            "span_seconds": elapsed,
+            "vm_cpu_busy_percent": None
+            if ticks <= 0
+            else 100 * (ticks - delta[3] - delta[4]) / ticks,
+            "vm_iowait_percent": None if ticks <= 0 else 100 * delta[4] / ticks,
+            "vm_steal_percent": None if ticks <= 0 else 100 * delta[7] / ticks,
+            "runner_mean_cpu_cores": None
+            if elapsed <= 0
+            else (last["runner_cpu"] - first["runner_cpu"]) / elapsed,
+            "min_mem_available_kib": min(s["available_kib"] for s in self.samples),
+            "min_swap_free_kib": min(s["swap_free_kib"] for s in self.samples),
+            "runner_cgroup_cpu_delta": {
+                k: last["cgroup"][k] - v for k, v in first["cgroup"].items() if k in last["cgroup"]
+            },
+            "pg_sample_mean_occupancy": {
+                k: sum(s["waits"].get(k, 0) for s in self.samples) / len(self.samples)
+                for k in waits
+            },
+            "scope": (
+                "Approximate 1s samples, VM-wide CPU/memory, runner cgroup only, "
+                "PG occupancy samples; not PG CPU, exact waits or Windows host attribution."
+            ),
+        }
+
+
+class StageProfile:
+    def __init__(self, summarize, *, enhanced=False):
+        self.summarize = summarize
         self.enabled = True
+        self.enhanced = enhanced
         self.lock = Lock()
         self.samples = defaultdict(list)
         self.counts = Counter()
@@ -35,6 +161,7 @@ class StageProfile:
         self.frame = ContextVar("r15_profile_frame", default=None)
         self.phase = ContextVar("r15_profile_phase", default="application")
         self.arrival = ContextVar("r15_profile_arrival", default=None)
+        self.tail = defaultdict(list)
 
     def observe(self, label, milliseconds, error=None):
         if not self.enabled:
@@ -73,6 +200,7 @@ class StageProfile:
                     for (label, kind), count in sorted(self.errors.items())
                 ],
                 "sample_cap_per_label": MAX_SAMPLES_PER_LABEL,
+                "slowest_handler_vectors": dict(self.tail),
                 "scope": (
                     "Measured startup/admission+workload+drain only. Client wall spans; "
                     "handler totals cover function entry to return, excluding serialization. "
@@ -97,7 +225,7 @@ class StageProfile:
     def elapsed(self, stage, role, began, error=None):
         frame = self.frame.get()
         if self.enabled and frame is not None and role:
-            lane, totals = frame
+            lane, totals, _ = frame
             ms = (perf_counter() - began) * 1000
             totals[stage] += ms
             self.observe(f"operation.{lane}.{role}.{stage}", ms, error)
@@ -106,13 +234,15 @@ class StageProfile:
         if not self.enabled:
             return fn(*args, **kwargs)
         began = perf_counter()
+        cpu_began = thread_time()
         arrival = self.arrival.get()
         if lane in ("snapshot", "history") and arrival and arrival[0] == lane:
             self.observe(f"schedule.{lane}.asgi_to_handler", (began - arrival[1]) * 1000)
         if submitted is not None:
             self.observe(f"schedule.{lane}.submit_to_start", (began - submitted) * 1000)
         totals = Counter()
-        token = self.frame.set((lane, totals))
+        waits = Counter()
+        token = self.frame.set((lane, totals, waits))
         failure = None
         try:
             return fn(*args, **kwargs)
@@ -121,11 +251,31 @@ class StageProfile:
             raise
         finally:
             wall = (perf_counter() - began) * 1000
+            cpu = (thread_time() - cpu_began) * 1000
             self.frame.reset(token)
             self.observe(f"handler.{lane}.wall", wall, failure)
+            if self.enhanced:
+                self.observe(f"handler.{lane}.thread_cpu", cpu)
+                self.observe(f"handler.{lane}.nested_driver_wait_count", waits["count"])
+                self.observe(f"handler.{lane}.nested_driver_wait_ms", waits["ms"])
             for stage in STAGES:
                 self.observe(f"handler.{lane}.sum.{stage}", totals[stage])
             self.observe(f"handler.{lane}.residual", max(0, wall - sum(totals.values())))
+            if self.enhanced:
+                with self.lock:
+                    tail = self.tail[lane]
+                    tail.append(
+                        {
+                            "wall_ms": round(wall, 3),
+                            "thread_cpu_ms": round(cpu, 3),
+                            "stages_ms": {k: round(totals[k], 3) for k in STAGES},
+                            "nested_driver_wait_count": waits["count"],
+                            "nested_driver_wait_ms": round(waits["ms"], 3),
+                            "residual_ms": round(max(0, wall - sum(totals.values())), 3),
+                        }
+                    )
+                    tail.sort(key=lambda item: item["wall_ms"], reverse=True)
+                    del tail[5:]
 
     def wrap_app(self, app):
         async def asgi(scope, receive, send):
@@ -194,6 +344,24 @@ class StageProfile:
         method(psycopg.Cursor, "executemany", "sql", lambda cursor: self.role(cursor.connection))
         method(psycopg.Connection, "commit", "commit", self.role)
         method(psycopg.Connection, "rollback", "rollback", self.role)
+
+        if self.enhanced:
+            original_wait = bff_pool._PoolConnection.wait
+
+            @wraps(original_wait)
+            def measured_wait(conn, *args, **kwargs):
+                frame = self.frame.get()
+                if not self.enabled or frame is None:
+                    return original_wait(conn, *args, **kwargs)
+                began = perf_counter()
+                try:
+                    return original_wait(conn, *args, **kwargs)
+                finally:
+                    # Nested only: not added to exclusive stage totals.
+                    frame[2]["count"] += 1
+                    frame[2]["ms"] += (perf_counter() - began) * 1000
+
+            self.patch(bff_pool._PoolConnection, "wait", measured_wait)
 
         # FastAPI delegates the actual sync endpoint callable to this function.
         # Handle both the direct-call form and the current _run_sync_endpoint

@@ -26,6 +26,8 @@
 
 후속 actual monitored ABBA43943 전체 exit0/all4 기능 및 상대 시계 통과이나 **성능 기준 미충족**. D/P/P/D physical1518/80/80/1420, 정순 p95 Snapshot +56.08%, History +65.21%로 실패. 역순 p95 개선은 Direct466 REST vs Pool480으로 동일 부하 비교 수용 불가. 변동의 원인을 I/O deadline으로 단정하지 않으며 기존 장애 대응을 제거하지 않는다. 다음 stage profiling/동일 realized work/원인 분석, 장시간·이미지·CI·UTC 등 남음. 운영 설정 false 유지. [ADR-011 §16](../tech-stack/bff-connection-pool.md) · [상세 증거](../../.ai-context/phases/phase-02/2026-12-15-P2-R15-post-deadline-balanced.md).
 
+후속 `--balanced-profile`98200 고정 작업량 4/4 및 시계 검사 통과, 각480 REST/72 commit/576 SSE, p95 양 비교쌍 개선과 physical94.7% 감소/VM CPU 감소 관측. 가장 느린 History의 checkout270ms 또는 guard/SQL/commit 복합 지연 확인. 별도 wait-cost30229에서 실제 양쪽6s cap 유지/real1600/synthetic16000, 큰 자체 deadline 비용 근거 없음. 이는 계측 진단이며 기존 비계측 성능 gate 실패를 면제하지 않는다. 실제 ingress/운영 검증 미완료, Guard/Reset/6s cap 유지, 다음 고정 SET LOCAL batch 안전성/성능 검증 후 판단. 운영 설정 false 유지. [ADR-011 §17](../tech-stack/bff-connection-pool.md) · [상세 증거](../../.ai-context/phases/phase-02/2026-12-15-P2-R15-balanced-profile-wait-cost.md).
+
 2026-12-14~15 후속 profile은 direct/max4/max2 세 arm 모두 통과했으나 직접 연결/동일 writer 경로의 성능 편차가 커 앞선 회귀 판정을 면제하지 않는다. max2의 Market Read 대기열 증가를 근거로 실험 기본 max4를 유지하고 실제 운영은 false 유지. 중단된 guard/reset 연결 폐기·원래 오류 보존·commit 결과 불명 시 재시도 금지 보완 후 실제 PG17/단위46 pass 및 기본 direct 전체 비통합796 pass. 기존 Windows 종료 경고와 실제 DB 취소/회전/장시간/재빌드 검증은 남아 있다. [ADR-011 §8](../tech-stack/bff-connection-pool.md).
 
 ```dotenv
