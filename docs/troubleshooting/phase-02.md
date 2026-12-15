@@ -1,5 +1,9 @@
 # Phase 2 트러블슈팅
 
+## TS-02-161 — 사용자 승인 시간 의존 검증 이관 (2026-12-15)
+
+- TS-02-158~160의 WSL/Docker 시계 이상은 현재 개발 환경 제약으로 기록하고 원인 추가 추적 및 실제 성능·최적화는 다른 Linux 환경으로 이관한다. 나머지 Phase 2 개발·비시간 의존 검증 계속. [P2-DEFER-01~06 필수 체크리스트](../development/PHASE_02_DEFERRED_FINAL_VALIDATION.md)는 최종 개발 종료 전 반드시 실측/판정. 원래 실패 및 R14 단축 결과, runtime 안전장치/수용 기준, Pool NO-GO/default Direct 유지; 시간 환경 미적격/최종 성능 NOT MET. 별도 호스트/운영 권한 승인 아님.
+
 ## TS-02-160 — authorized timesyncd stop/start comparison fails (2026-12-15)
 
 - User approved WSL Ubuntu timesyncd temporary stop/start only. Actual session7003 complete/exit0 (collection/restoration, not clock pass); A/B/A2 each90s mono−3.082/−2.551/−3.916%, max wall step1.225/1.543/1.569s. B inactive/dead/MainPID0/enabled, implicit Hyper-V Y, tick changes9676→10786us while inactive, Docker B common jump1.543221s matching within0.678us. Windows300s relative pass, all guest traces fail rolling and original limits. Active/running/enabled restored PID9466, host/AdGuard and existing containers unchanged. Stopping daemon alone insufficient, exact writer unknown. New offline reviewer/109 tests pass, no workload or min4. [Detailed evidence](../../.ai-context/phases/phase-02/2026-12-15-P2-R15-timesync-aba.md).

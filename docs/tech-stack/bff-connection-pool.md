@@ -1,5 +1,7 @@
 # ADR-011 — Phase 2 BFF Connection Pool 도입 (2026-12-14)
 
+> 최신 일정 결정(2026-12-15 사용자 승인): 현 WSL/Docker 시간 신뢰성 문제와 R15 실제 성능/인벤토리/최적화 및 시간 의존 운영 검증은 [최종 필수 검증 P2-DEFER-01~06](../development/PHASE_02_DEFERRED_FINAL_VALIDATION.md)으로 이관한다. 성능 NOT MET/Pool NO-GO/Direct 기본, guard/reset/6s cap 및 수용 기준 불변. 현재 나머지 Phase 2 개발을 계속하며 종료 전 별도 Linux 실제 검증 필수.
+
 ## 1. 결정 및 배경
 
 사용자는 2026-12-14 Linux 비교 검증 후 선택적 Connection Pool 도입 및 이유·제약·검증 결과의 상세 문서화를 승인했다. 적용 범위는 인증된 대시보드 Snapshot, SSE의 초기 Snapshot 및 주기적 Snapshot, Market History뿐이다. 직접 연결을 기본으로 유지하고, 독립적 보안·장애·성능 검증을 통과한 뒤 별도 승인으로만 운영 활성화한다. 거래 모드, 공급자 운영 권한, Phase 2 종료, EC2/LIVE, 외부 MCP 활성화의 승인이 아니다. Pool 라이브러리는 직접 구현한 실험용 큐가 아닌 공식 `psycopg_pool`을 선택한다.

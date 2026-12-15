@@ -212,9 +212,11 @@ export async function getHealth(): Promise<Health> {
 export async function getDashboardPage({
   category,
   cursor,
+  signal,
 }: {
   category?: string;
   cursor?: string | null;
+  signal?: AbortSignal;
 } = {}): Promise<DashboardPage> {
   const params = new URLSearchParams({ limit: "100" });
   if (category) params.set("category", category);
@@ -222,6 +224,7 @@ export async function getDashboardPage({
   const response = await fetch("/api/v1/dashboard/indicators?" + params, {
     credentials: "same-origin",
     cache: "no-store",
+    signal,
   });
   if (!response.ok) throw new Error("대시보드 API에 연결할 수 없습니다.");
   return (await response.json()) as DashboardPage;

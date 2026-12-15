@@ -1,5 +1,7 @@
 # Phase 2 운영 환경 통합
 
+> 최신 일정 결정(2026-12-15): 현 WSL/Docker 시계 및 시간 의존 성능·최적화는 [최종 개발 종료 전 필수 Linux 검증](../development/PHASE_02_DEFERRED_FINAL_VALIDATION.md)으로 이관(사용자 승인). 나머지 개발 진행 가능, 운영 검증 통과 또는 시간/PIT 보호 완화가 아니다. Pool NO-GO/default false 및 모든 운영 권한 gate 유지.
+
 ## 선택적 BFF Connection Pool (2026-12-14)
 
 사용자가 도입을 승인한 목적은 Linux 실제 격리 시험에서 확인한 반복 신규 TCP/DB 연결 비용과 자원 소비 감소이다. 앞선 시험용 A/B의 물리 연결 1,514→88회(−94.19%), Snapshot p95 −21.4%, History p95 −32.4%는 유망하지만 Pool의 DB CONNECT revoke-only 결함도 확인했다. 공식 라이브러리를 통한 제한적 구현과 독립 검증은 [ADR-011](../tech-stack/bff-connection-pool.md)을 따른다. Windows 포트 설정을 수정하거나 AdGuard를 비활성화하는 기능은 아니다.

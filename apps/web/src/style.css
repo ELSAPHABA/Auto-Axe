@@ -488,6 +488,58 @@ a {
   gap: 7px;
   margin: 0 0 23px;
 }
+.catalog-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+.catalog-controls label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  color: #b5cbdc;
+  font-size: 12px;
+  min-width: 0;
+}
+.catalog-controls input,
+.catalog-controls select {
+  max-width: 100%;
+  min-width: 0;
+  color: #e1f0ff;
+  background: #17283e;
+  border: 1px solid #3c5675;
+  border-radius: 7px;
+  padding: 9px;
+  font: inherit;
+}
+.catalog-card {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+.catalog-card .indicator-card {
+  flex: 1;
+}
+.catalog-favorite {
+  align-self: flex-end;
+  border: 1px solid #3c5675;
+  background: #17283e;
+  color: #bad9ff;
+  border-radius: 7px;
+  padding: 5px 9px;
+  font-size: 11px;
+}
+.catalog-favorite span {
+  margin-right: 6px;
+}
+.catalog-favorite[aria-pressed="true"],
+.catalog-controls button[aria-pressed="true"] {
+  border-color: #f3c98a;
+  color: #f3c98a;
+}
 .outline-button {
   display: inline-flex;
   align-items: center;

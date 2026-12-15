@@ -10,6 +10,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router";
 import { afterEach, expect, test, vi } from "vitest";
 import { App } from "./App";
+import { useUi } from "./store";
 
 const fake = [
   {
@@ -425,7 +426,9 @@ function setup(
                                           "category=sentiment",
                                         )
                                         ? [fake[0]]
-                                        : fake.slice(1)
+                                        : String(url).includes("cursor=")
+                                          ? [fake[0]]
+                                          : fake.slice(1)
                                       : oilHistory
                                         ? [
                                             ...fake,
@@ -443,8 +446,9 @@ function setup(
                                     meta: {
                                       next_cursor:
                                         paginated &&
-                                        !String(url).includes("category=")
-                                          ? "next-fixture-page"
+                                        !String(url).includes("category=") &&
+                                        !String(url).includes("cursor=")
+                                          ? fake[3]!.indicator_id
                                           : null,
                                       environment: "fixture",
                                       schema_version: 1,
@@ -487,6 +491,7 @@ function setup(
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  useUi.setState({ favoriteIndicatorIds: [] });
 });
 
 test("Phase 2 home marks synthetic and missing sources accurately", async () => {
@@ -658,6 +663,70 @@ test("home DOUGHCON is independent of the general catalog cursor", async () => {
     screen.getByRole("button", { name: "지표 더 가져오기" }),
   ).toBeVisible();
   expect(screen.getAllByRole("article", { name: "DOUGHCON" })).toHaveLength(1);
+});
+
+test("catalog search includes the second page and keeps missing values unverified", async () => {
+  setup(false, false, undefined, false, false, false, true);
+  fireEvent.click(screen.getByRole("link", { name: "전체 지표" }));
+  expect(await screen.findByRole("article", { name: "BTCUSDT" })).toBeVisible();
+  expect(screen.getByRole("button", { name: "더 보기" })).toBeVisible();
+  const search = screen.getByRole("searchbox", { name: "지표 검색" });
+  fireEvent.change(search, { target: { value: "ｐｉｚｚｉｎｔ" } });
+  const card = await screen.findByRole("article", { name: "DOUGHCON" });
+  expect(card).toBeVisible();
+  expect(within(card).queryByText("5")).not.toBeInTheDocument();
+  expect(
+    screen.queryByRole("article", { name: "BTCUSDT" }),
+  ).not.toBeInTheDocument();
+  expect(screen.getByText("검색 결과 1개")).toBeVisible();
+  expect(
+    screen.queryByRole("button", { name: "더 보기" }),
+  ).not.toBeInTheDocument();
+  fireEvent.change(search, { target: { value: "no-such-indicator" } });
+  expect(screen.getByText(/조건에 맞는 지표가 없습니다/)).toBeVisible();
+});
+
+test("catalog sorting and favorites work across pages and route changes", async () => {
+  setup(false, false, undefined, false, false, false, true);
+  fireEvent.click(screen.getByRole("link", { name: "전체 지표" }));
+  const favorite = await screen.findByRole("button", {
+    name: "BTCUSDT 즐겨찾기",
+  });
+  expect(favorite).toHaveAttribute("aria-pressed", "false");
+  fireEvent.click(favorite);
+  expect(favorite).toHaveAttribute("aria-pressed", "true");
+  fireEvent.change(screen.getByRole("combobox", { name: "정렬" }), {
+    target: { value: "name-desc" },
+  });
+  const cards = await screen.findAllByRole("article");
+  // Wait for all pages rather than the previous partial catalog.
+  expect(await screen.findByText("검색 결과 4개")).toBeVisible();
+  const names = screen
+    .getAllByRole("article")
+    .map((card) => card.getAttribute("aria-label")!);
+  expect(names).toEqual(
+    [...names].sort((a, b) =>
+      new Intl.Collator("ko", {
+        sensitivity: "base",
+        numeric: true,
+      }).compare(b, a),
+    ),
+  );
+  expect(cards.length).toBeGreaterThan(0);
+  fireEvent.click(screen.getByRole("button", { name: "즐겨찾기만" }));
+  expect(screen.getByText("검색 결과 1개")).toBeVisible();
+  expect(screen.getByRole("article", { name: "BTCUSDT" })).toBeVisible();
+  expect(
+    screen.queryByRole("article", { name: "DOUGHCON" }),
+  ).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("link", { name: "시장 대시보드" }));
+  fireEvent.click(screen.getByRole("link", { name: "전체 지표" }));
+  const retained = await screen.findByRole("button", {
+    name: "BTCUSDT 즐겨찾기",
+  });
+  expect(retained).toHaveAttribute("aria-pressed", "true");
+  fireEvent.click(retained);
+  expect(retained).toHaveAttribute("aria-pressed", "false");
 });
 
 test.each([true, false])(

@@ -19,6 +19,8 @@
 
 실측·검증은 별도 작업이다. PR CI는 합성/허용 fixture만 사용하고 real broker credential 없음. 외부 실시간 피드/모의 계좌 검증은 환경과 권한 확인 후 opt-in. 실제 사용자/계좌 데이터 fixture 금지.
 
+2026-12-15 사용자 승인: 현재 WSL/Docker 시계 장애와 이에 의존하는 R15 성능/최적화는 나머지 개발의 선행조건에서 이관한다. [P2-DEFER-01~06](../development/PHASE_02_DEFERRED_FINAL_VALIDATION.md)을 별도 적격 Linux에서 Phase 7 및 전체 개발 종료 전 필수 검증으로 수행한다. 기존 실패, 안전장치와 수용 기준, 기타 FR/SEC·운영 승인 gate는 유지; 시계 오차를 감안한 개발은 검증 통과가 아니다.
+
 Phase 2 R15 선택적 BFF pool의 검증은 [ADR](./bff-connection-pool.md) §5를 적용한다. direct 기본 회귀와 실제 PostgreSQL 17의 role CONNECT-only/NOLOGIN/expiry/termination, application-session revoke, source permission/PIT, reset/rollback, queue·timeout, restart/credential rotation 및 SSE terminal/EOF/recovery를 비교한다. 정식 라이브러리·guard/reset을 포함한 동일 Linux 부하 반복 비교, 현재 역할별 2/4 budget과 장시간 soak는 별도 성능 근거다(8은 이전 prototype 값이며 현재 설정 상한4를 초과하는 옵션은 별도 설계 승인 필요). 기존 prototype의 CONNECT-only direct503/pool200 실패를 운영 통과로 분류하지 않는다. Phase 2 기존 exit gate·운영 권한·LIVE를 대체하지 않는다.
 
 ## 2. 개발 단계 및 완료 기준

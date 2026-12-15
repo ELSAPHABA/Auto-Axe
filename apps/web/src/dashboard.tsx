@@ -25,6 +25,11 @@ import {
 import { useUi, type RatioKind } from "./store";
 import { selectVix } from "./vix-selection";
 import { MANUAL_LABELS, ManualReferencePanel } from "./manual-reference";
+import {
+  filterIndicatorCatalog,
+  getCompleteIndicatorCatalog,
+  type CatalogOrder,
+} from "./indicator-catalog";
 
 const FixtureChart = lazy(() =>
   import("./fixture-chart").then((item) => ({ default: item.FixtureChart })),
@@ -61,12 +66,13 @@ const RATIO_LABELS: Record<RatioKind, string> = {
   taker_volume: "Taker 매수·매도 거래량",
 };
 
-function useDashboard(category?: string) {
+function useDashboard(category?: string, enabled = true) {
   return useInfiniteQuery({
     queryKey: ["dashboard", "fixture", category ?? "all"],
     initialPageParam: null as string | null,
-    queryFn: ({ pageParam }) =>
-      getDashboardPage({ category, cursor: pageParam }),
+    queryFn: ({ pageParam, signal }) =>
+      getDashboardPage({ category, cursor: pageParam, signal }),
+    enabled,
     getNextPageParam: (last) => last.meta.next_cursor,
     retry: false,
     staleTime: 10_000,
@@ -1112,8 +1118,40 @@ export function DashboardHome() {
 
 export function IndicatorsPage() {
   const [category, setCategory] = useState<string | undefined>();
-  const dashboard = useDashboard(category);
-  const data = dashboard.data?.pages.flatMap((p) => p.data) ?? [];
+  const [search, setSearch] = useState("");
+  const [order, setOrder] = useState<CatalogOrder>("registry");
+  const [favoritesOnly, setFavoritesOnly] = useState(false);
+  const favorites = useUi((state) => state.favoriteIndicatorIds);
+  const toggleFavorite = useUi((state) => state.toggleFavoriteIndicator);
+  const complete = !!search.trim() || order !== "registry" || favoritesOnly;
+  const queryClient = useQueryClient();
+  useEffect(() => {
+    if (!complete)
+      void queryClient.cancelQueries({
+        queryKey: ["dashboard", "complete-catalog", category ?? "all"],
+        exact: true,
+      });
+  }, [complete, category, queryClient]);
+  const dashboard = useDashboard(category, !complete);
+  const catalog = useQuery({
+    queryKey: ["dashboard", "complete-catalog", category ?? "all"],
+    queryFn: ({ signal }) => getCompleteIndicatorCatalog(category, signal),
+    enabled: complete,
+    retry: false,
+    staleTime: 10_000,
+  });
+  const active = complete ? catalog : dashboard;
+  const data = active.isError
+    ? []
+    : complete
+      ? filterIndicatorCatalog(
+          catalog.data ?? [],
+          search,
+          order,
+          favoritesOnly,
+          favorites,
+        )
+      : (dashboard.data?.pages.flatMap((p) => p.data) ?? []);
   return (
     <div className="dashboard-view">
       <div className="page-heading">
@@ -1126,6 +1164,7 @@ export function IndicatorsPage() {
       <div className="category-list" role="group" aria-label="지표 카테고리">
         <button
           className={!category ? "selected" : ""}
+          aria-pressed={!category}
           onClick={() => setCategory(undefined)}
         >
           전체
@@ -1133,6 +1172,7 @@ export function IndicatorsPage() {
         {CATEGORIES.map(({ id, title }) => (
           <button
             className={category === id ? "selected" : ""}
+            aria-pressed={category === id}
             key={id}
             onClick={() => setCategory(id)}
           >
@@ -1140,20 +1180,90 @@ export function IndicatorsPage() {
           </button>
         ))}
       </div>
-      {dashboard.isError && (
+      <div
+        className="catalog-controls"
+        role="group"
+        aria-label="지표 탐색 조건"
+      >
+        <label>
+          지표 검색
+          <input
+            type="search"
+            value={search}
+            maxLength={100}
+            placeholder="이름, ID, 공급원, 단위"
+            onChange={(event) => setSearch(event.target.value)}
+          />
+        </label>
+        <label>
+          정렬
+          <select
+            value={order}
+            onChange={(event) => setOrder(event.target.value as CatalogOrder)}
+          >
+            <option value="registry">기본 순서</option>
+            <option value="name-asc">이름 오름차순</option>
+            <option value="name-desc">이름 내림차순</option>
+          </select>
+        </label>
+        <button
+          type="button"
+          className="outline-button"
+          aria-pressed={favoritesOnly}
+          onClick={() => setFavoritesOnly(!favoritesOnly)}
+        >
+          즐겨찾기만
+        </button>
+        <span className="indicator-note">
+          즐겨찾기는 현재 탭에서만 유지됩니다.
+        </span>
+      </div>
+      {active.isError && (
         <p className="error" role="alert">
           지표 목록을 불러오지 못했습니다.
+          <button
+            className="outline-button"
+            onClick={() => void active.refetch()}
+          >
+            다시 조회
+          </button>
         </p>
       )}
-      {dashboard.isPending && <p role="status">데이터 조회 중...</p>}
+      {active.isPending && (
+        <p role="status">
+          {complete ? "전체 목록 조회 중..." : "데이터 조회 중..."}
+        </p>
+      )}
+      {!active.isError && !active.isPending && (
+        <p role="status" className="indicator-note">
+          {complete ? "검색 결과" : "불러온 지표"} {data.length}개
+          {!complete && dashboard.hasNextPage && " · 추가 페이지 있음"}
+          {data.length === 0 && " · 조건에 맞는 지표가 없습니다."}
+        </p>
+      )}
       <div className="indicator-grid">
         {data.map((row) => (
-          <IndicatorCard key={row.indicator_id} row={row} />
+          <div className="catalog-card" key={row.indicator_id}>
+            <button
+              type="button"
+              className="catalog-favorite"
+              aria-label={row.label + " 즐겨찾기"}
+              aria-pressed={favorites.includes(row.indicator_id)}
+              onClick={() => toggleFavorite(row.indicator_id)}
+            >
+              <span aria-hidden="true">
+                {favorites.includes(row.indicator_id) ? "★" : "☆"}
+              </span>
+              즐겨찾기
+            </button>
+            <IndicatorCard row={row} />
+          </div>
         ))}
       </div>
-      {dashboard.hasNextPage && (
+      {!complete && !dashboard.isError && dashboard.hasNextPage && (
         <button
           className="outline-button"
+          disabled={dashboard.isFetchingNextPage}
           onClick={() => {
             void dashboard.fetchNextPage();
           }}
