@@ -5,8 +5,9 @@ images are used. Two fresh databases, same source/migrations and workload.
 Default mode preserves the test-only prototype (NOT psycopg_pool). Explicit
 --official uses the real application lifespan and official BffPool at max4.
 --profile additionally instruments the same workload in direct/max4/max2 order.
---balanced repeats the uninstrumented official comparison in ABBA order,
-with unique fresh fixtures and numbered, complete aggregate output per arm.
+--balanced repeats the official comparison in ABBA order, without stage
+profiling, with a fail-closed independent clock guard in every arm, unique
+fresh fixtures and numbered, complete aggregate output per arm.
 The older local runner image uses a hash-verified locked pure-Python wheel on
 its read-only PYTHONPATH; neither mode is a fresh production image build.
 """
@@ -39,16 +40,58 @@ SEED = 420
 DURATION = 60
 POOL_LIMIT = 8
 WHEEL = Path(".venv/r15-pool-fixture/psycopg_pool-3.3.4-py3-none-any.whl")
+EMIT_LOCK = Lock()
 
 
 def emit(label, value):
-    print(label + " " + json.dumps(value, sort_keys=True), flush=True)
+    with EMIT_LOCK:
+        print(label + " " + json.dumps(value, sort_keys=True), flush=True)
 
 
 def docker(*args, **kwargs):
     return subprocess.run(
         ["docker", *args], check=True, timeout=kwargs.pop("timeout", 30), **kwargs
     )
+
+
+def verify_balanced_clock_output(stdout, arm, index):
+    prefix = "R15_POOL_CLOCK "
+    reports = [
+        json.loads(line[len(prefix) :]) for line in stdout.splitlines() if line.startswith(prefix)
+    ]
+    assert len(reports) == 1, "balanced arm must emit exactly one final clock report"
+    report = reports[0]
+    assert report["arm"] == arm and report["index"] == index
+    assert report["status"] == "relative_clock_passed"
+    assert report["absolute_utc_verified"] is False and report["failure"] is None
+    assert report["rate_windows"] >= 1 and report["workload"] is not None
+    assert not any(line.startswith("R15_POOL_CLOCK_FAULT ") for line in stdout.splitlines())
+    prefix = "R15_POOL_RESULT "
+    results = [
+        json.loads(line[len(prefix) :]) for line in stdout.splitlines() if line.startswith(prefix)
+    ]
+    assert len(results) == 1 and results[0]["passed"] is True
+    assert results[0]["arm"] == arm and results[0]["mode"] == "official"
+
+
+def run_balanced_worker(*args, arm, index, **kwargs):
+    # Preserve complete numeric output, including a first fault emitted before
+    # a potentially slow cleanup. subprocess supplies partial bytes on timeout.
+    def relay(value, stream):
+        if value:
+            if isinstance(value, bytes):
+                value = value.decode("utf-8", errors="replace")
+            print(value, end="" if value.endswith("\n") else "\n", file=stream, flush=True)
+
+    try:
+        result = docker(*args, capture_output=True, encoding="utf-8", errors="replace", **kwargs)
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+        relay(exc.stdout, sys.stdout)
+        relay(exc.stderr, sys.stderr)
+        raise
+    relay(result.stdout, sys.stdout)
+    relay(result.stderr, sys.stderr)
+    verify_balanced_clock_output(result.stdout, arm, index)
 
 
 def verified_wheel():
@@ -158,7 +201,7 @@ def host(official=False, profile=False, balanced=False):
                     assert time.monotonic() < deadline, "PG startup deadline"
                     time.sleep(0.5)
                 assert docker("port", pg_name, capture_output=True, text=True).stdout.strip() == ""
-                docker(
+                runner_args = (
                     "run",
                     "--rm",
                     "--pull",
@@ -177,18 +220,28 @@ def host(official=False, profile=False, balanced=False):
                     "POSTGRES_PASSWORD",
                     "-e",
                     "AUTOAXE_R15_LINUX_POOL=1",
+                    *(["-e", f"AUTOAXE_R15_BALANCED_INDEX={index}"] if balanced else []),
                     "--entrypoint",
                     "/app/.venv/bin/python",
                     IMAGE,
                     "/fixture/backend/tests/r15_linux_pool_benchmark.py",
                     "--worker",
                     arm,
-                    *(["--profile"] if profile else ["--official"] if official else []),
-                    env=env,
-                    timeout=180,
+                    *(
+                        ["--balanced-worker"]
+                        if balanced
+                        else ["--profile"]
+                        if profile
+                        else ["--official"]
+                        if official
+                        else []
+                    ),
                 )
                 if balanced:
+                    run_balanced_worker(*runner_args, arm=arm, index=index, env=env, timeout=180)
                     emit("R15_POOL_ARM_EXIT", {"arm": arm, "index": index, "exit_code": 0})
+                else:
+                    docker(*runner_args, env=env, timeout=180)
             except BaseException as exc:
                 if balanced:
                     emit(
@@ -304,7 +357,7 @@ class PrototypePool:
                 self.slots.release()
 
 
-async def worker(arm, official=False, profile=False):
+async def worker(arm, official=False, profile=False, clock_guard=None):
     # Imports only inside the isolated Linux runner; host does not need them.
     import httpx
     import psycopg
@@ -369,6 +422,8 @@ async def worker(arm, official=False, profile=False):
         os.environ["AUTOAXE_BFF_POOL_ACQUIRE_TIMEOUT"] = "2"
 
     def clock(conn):
+        if clock_guard is not None:
+            clock_guard.check()
         return min(datetime.now(UTC), conn.execute("SELECT clock_timestamp()").fetchone()[0])
 
     with psycopg.connect(admin, dbname="autoaxe_market") as conn:
@@ -416,6 +471,8 @@ async def worker(arm, official=False, profile=False):
             with psycopg.connect(market) as conn:
                 receipt = clock(conn)
                 for n in range(70):
+                    if clock_guard is not None:
+                        clock_guard.check()
                     event = month + (end - month) * (n + 1) / 71
                     assert ingest(
                         conn,
@@ -790,6 +847,8 @@ async def worker(arm, official=False, profile=False):
                 assert await event(lines) == ("ready", METADATA)
                 streams.append(lines)
             assert (await clients[8].get(PATH + "stream")).status_code == 503
+            if clock_guard is not None:
+                await clock_guard.begin_workload()
             began = time.monotonic()
             deadline = began + DURATION
             async with asyncio.timeout(90):
@@ -803,6 +862,8 @@ async def worker(arm, official=False, profile=False):
                     await writes
                     await asyncio.gather(*reads)
                     workload = time.monotonic() - began
+                    if clock_guard is not None:
+                        await clock_guard.end_workload()
             drain = time.monotonic() - began - workload
             heads = {sid: SEED + len(rows) for sid, rows in committed.items()}
             assert all(len(rows) >= 3 for rows in committed.values())
@@ -1024,10 +1085,26 @@ if __name__ == "__main__":
     if os.getenv("AUTOAXE_R15_LINUX_POOL") != "1":
         raise SystemExit("explicit AUTOAXE_R15_LINUX_POOL=1 required")
     if len(sys.argv) in (3, 4) and sys.argv[1] == "--worker":
-        assert len(sys.argv) == 3 or sys.argv[3] in ("--official", "--profile")
-        asyncio.run(
-            worker(sys.argv[2], official=len(sys.argv) == 4, profile="--profile" in sys.argv)
-        )
+        assert len(sys.argv) == 3 or sys.argv[3] in ("--official", "--profile", "--balanced-worker")
+        if "--balanced-worker" in sys.argv:
+            from r15_clock_monitor import run_monitored
+
+            arm = sys.argv[2]
+            index = int(os.environ["AUTOAXE_R15_BALANCED_INDEX"])
+            assert 1 <= index <= 4 and ("direct", "pooled", "pooled", "direct")[index - 1] == arm
+            asyncio.run(
+                run_monitored(
+                    lambda guard: worker(arm, official=True, clock_guard=guard),
+                    lambda report: emit("R15_POOL_CLOCK", {"arm": arm, "index": index, **report}),
+                    emit_fault=lambda fault: emit(
+                        "R15_POOL_CLOCK_FAULT", {"arm": arm, "index": index, **fault}
+                    ),
+                )
+            )
+        else:
+            asyncio.run(
+                worker(sys.argv[2], official=len(sys.argv) == 4, profile="--profile" in sys.argv)
+            )
     elif sys.argv[1:] == ["--profile"]:
         host(official=True, profile=True)
     elif sys.argv[1:] == ["--official"]:

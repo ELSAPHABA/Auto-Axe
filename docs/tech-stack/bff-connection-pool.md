@@ -177,3 +177,18 @@ session72822 exit0, 각 arm 기존 data/permission/PIT/ledger/SSE 및 CONNECT-on
 완료된 arm의 각 API n240, 양 role CONNECT-only 실제503/terminal EOF/복원200, session revoke401 및 원장/PIT/reset/lifespan 검증은 통과. 1→2의 물리 연결94.67% 감소 및 p95 개선 관측에도 불구하고 4번째 arm에서 두 writer가 실제 `future availability`로 중단되어 두 번째 정상 비교쌍이 없다. 실패 arm의 partial p95를 평균하거나 prior p95 gate 실패를 지우지 않는다. 실행 중 시계 계측을 하지 않아 완료된 arm의 지연 수치도 시계 변동에서 자유롭다고 보장할 수 없다.
 
 후속 read-only60초 probe에서 Windows 상대 시계 pass, WSL/Docker 동시 계열 rate+1.49% 및 wall step0.502초 fail. W32Time 현재 Stopped, WSL NTP active/Hyper-V sync 및 주기적 clock-change 기록은 구체적 clock writer 확정이 아니다. 10초 사전 probe로 주기적 이상을 탐지하지 못했다. 운영 timestamp/품질 검사/timeout/guard/reset 변경 금지. 재시험 전 최소60초(권장120초) 각 실제 환경 상대 시계 검사와 host UTC 동기화 확인, 기존 R14 독립 RAW/UTC/monotonic 시험 중 monitor의 test-only 적용을 먼저 검토한다. 환경 시간 설정 조정은 별도 승인과 복구 계획 필요. 실패 환경에서 동일 부하 반복 금지. **Pool NO-GO, default direct, 실험 max4 유지**. [세부 증거 및 실패 로그](../../.ai-context/phases/phase-02/2026-12-15-P2-R15-balanced-pool.md).
+
+## 10. 시계 감시 적용 ABBA 진단 완료 (2026-12-15)
+
+AdGuard 서비스 OFF/ON에서 각각 180초 상대 시계 진단 모두 통과, ON에서 문제 재현되지 않아 활성 유지. Windows Time Stopped 상태에서 기존 NTP peer read-only 조회 5개 응답 약−44ms, WSL NTP 정상 보고, Docker-Windows timestamp bracket 확인. 독립적인 지속 절대 UTC 보증은 아님. `--balanced`는 기존 app/DB/guard/reset/60초 workload 그대로 두고 각 arm에 전용 약0.1초 RAW/mono/UTC sampler, sticky first fault, 5초 sample gap/2초 async boundary, 실제 workload span/rate 검사, watchdog 및 indexed final report를 추가한다. 프로세스 성공·기능 성공·시계 성공이 모두 있어야 다음 arm으로 진행한다. 다른 기존 모드는 유지. 33 tests 및 실제 Linux normal/injected smoke 통과(오류 주입은 기대 실패/정리 확인). 별도 runtime 변경 없음.
+
+| 지표 | Direct1 | Pool2 max4 | Pool3 max4 | Direct4 |
+|---|---:|---:|---:|---:|
+| 물리 연결(Writer 포함) | 1514 | 80 | 80 | 1518 |
+| Snapshot p95 ms | 482.626 | 339.219 | 320.166 | 370.911 |
+| History p95 ms | 434.537 | 328.232 | 283.191 | 367.686 |
+| REST/commits/SSE | 480/72/576 | 480/72/576 | 480/72/576 | 480/72/576 |
+| clock checks / max step ms | 1018/0.046 | 971/0.017 | 973/0.005 | 973/0.003 |
+| 종료 permits/DB | 8/0 | 8/0 | 8/0 | 8/0 |
+
+실제 session37354 전체 exit0, all4 clock/functional pass. 순·역 짝 비교 p95 Snapshot −29.714/−13.681%, History −24.464/−22.980%, 물리 연결 −94.716/−94.730%. 이번 제한된 진단에서 제안 성능 기준 충족. 고정 8 REST/s, 표본 동시 DB peak9/11/11/9, writer 및 direct 변동 존재; throughput/SLA/통계적 인과/실제 운영 수용 증거로 확대하지 않는다. 기존 실패·회귀 이력 보존. 시계 진단은 지속 절대 UTC나 subthreshold/표본 사이의 이상을 보증하지 않으며 동기 SQL/to_thread 취소는 즉시 완료되지 않을 수 있다. **max4 실험 유지, default direct, 운영 NO-GO**. 현 증거로 guard batching은 즉시 필요하지 않아 보류; 실제 PG cancellation/held lease close, restart/TCP fault, rotation, 더 긴 monitored workload, rebuilt image/CI/보안·운영 검증 우선. [세부 증거](../../.ai-context/phases/phase-02/2026-12-15-P2-R15-monitored-balanced.md).
