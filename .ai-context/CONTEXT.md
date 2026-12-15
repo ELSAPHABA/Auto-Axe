@@ -1,5 +1,9 @@
 # Auto-Axe operational context — authoritative re-entry index
 
+## CURRENT FOLLOW-UP — 2026-12-15 16:06 KST, user re-enabled AdGuard
+
+- User re-enabled AdGuard, requested continuation max2 subagents. [Evidence](phases/phase-02/2026-12-15-P2-R15-adguard-clock-on.md). Entry clean `e4409ab` ahead2/origin `ed0f1ed`; prior push pending. Reused worker2, browser wake timeout, prime verified actual results; second wake requested, no new agent. AdGuard Service/driver Running, Adguard/AdguardSvc/BrowserExtensionHost present, W32Time Stopped, WSL timesyncd active/enabled NTP synced/hyperv clocksource, pre/post state consistent. Same near-concurrent180s/181 sample existing probe ON all exit0: Windows14192 +0.000948%/0.015526s, WSL72244 +0.000004%/0.000001s, Docker90628 +0.000002%/0.000003s. Prior confirmed OFF also all pass; ON does not reproduce guest clock anomaly, simple deterministic AdGuard service causation weakened, intermittent/driver/network effect not excluded. Morning service state unverified, no absolute UTC verification. No need to immediately disable again merely because both pass; keep ON user state, no host changes, all probe fixtures removed, original services preserved. No fresh ABBA/p95 acceptance, Phase2 VALIDATION_PENDING/Pool NO-GO. Next test-only in-run monitor and independent UTC/stable environment before full comparison, capture recurrence before changes; any host sync mutation separate approval. TS-02-146.
+
 ## CURRENT FOLLOW-UP — 2026-12-15 15:55 KST, user-disabled AdGuard clock probe
 
 - Publication: docs commit `ad0d58f`; ordinary noninteractive push1810 exit128 credential prompt unavailable. Local follow-up records blocker, no new remote CI; prior remote `ed0f1ed` still requires actual verification at re-entry. No credentials change or forced/alternate push.
