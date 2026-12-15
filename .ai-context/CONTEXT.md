@@ -1,5 +1,9 @@
 # Auto-Axe operational context — authoritative re-entry handoff
 
+## LATEST USER DIRECTION — Phase2 pause / Phase3 resume (2026-12-16 KST)
+
+- User explicitly approves documenting Phase2 in detail then prioritizing Phase3, max2 agents. Supersedes earlier Phase2-only/no-Phase3 instructions for development order, not safety/acceptance gates. [Frozen Phase2 pause and dependency handoff](../docs/development/PHASE_02_PAUSE_20261216.md), base clean actual main `7b583a858f8b360539974c354f659dc008a86632`. Phase2 VALIDATION_PENDING/R15 OPEN/development paused, all R15 and DEFER01–06 residual gates preserved; Phase3 resume Session94 after documentation, DRY_RUN/intent-only, Direct default/Pool NO-GO/LIVE OFF. Only Phase2 defects directly blocking Phase3 may be selectively repaired; no actual provider/operating grants or deployment. Phase3 latest historic Session93 and Dec8 audit, TS-03-89 corrected c53e211/#157. Current exact CI49605617142 in_progress at pause check. No Phase3 completion inference.
+
 ## LATEST DEVELOPMENT — 2026-12-16 R15 drain / REST disconnect / post-run evidence
 
 - User explicitly resumes development with max2 workers; “윈도우 환경 고유의 문제일 경우 운용 전 최종 테스트로 연기하고 진행해 주세요.” Supersedes prior assessment/save-only scope for this operation. Existing Windows-native TLS/transport/RSS failures preserved, platform-specific follow-up under DEFER04 before operation; don't assert unproven Windows root cause or defer non-Windows defects. Entry clean local/origin/remote `e244dbb2e5a3e457f8588f7413fd0a82ae3f57b9`, exact #213/#214 success. Exactly two workers run299ab0a6-90c1-4731-b518-9c317086fd54, both completed; prime owns integration. [Detailed actual red/green, commands, decisions, failures, restrictions](phases/phase-02/2026-12-16-P2-R15-drain-postrun-evidence.md).
