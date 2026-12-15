@@ -1,5 +1,9 @@
 # Phase 2 트러블슈팅
 
+## TS-02-160 — authorized timesyncd stop/start comparison fails (2026-12-15)
+
+- User approved WSL Ubuntu timesyncd temporary stop/start only. Actual session7003 complete/exit0 (collection/restoration, not clock pass); A/B/A2 each90s mono−3.082/−2.551/−3.916%, max wall step1.225/1.543/1.569s. B inactive/dead/MainPID0/enabled, implicit Hyper-V Y, tick changes9676→10786us while inactive, Docker B common jump1.543221s matching within0.678us. Windows300s relative pass, all guest traces fail rolling and original limits. Active/running/enabled restored PID9466, host/AdGuard and existing containers unchanged. Stopping daemon alone insufficient, exact writer unknown. New offline reviewer/109 tests pass, no workload or min4. [Detailed evidence](../../.ai-context/phases/phase-02/2026-12-15-P2-R15-timesync-aba.md).
+
 ## TS-02-159 — shared WSL2 guest clock discipline anomaly (2026-12-15)
 
 - Same kernel boot ID WSL/Docker, hyperv_clocksource_tsc_page, implicit time integration and guest timesyncd active. Read-only adjtimex tick9728us nominal10000, freq−21.90ppm. Earlier Windows hardware clock event+2054.598s not proved causal. New 90s numeric trace, Windows mono−0.006122%/wall max0.015739s, WSL−3.262801%/1.099088s, Docker−3.163983%/1.099087s. Matching guest steps at19:24:45 and19:25:19, BOOTTIME−MONO <3us net, variable nominal10s block rates. Strong shared adjusted-clock anomaly, time writer unproved, no AdGuard attribution. Trace process exit0 not qualification. 37 focused tests/Ruff pass; no host changes or Pool workload. [Evidence and proposed controlled next step](../../.ai-context/phases/phase-02/2026-12-15-P2-R15-guest-clock-discipline.md).
