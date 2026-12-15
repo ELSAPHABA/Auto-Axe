@@ -1,8 +1,9 @@
-"""Bounded established-flow payload blackhole diagnostic (disposable PG17).
+"""Established-flow payload blackhole deadline verification (disposable PG17).
 
 The relay ACKs TCP on both sides but discards selected application bytes.
 This is NOT a packet-level network partition or a test of TCP retransmission.
-No FIN/RST is injected until explicit rescue. No production timeout changes.
+Only the selected existing flow is impaired. New flows may authenticate;
+rescue is failure containment only, never the cause of a passing response.
 """
 
 import asyncio
@@ -14,7 +15,7 @@ import time
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from threading import BoundedSemaphore
+from threading import BoundedSemaphore, Event
 
 from r15_linux_pool_benchmark import IMAGE, PG, ROOT, WHEEL, docker, emit, verified_wheel
 from r15_linux_pool_recovery import ReaderLink
@@ -25,7 +26,7 @@ META = {"schema_version": 1, "mode": "market_read"}
 ROLES = {"identity": "autoaxe_app_runtime", "market_read": "autoaxe_market_read"}
 
 
-def host():
+def host(*, lease_checks=False):
     for image in (IMAGE, PG):
         docker("image", "inspect", image, "--format", "{{.Id}} {{.Os}} {{.Architecture}}")
     emit("R15_BLACKHOLE_WHEEL", verified_wheel())
@@ -101,17 +102,18 @@ def host():
             "/app/.venv/bin/python",
             IMAGE,
             "/fixture/backend/tests/r15_linux_pool_blackhole.py",
-            "--worker",
+            "--lease-worker" if lease_checks else "--worker",
             env=env,
             timeout=150,
         )
         # Do not emit the raw PG log (which may include SQL/fixture secrets).
-        logs = docker("logs", pg_id, capture_output=True, text=True)
-        timeout_count = (logs.stdout + logs.stderr).count(
-            "canceling statement due to statement timeout"
-        )
-        assert timeout_count >= 1, "server statement timeout not corroborated"
-        emit("R15_BLACKHOLE_HOST", {"server_statement_timeout_count": timeout_count})
+        if not lease_checks:
+            logs = docker("logs", pg_id, capture_output=True, text=True)
+            timeout_count = (logs.stdout + logs.stderr).count(
+                "canceling statement due to statement timeout"
+            )
+            assert timeout_count >= 1, "server statement timeout not corroborated"
+            emit("R15_BLACKHOLE_HOST", {"server_statement_timeout_count": timeout_count})
     finally:
         subprocess.run(["docker", "rm", "-f", runner], capture_output=True, timeout=30)
         if pg_id is not None:
@@ -127,6 +129,7 @@ class BlackholeLink(ReaderLink):
         self.accepted = dict.fromkeys(("forward", "both", "response"), 0)
         self.dropped = {"up": 0, "down": 0}
         self.closed_flows = 0
+        self.fault_tasks = set()
 
     async def handle(self, incoming, downstream):
         task = asyncio.current_task()
@@ -143,7 +146,9 @@ class BlackholeLink(ReaderLink):
 
             async def pump(reader, writer, direction):
                 while data := await reader.read(65536):
-                    if self.mode == "both" or (self.mode == "response" and direction == "down"):
+                    if task in self.fault_tasks and (
+                        self.mode == "both" or (self.mode == "response" and direction == "down")
+                    ):
                         self.dropped[direction] += len(data)
                         continue
                     self.bytes += len(data)
@@ -174,6 +179,7 @@ class BlackholeLink(ReaderLink):
         assert mode in ("both", "response") and self.mode == "forward"
         assert len(self.tasks) == 1 and len(self.writers) == 2
         self.mode = mode
+        self.fault_tasks = set(self.tasks)
         self.dropped = {"up": 0, "down": 0}
         return await self.stats()
 
@@ -186,7 +192,15 @@ class BlackholeLink(ReaderLink):
             "flows": len(self.tasks),
             "sockets": len(self.writers),
             "closing": sum(w.is_closing() for w in self.writers),
+            "fault_flows": len(self.tasks & self.fault_tasks),
         }
+
+    async def restore(self):
+        # Never resume a corrupted old stream. The driver must have already
+        # closed it before the transport is restored for another fault.
+        assert not self.tasks & self.fault_tasks
+        self.mode = "forward"
+        self.fault_tasks.clear()
 
     async def rescue(self):
         # Explicit containment, not autonomous application recovery.
@@ -194,6 +208,7 @@ class BlackholeLink(ReaderLink):
         for writer in tuple(self.writers):
             self.abort(writer, True)
         self.mode = "forward"
+        self.fault_tasks.clear()
 
 
 async def worker():
@@ -389,6 +404,18 @@ async def worker():
         assert after["closed"] == before["closed"] and after["accepted"] == before["accepted"]
         assert after["flows"] == 1 and after["sockets"] == 2 and after["closing"] == 0
 
+    async def autonomous_close(before, pid):
+        async with asyncio.timeout(3):
+            while True:
+                stats = await relay.call(relay.stats())
+                if (
+                    stats["fault_flows"] == 0
+                    and stats["closed"] > before["closed"]
+                    and pid not in state("market_read")
+                ):
+                    return stats
+                await asyncio.sleep(0.02)
+
     api = create_app()
     server = uvicorn.Server(
         uvicorn.Config(
@@ -502,17 +529,19 @@ async def worker():
                     denied(await client.get(PATH + "snapshot"), 503)
                     queue_s = time.monotonic() - queued_at
                     await unrelated(invalid, old_identity, 2)
-                    await asyncio.sleep(max(0, 6.0 - (time.monotonic() - began)))
-                    elapsed = time.monotonic() - began
                     assert not terminal_task.done() and pid in state("market_read")
                     after = await relay.call(relay.stats())
                     unchanged(before, after)
                     assert after["dropped"]["up"] > 0 and after["dropped"]["down"] == 0
                     assert pool._pools["market_read"].get_stats()["pool_available"] == 0
+                    await asyncio.wait_for(asyncio.shield(terminal_task), 8)
+                    elapsed = time.monotonic() - began
+                    assert 4.5 <= elapsed <= 7.5
+                    await autonomous_close(before, pid)
                     record(
                         "established_bidirectional",
-                        deadline_met=False,
-                        pending_seconds=elapsed,
+                        deadline_met=True,
+                        terminal_seconds=elapsed,
                         queued_http_503_seconds=queue_s,
                         dropped=after["dropped"],
                         same_pid=True,
@@ -520,18 +549,18 @@ async def worker():
                         writer_committed=True,
                         revoked_401=True,
                         tcp_user_timeout_ms=3000,
+                        autonomous_discard=True,
                     )
+                    await relay.call(relay.restore())
                 finally:
-                    began = time.monotonic()
-                    await relay.call(relay.rescue())
-                    await asyncio.wait_for(asyncio.shield(terminal_task), 8)
-                    rescue_s = time.monotonic() - began
+                    if not terminal_task.done():
+                        await relay.call(relay.rescue())
+                        await asyncio.wait_for(asyncio.shield(terminal_task), 8)
             await fresh(client, 2)
             assert pid not in state("market_read") and api.state.bff_pool is pool
             record(
-                "bidirectional_explicit_rescue",
+                "bidirectional_recovery",
                 terminal_eof=True,
-                rescue_seconds=rescue_s,
                 fresh_version=2,
                 new_reader=True,
             )
@@ -571,19 +600,16 @@ async def worker():
                     assert not request.done()
                     blocker.rollback()
                     await unrelated(invalid, old_identity, 3)
-                    await asyncio.sleep(max(0, 7.0 - (time.monotonic() - began)))
-                    elapsed = time.monotonic() - began
-                    assert (
-                        not request.done()
-                        and state("market_read").get(pid) == "idle in transaction (aborted)"
-                    )
                     after = await relay.call(relay.stats())
-                    unchanged(before, after)
                     assert after["dropped"]["down"] > 0
+                    denied(await asyncio.wait_for(asyncio.shield(request), 8), 503)
+                    elapsed = time.monotonic() - began
+                    assert server_timeout_s <= elapsed <= 7.5
+                    await autonomous_close(before, pid)
                     record(
                         "established_response_loss",
-                        deadline_met=False,
-                        pending_seconds=elapsed,
+                        deadline_met=True,
+                        http_503_seconds=elapsed,
                         server_aborted_seconds=server_timeout_s,
                         server_state="idle in transaction (aborted)",
                         dropped=after["dropped"],
@@ -592,13 +618,14 @@ async def worker():
                         writer_committed=True,
                         revoked_401=True,
                         tcp_user_timeout_ms=3000,
+                        autonomous_discard=True,
                     )
+                    await relay.call(relay.restore())
                 finally:
                     blocker.rollback()
-                    began = time.monotonic()
-                    await relay.call(relay.rescue())
-                    denied(await asyncio.wait_for(asyncio.shield(request), 8), 503)
-                    rescue_s = time.monotonic() - began
+                    if not request.done():
+                        await relay.call(relay.rescue())
+                        denied(await asyncio.wait_for(asyncio.shield(request), 8), 503)
             await fresh(client, 3)
             assert pid not in state("market_read") and api.state.bff_pool is pool
             async with client.stream(
@@ -625,9 +652,8 @@ async def worker():
             assert cluster() == initial_cluster
             audit()
             record(
-                "response_loss_explicit_rescue",
+                "response_loss_recovery",
                 http_503=True,
-                rescue_seconds=rescue_s,
                 fresh_version=4,
                 exact_invalidation=True,
                 new_reader=True,
@@ -657,14 +683,223 @@ async def worker():
         "R15_BLACKHOLE_RESULT",
         {
             "diagnostic_completed": True,
-            "autonomous_deadline_passed": False,
+            "autonomous_deadline_passed": True,
             "cases": len(cases),
             "ledger": len(ids),
             "db_sessions": 0,
             "permits": 8,
             "fallback_attempts": fallback,
             "relay_tasks": len(relay.tasks),
-            "explicit_rescue_required": True,
+            "explicit_rescue_required": False,
+        },
+    )
+
+
+async def lease_worker():
+    """Real transaction/cleanup failures at the bounded driver wait boundary."""
+    import psycopg
+    import psycopg_pool
+    from psycopg.pq import TransactionStatus
+
+    import autoaxe
+    from autoaxe.infrastructure.bff_pool import IO_WAIT_SECONDS, BffPool
+    from autoaxe.infrastructure.config import Settings
+    from autoaxe.infrastructure.db_bootstrap import provision
+    from autoaxe.infrastructure.sessions import create_session, digest, revoke
+
+    assert sys.platform.startswith("linux") and not Path("/var/run/docker.sock").exists()
+    assert Path(autoaxe.__file__).resolve().is_relative_to(ROOT / "src")
+    assert psycopg.__version__ == "3.3.9"
+    assert psycopg_pool.__version__ == verified_wheel()["version"]
+    assert str(ROOT / WHEEL) in psycopg_pool.__file__
+    password = os.environ.pop("POSTGRES_PASSWORD")
+    for key in tuple(os.environ):
+        if key.startswith("AUTOAXE_"):
+            del os.environ[key]
+    os.environ.update(AUTOAXE_DISPOSABLE_DB="true", PGCONNECT_TIMEOUT="5")
+    original = psycopg.connect
+    admin = psycopg.conninfo.make_conninfo(
+        host="fixture-pg", port=5432, dbname="postgres", user="fixture_admin", password=password
+    )
+    passwords = provision(admin, ROOT / "alembic.ini")
+
+    def dsn(db, role):
+        return psycopg.conninfo.make_conninfo(
+            host="fixture-pg", port=5432, dbname=db, user=role, password=passwords[role]
+        )
+
+    direct = dsn("autoaxe_app", ROLES["identity"])
+    reader = dsn("autoaxe_market", ROLES["market_read"])
+    owner = "https://idp.example.test/realms/fixture|pool-io-lease-owner"
+    issuer = "https://idp.example.test/realms/fixture"
+    with original(admin, dbname="autoaxe_app") as conn:
+        conn.execute(
+            "INSERT INTO identity.user_grants(subject_ref,role,scopes) "
+            "VALUES (%s,'viewer','[\"indicators:read\"]'::jsonb)",
+            (owner,),
+        )
+    with original(direct) as conn:
+        now = conn.execute("SELECT clock_timestamp()").fetchone()[0]
+        sessions = [
+            create_session(conn, owner, issuer, now + timedelta(hours=1))[0] for _ in range(4)
+        ]
+    relay = BlackholeLink()
+    identity = psycopg.conninfo.make_conninfo(direct, host="127.0.0.1", port=await relay.start())
+    os.environ.update(
+        AUTOAXE_BFF_POOL_ENABLED="true",
+        AUTOAXE_BFF_POOL_MIN_SIZE="1",
+        AUTOAXE_BFF_POOL_MAX_SIZE="1",
+        AUTOAXE_BFF_POOL_MAX_WAITING="1",
+        AUTOAXE_BFF_POOL_ACQUIRE_TIMEOUT="2",
+    )
+    pool = BffPool(Settings(), identity, reader)
+    pending = []
+    release = Event()
+    cases = []
+
+    def revoked(sid):
+        with original(admin, dbname="autoaxe_app") as conn:
+            return conn.execute(
+                "SELECT revoked_at FROM identity.web_sessions WHERE session_hash=%s", (digest(sid),)
+            ).fetchone()[0]
+
+    def pids(role):
+        with original(admin) as conn:
+            return {
+                row[0]
+                for row in conn.execute(
+                    "SELECT pid FROM pg_stat_activity WHERE usename=%s", (ROLES[role],)
+                ).fetchall()
+            }
+
+    async def wait(predicate, timeout=3):
+        async with asyncio.timeout(timeout):
+            while not predicate():
+                await asyncio.sleep(0.02)
+
+    class PrimaryRollback(Exception):
+        pass
+
+    try:
+        await asyncio.to_thread(pool.open)
+        for case, sid in zip(
+            ("commit_response", "commit_request", "rollback_response", "reset_response"),
+            sessions,
+            strict=True,
+        ):
+            ready = Event()
+            release = Event()
+            detail = {"body_count": 0}
+
+            def operation(case=case, sid=sid, ready=ready, release=release, detail=detail):
+                try:
+                    with pool.lease("identity", identity) as conn:
+                        detail["conn"] = conn
+                        detail["pid"] = conn.info.backend_pid
+                        detail["body_count"] += 1
+                        revoke(conn, sid)
+                        if case == "reset_response":
+                            # Deliberately commit before injecting at reset, so
+                            # the lease's automatic commit is a local IDLE no-op.
+                            conn.execute("SET application_name='r15_reset_fixture'")
+                            conn.commit()
+                            assert conn.info.transaction_status == TransactionStatus.IDLE
+                        ready.set()
+                        assert release.wait(10), "fixture release deadline"
+                        if case == "rollback_response":
+                            raise PrimaryRollback("fixture primary")
+                except (psycopg.OperationalError, PrimaryRollback) as exc:
+                    return type(exc).__name__, str(exc)
+                raise AssertionError("faulted lease returned success")
+
+            future = asyncio.create_task(asyncio.to_thread(operation))
+            pending.append(future)
+            try:
+                await wait(ready.is_set)
+                pid = detail["pid"]
+                assert pids("identity") == {pid}
+                assert (revoked(sid) is not None) is (case == "reset_response")
+                mode = "both" if case == "commit_request" else "response"
+                before = await relay.call(relay.blackhole(mode))
+                began = time.monotonic()
+                release.set()
+                async with asyncio.timeout(3):
+                    while True:
+                        mid = await relay.call(relay.stats())
+                        if mid["dropped"]["up" if mode == "both" else "down"]:
+                            break
+                        await asyncio.sleep(0.02)
+                assert mid["fault_flows"] == 1 and mid["sockets"] == 2 and not future.done()
+                # The server committed even though the acknowledgement is lost.
+                # For request loss and rollback it must not have committed.
+                if case == "commit_response":
+                    await wait(lambda sid=sid: revoked(sid) is not None)
+                outcome = await asyncio.wait_for(asyncio.shield(future), IO_WAIT_SECONDS + 3)
+                elapsed = time.monotonic() - began
+                assert IO_WAIT_SECONDS - 0.5 <= elapsed <= IO_WAIT_SECONDS + 2
+                assert detail["conn"].closed and detail["body_count"] == 1
+                expected = {
+                    "commit_response": ("OperationalError", "BFF pool I/O deadline exceeded"),
+                    "commit_request": ("OperationalError", "BFF pool I/O deadline exceeded"),
+                    "rollback_response": ("PrimaryRollback", "fixture primary"),
+                    "reset_response": ("OperationalError", "BFF pool reset failed"),
+                }[case]
+                assert outcome == expected
+                async with asyncio.timeout(3):
+                    while True:
+                        after = await relay.call(relay.stats())
+                        if not after["fault_flows"] and pid not in pids("identity"):
+                            break
+                        await asyncio.sleep(0.02)
+                assert after["closed"] > before["closed"]
+                committed = revoked(sid) is not None
+                assert committed is (case in ("commit_response", "reset_response"))
+                await relay.call(relay.restore())
+
+                def healthy(pid=pid):
+                    with pool.lease("identity", identity) as conn:
+                        assert conn.info.backend_pid != pid
+                        assert conn.info.transaction_status == TransactionStatus.IDLE
+                        assert conn.execute("SELECT 1").fetchone() == (1,)
+
+                await asyncio.to_thread(healthy)
+                record = {
+                    "case": case,
+                    "seconds": elapsed,
+                    "committed": committed,
+                    "body_count": 1,
+                    "autonomous_discard": True,
+                    "new_pid": True,
+                    "primary_preserved": case == "rollback_response",
+                    "dropped": after["dropped"],
+                }
+                cases.append(record)
+                emit("R15_LEASE_CASE", record)
+            finally:
+                release.set()
+                if not future.done():
+                    await relay.call(relay.rescue())
+                    await asyncio.wait_for(asyncio.shield(future), 10)
+        assert [revoked(sid) is not None for sid in sessions] == [True, False, False, True]
+    finally:
+        release.set()
+        await relay.call(relay.rescue())
+        if pending:
+            await asyncio.wait_for(asyncio.gather(*pending, return_exceptions=True), 12)
+        try:
+            await asyncio.to_thread(pool.close)
+            await wait(lambda: not pids("identity") and not pids("market_read"))
+        finally:
+            await relay.close()
+    assert len(cases) == 4
+    emit(
+        "R15_LEASE_RESULT",
+        {
+            "passed": True,
+            "cases": len(cases),
+            "db_sessions": 0,
+            "relay_tasks": len(relay.tasks),
+            "explicit_rescue_required": False,
         },
     )
 
@@ -674,6 +909,10 @@ if __name__ == "__main__":
         raise SystemExit("explicit disposable fixture opt-in required")
     if sys.argv[1:] == ["--worker"]:
         asyncio.run(worker())
+    elif sys.argv[1:] == ["--lease-worker"]:
+        asyncio.run(lease_worker())
+    elif sys.argv[1:] == ["--lease-checks"]:
+        host(lease_checks=True)
     elif not sys.argv[1:]:
         host()
     else:

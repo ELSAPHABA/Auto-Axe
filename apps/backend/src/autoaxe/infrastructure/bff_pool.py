@@ -9,10 +9,12 @@ import logging
 import os
 from collections.abc import Iterator
 from contextlib import contextmanager
-from typing import Any, Literal, Self
+from typing import Any, Literal, Self, TypeVar
 
 import psycopg
+from psycopg.abc import PQGen
 from psycopg.conninfo import conninfo_to_dict
+from psycopg.errors import _WaitTimeout
 from psycopg.rows import tuple_row
 from psycopg_pool import ConnectionPool
 from starlette.exceptions import HTTPException
@@ -23,6 +25,11 @@ from autoaxe.infrastructure.market_store import MARKET_DBS
 
 Role = Literal["identity", "market_read"]
 logger = logging.getLogger(__name__)
+RV = TypeVar("RV")
+# Per driver wait, not a whole-request or checkout deadline. Leave margin
+# above the existing longest 5s SQL statement timeout. Locked psycopg 3.3.9
+# supplies wait(timeout=...) for established connections on both platforms.
+IO_WAIT_SECONDS = 6.0
 
 
 class _PoolConnection(psycopg.Connection[tuple[Any, ...]]):
@@ -34,6 +41,22 @@ class _PoolConnection(psycopg.Connection[tuple[Any, ...]]):
             return super().connect(conninfo, **kwargs)
         except Exception:
             raise psycopg.OperationalError("BFF pool connection unavailable") from None
+
+    def wait(self, gen: PQGen[RV], interval: float = 0.1, timeout: float | None = None) -> RV:
+        # Run in the caller's owning thread, under the driver's normal lock.
+        # Do not abandon an executing thread or race a cross-thread close.
+        limit = IO_WAIT_SECONDS if timeout is None else min(timeout, IO_WAIT_SECONDS)
+        try:
+            return super().wait(gen, interval=interval, timeout=limit)
+        except _WaitTimeout:
+            # The protocol/transaction (including COMMIT) may be indeterminate.
+            # Never cancel-and-reuse, drain, retry, or reset this connection.
+            self.close()
+            try:
+                gen.close()
+            except Exception:
+                logger.warning("BFF pool timed-out generator cleanup failed")
+            raise psycopg.OperationalError("BFF pool I/O deadline exceeded") from None
 
 
 def _principal(role: Role, dsn: str) -> tuple[str, str]:
@@ -114,6 +137,7 @@ class BffPool:
                 connection_class=_PoolConnection,
                 kwargs={"connect_timeout": 3, "prepare_threshold": None},
                 name=f"bff-{role}",
+                close_returns=False,
                 min_size=settings.bff_pool_min_size,
                 max_size=settings.bff_pool_max_size,
                 max_waiting=settings.bff_pool_max_waiting,
@@ -166,9 +190,10 @@ class BffPool:
                 # Keep the original request exception, even if cleanup itself
                 # fails or is interrupted. A failed rollback cannot be reset.
                 try:
-                    conn.rollback()
                     if not conn.closed:
-                        _reset(conn)
+                        conn.rollback()
+                        if not conn.closed:
+                            _reset(conn)
                 except BaseException:
                     conn.close()
                     logger.warning("BFF pool error-path cleanup failed; connection discarded")
