@@ -1,5 +1,9 @@
 # Phase 2 트러블슈팅
 
+## TS-02-157 — remote main CI secret scan failure reproduced (2026-12-15)
+
+- CI #192 run 49499854280, secret-scan job 152387250328 step3, exit1 and one finding in 20-commit range; other three jobs green. Pinned local no-network read-only gitleaks scan same range reproduced generic-api-key in pool-rotation log line20 at 9fa68a97; only safe detector/location retained, no raw match. Actual secret vs false positive unresolved; do not suppress, rerun to green, publish pending source or rewrite history. PR #4 prior CI #193 passed separate context-only range, not main remediation. [Audit and exact commands/scope](../../.ai-context/phases/phase-02/2026-12-15-reentry-evening.md).
+
 ## TS-02-156 — guard batch mixed-load adoption screen NOT MET (2026-12-15)
 
 - Test-only `--guard-profile` actual44375 exit0/all4 functional+relative clock pass, baseline/batch/batch/baseline all max4 same workload; each480REST/72commit/15 absent rollback/576SSE/240polls/8 permits/DB0, physical80. Guard median Snapshot gains53.14/50.19%, History38.32/37.96%, measured wait count p50/p95/max4→3, no raw minimum. Reader queue waits2005/1508/1695/2225ms. HTTP p95 Snapshot248.670/281.690/325.006/279.231ms(+13.28/+16.39%), History254.744/232.774/241.775/217.178ms(−8.62/+11.33%), both candidate pair screens fail. 3596 clock checks/max step0.042ms, no timed errors/bad returns; 99 focused tests/Ruff pass. Prior microdiagnostic equivalence retained; no proven causal mechanism for tail, no runtime adoption/threshold relaxation/host changes. Next unchanged-pool inventory/cadence/resource/tail diagnosis, original formal performance gate NOT MET/default direct/NO-GO/Phase2 VALIDATION_PENDING. [Evidence](../../.ai-context/phases/phase-02/2026-12-15-P2-R15-guard-profile.md).

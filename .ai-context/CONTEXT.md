@@ -1,5 +1,11 @@
 # Auto-Axe operational context — authoritative re-entry handoff
 
+## CURRENT RE-ENTRY — 2026-12-15 19시 KST
+
+- User resumed handoff/repository and Phase2 audit; prior context-only stop is superseded for this audit, not a new operating/deployment approval. [New audit](phases/phase-02/2026-12-15-reentry-evening.md) supersedes earlier entry Git/CI state; preserve all archived requirements/evidence.
+- Entry local clean main cfb1f61, actual origin/main f614531, ahead5; PR #4 context-only head 48a97f7, four files identical with local, prior PR CI #193 all four jobs green. Remote main CI #192 FAILED secret-scan (other three jobs green); local identical pinned scan reproduced generic-api-key at pool-rotation phase log line20, historical commit 9fa68a97. No secret/match disclosed, real credential vs false positive unresolved. See audit for exact refs and remediation boundary. Do not publish pending source or bypass secret check; context-only publication separate.
+- Fresh focused local tests 99 passed/1 deselected (session47890, exit0); no new full CI/DB/load/provider verification. Actual pool source unchanged, default Direct, guard batch not adopted, R15 formal performance NOT MET, Phase2 VALIDATION_PENDING. AdGuard ON/W32Time stopped, no host change. Next: securely classify CI finding, authorized Git reconciliation, unchanged pool evidence diagnosis and formal acceptance; no Session94/LIVE.
+
 ## METADATA
 
 - Repository: https://github.com/ELSAPHABA/Auto-Axe, public, default branch `main` (verified GitHub repository metadata). Local checkout `D:/HongDev/ELSAPHABA/Auto-Axe`, coding tool workdir `/elsaphaba/Auto-Axe`. Logical handoff ID `2026-12-15-context-handoff`; no verified chat/conversation UUID. Timestamp 2026-12-15 18:16 KST. Entry local HEAD `e799f45acdd190304aad1e32cc6c0964d6e3b8ae`, remote-tracking and independently fetched remote `main` `f6145310c715aea80c794148462e4cfa35e4f0ca`, clean, ahead4/behind0, no staged or unstaged changes. Remote main tree `a3db0885382ea3e1ac3a66e554ab441a4576bfde`; branch reported unprotected, but no bypass authorized.
