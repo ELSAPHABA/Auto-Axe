@@ -1,5 +1,13 @@
 # Phase 2 트러블슈팅
 
+## TS-02-163 — 공식 문서 discovery/부분 실패 및 Phase2 잔여 UI (2026-12-15)
+
+- 자동 신규 문서 발견은 고정 공식 index4개 및 정확한 URL/종류/명시 날짜·본문 근거, current grant의 양방향 중복/충돌, RSS2/DTD 금지, existing 6h reservation/permit/circuit/inbox만 사용. 잘못된 index/본문, HTTP429/403/redirect, revoke/rotation 시 저장/승격 차단. --discover one-shot 일부 실패 후 나머지 source 계속 검사하고 exit1, legacy explicit 동작 유지. 실제 PG17 합성 four-source 1/1, Fed/IR review/PIT 통과. 최신 unseen 문서 실패 시 같은 slot 우회 없음(뒤 후보 지연 가능), 실제 index layout/coverage 및 same-URL 자동 정정은 미검증/미구현. Initial Ruff I001/E501/B023 수정; ratio 제품/품질 fence, options pinned paging, available_at/proof 표시. Frontend test TS2353 ByRoleOptions exact→동일 이름 regex 수정 후 전체99/Chromium5 pass. [상세 로그](../../.ai-context/phases/phase-02/2026-12-15-P2-R15-document-discovery.md).
+
+## TS-02-164 — 기존 R15-B fixture capture/review 시각 도메인 차이 (2026-12-15)
+
+- 기존 통합 serial session40219에서 R15-A/BOJ/SEC 3 pass, R15-B 1 fail: second_rid=approve(revised), document_store.py182 PermissionDenied source permission or capture time invalid. eligible grant absent OR candidate.first_seen_at>DB clock, 최초 operand 미기록으로 원인 소급 입증 불가. 기존 Windows host capture UTC와 PG PIT/session clock 불일치 가능성. 시험에 한해 기존 DB now()를 capture clock으로 주입, 실제 inbox/eligible grant/version/capture<=DB 진단(운영 검수 guard 그대로). 동일 R15-B session70969 1 pass41.93s. Host/DB bracket DB 앞섬0.750117..0.851627s(최초 가설과 반대 부호), eligible version2 및 DB-capture+0.229533..4.533774s. 시각 차이는 재시험에서 실제 측정했으나 최초 실패 원인이나 절대 UTC/장시간 안정성을 증명하지 않는다. 기존 실패 보존, runtime/host 시계 변경 없음, 이관6개 유지. [증거 및 명령](../../.ai-context/phases/phase-02/2026-12-15-P2-R15-document-discovery.md).
+
 ## TS-02-162 — History 페이지 권한 오류 및 sparse 필터 처리 (2026-12-15)
 
 - 기존 상세 화면은 최신200건만 가져와 기간을 필터링하여 과거 구간 누락. FR-006 서버 기간/품질/커서 조회 도입. 최신 PIT-visible revision 이전에 필터링하면 과거 유효 개정이 재등장하는 위험, 시각 기준만 고정하면 late commit 누출 위험 때문에 최신 revision 이후 filter와 committed series_version watermark를 결합. 품질은 Python 기존 display policy를 재사용하고 최대1000 후보 소비 기준 continuation(빈 페이지 포함). 초기 review에서 PermissionDenied가 ValueError 하위 클래스여서 신규 inner catch가 권한 거부를400으로 바꾸는 결함 확인: 명시 재전파 후 실제 PG17의 nonowner/revoke403, session401, rotation400 검증. 초기 Ruff E501 2건 SQL 줄 분리 수정. [상세](../../.ai-context/phases/phase-02/2026-12-15-P2-R15-history-pagination.md). 실제 부하·시간 신뢰성/Pool 최적화는 이관 유지.

@@ -1,5 +1,22 @@
 # Phase 2 최종 검수 — P2-R15 (2026-12-12 KST)
 
+**2026-12-15 최신 후속 — 공식 문서 자동 탐색·잔여 UI:** FR-211/303/305/306 네 공식 index opt-in, 기존 explicit/BOJ/SEC 및 독립 review/PIT 유지. 실제 격리 PG17 합성 통합1/1, 기존 관련 통합4개 최초3 pass/1 fail(R15-B 시각/권한 guard), 시험용 DB clock 통일 후 같은 R15-B 1/1 pass; 최초 원인은 소급 미입증. P2.7 상품별 비율·상세 독립 switch, Binance Options snapshot-pinned page, 정책 evidence/available_at 표시 보완. Backend940 pass/10 skip/89 deselected, static/schema, Web99/15 files/build/fixture Chromium5/5. 실제 provider index/layout·권리·정정 자동 추적·전체 운영/플랫폼 검증은 별도, R15 formal OPEN/Phase2 VALIDATION_PENDING/Pool NO-GO/Direct default. [상세 세션](../../.ai-context/phases/phase-02/2026-12-15-P2-R15-document-discovery.md).
+
+### 최신 P2.1~P2.8 대조 (2026-12-15)
+
+| 항목 | 현재 개발·격리 검증 범위 | 미충족 / 별도 검증 |
+|---|---|---|
+| P2.1 / FR-001~007·SEC | 기존 session/role/auth/권한 gate 및 UI shell, fixture 회귀 유지 | 실제 운영 IdP/edge/TLS/secret/revoke/복구 |
+| P2.2 / FR-201~211 | 기존 volume·fundamentals·확정봉 feature 및 populated fixture, IR 자동 탐색 추가 | 실제 정규장 NVDA/QLD transport Phase3, 원본 재무·확정봉/거래 캘린더·IR 공개 근거/권리 |
+| P2.3 / FR-107/301~306 | 기존 Nasdaq/경제/정책 계열, Fed·BoE·ECB 자동 탐색+BOJ/SEC 회귀, 명시 결정문 독립 검수/PIT | 실제 index/layout 및 결정·발효·공개 독립 검수, source permission·actual/vintage; dummy-first 기존 예외만 |
+| P2.4 / FR-211/307~310 | IR exact RSS capture/review, SEC filing 기존, 4-family/검수 expiry·Options inventory 및 page | 실제 issuer/거래소·계약별 session/last trade/settlement/SSF 등 정확한 원문·권리; same-URL 자동 정정 없음(명시 재수집 유지) |
+| P2.5 / SEC-03/04/07 | 기존 mTLS broker/worker, lease/nonce/권한·quarantine 격리 증거 유지 | 실제 네트워크 zone/egress/DNS/TLS/배포 운영 및 회전 |
+| P2.6 / FR-210/401~404 | 기존 15-scope SEIBro, CNN exact JSON, DRAM/PizzINT/Toss 범위의 실제 이력/fixture/replay 유지 | 실제 미확인 원본·단위·권한·운영 복구 범위; 새 권한 없음 |
+| P2.7 / FR-006/108 | catalog 전체 검색/정렬/탭 즐겨찾기, History 서버 PIT page, 이번 제품별 ratio·상세 독립4종, Options snapshot page 및 정책 proof, 99 Vitest/5 fixture Chromium | 실제 전체 source 조합/운영·장시간 UI, 지원 외 집계기간/전체 데이터 보장 없음 |
+| P2.8 / SEC-07 | 기존 SSE ready/snapshot/version/reconnect/revoke/REST fallback scoped proof, 현 frontend 회귀 | 장시간/부하/backpressure/실제 플랫폼, 새로운 경로의 통합 운영 |
+
+**판정:** 이번 개발 격차 보완 및 회귀 범위 VERIFIED; 전체 Phase2 acceptance는 VALIDATION_PENDING. 104 logical/91 physical(합성1 포함), 90/90 nonfixture physical 및24/24 dedicated logical은 기존 scoped synthetic proof, 실제 활성 source 수가 아님. 기존 R14 단축 범위 유지. 시간/Pool/장시간은 P2-DEFER-01~06으로 최종 개발 종료 전 별도 Linux 필수 검증; 다른 source/SEC/FR 및 운영 승인 게이트는 면제되지 않는다. 원격 반영과 exact hosted CI 별도.
+
 **2026-12-15 FR-006/P2.7 History 후속:** latest PIT revision 뒤 기간·품질·keyset, 고정 series watermark, 현재 권한/순서/legacy 보존, 실제 PG17 fixed synthetic1105 rows+revision/authority 1/1, backend870/Web87/Chromium fixture5/5/static/schema/build pass. 기존 History 서버조회 개발 격차 해당 범위 보완. [상세](../../.ai-context/phases/phase-02/2026-12-15-P2-R15-history-pagination.md). 실제 source/operating/Pool·시계 성능 검증은 별도, R15 OPEN/Phase2 VALIDATION_PENDING.
 
 **2026-12-15 P2.7 후속:** 지표 탐색 전체 metadata 검색·정렬 및 탭 메모리 즐겨찾기 구현, 기존 cursor/권한 계약 유지. Backend842 pass, web70/70, fixture Chromium5/5, static/schema/build pass. 실제 DB/공급원/시간 의존 검증 미실시. [상세](../../.ai-context/phases/phase-02/2026-12-15-P2-R15-deferred-catalog.md). History 기간·품질·페이지 서버 조회 잔여; Phase2 VALIDATION_PENDING.

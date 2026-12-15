@@ -1,5 +1,7 @@
 # Auto-Axe 프론트엔드 디자인 명세 — Live3x(레버라이브) 레퍼런스
 
+**2026-12-15 P2.7 후속 구현:** 홈 글로벌 비율 switch(default OFF) 및 4종 집계 선택으로 각 가격 카드에 해당 Binance 선물 비율만 표시. BTC 현물 가격과 별개 Futures 통계임을 명시; WTI/Brent는 활성 Binance 계약에만 연결하고 Yahoo 대체 또는 미확인은 중립. 미지원/결측/stale/unknown은 비율 숫자와 색상 채움을 표시하지 않는다. valid ratio의 LONG/SHORT 또는 BUY/SELL은 합계100%의 소수1자리 및 실제 비율 폭, KST/원본 시각 표시. 상세는 독립 OFF switch, 요청 상품의 3가지 계정/포지션 기준 및 별도 Taker를 동시에 표시; 5분 원본만 사용하고 임의 집계기간 없음. 기존 authorized snapshot 권한/error fence 재사용. Binance Options는 현재 페이지 최대50개, 기존 as_of/offset/limit API에서 서버 cutoff·snapshot_id/content_hash/total을 고정하여 이전/다음 조회; mismatch/권한실패 시 숨김, 새 필터/최신 조회에서 초기화. 공식 이벤트는 발표·최초 관측·조회 가능 시각과 검수 ID/문서 해시를 구분 표시한다. [검증](../development/PHASE_02_FINAL_REVIEW_20261212.md). 실제 provider/장시간 운영 검증은 별도.
+
 > 분석일: 2026-11-24 · 참조: [live3x.com](https://live3x.com/), [SOXL 상세 화면](https://live3x.com/soxl). 실제 브라우저 렌더링, 공개 화면의 DOM 및 computed style을 조사했다. **관측**은 원본에서 확인한 사실, **적용 명세**는 Auto-Axe의 구현 기준이다. 원본 코드·브랜드·로고·이미지의 복제는 범위에 포함하지 않는다.
 
 ## 1. 디자인 방향

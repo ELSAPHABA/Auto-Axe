@@ -2,6 +2,8 @@
 
 > 기능 요구사항 기준선. 수집 예제와 운영 기능 구현 상태를 구분한다.
 
+2026-12-15 후속 구현(요구사항 변경 아님): FR-211/303/305/306 Fed·BoE·ECB·NVIDIA IR 고정 공식 index 신규 문서 자동 탐색 및 기존 explicit/독립 review 경계 통합. 합성 HTTP→폐기 PG17의 네 source capture/중복/권한/실패와 Fed·IR 독립 review→Owner/PIT 검증을 수행했다. 아래 R15-A/B 초기 상태의 자동 발견 미구현은 이 구현 범위에서 보완되었으며 실제 공급원 layout/권리/독립 공개·발효 근거 및 자동 동일 URL 정정 추적은 별도이다. [상세](../development/PHASE_02_FINAL_REVIEW_20261212.md).
+
 R15-C 구현 범위 참고(2026-12-12, 요구사항 변경 아님): 전체 논리 지표104의 카탈로그 표시 및 전용 패널 연결, 물리 시계열89(합성 제외)의 권한/빈 조회 계약, Yahoo 국채 3M/5Y/10Y/30Y 900s/TTL300s 및 미확정 bar UNKNOWN/STALE, 정규장 주가 Owner/current-grant fence를 격리 검증했다. 실제 원본 수신 및 전체 관측값 UI/SSE와 운영 권한은 별도다. [검증 범위](../development/PHASE_02_FINAL_REVIEW_20261212.md).
 
 R15-B 구현 범위 참고(2026-12-12, 요구사항 변경 아님): FR-211 NVIDIA IR 독립 문서 검수, FR-307–310 Cboe 수동 독립 계약·세션 근거 및 별도 Binance Options nominal expiry inventory를 격리 검증했다. 실제 원문·공개시각·활성 계약 및 거래소별 세션/정산·권한은 별도 검증 필요. 다른 거래소 자료나 암호화폐 옵션으로 미국 위칭 상품군 존재/부재를 대체하지 않는다. [검증 범위](../development/PHASE_02_FINAL_REVIEW_20261212.md).

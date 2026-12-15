@@ -14,6 +14,7 @@ import {
   hasAuthorizedSession,
   historyQualities,
   type ApprovedMarketPage,
+  type AuthorizedSnapshot,
   type HistoryQuality,
   type IndicatorView,
   type PagedMarketPage,
@@ -69,6 +70,195 @@ const RATIO_LABELS: Record<RatioKind, string> = {
   top_positions: "상위 포지션",
   taker_volume: "Taker 매수·매도 거래량",
 };
+
+const RATIO_PRODUCTS: Readonly<Record<string, string>> = {
+  BITCOIN_BINANCE_SPOT: "BTCUSDT",
+  BTCUSDT_BINANCE_SPOT_1M_CLOSE: "BTCUSDT",
+  GOLD_BINANCE_PERP: "XAUUSDT",
+  SILVER_BINANCE_PERP: "XAGUSDT",
+  COPPER_BINANCE_PERP: "COPPERUSDT",
+  WTI_BINANCE_PERP: "CLUSDT",
+  WTI_BINANCE_PERP_SNAPSHOT: "CLUSDT",
+  BRENT_BINANCE_PERP: "BZUSDT",
+  BRENT_BINANCE_PERP_SNAPSHOT: "BZUSDT",
+};
+
+const RATIO_DESCRIPTIONS: Record<RatioKind, string> = {
+  global_accounts: "전체 계정 수 기준 롱·숏 비중",
+  top_accounts: "상위 트레이더 계정 수 기준 롱·숏 비중",
+  top_positions: "상위 트레이더 포지션 규모 기준 롱·숏 비중",
+  taker_volume: "Taker 매수·매도 거래량이며 보유 포지션 비율이 아닙니다.",
+};
+
+const RATIO_KST = new Intl.DateTimeFormat("ko-KR", {
+  timeZone: "Asia/Seoul",
+  dateStyle: "short",
+  timeStyle: "medium",
+  hour12: false,
+});
+
+// Oil logical cards may switch to a different provider's contract. Never
+// attach Binance statistics to a Yahoo fallback or absent active selection.
+function ratioProduct(
+  id: string,
+  snapshot?: AuthorizedSnapshot,
+): string | undefined {
+  if (id === "WTI_BINANCE_PERP" || id === "BRENT_BINANCE_PERP") {
+    const active = snapshot?.meta.oil_selected?.[id];
+    if (active !== id && active !== `${id}_SNAPSHOT`) return undefined;
+  }
+  return RATIO_PRODUCTS[id];
+}
+
+export function RatioBar({
+  symbol,
+  kind,
+  snapshot,
+  unsupported,
+}: {
+  symbol?: string;
+  kind: RatioKind;
+  snapshot?: AuthorizedSnapshot;
+  unsupported?: string;
+}) {
+  const point = symbol
+    ? snapshot?.data.find(
+        (p) =>
+          p.series_id === `BINANCE_${kind.toUpperCase()}_${symbol}` &&
+          p.source_id === "binance_futures" &&
+          p.unit === "ratio",
+      )
+    : undefined;
+  const ratio =
+    point?.value != null && /^\d+(?:\.\d+)?$/.test(point.value)
+      ? Number(point.value)
+      : NaN;
+  const sourceTime = point?.source_event_at
+    ? Date.parse(point.source_event_at)
+    : NaN;
+  const valid =
+    point?.quality === "valid" &&
+    Number.isFinite(ratio) &&
+    ratio >= 0 &&
+    Number.isFinite(sourceTime);
+  const percent = valid ? (ratio / (1 + ratio)) * 100 : 0;
+  const tenths = Math.round(percent * 10);
+  const left = kind === "taker_volume" ? "BUY" : "LONG";
+  const right = kind === "taker_volume" ? "SELL" : "SHORT";
+  const status = !symbol
+    ? (unsupported ?? "미지원 종목")
+    : !point
+      ? "확인된 비율 없음"
+      : !valid
+        ? `확인된 비율 없음 · ${point.quality}`
+        : null;
+  return (
+    <div className="product-ratio" aria-label={RATIO_LABELS[kind]}>
+      <div className="ratio-caption">
+        <strong>{RATIO_LABELS[kind]}</strong>
+        {symbol && <span>Binance {symbol} Futures · 5분 집계</span>}
+      </div>
+      <div
+        className={`ratio-track${valid ? " ratio-track-valid" : ""}`}
+        aria-hidden="true"
+      >
+        {valid && (
+          <span className="ratio-fill" style={{ width: `${percent}%` }} />
+        )}
+      </div>
+      <div className="ratio-footer">
+        <span>
+          {left} {valid ? `${(tenths / 10).toFixed(1)}%` : "—"}
+        </span>
+        <span>
+          {right} {valid ? `${((1000 - tenths) / 10).toFixed(1)}%` : "—"}
+        </span>
+      </div>
+      <p className="ratio-status" title={point?.source_event_at ?? undefined}>
+        {status ?? "valid"}
+        {Number.isFinite(sourceTime) &&
+          ` · ${RATIO_KST.format(sourceTime)} KST`}
+      </p>
+    </div>
+  );
+}
+
+function RatioSwitch({
+  checked,
+  onToggle,
+  label,
+}: {
+  checked: boolean;
+  onToggle: () => void;
+  label: string;
+}) {
+  return (
+    <button
+      type="button"
+      className="ratio-switch"
+      role="switch"
+      aria-checked={checked}
+      aria-label={label}
+      onClick={onToggle}
+    >
+      <span className="ratio-switch-track" aria-hidden="true" />
+      {label} {checked ? "ON" : "OFF"}
+    </button>
+  );
+}
+
+export function ProductRatioPanel({ instrumentId }: { instrumentId: string }) {
+  const snapshot = useAuthorizedSnapshot();
+  const [expanded, setExpanded] = useState(false);
+  const symbol = ratioProduct(instrumentId, snapshot);
+  return (
+    <section className="panel" aria-label="상품별 롱숏 비율">
+      <div className="panel-header">
+        <div>
+          <h2>상품별 롱·숏 비율</h2>
+          <p className="subline">
+            {symbol
+              ? `Binance ${symbol} Futures · 5분 집계`
+              : "현재 상품의 승인된 비율 참조 없음"}
+          </p>
+          {symbol === "BTCUSDT" && (
+            <p className="subline">현물 가격과 별도의 선물 통계</p>
+          )}
+        </div>
+        <RatioSwitch
+          checked={expanded}
+          onToggle={() => setExpanded((old) => !old)}
+          label="상세 비율"
+        />
+      </div>
+      {expanded &&
+        (symbol ? (
+          <>
+            <div className="ratio-grid">
+              {(
+                ["global_accounts", "top_accounts", "top_positions"] as const
+              ).map((kind) => (
+                <div className="ratio-card" key={kind}>
+                  <RatioBar symbol={symbol} kind={kind} snapshot={snapshot} />
+                  <p className="ratio-status">{RATIO_DESCRIPTIONS[kind]}</p>
+                </div>
+              ))}
+            </div>
+            <div className="ratio-card ratio-taker">
+              <RatioBar
+                symbol={symbol}
+                kind="taker_volume"
+                snapshot={snapshot}
+              />
+              <p className="ratio-status">{RATIO_DESCRIPTIONS.taker_volume}</p>
+            </div>
+          </>
+        ) : (
+          <p className="panel-empty">미지원 종목 또는 활성 Binance 계약 없음</p>
+        ))}
+    </section>
+  );
+}
 
 function useDashboard(category?: string, enabled = true) {
   return useInfiniteQuery({
@@ -249,8 +439,15 @@ function DoughconCard({ row }: { row: IndicatorView }) {
   );
 }
 
-function IndicatorCard({ row }: { row: IndicatorView }) {
+export function IndicatorCard({
+  row,
+  expandRatio = false,
+}: {
+  row: IndicatorView;
+  expandRatio?: boolean;
+}) {
   const snapshot = useAuthorizedSnapshot();
+  const { showRatios, ratioKind } = useUi();
   const vix =
     row.indicator_id === "VIX" ? selectVix(snapshot?.data) : undefined;
   const twoYear = row.indicator_id === "UST_2Y_TOSS";
@@ -378,6 +575,19 @@ function IndicatorCard({ row }: { row: IndicatorView }) {
       </span>
       {point?.collector_status && (
         <p className="indicator-note">수집 상태: {point.collector_status}</p>
+      )}
+      {expandRatio && showRatios && (
+        <RatioBar
+          symbol={ratioProduct(row.indicator_id, snapshot)}
+          kind={ratioKind}
+          snapshot={snapshot}
+          unsupported={
+            row.indicator_id === "WTI_BINANCE_PERP" ||
+            row.indicator_id === "BRENT_BINANCE_PERP"
+              ? "활성 Binance 계약 없음 · 다른 공급원 비율 미연결"
+              : undefined
+          }
+        />
       )}
       {(row.category === "market" || point || row.category === "equities") && (
         <Link
@@ -575,126 +785,42 @@ export function FedWatchCard() {
   );
 }
 
-export function RatioPanel({ rows }: { rows: IndicatorView[] }) {
+export function RatioPanel() {
   const { showRatios, ratioKind, toggleRatios, setRatioKind } = useUi();
-  const market = useAuthorizedSnapshot();
-  const ratioRows = rows.filter(
-    (r) =>
-      r.indicator_id.startsWith("BINANCE_") &&
-      r.indicator_id.includes(ratioKind.toUpperCase()),
-  );
   return (
-    <section className="panel" aria-label="롱숏 비율">
-      <div className="panel-header">
-        <div>
-          <p className="eyebrow">DERIVATIVES</p>
-          <h2>글로벌 롱·숏 비율</h2>
-          <p className="subline">
-            최소 5분 집계 · BTC 가격은 Spot / 비율은 Futures
-          </p>
-        </div>
-        <label className="toggle">
-          <input type="checkbox" checked={showRatios} onChange={toggleRatios} />
-          비율 패널 {showRatios ? "ON" : "OFF"}
-        </label>
-      </div>
-      {showRatios ? (
+    <div className="ratio-controls">
+      <RatioSwitch
+        checked={showRatios}
+        onToggle={toggleRatios}
+        label="글로벌 비율"
+      />
+      {showRatios && (
         <>
-          <div
-            className="segment-tabs"
-            role="group"
-            aria-label="롱숏 집계 종류"
-          >
-            {(Object.keys(RATIO_LABELS) as RatioKind[]).map((kind) => (
-              <button
-                className={ratioKind === kind ? "active" : ""}
-                key={kind}
-                onClick={() => setRatioKind(kind)}
-                aria-pressed={ratioKind === kind}
-              >
-                {RATIO_LABELS[kind]}
-              </button>
-            ))}
-          </div>
-          <div className="ratio-grid">
-            {ratioRows.map((row) => {
-              const point = market?.data.find(
-                (item) => item.series_id === row.indicator_id,
-              );
-              const ratio = point?.value == null ? NaN : Number(point.value);
-              const valid =
-                Number.isFinite(ratio) &&
-                ratio >= 0 &&
-                point?.quality === "valid";
-              const left = valid ? (100 * ratio) / (1 + ratio) : 0;
-              const leftLabel = ratioKind === "taker_volume" ? "BUY" : "LONG";
-              const rightLabel =
-                ratioKind === "taker_volume" ? "SELL" : "SHORT";
-              return (
-                <div className="ratio-card" key={row.indicator_id}>
-                  <div>
-                    <strong>{row.indicator_id.split("_").slice(-1)[0]}</strong>
-                    <span>{valid ? point?.value : "확인된 비율 없음"}</span>
-                  </div>
-                  <div
-                    className="ratio-track"
-                    aria-label={
-                      valid
-                        ? leftLabel + " " + left.toFixed(2) + "%"
-                        : "Long/Short 비율 데이터 없음"
-                    }
-                  >
-                    {valid && (
-                      <span
-                        style={{
-                          display: "block",
-                          width: left + "%",
-                          height: "100%",
-                          background: "var(--accent, #41c4a0)",
-                        }}
-                      />
-                    )}
-                  </div>
-                  <div className="ratio-footer">
-                    <span>
-                      {leftLabel} {valid ? left.toFixed(2) + "%" : "—"}
-                    </span>
-                    <span>
-                      {rightLabel} {valid ? (100 - left).toFixed(2) + "%" : "—"}
-                    </span>
-                  </div>
-                  {point && (
-                    <Link
-                      to={"/market/" + encodeURIComponent(row.indicator_id)}
-                    >
-                      원본·시계열 상세
-                    </Link>
-                  )}
-                  {point && (
-                    <p className="indicator-note">
-                      {point.quality} ·{" "}
-                      {point.source_event_at ?? "원본 시각 미확인"}
-                    </p>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-          {ratioKind === "taker_volume" && (
-            <p className="subline">
-              Taker는 매수·매도 거래량 비율이며 보유 포지션 비율이 아닙니다.
-            </p>
-          )}
+          <label>
+            집계 기준
+            <select
+              aria-label="롱숏 집계 기준"
+              value={ratioKind}
+              onChange={(event) =>
+                setRatioKind(event.target.value as RatioKind)
+              }
+            >
+              {(Object.keys(RATIO_LABELS) as RatioKind[]).map((kind) => (
+                <option key={kind} value={kind}>
+                  {RATIO_LABELS[kind]}
+                </option>
+              ))}
+            </select>
+          </label>
+          <p className="ratio-status">
+            {RATIO_DESCRIPTIONS[ratioKind]} · BTC 현물 가격은 별도 Futures 통계
+            참조
+          </p>
         </>
-      ) : (
-        <p className="panel-empty">
-          비율 패널을 켜면 네 종류의 집계 데이터를 확인할 수 있습니다.
-        </p>
       )}
-    </section>
+    </div>
   );
 }
-
 function StreamBadge({ status }: { status: LiveStatus }) {
   return (
     <span className="stream-badge">
@@ -852,6 +978,7 @@ function OfficialEventsPanel() {
                   <th scope="col">동일 기간 일정 근거</th>
                   <th scope="col">실제 발표 (UTC)</th>
                   <th scope="col">개정별 최초 관측 (UTC)</th>
+                  <th scope="col">조회 가능 (UTC)</th>
                   <th scope="col">원본</th>
                 </tr>
               </thead>
@@ -923,6 +1050,7 @@ function OfficialEventsPanel() {
                     </td>
                     <td>{event.released_at ?? "—"}</td>
                     <td>{event.first_seen_at}</td>
+                    <td>{event.available_at}</td>
                     <td>
                       <a
                         href={event.source_url}
@@ -931,6 +1059,17 @@ function OfficialEventsPanel() {
                       >
                         {event.source_id}
                       </a>
+                      {event.policy_review_id && (
+                        <div title={event.policy_review_id}>
+                          독립 정책 검수 기록
+                        </div>
+                      )}
+                      {event.policy_document_sha256 && (
+                        <div title={event.policy_document_sha256}>
+                          문서 SHA-256:{" "}
+                          {event.policy_document_sha256.slice(0, 12)}…
+                        </div>
+                      )}
                       {event.fred_realtime_start && event.fred_realtime_end && (
                         <div>
                           FRED 조회 범위: {event.fred_realtime_start} ~{" "}
@@ -1043,7 +1182,7 @@ export function DashboardHome() {
           지표를 불러오지 못했습니다. 다시 연결하거나 새로고침하세요.
         </p>
       )}
-      <section className="section-block">
+      <section className="section-block" aria-label="롱숏 비율">
         <div className="section-title">
           <div>
             <p className="eyebrow">WATCHLIST</p>
@@ -1051,10 +1190,13 @@ export function DashboardHome() {
           </div>
           <Link to="/indicators">전체 지표 보기</Link>
         </div>
+        <RatioPanel />
         <div className="quote-grid">
           {[
             "BITCOIN_BINANCE_SPOT",
             "GOLD_BINANCE_PERP",
+            "SILVER_BINANCE_PERP",
+            "COPPER_BINANCE_PERP",
             "WTI_BINANCE_PERP",
             "BRENT_BINANCE_PERP",
             "VIX",
@@ -1064,7 +1206,9 @@ export function DashboardHome() {
             "NASDAQ100_BINANCE_QQQ_PERP_USDT",
           ].map((id) => {
             const row = data.find((item) => item.indicator_id === id);
-            return row ? <IndicatorCard key={id} row={row} /> : null;
+            return row ? (
+              <IndicatorCard key={id} row={row} expandRatio />
+            ) : null;
           })}
         </div>
       </section>
@@ -1078,7 +1222,6 @@ export function DashboardHome() {
           </div>
         </section>
       )}
-      <RatioPanel rows={data} />
       <OfficialEventsPanel />
       <CorporateGuidancePanel />
       <ExpiryCalendarPanel />
@@ -1351,7 +1494,9 @@ function MarketDetail({ instrumentId }: { instrumentId?: string }) {
           <AuthorizedMarketHistory instrumentId={instrumentId} />
         )}
       </div>
-      <RatioPanel rows={data} />
+      {instrumentId && (
+        <ProductRatioPanel key={instrumentId} instrumentId={instrumentId} />
+      )}
     </div>
   );
 }

@@ -392,12 +392,34 @@ function setup(
                                   rate_reference_date: "2026-11-26",
                                   rate_effective_date: null,
                                 },
+                                {
+                                  event_key:
+                                    "FED_DECISION_TARGET_LOWER:2026-11-26",
+                                  source_id: "fed",
+                                  revision: 1,
+                                  actual: "3.25",
+                                  forecast: null,
+                                  previous: null,
+                                  unit: "percent",
+                                  scheduled_at: null,
+                                  released_at: null,
+                                  first_seen_at: "2026-11-27T02:00:00Z",
+                                  available_at: "2026-11-27T02:01:00Z",
+                                  source_url:
+                                    "https://www.federalreserve.gov/newsevents/pressreleases/monetary20261126a.htm",
+                                  rate_kind: "target_lower",
+                                  rate_date_role: "decision_date",
+                                  rate_reference_date: "2026-11-26",
+                                  rate_effective_date: null,
+                                  policy_review_id: "fixture-reviewed-decision",
+                                  policy_document_sha256: "a".repeat(64),
+                                },
                               ],
                               meta: {
                                 request_id: "test",
-                                as_of: "2026-11-27T02:00:00Z",
+                                as_of: "2026-11-27T02:01:00Z",
                                 source_scope: null,
-                                available_count: 2,
+                                available_count: 3,
                               },
                             }
                           : String(url).includes(
@@ -491,7 +513,11 @@ function setup(
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
-  useUi.setState({ favoriteIndicatorIds: [] });
+  useUi.setState({
+    favoriteIndicatorIds: [],
+    showRatios: false,
+    ratioKind: "global_accounts",
+  });
 });
 
 test("Phase 2 home marks synthetic and missing sources accurately", async () => {
@@ -514,10 +540,11 @@ test("Phase 2 home marks synthetic and missing sources accurately", async () => 
     ).queryByText("ADJUSTED"),
   ).not.toBeInTheDocument();
   const box = screen.getByRole("region", { name: "롱숏 비율" });
-  fireEvent.click(within(box).getByRole("checkbox"));
+  fireEvent.click(within(box).getByRole("switch", { name: "글로벌 비율" }));
   expect(within(box).getByText("확인된 비율 없음")).toBeVisible();
-  fireEvent.click(
-    within(box).getByRole("button", { name: "Taker 매수·매도 거래량" }),
+  fireEvent.change(
+    within(box).getByRole("combobox", { name: "롱숏 집계 기준" }),
+    { target: { value: "taker_volume" } },
   );
   expect(within(box).getByText(/보유 포지션 비율이 아닙니다/)).toBeVisible();
 });
@@ -601,14 +628,30 @@ test("only authorized, permission-gated official events appear separately", asyn
   expect(
     screen.getByRole("columnheader", { name: "개정별 최초 관측 (UTC)" }),
   ).toBeVisible();
+  const policyRow = screen.getByRole("row", {
+    name: /FED_DECISION_TARGET_LOWER:2026-11-26/,
+  });
+  expect(within(policyRow).getByText(/결정일:.*발효일:.*미확인/)).toBeVisible();
+  expect(within(policyRow).getByText("독립 정책 검수 기록")).toBeVisible();
+  expect(
+    within(policyRow).getByText("문서 SHA-256: aaaaaaaaaaaa…"),
+  ).toBeVisible();
+  expect(within(policyRow).getByText("2026-11-27T02:01:00Z")).toBeVisible();
+  expect(
+    screen.getByRole("columnheader", { name: "조회 가능 (UTC)" }),
+  ).toBeVisible();
   expect(screen.getByText("합성 검증 값")).toBeVisible();
   expect(await screen.findByText("98765", {}, { timeout: 5000 })).toBeVisible();
   const ratios = screen.getByRole("region", { name: "롱숏 비율" });
-  const toggle = within(ratios).getByRole("checkbox") as HTMLInputElement;
-  if (!toggle.checked) fireEvent.click(toggle);
-  fireEvent.click(within(ratios).getByRole("button", { name: "전체 계정" }));
-  expect(await within(ratios).findByText("LONG 60.00%")).toBeVisible();
-  expect(within(ratios).getByText("SHORT 40.00%")).toBeVisible();
+  const toggle = within(ratios).getByRole("switch", { name: "글로벌 비율" });
+  if (toggle.getAttribute("aria-checked") !== "true") fireEvent.click(toggle);
+  fireEvent.change(
+    within(ratios).getByRole("combobox", { name: "롱숏 집계 기준" }),
+    { target: { value: "global_accounts" } },
+  );
+  const btc = within(ratios).getByRole("article", { name: "BTCUSDT" });
+  expect(await within(btc).findByText("LONG 60.0%")).toBeVisible();
+  expect(within(btc).getByText("SHORT 40.0%")).toBeVisible();
 });
 
 test("reviewed guidance, expiry uncertainty and SEIBro empty state stay separate", async () => {

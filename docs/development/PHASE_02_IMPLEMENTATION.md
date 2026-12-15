@@ -1,5 +1,7 @@
 # Phase 2 — 지표·격리 스크래퍼·대시보드 개발 결과
 
+**2026-12-15 최신 후속 — 공식 문서 자동 탐색·잔여 UI:** FR-211/303/305/306 네 공식 index opt-in, 기존 explicit/BOJ/SEC 및 독립 review/PIT 유지. 실제 격리 PG17 합성 통합1/1, 기존 관련 통합4개 최초3 pass/1 fail(R15-B 시각/권한 guard), 시험용 DB clock 통일 후 같은 R15-B 1/1 pass; 최초 원인은 소급 미입증. P2.7 상품별 비율·상세 독립 switch, Binance Options snapshot-pinned page, 정책 evidence/available_at 표시 보완. Backend940 pass/10 skip/89 deselected, static/schema, Web99/15 files/build/fixture Chromium5/5. 실제 provider index/layout·권리·정정 자동 추적·전체 운영/플랫폼 검증은 별도, R15 formal OPEN/Phase2 VALIDATION_PENDING/Pool NO-GO/Direct default. [상세 세션](../../.ai-context/phases/phase-02/2026-12-15-P2-R15-document-discovery.md).
+
 **2026-12-15 FR-006/P2.7 History 후속:** 서버 기간·표시 품질·커서 페이지, PIT latest revision 및 version watermark/권한 fence, max200/scan1000+lookahead, 기존 카드·FedWatch 계약 유지. 실제 PG17 fixed fixture1105+개정본 통합1/1, Backend870/10 skip/88 deselected, static/schema, Web87/13 files/build/fixture Chromium5/5. 초기 권한 오류 status catch 수정; 실제 공급원·새 Pool 경로·전체 실운영/성능 미검증. [상세](../../.ai-context/phases/phase-02/2026-12-15-P2-R15-history-pagination.md). 기존 지표 탐색 후속 History 구현 완료 범위; Phase2 VALIDATION_PENDING/시간 의존 6개 이관 유지. 다음 공식 문서/IR 자동 발견 source contract 감사.
 
 **2026-12-15 P2.7 지표 탐색 보완:** 전체 metadata cursor 검색·정렬·탭 메모리 즐겨찾기, 중복/잘못된 cursor·fixture 계약·취소·오류 처리, 기본 더 보기 및 권한 유지. Backend842/10 skip/87 deselected, static/schema, web70/70, build 및 fixture Chromium5/5. 실제 DB/공급원/운영 검증 아님. [상세 기록](../../.ai-context/phases/phase-02/2026-12-15-P2-R15-deferred-catalog.md). History 기간·품질·페이지 서버 조회 후속; Phase2 VALIDATION_PENDING.

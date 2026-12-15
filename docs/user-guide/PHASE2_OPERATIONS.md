@@ -81,11 +81,13 @@ Migration0075는 독립 미승인 yfinance_nq를 추가한다. 별도 해당 소
 
 ## 기업 IR·거래소별 만기 근거 (R15-B, 2026-12-12)
 
+> 2026-12-15 후속: 아래의 자동 신규 URL 발견 미구현 기록은 당시 상태이다. 네 공급원의 고정 index 기반 자동 탐색 및 격리 합성 검증이 추가되었다. 실제 source/egress/권리·원문 공개/발효 검수는 여전히 별도이다. 아래 통합 자동 탐색 절차를 우선한다.
+
 Migration0073/0074는 별도 미승인·비활성 nvda_ir, cboe_expiry, binance_options 출처를 추가한다. 기존 SEC/OCC/Cboe VIX/Binance spot/futures 승인으로 대체하지 않는다. 실제 운영 migration, 공급원 이용권한, egress 및 운영자 독립 검수는 별도 승인·검증 후에만 실행한다. Windows venv와 Linux/EC2 backend 환경에서 동일 CLI를 사용하며 관리자 DSN을 수집 서비스에 전달하지 않는다.
 
 - NVIDIA: `python -m autoaxe.entrypoints.document_fetch_cli --execute-approved capture-ir <공식_실적발표_URL>` 또는 `python -m autoaxe.entrypoints.document_scheduler_cli --execute-approved --sources nvda_ir --ir-plan <검수한_JSON_URL_배열> --daemon`. 계획 최대64KiB/32개 공식 URL, 6h durable reservation, 시작 시 읽기 및 명시적 변경·재시작. 신규 URL/수정 자동 발견은 미구현. 독립 관리자는 inbox를 확인하고 `document_review_cli prepare-ir <capture_id> <검수값_JSON> [--issued-at <확인된_UTC>]`, inspect/approve/promote 절차를 수행한다. 원문 공개시각 미확인은 null, SEC accession/접수시각을 만들어 넣지 않는다.
 - Cboe: 기존 `expiry_cli --permission-version <현재버전> submit/review/submit-calendar/review-calendar`의 독립 Cboe 근거를 이용한다. 실제 계약·상품군·거래소·세션을 검수한 데이터만 허용하며 하나의 거래소 자료로 미국 전체 옵션 부재(NO)를 단정하지 않는다. 실제 거래일 캘린더 부재 시 trading DTE는 null, 충돌 근거는 미확정이다. 상품 명세만으로 특정 날짜의 실제 계약 존재를 단정하지 않는다.
-- Binance Options: `python -m autoaxe.entrypoints.binance_options_cli --execute-approved`는 명시적 1회 수집으로 public exchangeInfo만 요청한다. 별도 승인 및 6h source slot, 4MB/10000 계약 상한, no proxy/redirect, 원본/정규화 hash, PIT, 418 및 비정상 장기 Retry-After 차단을 유지한다. 강제 해제/우회 금지. Owner API /api/v1/dashboard/binance-options-expirations 및 독립 패널(첫50건, underlying filter)은 스냅샷에 기록된 nominal UTC expiry만 표시한다. 실시간 거래 여부, 마지막 거래일·결제일 또는 미국 witching 근거가 아니다.
+- Binance Options: `python -m autoaxe.entrypoints.binance_options_cli --execute-approved`는 명시적 1회 수집으로 public exchangeInfo만 요청한다. 별도 승인 및 6h source slot, 4MB/10000 계약 상한, no proxy/redirect, 원본/정규화 hash, PIT, 418 및 비정상 장기 Retry-After 차단을 유지한다. 강제 해제/우회 금지. Owner API /api/v1/dashboard/binance-options-expirations 및 독립 패널(페이지당 최대50건, underlying filter, 서버 기준시각·스냅샷 ID·content hash 고정 페이지 이동, 최신 조회로 초기화)은 스냅샷에 기록된 nominal UTC expiry만 표시한다. 실시간 거래 여부, 마지막 거래일·결제일 또는 미국 witching 근거가 아니다.
 
 이번 검증은 합성 HTTP/검수값 및 폐기형 실제 PG17, Windows 및 Linux domain smoke에 한정한다. 실제 공급원 요청/권한, 전체 거래소·상품 계약과 SSF 및 운영 EC2는 검증하지 않았다. [R15-B 상세](../../.ai-context/phases/phase-02/2026-12-12-P2-R15-B.md).
 
@@ -99,7 +101,30 @@ Migration0073/0074는 별도 미승인·비활성 nvda_ir, cboe_expiry, binance_
 
 독립 관리자(기존 `AUTOAXE_DOCUMENT_REVIEW_ADMIN_DSN`, collector에 제공 금지)는 `document_review_cli inbox-list`, `inbox-export <capture_id> --text`로 원본 렌더링/메타데이터를 확인하고, 실제 원본 및 정정 여부를 별도로 검수한다. `python -m autoaxe.entrypoints.document_review_cli prepare-policy <capture_id> --low <검수값> --high <검수값> [--issued-at <UTC ISO timestamp>] [--effective-date YYYY-MM-DD]`로 후보 JSON을 생성한다. BoE/ECB는 low=high, Fed는 범위 양쪽을 명시한다. 생성은 승인 아님; 기존 `inspect`로 후보 hash, `approve`로 reviewer/evidence/hash의 독립 승인, runtime `promote <review_id>`로 별도 게시한다. 동일/잘못된 capture, 현재 권한 변경, 검수 미완료, 변조된 후보는 차단한다. 실제 원문 확인 없이 예시 값 또는 수집시각을 결정·공개·발효값으로 입력하지 않는다. API에는 기존 `rate_date_role`, `policy_review_id`, `policy_document_sha256` 등 필드를 재사용한다.
 
-이번 검증은 합성 HTTP→실제 폐기 PG17→독립 review→Owner API/PIT까지이며 실제 중앙은행 문서 수집·검수와 자동 발견 완료를 주장하지 않는다. EC2 운영 실측은 별도이며 FRED/SEC 등 기존 dummy-first 예외와 R14 단축 수용을 유지한다.
+이번 R15-A 당시 검증은 합성 HTTP→실제 폐기 PG17→독립 review→Owner API/PIT까지였다. 아래 후속 자동 탐색 증거를 함께 읽되 실제 중앙은행 문서 수집·독립 검수와 EC2 운영 실측은 별도이며 FRED/SEC 등 기존 dummy-first 예외와 R14 단축 수용을 유지한다.
+
+### 공식 정책/IR 통합 자동 탐색 (2026-12-15)
+
+실제 해당 source의 무료 fetch/storage 권한, 현행 index/media/layout, HTTPS egress 및 운영 DB가 독립 승인된 경우에만 다음 **예시**를 실행한다. 현재 개발 작업에서 운영 명령을 실행하거나 source grant를 추가하지 않았다.
+
+```sh
+python -m autoaxe.entrypoints.document_scheduler_cli --execute-approved --sources fed boe ecb nvda_ir --discover fed boe ecb nvda_ir
+```
+
+반복 실행은 별도 운영 승인 후 `--daemon`을 추가한다. --discover는 --sources의 부분집합이어야 한다. 선택되지 않은 fed/boe/ecb는 기존 검수 plan이 필요하고 plan의 source 집합이 정확히 일치해야 한다. nvda_ir는 --discover 또는 --ir-plan 중 하나. BOJ/SEC는 기존 경로와 cadence를 유지하며 --discover 인자는 사용하지 않는다. CLI에서 임의 index URL을 받지 않고, Compose 기본 --help와 기존 운영 profile의 BOJ 명령은 바꾸지 않는다.
+
+| source | 정확한 공식 index | 후보 범위 |
+|---|---|---|
+| fed | https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm | 기존 monetaryYYYYMMDDa.htm 결정 성명 |
+| boe | https://www.bankofengland.co.uk/monetary-policy-summary-and-minutes | 기존 월별 MPC URL 및 링크의 명시적 완전한 결정일 |
+| ecb | https://www.ecb.europa.eu/rss/press.html | RSS 2.0의 Monetary policy decisions와 기존 ecb.mp 날짜/해시/영문 HTML |
+| nvda_ir | https://nvidianews.nvidia.com/cats/press_release.xml | RSS 2.0의 NVIDIA 분기 실적 제목 및 정확히 일치하는 canonical URL |
+
+각 source의 기존 6시간 영속 예약/leader/permit/circuit 안에서 최대 index 1회와 미수집 문서 1회만 요청한다. 프록시/리디렉션 금지, 기존 전송 크기/시간/media 제약 유지; RSS는 UTF-8 XML만 파싱하고 DTD/ENTITY 금지. 정확한 문서 URL 및 제목/날짜/본문 문맥의 보수적 검사를 통과한 원문만 review_required inbox에 저장한다. 목록의 제목·날짜는 실제 공개·발효·회계 전망 기간이나 금융 수치를 입증하지 않는다. 기존 독립 관리자 prepare/inspect/approve/promote와 current grant/PIT/해시를 유지하고 수집기는 승인된 금융값을 직접 게시하지 않는다.
+
+동일 current grant의 기존 결정일/URL 또는 issuer URL key는 재수집하지 않는다. 같은 결정일에 다른 URL 또는 같은 URL에 다른 결정일이 나오면 자동 탐색을 거부한다. 새 grant에서 재확인하며 기존 grant를 재사용하지 않는다. 동일 URL 본문의 정정 자동 추적은 미구현; 명시 capture-policy/capture-ir로 원문을 재검수한다. 최신 미수집 후보 오류 시 해당 source의 한 slot을 실패로 기록하고 기존 circuit/재시도 주기를 지킨다. 오래된 후보로 같은 slot에서 우회하지 않는다. 지속적 오류 시 독립 검수로 원인 해결 필요(자동 탐색 전체 이력/완전성 보장 아님). BoE 날짜가 링크 밖에 있거나 지원하지 않는 HTML/RSS 형태면 추정하지 않고 중단한다. IR의 지원 형식에 해당하는 항목이 없는 유효 feed는 no_new_document일 수 있으나 실제 공시가 없다는 증명은 아니다.
+
+--discover가 포함된 one-shot은 하나라도 처리 불가/미도래이면 다른 source를 계속 검사한 후 exit1, 모두 검사 성공 시 exit0(새 문서 없음 포함). daemon은 기존 주기로 계속 확인하며 미도래/오류에 따른 durable slot/circuit을 우회하지 않는다. 기존 explicit-only CLI 종료 동작은 유지. [기술 계약](../tech-stack/contracts.md) 및 [후속 검증](../../.ai-context/phases/phase-02/2026-12-15-P2-R15-document-discovery.md) 참조.
 
 **FedWatch 직접 수집은 중국어 공식 포털 `https://www.cmegroup.cn/fed-watch/` 전용**이다. 한국어 포털 옵션과 자동 전환은 제거됐으며 운영 DOM 계약/egress 검증은 중국어 URL과 현재 허가된 QuikStrike iframe만 수용한다. 기존 `AUTOAXE_FEDWATCH_EGRESS_VERIFIED`와 `AUTOAXE_FEDWATCH_CN_EGRESS_VERIFIED` 두 검증 플래그는 안전을 위해 모두 유지하며, 운영 검증 없이 단순 활성화하지 않는다. 별도 `fedwatch-archive` 대체 소스는 유지한다.
 

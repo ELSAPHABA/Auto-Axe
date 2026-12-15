@@ -7,7 +7,7 @@ import secrets
 import sys
 from contextlib import ExitStack
 from dataclasses import replace
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
 
@@ -126,6 +126,21 @@ def test_independent_ir_and_cboe_owner_evidence(monkeypatch, tmp_path, capsys):
             with psycopg.connect(reader) as conn:
                 return conn.execute("SELECT clock_timestamp()").fetchone()[0]
 
+        def capture_clock():
+            # Synthetic transport and PIT assertions share the disposable DB clock.
+            # Measure, but do not alter or assume the host/DB clock relationship.
+            before = datetime.now(UTC)
+            db_time = now()
+            after = datetime.now(UTC)
+            with capsys.disabled():
+                print(
+                    f"R15-B capture clock: host_before={before.isoformat()} "
+                    f"db={db_time.isoformat()} host_after={after.isoformat()} "
+                    f"host_before_minus_db_s={(before - db_time).total_seconds():+.6f} "
+                    f"host_after_minus_db_s={(after - db_time).total_seconds():+.6f}"
+                )
+            return db_time
+
         def grant(source, approved=True):
             with psycopg.connect(admin, dbname="autoaxe_market") as conn:
                 set_permission(
@@ -163,22 +178,23 @@ def test_independent_ir_and_cboe_owner_evidence(monkeypatch, tmp_path, capsys):
 
             with httpx.Client(trust_env=False, transport=httpx.MockTransport(response)) as client:
                 result = (
-                    scan_once(writer, client, "nvda_ir", ir_plan=(IR,)).capture
+                    scan_once(writer, client, "nvda_ir", ir_plan=(IR,), clock=capture_clock).capture
                     if scheduled
-                    else capture_ir_once(writer, client, IR).capture
+                    else capture_ir_once(writer, client, IR, clock=capture_clock).capture
                 )
                 assert result is not None and result.candidate is None
                 assert result.parse_status == "review_required"
                 with pytest.raises(PermissionDenied, match="not due"):
-                    capture_ir_once(writer, client, IR)
+                    capture_ir_once(writer, client, IR, clock=capture_clock)
                 assert calls == [IR]
             with psycopg.connect(writer) as conn:
                 row = conn.execute(
-                    "SELECT id FROM ops.official_document_inbox "
+                    "SELECT id,captured_at,permission_version FROM ops.official_document_inbox "
                     "WHERE source_id='nvda_ir' AND raw_sha256=%s "
                     "ORDER BY captured_at DESC LIMIT 1",
                     (result.raw_sha256,),
                 ).fetchone()
+                assert row[1:] == (result.captured_at, ir_version)
             return IssuerGuidance(
                 capture_id=row[0],
                 source_url=IR,
@@ -198,6 +214,24 @@ def test_independent_ir_and_cboe_owner_evidence(monkeypatch, tmp_path, capsys):
 
         def approve(candidate):
             with psycopg.connect(admin, dbname="autoaxe_market") as conn:
+                # Mirror the production grant predicate for diagnostic evidence;
+                # record_review below still independently enforces it under lock.
+                eligible = conn.execute(
+                    "SELECT permission_version,clock_timestamp() FROM catalog.source_registry "
+                    "WHERE source_id='nvda_ir' AND permission_status='approved' AND enabled "
+                    "AND free_only AND allow_fetch AND allow_storage "
+                    "AND verified_at IS NOT NULL AND length(trim(evidence_ref))>0"
+                ).fetchone()
+                assert eligible is not None and eligible[0] == ir_version
+                delta = (eligible[1] - candidate.first_seen_at).total_seconds()
+                with capsys.disabled():
+                    print(
+                        f"R15-B review evidence: version={eligible[0]} "
+                        f"capture={candidate.first_seen_at.isoformat()} "
+                        f"db={eligible[1].isoformat()} "
+                        f"db_minus_capture_s={delta:+.6f}"
+                    )
+                assert candidate.first_seen_at <= eligible[1]
                 return record_review(
                     conn,
                     candidate,
@@ -228,8 +262,8 @@ def test_independent_ir_and_cboe_owner_evidence(monkeypatch, tmp_path, capsys):
             ),
         ) as client:
             with pytest.raises(PermissionDenied):
-                capture_ir_once(writer, client, IR)
-        grant("nvda_ir")
+                capture_ir_once(writer, client, IR, clock=capture_clock)
+        ir_version = grant("nvda_ir")
         candidate = capture("10", scheduled=True)
         due()
         with httpx.Client(
@@ -238,7 +272,10 @@ def test_independent_ir_and_cboe_owner_evidence(monkeypatch, tmp_path, capsys):
                 lambda _: pytest.fail("seen issuer document must not refetch")
             ),
         ) as client:
-            assert scan_once(writer, client, "nvda_ir", ir_plan=(IR,)).capture is None
+            assert (
+                scan_once(writer, client, "nvda_ir", ir_plan=(IR,), clock=capture_clock).capture
+                is None
+            )
         values_file = tmp_path / "values.json"
         values_file.write_text(
             json.dumps([v.model_dump(mode="json") for v in candidate.values]), encoding="utf-8"

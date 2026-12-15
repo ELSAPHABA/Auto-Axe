@@ -110,14 +110,35 @@ export async function getExpiryCalendar(date?: string): Promise<ExpiryPage> {
 
 export async function getBinanceOptions(
   underlying: string,
+  page: {
+    offset?: number;
+    asOf?: string;
+    snapshotId?: string;
+    contentHash?: string;
+    total?: number;
+    signal?: AbortSignal;
+  } = {},
 ): Promise<BinanceOptionsPage> {
-  const params = new URLSearchParams({ limit: "50" });
+  const offset = page.offset ?? 0;
+  if (
+    !Number.isInteger(offset) ||
+    offset < 0 ||
+    offset > 10000 ||
+    (underlying && !/^[A-Z0-9_.-]{1,64}$/.test(underlying)) ||
+    (page.asOf !== undefined &&
+      (!page.snapshotId || !page.contentHash || page.total === undefined)) ||
+    (offset > 0 && !page.asOf)
+  )
+    throw new Error("옵션 계약 조회 조건 불일치");
+  const params = new URLSearchParams({ limit: "50", offset: String(offset) });
   if (underlying) params.set("underlying", underlying);
+  if (page.asOf) params.set("as_of", page.asOf);
   const response = await fetch(
     "/api/v1/dashboard/binance-options-expirations?" + params,
     {
       credentials: "same-origin",
       cache: "no-store",
+      signal: page.signal,
     },
   );
   if (!response.ok) throw new Error("Binance 옵션 만기 조회 실패");
@@ -125,7 +146,30 @@ export async function getBinanceOptions(
   if (
     !Array.isArray(result.data) ||
     result.meta?.source_id !== "binance_options" ||
-    (result.data.length > 0 && !result.snapshot)
+    result.meta.offset !== offset ||
+    result.meta.limit !== 50 ||
+    !Number.isSafeInteger(result.meta.total) ||
+    result.meta.total < 0 ||
+    typeof result.meta.as_of !== "string" ||
+    !Number.isFinite(Date.parse(result.meta.as_of)) ||
+    result.data.length !==
+      Math.min(50, Math.max(0, result.meta.total - offset)) ||
+    (result.meta.total > 0 && !result.snapshot) ||
+    (result.snapshot &&
+      (!Number.isSafeInteger(result.snapshot.contract_count) ||
+        result.snapshot.contract_count < result.meta.total ||
+        !result.snapshot.snapshot_id ||
+        !/^[a-f0-9]{64}$/.test(result.snapshot.content_hash) ||
+        !/^[a-f0-9]{64}$/.test(result.snapshot.raw_sha256))) ||
+    result.data.some(
+      (row) => !row.symbol || (underlying && row.underlying !== underlying),
+    ) ||
+    new Set(result.data.map((row) => row.symbol)).size !== result.data.length ||
+    (page.asOf !== undefined &&
+      (result.meta.as_of !== page.asOf ||
+        result.snapshot?.snapshot_id !== page.snapshotId ||
+        result.snapshot?.content_hash !== page.contentHash ||
+        result.meta.total !== page.total))
   )
     throw new Error("옵션 계약 불일치");
   return result;
