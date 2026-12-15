@@ -291,7 +291,11 @@ def query_events(
         AND r.verified_at IS NOT NULL AND r.evidence_ref IS NOT NULL
         AND (%s::text IS NULL OR e.source_id=%s)
       ORDER BY e.source_id,e.event_uid,e.revision DESC
-    ) current_rows ORDER BY available_at DESC,source_id,event_uid LIMIT %s
+    ) current_rows ORDER BY available_at DESC,source_id,
+      CASE WHEN source_id='bls' AND event_uid ~
+        '^(US_CPI|US_NONFARM_PAYROLL|US_UNEMPLOYMENT):[0-9]{4}-(0[1-9]|1[0-2])$'
+        THEN right(event_uid,7) END DESC NULLS LAST,
+      event_uid LIMIT %s
     """
     with conn.cursor(row_factory=dict_row) as cur:
         rows = cur.execute(sql, (cutoff, private_use, source_id, source_id, limit)).fetchall()

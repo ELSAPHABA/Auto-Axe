@@ -110,6 +110,10 @@ try {
       ).toBeVisible({ timeout });
       await expect(panel.locator("table")).toHaveCount(0);
     } else {
+      if (expected.some((row) => row.source_id === "bls"))
+        await expect(
+          panel.getByText(/BLS\.gov cannot vouch for the data or analyses/),
+        ).toBeVisible({ timeout });
       await expect(panel.locator("tbody tr")).toHaveCount(expected.length, {
         timeout,
       });
@@ -144,8 +148,9 @@ try {
         }
         await expect(cells.nth(6)).toHaveText(row.released_at ?? "—");
         await expect(cells.nth(7)).toHaveText(row.first_seen_at);
+        await expect(cells.nth(8)).toHaveText(row.available_at);
         await expect(
-          cells.nth(8).getByRole("link", { name: row.source_id, exact: true }),
+          cells.nth(9).getByRole("link", { name: row.source_id, exact: true }),
         ).toHaveAttribute("href", row.source_url);
         if (row.rate_kind) {
           const roles = {
@@ -165,7 +170,7 @@ try {
           );
         }
         if (row.fred_realtime_start && row.fred_realtime_end)
-          await expect(cells.nth(8)).toContainText("(발표 시각 아님)");
+          await expect(cells.nth(9)).toContainText("(발표 시각 아님)");
         const metric =
           row.metric_id ?? (row.rate_kind ? row.event_key.split(":")[0] : null);
         const period = row.reference_period ?? row.rate_reference_date;

@@ -13,6 +13,7 @@ import httpx
 
 from autoaxe.adapters.macro_sources import BLS_IDS, parse_bls_actual
 from autoaxe.domain.calendars import EventRevision
+from autoaxe.domain.canonical import strict_json
 from autoaxe.domain.types import utc_datetime
 
 BLS_ENDPOINT = "https://api.bls.gov/publicAPI/v1/timeseries/data/"
@@ -56,7 +57,11 @@ def collect_bls_v1(
             "POST",
             BLS_ENDPOINT,
             json={"seriesid": list(series_ids)},
-            headers={"Accept": "application/json", "User-Agent": "Auto-Axe/0.1 public BLS client"},
+            headers={
+                "Accept": "application/json",
+                "Accept-Encoding": "identity",
+                "User-Agent": "Auto-Axe/0.1 public BLS client",
+            },
             follow_redirects=False,
             timeout=httpx.Timeout(10.0),
         ) as response:
@@ -75,6 +80,8 @@ def collect_bls_v1(
             content_type = response.headers.get("content-type", "").split(";", 1)[0].lower()
             if content_type != "application/json":
                 raise OfficialSourceError("BLS response is not JSON")
+            if response.headers.get("content-encoding", "identity").lower() != "identity":
+                raise OfficialSourceError("unexpected BLS content encoding")
             length = response.headers.get("content-length")
             if length:
                 if not length.isdecimal():
@@ -93,9 +100,7 @@ def collect_bls_v1(
         raise OfficialSourceError("BLS transport unavailable") from exc
     authorize()  # Permission changes during an in-flight request fence the result.
     try:
-        import json
-
-        payload: dict[str, Any] = json.loads(raw)
+        payload: dict[str, Any] = strict_json(raw.decode("utf-8", errors="strict"))
         if not isinstance(payload, dict):
             raise ValueError("invalid BLS JSON root")
         captured = utc_datetime(received_at or clock())

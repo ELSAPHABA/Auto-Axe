@@ -1,5 +1,11 @@
 # Phase 2 트러블슈팅
 
+## TS-02-172 (2026-12-15) — 실제 BLS 및 dedicated SEIBro 경계 결함
+
+- BLS Results null/list AttributeError, malformed value/duplicate group/JSON 허용: strict shape/value/UTF8/JSON/identity encoding 검사로 fail closed. red91772 8 fail/4 pass, 94188 39 pass. 동일 receipt 105행 이전 page30이 CPI만 표시: 정확한 BLS 월간 키만 기간 내림차순 tie break, 기존 PIT/권한 유지. 실제 53124 105 저장/30 표시/철회·재연결 pass.
+- SEIBro 예약 교체/만료/circuit 재검사 누락: launch 직전 및 stage/promotion 직전 exact slot/version/clock/current grant/circuit 검사. 실제 폐기 PG process exit17 및 다음 fixture slot 복구32197 pass. 즉시 취소/실제 provider/elapsed24h를 주장하지 않음.
+- 최초 Ruff E501 및 mypy output annotation 오류 수정, full1154/Web99 pass. 독립 Linux blocker는 동일 boot/clock 재확인으로 유지. [원시 증거와 실행 절차](../../.ai-context/phases/phase-02/2026-12-15-P2-R15-bls-seibro-evidence-pass.md).
+
 ## TS-02-171 — OIDC 실패 경계/MFA와 실제 browser WS 격리 (2026-12-15)
 
 - OIDC red13349 12 fail(잘못된 토큰/nonce/state/JWKS 예외500 등); 입력 및 오류 정규화, 외부 교환 전 state commit, 62753 12 pass. 실제 IdP38516 준비 실패, 40599 wrong OTP까지 통과/정상 OTP 실패, fixture raw secret representation·준비 timeout 조정 후42211 모든 단계/cleanup pass. 실제 elapsed expiry/운영 IdP는 미검증. Browser 55869/6069 watchdog에서 동기 route.close pending, 정확한 내부 deadlock 원인은 미확정; 세 adapter sticky capture 거부/무연결/무fallback 및 teardown 재검사, unit77563 13 pass, 실제 격리45526 pass. BLS fixture CRLF와 expiry typing 오류 수정. Worker1 비의도 integration70830 중단, 해당 폐기 PG17만 5672 정리. [정확한 명령 및 실패/재검증](../../.ai-context/phases/phase-02/2026-12-15-P2-R15-auth-isolation-actual-followup.md).

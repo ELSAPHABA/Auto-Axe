@@ -1,5 +1,16 @@
 # Phase 2 운영 환경 통합
 
+## R15 후속 실제 자료 검증 절차 (2026-12-15)
+
+승인된 원본·독립 검수 자료가 확보된 후 저장소 루트에서 실행한다. 아래 offline 도구는 권리 부여/운영 승격/공급원 호출을 하지 않는다.
+
+- 확정봉: `apps/backend/.venv/Scripts/python.exe -m autoaxe.entrypoints.equity_bar_audit --chart-file '<private-original-chart.json>' --evidence-file '<private-reviewed-manifest.json>' --evidence-sha256 '<independently-pinned-manifest-sha256>' --cutoff '<offset-aware-audit-cutoff>'`. [manifest/실패 기준](../../.ai-context/phases/phase-02/2026-12-15-P2-R15-equity-bar-evidence.md). 실제 승인 계약/digest, 원본, 확정 세션/조정 세대/receipt 독립 검수 필요. 과거 종가 시각으로 가용성 소급 금지.
+- 만기: `apps/backend/.venv/Scripts/python.exe -m autoaxe.entrypoints.expiry_evidence_audit --evidence-file '<private-reviewed-bundle.json>' --evidence-sha256 '<independently-pinned-lowercase-sha256>'`. [bundle/exit 기준](../../.ai-context/phases/phase-02/2026-12-15-P2-R15-expiry-evidence-offline-cli.md). exit0 자료 내부 일관성·완비, 3 미완비, 1 불일치/오류, 2 usage. 실제 거래소 계약/최종 거래/정산/세션 근거와 권리는 별도.
+- BLS 실제 opt-in 통합: apps/backend에서 process-local AUTOAXE_TEST_BLS_LIVE=1, `.venv/Scripts/python.exe -m pytest tests/test_bls_live_archive_comparison.py -m integration -q -s --tb=short -o faulthandler_timeout=120 -p no:cacheprovider`; finally 환경값 제거. 현재 약관/할당량/실행 권한 확인 후 필요한 경우만, public v1 fixed POST1, 임시 PG/Chromium만. 원본 hash/receipt/값 비교/철회/cleanup 증거 필요. 운영 권한 아님.
+- SEIBro 신규 복구 검증: apps/backend에서 `.venv/Scripts/python.exe -m pytest tests/test_seibro_reservation_recovery_db.py -m integration -q -s --tb=short -p no:cacheprovider`. 폐기 PG17 fixture만, 실제 사이트 요청 없음. 예약 commit 후 process exit17, slot 보존, stale/revoked/circuit 실패, 다음 fixture slot 결과15개 및 cleanup 확인. 실제 연속24h와 운영 장애 복구는 별도.
+
+[통합 로그](../../.ai-context/phases/phase-02/2026-12-15-P2-R15-bls-seibro-evidence-pass.md)의 P2.1~8 잔여 입력 및 [독립 Linux 절차](../development/PHASE_02_DEFERRED_FINAL_VALIDATION.md)를 함께 적용. 운영 자격증명·trust store·LIVE·Pool 기본 변경 금지.
+
 ## 실제 인증/격리 검증 후속 (2026-12-15)
 
 - 개발 환경 전용: apps/backend에서 process-local AUTOAXE_R15_OIDC_MFA=1, `.venv/Scripts/python.exe tests/r15_oidc_mfa_disposable.py`. 저장소 루트에서 AUTOAXE_P2_ISOLATION_FIXTURE=1, `apps/backend/.venv/Scripts/python.exe -B scripts/phase2_scraper_isolation.py`. 각 변수는 finally 제거 및 exit code 보존. 잠긴 로컬 이미지/lock wheel, 폐기 network/PG/IdP/browser, 운영 endpoint/credentials 불필요; exit0 및 CLEANED/scoped_pass/cleanup 확인. 실제 운영 IdP/edge/egress 및 독립 Linux 적격성 별도.

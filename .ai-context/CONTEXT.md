@@ -1,5 +1,12 @@
 # Auto-Axe operational context — authoritative re-entry handoff
 
+## 2026-12-15 R15 actual BLS / SEIBro recovery / executable evidence pass
+
+- Entry clean b2d984c, actual remote also b2d984c (prior six pending commits reached remote; mechanism unknown). New pass [evidence, commands, hashes and blockers](phases/phase-02/2026-12-15-P2-R15-bls-seibro-evidence-pass.md). R15 OPEN / Phase2 VALIDATION_PENDING. LIVE OFF, Pool NO-GO/default Direct, no Phase3 start.
+- Actual BLS v1 one public POST 200/9696 bytes SHA256 3e29f58120951fb12158996f7c3dc80cbd645e240923fb585c660bbce2ec6d47, 105 rows through actual PG17/PIT/API/HTTPS Chromium/native SSE revoke/reconnect. CPI 2026-11 matches earlier archive 336.040; no historical first availability/revision/finality claim. Fixed malformed response fail-closed, same-receipt BLS monthly page ordering, source terms notice. Disposable grant only.
+- SEIBro dedicated stale slot/circuit fence fixed before launch and admission, actual PG17 abrupt process exit/retained reservation/revoke/circuit/next fixture slot recovery passed. No real provider or elapsed24h. New offline equity/expiry evidence CLIs require independently pinned authorized originals/review; synthetic23/22 tests, actual rights/data still missing.
+- Backend1154 pass/10 skip/93 deselected; new actual integrations2 pass separately. Web99 and build pass. Prior accepted evidence retained. Same WSL/Docker boot hash f5f3fc2be2ee78b876867159dbfe1bee6622852a6ff6448d0d322aa96165e13e and hyperv_clocksource_tsc_page; all six Linux gates OPEN/DEFERRED. No independent approved target, operating DSN/IdP/edge or new source grant. Two existing agents reused, no new agent.
+
 ## LATEST DEVELOPMENT — 2026-12-15 R15 actual authentication and isolation follow-up
 
 - Entry clean 30fb663, remote 1d5cd36 ahead4, user directed preserve accepted evidence and close actual remaining gaps, two reused workers. [Actual follow-up and P2.1–8 remaining inputs/criteria](phases/phase-02/2026-12-15-P2-R15-auth-isolation-actual-followup.md). 실제 격리 Keycloak MFA/실패 state 단회 사용/세션 만료·SSE 회수·SSO 재접근 차단 42211 exit0; OIDC 입력/예외/transaction 보완. 실제 SEIBro Linux 격리/sandbox/redirect/WS 차단 45526 exit0; 세 browser adapter WS callback hang 수정. BLS 실제 날짜 고정 CPI archive identity(2 GET 동일 SHA), 권리/PIT/승격 별도; exact contract 교차 증거 preflight 추가, 실제 정산 미증명. Backend1087 pass/10 skip/91 deselected, schema/Ruff/mypy 통과. 실제 운영 IdP/edge/egress/공급권·전체 UI/장시간 및 독립 Linux6개는 OPEN; R15 OPEN/Phase2 VALIDATION_PENDING/Pool NO-GO/Direct 기본/LIVE OFF.

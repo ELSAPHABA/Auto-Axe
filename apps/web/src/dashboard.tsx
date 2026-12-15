@@ -963,6 +963,13 @@ function OfficialEventsPanel() {
         </p>
       ) : (
         <>
+          {events.data.data.some((event) => event.source_id === "bls") && (
+            <p className="subline">
+              BLS API 조회일은 각 행의 개정별 최초 관측(UTC)을 참고하십시오.
+              BLS.gov cannot vouch for the data or analyses derived from these
+              data after the data have been retrieved from BLS.gov.
+            </p>
+          )}
           <Suspense fallback={<p role="status">경제 지표 그래프 로딩 중…</p>}>
             <OfficialHistory page={events.data} />
           </Suspense>

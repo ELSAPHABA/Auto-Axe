@@ -42,27 +42,45 @@ def _decimal(value: Any) -> str | None:
 def parse_bls_actual(data: dict[str, Any], received: datetime) -> list[EventRevision]:
     """Never fabricate forecast or publish time from BLS year/month observation."""
     utc_datetime(received)
-    output = []
+    output: list[EventRevision] = []
     if data.get("status") != "REQUEST_SUCCEEDED":
         raise ValueError("BLS status not successful")
-    series = data.get("Results", {}).get("series", [])
-    if not isinstance(series, list) or len(series) > 30:
+    results = data.get("Results")
+    if not isinstance(results, dict):
+        raise ValueError("invalid BLS results")
+    series = results.get("series")
+    if not isinstance(series, list) or not 1 <= len(series) <= 30:
         raise ValueError("invalid BLS series")
+    seen_series: set[str] = set()
     for group in series:
-        sid = group["seriesID"]
-        if sid not in BLS_IDS:
+        if not isinstance(group, dict):
+            raise ValueError("invalid BLS series group")
+        sid = group.get("seriesID")
+        if not isinstance(sid, str) or sid not in BLS_IDS or sid in seen_series:
             raise ValueError("unregistered BLS series")
+        seen_series.add(sid)
         metric, unit = BLS_IDS[sid]
-        for row in group.get("data", []):
-            period, year = str(row["period"]), str(row["year"])
-            if not re.fullmatch(r"M(?:0[1-9]|1[0-2])", period) or not re.fullmatch(
-                r"[0-9]{4}", year
+        rows = group.get("data")
+        if not isinstance(rows, list) or not rows or len(output) + len(rows) > 2000:
+            raise ValueError("invalid BLS observation list")
+        for row in rows:
+            if not isinstance(row, dict):
+                raise ValueError("invalid BLS observation")
+            period, year = row.get("period"), row.get("year")
+            if (
+                not isinstance(period, str)
+                or not isinstance(year, str)
+                or not re.fullmatch(r"M(?:0[1-9]|1[0-2])", period)
+                or not re.fullmatch(r"[0-9]{4}", year)
             ):
                 raise ValueError("BLS monthly observation expected")
             if (int(year), int(period[1:])) > (received.year, received.month):
                 raise ValueError("future BLS observation period")
-            if "value" not in row:
-                raise ValueError("missing BLS observation value")
+            value = row.get("value")
+            if not isinstance(value, str) or not value or len(value) > 128:
+                raise ValueError("invalid BLS observation value")
+            if value != "-" and not re.fullmatch(r"-?[0-9]+(?:\.[0-9]+)?", value):
+                raise ValueError("invalid BLS numeric representation")
             key = f"{metric}:{year}-{period[1:]}"
             output.append(
                 EventRevision(
@@ -75,7 +93,7 @@ def parse_bls_actual(data: dict[str, Any], received: datetime) -> list[EventRevi
                     # BLS explicitly uses "-" for unpublished observations
                     # (including the 2025 lapse in appropriations).
                     # https://www.bls.gov/bls/bls-handling-of-missing-data.htm
-                    None if row.get("value") == "-" else _decimal(row.get("value")),
+                    None if value == "-" else _decimal(value),
                     None,
                     None,
                     unit,

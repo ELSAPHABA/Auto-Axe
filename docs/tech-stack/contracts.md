@@ -160,6 +160,9 @@ Valkey는 선택적 cache/알림이며 session authority가 아니다. 폐기된
 
 ## 7. Scrapling Job/Result 내부 API
 
+- 공식 BLS v1 response는 strict UTF8/JSON(no duplicate/nonfinite), exact group/series/period/decimal string 및 유일성·크기 경계 검사; 명시 '-'만 결측, malformed batch 저장 금지. identity encoding만 수용. 공식 event page의 primary available_at DESC/source_id 유지, 동일 receipt의 정확한 BLS 월간 실제값은 YYYY-MM DESC 후 event_uid 순. 공개시각 미확인은 null, receipt를 과거 공개시각으로 소급하지 않는다.
+- SEIBro dedicated single/daily 예약은 commit된 exact slot/version/clock/current grant/adapter/circuit을 source lock에서 launch 직전과 stage/promotion 직전 재검사한다. 만료/교체/철회/회로 개방 결과 거부, same-slot retry 금지, 기존 86400초 cadence 유지. lock 해제 후 외부 호출 사이 즉시 취소까지 보장하지 않으며 반환 결과는 재차 차단한다.
+
 FastAPI private scrape-broker에서 `/internal/v1/scrape/jobs/claim`, `/internal/v1/scrape/jobs/{job_id}/heartbeat`, `/internal/v1/scrape/jobs/{job_id}/result`를 구현한다. collector/scheduler가 durable job을 등록하고 isolated worker가 pull/claim한다. 내부 mTLS 서비스 인증(전용 인증서/identity, rotation), 작업 scope 및 lease/fencing token을 적용한다. worker는 broker 외 내부 접근·DB/브로커 비밀이 없다.
 
 - 요청: job_id, source_id, adapter_version, schema_version, 허용 enum/range parameters, deadline_at, timeout_seconds, permission/mapping version, job nonce 및 lease token. 사용자 임의 URL·코드·shell/SQL/파일 경로 금지.

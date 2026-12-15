@@ -1,5 +1,7 @@
 # Auto-Axe 전체 플랫폼 보안 아키텍처
 
+> 2026-12-15 R15 추가: BLS malformed response fail closed, SEIBro dedicated reservation의 current grant/slot/version/clock/circuit을 launch 및 결과 admission 직전 재확인(외부 호출 순간의 취소 보장 아님). 독립 검수 SHA 고정 equity/expiry offline audit는 권리/진위/운영 승격을 부여하지 않는다. [실제 폐기 환경 증거 및 운영 blocker](../../.ai-context/phases/phase-02/2026-12-15-P2-R15-bls-seibro-evidence-pass.md).
+
 > 전체 플랫폼 보안 구현 기준. [MCP 보안 요구사항](../mcp/security.md), [주문 실행 명세](./trading-integration.md), 무료 수집 정책을 함께 적용한다. 보안 설정 배포·침투시험·운영 승인은 미완료이며 외부 MCP와 LIVE는 기본 비활성이다.
 
 ## 1. 보안 목표 및 위협 모델

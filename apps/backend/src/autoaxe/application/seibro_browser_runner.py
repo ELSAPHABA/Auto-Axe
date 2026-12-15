@@ -46,6 +46,15 @@ CAPTURE_SCOPES = tuple(
 COMPOSE = "infra/compose/seibro-browser.yaml"
 
 
+def check_circuit(conn: Connection[Any], version: int) -> None:
+    circuit = conn.execute(
+        "SELECT permission_version,blocked,retry_at>clock_timestamp() "
+        "FROM ops.poll_circuits WHERE source_id='seibro'"
+    ).fetchone()
+    if circuit and ((circuit[0] == version and circuit[1]) or circuit[2]):
+        raise PermissionDenied("SEIBro source circuit open")
+
+
 def reserve_browser(
     conn: Connection[Any],
     *,
@@ -60,12 +69,7 @@ def reserve_browser(
     verify_connection(conn, write=True)
     source_lock(conn, "seibro")
     version = browser_permission(conn)
-    circuit = conn.execute(
-        "SELECT permission_version,blocked,retry_at>clock_timestamp() "
-        "FROM ops.poll_circuits WHERE source_id='seibro'"
-    ).fetchone()
-    if circuit and ((circuit[0] == version and circuit[1]) or circuit[2]):
-        raise PermissionDenied("SEIBro source circuit open")
+    check_circuit(conn, version)
     # Source-wide reservation, not one slot per rank or country. Commit before
     # launching the browser, including failures; no immediate retry.
     row = conn.execute(
@@ -87,6 +91,36 @@ def reserve_browser(
         "permission_version": version,
         "deadline": utc_string(row[0] + timedelta(seconds=TIMEOUT_SECONDS + 10)),
     }
+
+
+def check_reservation(
+    conn: Connection[Any], ticket: dict[str, Any], *, daily: bool
+) -> tuple[datetime, datetime, bool]:
+    """Revalidate the committed slot, grant, circuit and DB time under source lock."""
+    verify_connection(conn, write=True)
+    source_lock(conn, "seibro")
+    version = ticket["permission_version"]
+    if browser_permission(conn) != version:
+        raise PermissionDenied("browser grant changed")
+    trading = daily_adapter_grant(conn, version) if daily else False
+    check_circuit(conn, version)
+    deadline = datetime.fromisoformat(ticket["deadline"])
+    reserved = deadline - timedelta(
+        seconds=(BATCH_TIMEOUT_SECONDS if daily else TIMEOUT_SECONDS) + 10
+    )
+    slot = conn.execute(
+        """SELECT last_requested_at,permission_version FROM ops.official_poll_slots
+           WHERE task_id=%s AND source_id='seibro'""",
+        (TASK_ID,),
+    ).fetchone()
+    if slot != (reserved, version):
+        raise PermissionDenied("browser reservation changed or missing")
+    clock = conn.execute("SELECT clock_timestamp()").fetchone()
+    assert clock is not None
+    now = clock[0]
+    if not reserved <= now < deadline:
+        raise ValueError("browser reservation outside active window")
+    return reserved, now, trading
 
 
 def run_container(ticket: dict[str, Any]) -> Any:
@@ -151,8 +185,7 @@ def capture_once(
         return "not_due"
     # Recheck immediately before launch, using the same permission version.
     with psycopg.connect(dsn, connect_timeout=3) as conn:
-        if browser_permission(conn) != ticket["permission_version"]:
-            raise PermissionDenied("browser grant changed before capture")
+        check_reservation(conn, ticket, daily=False)
     result = launch(ticket)
     if (
         not isinstance(result, dict)
@@ -165,11 +198,9 @@ def capture_once(
     # Database time guards both expiry and stage receipt. The operator and
     # browser hosts must have synchronized clocks; no timestamp fabrication.
     with psycopg.connect(dsn, connect_timeout=3) as conn:
-        clock = conn.execute("SELECT clock_timestamp()").fetchone()
-        assert clock is not None
-        deadline = datetime.fromisoformat(ticket["deadline"])
+        reserved, now, _ = check_reservation(conn, ticket, daily=False)
         stamp = datetime.fromisoformat(result["retrieved_at_utc"])
-        if clock[0] > deadline or stamp < deadline - timedelta(seconds=TIMEOUT_SECONDS + 10):
+        if stamp.tzinfo is None or not reserved <= stamp <= now:
             raise ValueError("capture outside reservation")
         identifier, digest = stage_capture(
             conn,
@@ -257,22 +288,10 @@ def normalize_daily(result: Any, ticket: dict[str, Any], now: datetime) -> list[
 
 def promote_daily(conn: Connection[Any], ticket: dict[str, Any], result: Any) -> str:
     """All 15 captures, typed snapshots and receipts commit in one transaction."""
-    verify_connection(conn, write=True)
-    source_lock(conn, "seibro")
     version = ticket["permission_version"]
-    trading = daily_adapter_grant(conn, version)
     deadline = datetime.fromisoformat(ticket["deadline"])
-    reserved = deadline - timedelta(seconds=BATCH_TIMEOUT_SECONDS + 10)
-    slot = conn.execute(
-        """SELECT last_requested_at,permission_version FROM ops.official_poll_slots
-           WHERE task_id=%s AND source_id='seibro'""",
-        (TASK_ID,),
-    ).fetchone()
-    if slot != (reserved, version):
-        raise PermissionDenied("daily reservation changed or missing")
-    clock = conn.execute("SELECT clock_timestamp()").fetchone()
-    assert clock is not None
-    captures = normalize_daily(result, ticket, clock[0])
+    reserved, now, trading = check_reservation(conn, ticket, daily=True)
+    captures = normalize_daily(result, ticket, now)
     batch_id = str(uuid4())
     # Stage all rows before a common available_at is assigned.
     staged = []
@@ -330,11 +349,7 @@ def capture_daily(
     if ticket is None:
         return "not_due"
     with psycopg.connect(dsn, connect_timeout=3) as conn:
-        daily_adapter_grant(conn, ticket["permission_version"])
-        clock = conn.execute("SELECT clock_timestamp()").fetchone()
-        assert clock is not None
-        if clock[0] >= datetime.fromisoformat(ticket["deadline"]):
-            raise ValueError("daily reservation expired before launch")
+        check_reservation(conn, ticket, daily=True)
     result = launch(ticket)
     with psycopg.connect(dsn, connect_timeout=3) as conn:
         return promote_daily(conn, ticket, result)

@@ -309,22 +309,86 @@ def test_launcher_never_uses_unreserved_or_changed_grant(monkeypatch):
         "deadline": (NOW + timedelta(seconds=100)).isoformat(),
     }
     monkeypatch.setattr(runner, "reserve_browser", lambda *a, **k: ticket)
+    monkeypatch.setattr(runner, "verify_connection", lambda *a, **k: None)
+    monkeypatch.setattr(runner, "source_lock", lambda *a, **k: None)
+    monkeypatch.setattr(runner, "check_circuit", lambda *a, **k: None)
     monkeypatch.setattr(runner, "browser_permission", lambda c: 8)
     with pytest.raises(PermissionDenied):
         runner.capture_once("fixture", country="US", period="1", basis="4", launch=launch)
     launch.assert_not_called()
     monkeypatch.setattr(runner, "browser_permission", lambda c: 7)
+    reserved = datetime.fromisoformat(ticket["deadline"]) - timedelta(
+        seconds=runner.TIMEOUT_SECONDS + 10
+    )
+    connection.__enter__.return_value.execute.return_value.fetchone.side_effect = [
+        (reserved, 7),
+        (NOW,),
+        (reserved, 7),
+        (NOW,),
+        (reserved, 7),
+        (NOW,),
+    ]
     launch.return_value = sample() | {"capture_mode": "manual_capture"}
     with pytest.raises(ValueError, match="wrong capture scope"):
         runner.capture_once("fixture", country="US", period="1", basis="4", launch=launch)
     launch.return_value = sample()
-    connection.__enter__.return_value.execute.return_value.fetchone.return_value = (NOW,)
     stage = MagicMock(return_value=("fixture-id", "fixture-hash"))
     monkeypatch.setattr(runner, "stage_capture", stage)
     assert runner.capture_once("fixture", country="US", period="1", basis="4", launch=launch) == (
         "staged fixture-id fixture-hash"
     )
     assert stage.call_args.kwargs == {"expected_browser_version": 7}
+
+
+@pytest.mark.parametrize("daily", [False, True])
+@pytest.mark.parametrize("case", ["missing", "replaced", "expired", "future", "circuit"])
+def test_reservation_fence_before_launch(monkeypatch, daily, case):
+    ticket = (
+        daily_ticket()
+        if daily
+        else {
+            "country": "US",
+            "period": "1",
+            "basis": "4",
+            "permission_version": 7,
+            "deadline": (NOW + timedelta(seconds=runner.TIMEOUT_SECONDS + 10)).isoformat(),
+        }
+    )
+    conn = MagicMock()
+    monkeypatch.setattr(runner.psycopg, "connect", lambda *a, **k: conn)
+    monkeypatch.setattr(runner, "verify_connection", lambda *a, **k: None)
+    monkeypatch.setattr(runner, "source_lock", lambda *a, **k: None)
+    monkeypatch.setattr(runner, "browser_permission", lambda c: 7)
+    monkeypatch.setattr(runner, "daily_adapter_grant", lambda c, v: False)
+    monkeypatch.setattr(
+        runner, "reserve_daily" if daily else "reserve_browser", lambda *a, **k: ticket
+    )
+    slot = (
+        None
+        if case == "missing"
+        else (NOW + timedelta(seconds=1), 7)
+        if case == "replaced"
+        else (NOW, 7)
+    )
+    now = (
+        datetime.fromisoformat(ticket["deadline"])
+        if case == "expired"
+        else NOW - timedelta(seconds=1)
+        if case == "future"
+        else NOW
+    )
+    conn.__enter__.return_value.execute.return_value.fetchone.side_effect = [
+        (7, True, None) if case == "circuit" else None,
+        slot,
+        (now,),
+    ]
+    launch = MagicMock()
+    with pytest.raises((PermissionDenied, ValueError), match="reservation|circuit"):
+        if daily:
+            runner.capture_daily("fixture", launch=launch)
+        else:
+            runner.capture_once("fixture", country="US", period="1", basis="4", launch=launch)
+    launch.assert_not_called()
 
 
 def test_container_command_has_no_secret_or_build(monkeypatch):
