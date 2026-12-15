@@ -1,5 +1,11 @@
 # Phase 2 운영 환경 통합
 
+## R15 잔여 검증 준비 (2026-12-15)
+
+- 기존 승인된 운영 read DSN이 있는 경우에 한해 backend 환경에서 `python -m autoaxe.entrypoints.phase2_source_readiness --inspect-db` 실행. registry grant/version 및 현재 nonnull head의 PIT·mapping 일치 범위만 읽으며, 값/DSN/권리 증빙 본문을 출력하지 않는다. opt-in 또는 DSN 없으면 exit2, DB 연결 없음. 결과는 inventory_only이며 권리·완료 승인 아님. typed/event ledger 및 실제 운영 검증 별도.
+- 기존 보존 CN FedWatch 자료는 저장소 루트에서 `apps/backend/.venv/Scripts/python.exe -m autoaxe.entrypoints.fedwatch_capture_audit --capture-dir .phase0-cache`로 역사적 일치 여부만 확인한다. 재수집·재삽입·grant·live replay 없음.
+- 독립 Linux six-gate 명령/증거 바인딩은 [최종 검증 명세](../development/PHASE_02_DEFERRED_FINAL_VALIDATION.md) 참고. 현 환경에서 타이밍 부하를 시작하지 않는다. [이번 실제 검증 및 미충족 조건](../../.ai-context/phases/phase-02/2026-12-15-P2-R15-completion-evidence-pass.md).
+
 > 최신 일정 결정(2026-12-15): 현 WSL/Docker 시계 및 시간 의존 성능·최적화는 [최종 개발 종료 전 필수 Linux 검증](../development/PHASE_02_DEFERRED_FINAL_VALIDATION.md)으로 이관(사용자 승인). 나머지 개발 진행 가능, 운영 검증 통과 또는 시간/PIT 보호 완화가 아니다. Pool NO-GO/default false 및 모든 운영 권한 gate 유지.
 
 ## 선택적 BFF Connection Pool (2026-12-14)

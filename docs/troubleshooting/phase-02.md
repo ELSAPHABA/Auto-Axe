@@ -1,5 +1,9 @@
 # Phase 2 트러블슈팅
 
+## TS-02-170 — 실제 Treasury browser, source inventory 및 Linux 증거 준비 (2026-12-15)
+
+- 실제 Treasury XML→PG17→HTTPS Chromium 5 tenor/PIT/revoke 시험 통과61337, Uvicorn 종료 grace 초과 경고 보존(0 running tasks, 종료 성능 미인증). 신규 inventory 재실행1632의 synthetic fixture DB 시각 사용 시 host UTC future availability 거부(기존 guard 정상 작동, 시계 차이 원인 미확정); production guard 변경 없이 양쪽 시각보다 과거인 시험용 입력으로 수정 후45830 2 pass. 전체84253 1037 pass/1 fail(new loopback HTTPS response premature close), test-only HTTP/1.1 framing/Content-Length/buffering 수정 후 동일22992 1038 pass/10 skip/91 deselected. 실제 close 원인 미확정. 명시 CA/pin 교체 시험 및 Linux planner의 차단 판정은 운영 권한·시계·성능 통과 아님. [명령·오류·재검증·blocker](../../.ai-context/phases/phase-02/2026-12-15-P2-R15-completion-evidence-pass.md).
+
 ## TS-02-167 — ECB 실제 본문 중복 navigation / BoE 공식 RSS 경로 (2026-12-15)
 
 - ECB 실제 문서 제목 2개(324 undated menu, 521 dated body)로 기존 identity false. ECB만 날짜 없는 heading 제외, 정확한 인접 날짜 및 날짜 충돌/후속 금리 문맥 검사 유지; red3207, scoped88 pass69181, 실제 재검증7788 pass. BoE 이전 HTML 302는 이력 보존; 공식 RSS 안내의 News RSS 실제 50항목 중 2후보, canonical 본문 회의 종료 11/4와 발표11/5 구분. 고정 RSS/정확한 URL/summary·minutes 동일 명시 날짜로 구현; 실제 재검증57702 pass. Zero-padded 연도 validator 격차 red84212 후 기존 exact URL validator 재사용. 초기 MockTransport consumed stream 14 fail은 test ByteStream 수정 후110 pass, 초기 static F841/F821 test 위치 오류 수정 후 전체1001 pass. [증거](../../.ai-context/phases/phase-02/2026-12-15-P2-R15-official-policy-followup.md).
