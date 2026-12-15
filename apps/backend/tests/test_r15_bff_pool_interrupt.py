@@ -6,16 +6,22 @@ return boundary invokes psycopg_pool's installed transaction-state reset logic
 without creating a pool worker or opening a socket.
 """
 
+import asyncio
 import os
+from datetime import UTC, datetime
+from threading import Event, get_ident
 from types import SimpleNamespace
 
 import httpx
 import psycopg
 import pytest
+import uvicorn
 from psycopg.pq import TransactionStatus
 from psycopg_pool import ConnectionPool
+from uvicorn.protocols.http.h11_impl import H11Protocol
+from uvicorn.server import ServerState
 
-from autoaxe.adapters import authorized_dashboard
+from autoaxe.adapters import authorized_dashboard, authorized_market_api
 from autoaxe.entrypoints.api import create_app
 from autoaxe.infrastructure import bff_pool
 
@@ -28,7 +34,8 @@ class Interrupted(BaseException):
 
 
 class ScriptedConnection:
-    def __init__(self):
+    def __init__(self, principal=PRINCIPAL):
+        self.principal = principal
         self.pgconn = SimpleNamespace(transaction_status=TransactionStatus.IDLE)
         self.closed = False
         self._autocommit = False
@@ -73,7 +80,9 @@ class ScriptedConnection:
             self.session_dirty = False
         else:
             raise AssertionError("unexpected SQL in fault model")
-        return SimpleNamespace(fetchone=lambda: (*PRINCIPAL, PRINCIPAL[1], True, True, True, True))
+        return SimpleNamespace(
+            fetchone=lambda: (*self.principal, self.principal[1], True, True, True, True)
+        )
 
     def commit(self):
         # Model an ambiguous acknowledgement: server may already have committed.
@@ -311,3 +320,313 @@ def test_successful_rollback_and_reset_preserve_primary_and_reuse(loan):
     assert boundary.returns == [(False, TransactionStatus.IDLE, False, False)]
     assert conn.actions.count("rollback") == 2
     assert conn.actions.count("discard_all") == 1
+
+
+class OwnedBoundary(ReturnBoundary):
+    """Assert exact checkout ownership and clean return in the worker thread."""
+
+    owner = None
+
+    def getconn(self, *, timeout):
+        assert self.owner is None
+        self.owner = get_ident()
+        return super().getconn(timeout=timeout)
+
+    def putconn(self, conn):
+        assert self.owner == get_ident()
+        super().putconn(conn)
+        self.owner = None
+
+
+class EmptyMarketConnection(ScriptedConnection):
+    """Script only the DB-facing operations needed for empty authorized reads."""
+
+    on_snapshot = None
+
+    def execute(self, query):
+        if query == "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY":
+            self.pgconn.transaction_status = TransactionStatus.INTRANS
+            self.action("read_only")
+            return None
+        if query == "SELECT transaction_timestamp()":
+            self.action("clock")
+            return SimpleNamespace(fetchone=lambda: (datetime(2026, 12, 1, tzinfo=UTC),))
+        if query == "SELECT current_database(), current_user":
+            return SimpleNamespace(fetchone=lambda: self.principal)
+        return super().execute(query)
+
+    def cursor(self, *, row_factory):
+        assert self.on_snapshot is not None
+        self.on_snapshot()
+        return self.EmptySnapshotCursor()
+
+    class EmptySnapshotCursor:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            pass
+
+        def execute(self, query, params):
+            assert any(
+                table in query
+                for table in (
+                    "catalog.series",
+                    "market.source_selections",
+                    "catalog.source_registry",
+                )
+            )
+            return SimpleNamespace(fetchall=lambda: [], fetchone=lambda: None)
+
+
+class MemoryTransport(asyncio.Transport):
+    """In-process transport for the installed Uvicorn h11 protocol; no socket."""
+
+    def __init__(self):
+        self.writes = []
+        self.closed = False
+
+    def get_extra_info(self, name, default=None):
+        return default
+
+    def write(self, data):
+        assert not self.closed, "protocol wrote to a closed transport"
+        self.writes.append(data)
+
+    def close(self):
+        self.closed = True
+
+    def is_closing(self):
+        return self.closed
+
+    def pause_reading(self):
+        pass
+
+    def resume_reading(self):
+        pass
+
+
+class ReceiveProbe:
+    """Observe actual ASGI receives without inventing or replacing messages."""
+
+    def __init__(self, receive):
+        self.receive = receive
+        self.active = 0
+        self.calls = 0
+        self.disconnects = 0
+
+    async def __call__(self):
+        self.active += 1
+        self.calls += 1
+        try:
+            assert self.active == 1, "concurrent ASGI receive consumers"
+            message = await self.receive()
+            self.disconnects += int(message["type"] == "http.disconnect")
+            return message
+        finally:
+            self.active -= 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "route,phase,outcome,extra_headers,body",
+    [
+        ("history", "identity", "success", b"", b""),
+        ("history", "identity", "identity_denied", b"", b""),
+        ("history", "market", "success", b"", b""),
+        ("history", "market", "database_error", b"", b""),
+        ("history", "identity", "success", b"Content-Length: 1\r\n", b"x"),
+        ("history", "identity", "success", b"Transfer-Encoding: chunked\r\n", b"0\r\n\r\n"),
+        ("history", "identity", "success", b"Expect: 100-continue\r\n", b""),
+        ("snapshot", "identity", "success", b"", b""),
+        ("snapshot", "identity", "identity_denied", b"", b""),
+        ("snapshot", "market", "success", b"", b""),
+        ("snapshot", "market", "database_error", b"", b""),
+        ("snapshot", "identity", "success", b"Content-Length: 1\r\n", b"x"),
+        ("snapshot", "identity", "success", b"Transfer-Encoding: chunked\r\n", b"0\r\n\r\n"),
+        ("snapshot", "identity", "success", b"Expect: 100-continue\r\n", b""),
+    ],
+)
+async def test_rest_disconnect_does_not_abandon_owner(
+    loan, monkeypatch, caplog, route, phase, outcome, extra_headers, body
+):
+    # Actual FastAPI route, BaseHTTPMiddleware, Uvicorn h11 state machine and
+    # BffPool.lease/guard/reset; only the DB and transport are scripted. A
+    # disconnect is NOT a SQL cancellation or a whole-request deadline.
+    pool, identity, _ = loan
+    identity_boundary = OwnedBoundary(identity)
+    market_principal = ("autoaxe_market", "autoaxe_market_read")
+    market_dsn = "dbname=autoaxe_market user=autoaxe_market_read"
+    market = EmptyMarketConnection(market_principal)
+    market_boundary = OwnedBoundary(market)
+    pool._dsns["market_read"] = market_dsn
+    pool._principals["market_read"] = market_principal
+    pool._pools = {"identity": identity_boundary, "market_read": market_boundary}
+    for key in tuple(os.environ):
+        if key.startswith("AUTOAXE_"):
+            monkeypatch.delenv(key)
+    monkeypatch.setenv("AUTOAXE_BFF_POOL_ENABLED", "true")
+    monkeypatch.setenv("AUTOAXE_APP_RUNTIME_DSN", DSN)
+    monkeypatch.setenv("AUTOAXE_MARKET_READ_DSN", market_dsn)
+    app = create_app()
+    app.state.bff_pool = pool
+
+    loop = asyncio.get_running_loop()
+    auth_entered, market_entered = asyncio.Event(), asyncio.Event()
+    auth_release, market_release = Event(), Event()
+    auth_calls, market_calls = [], []
+
+    def authorize(conn, sid, *, required_scope, touch=True):
+        assert conn is identity and required_scope == "indicators:read" and touch
+        assert identity_boundary.owner == get_ident()
+        auth_calls.append(sid)
+        if sid == "disconnected":
+            loop.call_soon_threadsafe(auth_entered.set)
+            assert auth_release.wait(5), "test did not release identity gate"
+            if outcome == "identity_denied":
+                raise PermissionError("synthetic denied identity")
+        elif sid not in {"fresh", "db-error"}:
+            raise PermissionError("synthetic denied identity")
+        return SimpleNamespace(
+            subject_ref="fixture-subject", session_hash="fixture-session", auth_version=1
+        )
+
+    def market_work():
+        assert market_boundary.owner == get_ident()
+        assert identity_boundary.owner is None, "both role loans held at once"
+        market_calls.append(auth_calls[-1])
+        if auth_calls[-1] == "disconnected":
+            loop.call_soon_threadsafe(market_entered.set)
+            assert market_release.wait(5), "test did not release market gate"
+            if outcome == "database_error":
+                raise psycopg.OperationalError("synthetic transport fault")
+        if auth_calls[-1] == "db-error":
+            raise psycopg.OperationalError("synthetic transport fault")
+
+    def observations(conn, **kwargs):
+        assert conn is market and kwargs["series_id"] == "BITCOIN_COINBASE_USD"
+        market_work()
+        return []
+
+    monkeypatch.setattr(authorized_market_api, "authorize", authorize)
+    monkeypatch.setattr(authorized_dashboard, "authorize", authorize)
+    monkeypatch.setattr(authorized_market_api, "authorized_observations", observations)
+    market.on_snapshot = market_work
+    state = ServerState()
+    probes = []
+
+    async def tracked_app(scope, receive, send):
+        probe = ReceiveProbe(receive)
+        probes.append(probe)
+        await app(scope, probe, send)
+
+    config = uvicorn.Config(tracked_app, http="h11", lifespan="off", log_config=None)
+    path = (
+        "/api/v1/dashboard/authorized/market/BITCOIN_COINBASE_USD"
+        if route == "history"
+        else "/api/v1/dashboard/authorized/snapshot"
+    )
+
+    def request(sid, headers=b"", payload=b""):
+        protocol = H11Protocol(config, state, {})
+        transport = MemoryTransport()
+        protocol.connection_made(transport)
+        existing = state.tasks.copy()
+        protocol.data_received(
+            f"GET {path} HTTP/1.1\r\n".encode()
+            + b"Host: test.invalid\r\nConnection: close\r\n"
+            + f"Cookie: __Host-autoaxe-sid={sid}\r\n".encode()
+            + headers
+            + b"\r\n"
+            + payload
+        )
+        (task,) = state.tasks - existing
+        return protocol, transport, task
+
+    monitored = not extra_headers
+    skip_market = monitored and phase == "identity"
+    protocol, transport, task = request("disconnected", extra_headers, body)
+    try:
+        await asyncio.wait_for(auth_entered.wait(), 5)
+        assert identity_boundary.gets == 1 and not identity_boundary.returns
+        assert market_boundary.gets == 0
+        assert not transport.writes and not task.done()
+        if not monitored:
+            assert probes[0].calls == 0, "excluded route/header started a receive watcher"
+        if phase == "market":
+            auth_release.set()
+            await asyncio.wait_for(market_entered.wait(), 5)
+            assert identity_boundary.owner is None and market_boundary.owner is not None
+        protocol.connection_lost(None)
+        assert protocol.cycle.disconnected and transport.closed
+        assert not state.connections and task in state.tasks
+        assert (identity_boundary if phase == "identity" else market_boundary).owner is not None
+        if monitored:
+            event = protocol.scope["state"].get("bff_rest_disconnected")
+            assert isinstance(event, Event), "bodyless REST route has no disconnect watcher"
+            assert await asyncio.to_thread(event.wait, 5), "disconnect was not observed"
+            assert probes[0].disconnects == 1 and probes[0].active == 0
+        else:
+            assert probes[0].calls == 0
+        auth_release.set()
+        expected_market = int(outcome != "identity_denied" and not skip_market)
+        if expected_market:
+            await asyncio.wait_for(market_entered.wait(), 5)
+            assert identity_boundary.returns == [(False, TransactionStatus.IDLE, False, False)]
+            assert identity_boundary.owner is None
+            assert market_boundary.gets == 1 and not market_boundary.returns
+            assert market_boundary.owner is not None and not task.done()
+            assert not transport.writes
+        market_release.set()
+        await asyncio.wait_for(asyncio.shield(task), 5)
+        assert not protocol.cycle.response_started and not transport.writes
+        assert not state.tasks
+        assert market_boundary.gets == len(market_boundary.returns) == expected_market
+        assert identity_boundary.gets == len(identity_boundary.returns) == 1
+        assert identity_boundary.owner is None and market_boundary.owner is None
+        assert identity.actions.count("commit") == int(outcome != "identity_denied")
+        assert market.actions.count("commit") == int(expected_market and outcome == "success")
+        assert identity.actions.count("discard_all") == 1
+        assert market.actions.count("discard_all") == expected_market
+        assert (
+            market_boundary.returns
+            == [(False, TransactionStatus.IDLE, False, False)] * expected_market
+        )
+
+        # Fresh authorized reads, denial and sanitized DB failure retain the
+        # normal HTTP contract. The watcher must end before the response send.
+        fresh, fresh_transport, fresh_task = request("fresh")
+        await asyncio.wait_for(asyncio.shield(fresh_task), 5)
+        response = b"".join(fresh_transport.writes)
+        assert fresh.cycle.response_complete and b"HTTP/1.1 200 OK" in response
+        assert b"cache-control: no-store" in response.lower()
+        fresh.connection_lost(None)
+        denied, denied_transport, denied_task = request("denied")
+        await asyncio.wait_for(asyncio.shield(denied_task), 5)
+        assert denied.cycle.response_complete
+        assert b"HTTP/1.1 401 Unauthorized" in b"".join(denied_transport.writes)
+        denied.connection_lost(None)
+        failed, failed_transport, failed_task = request("db-error")
+        await asyncio.wait_for(asyncio.shield(failed_task), 5)
+        response = b"".join(failed_transport.writes)
+        assert failed.cycle.response_complete and b"HTTP/1.1 503" in response
+        assert b"HTTP_503" in response and b"synthetic transport fault" not in response
+        failed.connection_lost(None)
+        assert auth_calls == ["disconnected", "fresh", "denied", "db-error"]
+        assert market_calls == (["disconnected"] if expected_market else []) + ["fresh", "db-error"]
+        assert identity_boundary.gets == len(identity_boundary.returns) == 4
+        assert market_boundary.gets == len(market_boundary.returns) == expected_market + 2
+        assert all(
+            returned == (False, TransactionStatus.IDLE, False, False)
+            for returned in identity_boundary.returns + market_boundary.returns
+        )
+        assert not state.connections and not state.tasks
+        assert len(probes) == 4 and all(probe.active == 0 for probe in probes)
+        assert "Exception in ASGI application" not in caplog.text
+    finally:
+        auth_release.set()
+        market_release.set()
+        for connected in list(state.connections):
+            connected.connection_lost(None)
+        if state.tasks:
+            await asyncio.wait_for(asyncio.gather(*state.tasks), 5)

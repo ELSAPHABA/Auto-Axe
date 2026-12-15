@@ -37,4 +37,4 @@ CMD ["/app/.venv/bin/python", "-m", "autoaxe.entrypoints.equity_cli"]
 
 FROM backend AS api
 EXPOSE 8000
-CMD ["/app/.venv/bin/uvicorn", "autoaxe.entrypoints.api:app", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["/app/.venv/bin/python", "-m", "autoaxe.entrypoints.api_server"]

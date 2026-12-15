@@ -2,7 +2,9 @@
 
 No provider I/O, published ports, Docker socket in worker, or operating credentials.
 Uses pinned local images and the same verified locked wheel as the Linux pool harness.
-The clients cooperate with drain; this is not an assertion that a stuck peer drains.
+Default clients cooperate with drain. --idle-peer keeps the live HTTP response
+contexts open until the server has finished, without reading during shutdown.
+Neither mode claims a write-blocked socket or packet-level partition test.
 """
 
 import asyncio
@@ -24,7 +26,7 @@ PATH = "/api/v1/dashboard/authorized/"
 ROLES = ["autoaxe_market_read", "autoaxe_market_runtime", "autoaxe_app_runtime"]
 
 
-def host():
+def host(*, idle_peer=False):
     assert not sys.flags.optimize
     for image in (IMAGE, PG):
         docker("image", "inspect", image, "--format", "{{.Id}} {{.Os}} {{.Architecture}}")
@@ -103,6 +105,7 @@ def host():
             IMAGE,
             "/fixture/backend/tests/r15_linux_sse_shutdown.py",
             "--worker",
+            *(["--idle-peer"] if idle_peer else []),
             env=env,
             timeout=180,
         )
@@ -114,7 +117,7 @@ def host():
     emit("R15_SHUTDOWN_HOST", {"fixture_removed": True, "formal_acceptance": False})
 
 
-async def worker():
+async def worker(*, idle_peer=False):
     import httpx
     import psycopg
     import psycopg_pool
@@ -125,6 +128,7 @@ async def worker():
     from autoaxe.adapters import authorized_dashboard as live
     from autoaxe.domain.market import Candidate
     from autoaxe.entrypoints.api import create_app
+    from autoaxe.entrypoints.api_server import DashboardDrainServer
     from autoaxe.infrastructure.db_bootstrap import provision
     from autoaxe.infrastructure.market_store import ingest, set_permission
     from autoaxe.infrastructure.sessions import create_session
@@ -230,12 +234,39 @@ async def worker():
         sock.bind(("127.0.0.1", 0))
         sock.listen()
         origin = f"http://127.0.0.1:{sock.getsockname()[1]}"
-        server = DiagnosticServer(
-            uvicorn.Config(api, log_level="error", lifespan="on", timeout_graceful_shutdown=5)
+
+        class DrainDiagnosticServer(DashboardDrainServer, DiagnosticServer):
+            entry_counts = None
+            entry_streams = None
+
+            async def shutdown(self, sockets=None):
+                self.entry_counts = self.shutdown_counts()
+                # Uvicorn also tracks completed REST connections kept alive by
+                # httpx. Count active dashboard response cycles separately;
+                # requiring exactly eight total sockets would conflate them.
+                self.entry_streams = sum(
+                    cycle is not None
+                    and cycle.scope["path"] == PATH + "stream"
+                    and cycle.response_started
+                    and not cycle.response_complete
+                    for connection in self.server_state.connections
+                    for cycle in [getattr(connection, "cycle", None)]
+                )
+                emit(
+                    "R15_LINUX_SSE_DRAIN_ENTRY",
+                    {"counts": self.entry_counts, "active_streams": self.entry_streams},
+                )
+                await super().shutdown(sockets)
+
+        server = DrainDiagnosticServer(
+            uvicorn.Config(api, log_level="error", lifespan="on", timeout_graceful_shutdown=5),
+            app=api,
         )
         task = asyncio.create_task(server.serve(sockets=[sock]))
         pool = None
         drains = 0
+        eof_clients = 0
+        checked = False
         try:
             async with asyncio.timeout(15):
                 while not server.started:
@@ -288,16 +319,31 @@ async def worker():
                     await asyncio.gather(*(consume(iterator, index) for iterator in lines))
                     assert await asyncio.gather(*(read(c) for c in http[:8])) == [index] * 8
                     assert resources()[0] == 0
-                    # Begin actual shutdown while streams are active, then let the
-                    # cooperating clients close. Do not claim uncooperative-peer drain.
+                    # Begin actual shutdown with all eight streams active. In the
+                    # idle-peer case do not close/read any of them to assist drain.
                     server.should_exit = True
                     async with asyncio.timeout(3):
-                        while server.shutdown_wait == "not_started":
+                        while server.entry_counts is None:
                             if task.done():
                                 raise AssertionError("server exited before drain")
                             await asyncio.sleep(0.01)
-                    assert server.shutdown_wait == "waiting" and not task.done()
+                    assert server.entry_streams == 8
+                    assert server.entry_counts[0] >= 8 and server.entry_counts[1] == 8
+                    assert server.dashboard_drain.is_set()
                     drains = len(lines)
+                    if idle_peer:
+                        await asyncio.wait_for(asyncio.shield(task), timeout=15)
+                        checked = True
+                        server.shutdown_evidence(task, strict=True)
+
+                        async def finish(iterator):
+                            # The client only reads again after strict server exit.
+                            async with asyncio.timeout(3):
+                                async for _ in iterator:
+                                    pass
+
+                        await asyncio.gather(*(finish(iterator) for iterator in lines))
+                        eof_clients = len(lines)
                 # Clients close all streaming response contexts and then HTTP clients.
         finally:
             server.should_exit = True
@@ -305,7 +351,8 @@ async def worker():
                 await asyncio.wait_for(task, timeout=15)
             finally:
                 sock.close()
-                server.shutdown_evidence(task, strict=True)
+                if not checked:
+                    server.shutdown_evidence(task, strict=True)
         assert api.state.bff_pool is None
         if pool is not None:
             assert all(p.closed for p in pool._pools.values())
@@ -316,7 +363,9 @@ async def worker():
             "R15_LINUX_SSE_DRAIN",
             {
                 "mode": "pool_fixture" if pooled else "direct",
+                "peer_mode": "idle_open" if idle_peer else "cooperating",
                 "streams_drained": drains,
+                "clients_observed_eof": eof_clients,
                 "concurrent_rest": 8,
                 "version": index,
                 "returned_permits": 8,
@@ -330,9 +379,9 @@ async def worker():
 if __name__ == "__main__":
     if os.getenv(OPT_IN) != "1" or sys.flags.optimize:
         raise SystemExit("explicit disposable opt-in and assertions required")
-    if sys.argv[1:] == ["--worker"]:
-        asyncio.run(worker())
-    elif not sys.argv[1:]:
-        host()
+    if sys.argv[1:] in (["--worker"], ["--worker", "--idle-peer"]):
+        asyncio.run(worker(idle_peer="--idle-peer" in sys.argv))
+    elif sys.argv[1:] in ([], ["--idle-peer"]):
+        host(idle_peer="--idle-peer" in sys.argv)
     else:
         raise SystemExit("unexpected arguments")

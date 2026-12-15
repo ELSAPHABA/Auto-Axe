@@ -1,5 +1,12 @@
 # Phase 2 운영 환경 통합
 
+## R15 dashboard drain / 최종 검증 evidence intake (2026-12-16)
+
+- API 이미지 CMD는 `python -m autoaxe.entrypoints.api_server`(기존 bind 0.0.0.0:8000)이며, 단일 Uvicorn process의 shutdown 시작 시 authorized dashboard SSE 신규 admission을 차단하고 기존 poll을 EOF로 종료한다. 일반 ASGI module import/별도 raw Uvicorn 실행은 이 server hook을 제공하지 않으므로 운영 이미지 경로와 구분. 브라우저는 기존 재접속/REST snapshot 계약 유지. 기존 auth/DB/PIT/cadence/timeout 변경 없음. 전체 ingress fence/rotation/운영 배포는 여전히 별도 승인 필요.
+- Snapshot/Market History bodyless GET의 관측된 연결 종료는 identity loan 정리 후 다음 market 작업을 생략한다. 이미 시작된 DB query/lease는 동일 worker가 정리하고, SSE 및 다른 REST 요청에는 별도 watcher를 설치하지 않는다. locked FastAPI0.165의 function-scoped dependency 사용; 임의 unlocked downgrade 지원을 주장하지 않는다. 이 동작은 whole-request 제한이나 즉시 SQL cancel이 아님.
+- 폐기 Linux PG17 기능 검증: backend workdir의 opt-in `AUTOAXE_R15_LINUX_SSE_SHUTDOWN=1`, `tests/r15_linux_sse_shutdown.py`(cooperating) 또는 `--idle-peer`(응답을 닫지 않고 server 완료까지 읽지 않는 8 SSE). 같은 verified wheel/pinned image, internal network/no published PG, 운영 비밀/공급원 호출 금지. Strict shutdown wait/serve/listener/task/transport, lifespan, permits8/DB0과 idle EOF8 검증. 실제 packet DROP/완전 write block/독립 Linux 시계/24h 증거 아님.
+- 최종 승인된 독립 Linux에서 `apps/backend/.venv/bin/python apps/backend/tests/r15_linux_acceptance_plan.py --run-id <unique-run-id> --evidence-dir <preflight-dir> --post-run-dir <separate-post-run-dir>`는 offline-only 검수. 최초 실행 출력의 binding, `post_run_requirements`, preflight manifest의 run_id와 원본 digest, 정확한 command/exit/원본 artifact hash/soak files를 보존. 완전한 bundle도 REVIEW_REQUIRED(3), 실패 BLOCKED(2). 임계값/실행 승인/운영 수용 자동 변경 없음. [이관 및 절차](../development/PHASE_02_DEFERRED_FINAL_VALIDATION.md).
+
 ## R15 integrated runtime (2026-12-15)
 
 - BLS v1 단독 `official_cli --execute-approved --series ...`도 scheduled `bls_actual`과 같은 source leader, durable 3600초 slot, 25회/일 quota, current grant 및 circuit/retry/late-result 검사를 통과해야 한다. 명시 subset도 하나의 공유 slot을 소비한다. busy/not_due/blocked/failed는 exit1, 별도 POST로 우회하지 않는다. identity-encoded 실제 응답 bytes의 SHA256을 새 semantic revision과 capture permission version에 기록; 기존 동일 의미 revision의 최초 원본 증거/receipt/PIT 유지, 과거 해시 소급 채움 금지. 운영 grant·실제 데이터 사용 권한 별도.

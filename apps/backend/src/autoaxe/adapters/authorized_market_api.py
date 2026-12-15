@@ -6,11 +6,12 @@ from datetime import date, datetime
 from typing import Annotated, Any
 
 import psycopg
-from fastapi import APIRouter, Cookie, HTTPException, Query, Request
+from fastapi import APIRouter, Cookie, Depends, HTTPException, Query, Request
 
 from autoaxe.adapters.authorized_cnn import CnnGraphPage, read_cnn_graphs
 from autoaxe.adapters.authorized_dashboard import database_failure_code
 from autoaxe.adapters.contracts import Contract, Identifier, Money, UtcTime
+from autoaxe.adapters.rest_disconnect import stop_before_market, watch_rest_disconnect
 from autoaxe.domain.catalog import catalog
 from autoaxe.domain.equity_cache import displayable_daily
 from autoaxe.domain.fedwatch import ARCHIVE_SID, archive_details, direct_capture, validate_details
@@ -240,6 +241,7 @@ def authorized_point(series_id: str, row: dict[str, Any], cutoff: datetime) -> A
     "/market/{series_id}",
     operation_id="listAuthorizedMarketObservations",
     response_model=AuthorizedSeriesPage,
+    dependencies=[Depends(watch_rest_disconnect, scope="function")],
 )
 def list_authorized_market_observations(
     series_id: str,
@@ -282,6 +284,7 @@ def list_authorized_market_observations(
             else psycopg.connect(identity_dsn(), connect_timeout=3)
         ) as app:
             grant = authorize(app, session_id, required_scope="indicators:read")
+        stop_before_market()
         private_use = is_configured_owner(grant.subject_ref)
         stage = "market"
         with (

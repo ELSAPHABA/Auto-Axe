@@ -1,5 +1,11 @@
 # Phase 2 트러블슈팅
 
+## TS-02-178 — idle-open SSE drain / REST disconnect / post-run evidence
+
+- Linux disposable PG17 기존 plain Uvicorn에서 clients8 open/unread shutdown red95020 exit1: wait cancelled, tasks8/connections8/active8, 취소 후 0이 되어도 strict false. Windows 전용 아님. `DashboardDrainServer` pre-drain fence + authorized stream admission/idle wake/late invalidation 폐기 구현, timeout 불변. 첫 green 시도81518은 strict shutdown 자체 성공했으나 test의 total connections==8 가정 실패; idle REST keepalive를 active SSE cycle과 분리 계측. 39691 exit0, 양 arm entry17 connections/8 tasks/8 active SSE; wait/serve/lifespan 정상, EOF8/permit8/DB0/active0, fixture cleanup. 실제 write-block/packet partition/독립 Linux 자격/Windows 수리 아님. 83275 mypy narrowing failure는 state를 app 타입에서 먼저 취득하여 해결(29222 pass). [상세](../../.ai-context/phases/phase-02/2026-12-16-P2-R15-drain-postrun-evidence.md).
+- REST 실제 H11 + scripted DB/loan red41033: disconnected identity 이후 불필요한 market stage 가능. 75341 green30(14 H11), 74062 scoped105 pass/3 integration deselect. Function-scoped bodyless GET watcher + between-loan check, active SQL owner 유지, 새 market loan만 차단. Direct-mode H11/실제 PG packet/disconnect/whole-request hard deadline 미검증. locked FastAPI0.165 기준, dependency version 변경 없음.
+- DEFER post-run 기존 미지원 red71442, new offline binding/marker/hash/int exit validation. 44 planner pass45630, 관련76 pass57707. 합성 complete는 REVIEW_REQUIRED만, 독립 출처/운영 자격 증명 아님. 2026-12-16 사용자 Windows 고유 문제 운용 전 최종 테스트 이관; 기존 Windows TLS/shutdown/RSS 실패 보존, 플랫폼 중립 결함은 이관 아님. P2-DEFER-01..06 OPEN.
+
 ## TS-02-177 — isolation / strict shutdown / acceptance harness
 
 - 2026-12-16 re-entry follow-up: exact functional `e2a832e` hosted [CI #211](https://github.com/ELSAPHABA/Auto-Axe/actions/runs/49585000547) completed success; job152686433109 actual logs `test_broker_persistent_pin_fence.py ..`, `test_phase2_tls_rotation.py ..`, backend1340 pass/41 skip, full isolated Chromium scraper316 pass/2 skip. Sustained opt-in skipped. Corroborates scoped Linux TLS result; prior native Windows `IncompleteRead` cause/repair and local scraper57648 terminal remain unverified, no packet/long-run or qualified independent Linux acceptance. [Audit](../../.ai-context/phases/phase-02/2026-12-16-reentry-0130.md).

@@ -17,7 +17,7 @@ from typing import Annotated
 
 import psycopg
 from anyio import CancelScope
-from fastapi import APIRouter, Cookie, HTTPException, Request
+from fastapi import APIRouter, Cookie, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from psycopg.rows import dict_row
 from pydantic import Field
@@ -25,6 +25,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.types import Receive, Scope, Send
 
 from autoaxe.adapters.contracts import Contract, Identifier, UtcTime
+from autoaxe.adapters.rest_disconnect import stop_before_market, watch_rest_disconnect
 from autoaxe.domain.catalog import catalog
 from autoaxe.domain.equity_cache import displayable_daily
 from autoaxe.domain.manual_typed import TYPED_MANUAL
@@ -123,6 +124,7 @@ def read_snapshot(
             else psycopg.connect(identity_dsn(), connect_timeout=3)
         ) as app:
             grant = authorize(app, sid, required_scope="indicators:read", touch=touch)
+        stop_before_market()
         private = is_configured_owner(grant.subject_ref)
         entries = catalog()
         stage = "market"
@@ -565,7 +567,12 @@ def changes(old: SnapshotState, new: SnapshotState) -> list[str]:
     return events
 
 
-@router.get("/snapshot", operation_id="getAuthorizedDashboard", response_model=AuthorizedSnapshot)
+@router.get(
+    "/snapshot",
+    operation_id="getAuthorizedDashboard",
+    response_model=AuthorizedSnapshot,
+    dependencies=[Depends(watch_rest_disconnect, scope="function")],
+)
 def snapshot(
     request: Request,
     sid: Annotated[str | None, Cookie(alias=SESSION_COOKIE)] = None,
@@ -577,15 +584,31 @@ def snapshot(
 
 
 async def market_stream(
-    request: Request, sid: str | None, initial: SnapshotState, pool: BffPool | None = None
+    request: Request,
+    sid: str | None,
+    initial: SnapshotState,
+    pool: BffPool | None = None,
+    *,
+    drain: asyncio.Event | None = None,
 ) -> AsyncIterator[str]:
+    def draining() -> bool:
+        return drain is not None and drain.is_set()
+
+    if draining():
+        return
     previous = initial
     yield sse_event("ready", {"schema_version": 1, "mode": "market_read"})
     for _ in range(MAX_POLLS):
-        if await request.is_disconnected():
+        if draining() or await request.is_disconnected():
             return
-        await asyncio.sleep(POLL_SECONDS)
-        if await request.is_disconnected():
+        if drain is None:
+            await asyncio.sleep(POLL_SECONDS)
+        else:
+            try:
+                await asyncio.wait_for(drain.wait(), timeout=POLL_SECONDS)
+            except TimeoutError:
+                pass
+        if await request.is_disconnected() or draining():
             return
         try:
             if pool is not None:
@@ -602,12 +625,16 @@ async def market_stream(
                     read_snapshot, sid, request.state.request_id, touch=False, previous=previous
                 )
         except HTTPException as exc:
+            if draining():
+                return
             logger.warning(
                 "dashboard SSE resync reason=authority_unavailable status=%d", exc.status_code
             )
             yield sse_event("resync", {"reason": "authority_unavailable"})
             return
         for event in changes(previous, current):
+            if draining():
+                return
             yield event
             if event.startswith("event: resync\n"):
                 # The event is generated here; the payload contains only the
@@ -615,6 +642,8 @@ async def market_stream(
                 logger.warning("dashboard SSE terminal %s", event.strip())
                 return
         previous = current
+        if draining():
+            return
         yield sse_event("heartbeat", {"schema_version": 1, "mode": "market_read"})
 
 
@@ -641,6 +670,9 @@ async def stream(
     request: Request,
     sid: Annotated[str | None, Cookie(alias=SESSION_COOKIE)] = None,
 ) -> StreamingResponse:
+    drain: asyncio.Event | None = getattr(request.app.state, "dashboard_drain", None)
+    if drain is not None and drain.is_set():
+        raise HTTPException(503, "stream draining")
     if not _connections.acquire(blocking=False):
         raise HTTPException(503, "stream capacity reached")
     try:
@@ -653,14 +685,14 @@ async def stream(
             initial = await run_in_threadpool(
                 read_snapshot, sid, request.state.request_id, touch=True
             )
+        if drain is not None and drain.is_set():
+            raise HTTPException(503, "stream draining")
     except BaseException:
         _connections.release()
         raise
 
     return CapacityResponse(
-        market_stream(request, sid, initial, pool)
-        if pool is not None
-        else market_stream(request, sid, initial),
+        market_stream(request, sid, initial, pool, drain=drain),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
     )
