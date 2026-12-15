@@ -6,7 +6,9 @@ authority outage, not a full server shutdown or a simulated read_snapshot error.
 """
 
 import asyncio
+import gc
 import json
+import logging
 import os
 import secrets
 import socket
@@ -36,6 +38,111 @@ from autoaxe.infrastructure.sessions import create_session, digest, revoke
 IMAGE = "postgres:17@sha256:87c8b42f423b45d5247e6aa8fdb2e7762fec164c68a50fe3eb07e7bfcaf4dbcf"
 PATH = "/api/v1/dashboard/authorized/"
 METADATA = {"schema_version": 1, "mode": "market_read"}
+
+
+def _allocation_site(filename):
+    # Report code locations only, without host paths or captured values.
+    path = filename.replace("\\", "/")
+    for marker in ("/site-packages/", "/src/autoaxe/", "/tests/", "/Lib/"):
+        if marker in path:
+            return marker.strip("/") + "/" + path.rsplit(marker, 1)[1]
+    return path.rsplit("/", 1)[-1]
+
+
+def _memory_objects():
+    watched = {
+        cls: 0
+        for cls in (
+            live.SnapshotState,
+            live.AuthorizedSnapshot,
+            httpx.Response,
+            psycopg.Connection,
+            asyncio.Task,
+            logging.LogRecord,
+        )
+    }
+    for obj in gc.get_objects():
+        cls = type(obj)
+        if cls in watched:
+            watched[cls] += 1
+    return {cls.__name__: count for cls, count in watched.items()}
+
+
+def _log_capture_counts(caplog):
+    # pytest retains both caplog and a separate report handler's records/text.
+    handlers = [
+        handler
+        for handler in logging.getLogger().handlers
+        if type(handler).__module__ == "_pytest.logging" and hasattr(handler, "records")
+    ]
+    return {
+        "caplog_records": len(caplog.records),
+        "pytest_handler_records": [len(handler.records) for handler in handlers],
+        "pytest_handler_text_positions": [handler.stream.tell() for handler in handlers],
+    }
+
+
+class MemoryProbe:
+    """Attribute net live Python allocations, without changing the measured cycles."""
+
+    def __init__(self, caplog):
+        self.caplog = caplog
+        gc.collect()
+        self.baseline_objects = _memory_objects()
+        self.baseline_logs = _log_capture_counts(caplog)
+        self.owns_trace = not tracemalloc.is_tracing()
+        if self.owns_trace:
+            tracemalloc.start()
+        self.baseline = tracemalloc.take_snapshot()
+
+    def report(self, stage):
+        before = tracemalloc.get_traced_memory()[0]
+        objects_before = _memory_objects()
+        collected = gc.collect()
+        after = tracemalloc.get_traced_memory()[0]
+        current = tracemalloc.take_snapshot()
+        # Compare against the same baseline. Allocation sites are not proof of
+        # ownership; GC-tracked counts exclude native/untracked allocations.
+        by_file = current.compare_to(self.baseline, "filename")
+        by_line = current.compare_to(self.baseline, "lineno")
+        file_bytes = {}
+        for stat in by_file:
+            site = _allocation_site(stat.traceback[0].filename)
+            file_bytes[site] = file_bytes.get(site, 0) + stat.size_diff
+        print(
+            "R15_MEMORY_ATTRIBUTION",
+            json.dumps(
+                {
+                    "stage": stage,
+                    "before_gc_bytes": before,
+                    "after_gc_bytes": after,
+                    "gc_collected": collected,
+                    "baseline_objects": self.baseline_objects,
+                    "objects_before_gc": objects_before,
+                    "objects_after_gc": _memory_objects(),
+                    "baseline_logs": self.baseline_logs,
+                    "logs": _log_capture_counts(self.caplog),
+                    "net_file_bytes": {
+                        site: size for site, size in file_bytes.items() if size != 0
+                    },
+                    "trace_started_by_probe": self.owns_trace,
+                    "top_growing_lines": [
+                        {
+                            "site": _allocation_site(stat.traceback[0].filename),
+                            "line": stat.traceback[0].lineno,
+                            "bytes": stat.size_diff,
+                            "count": stat.count_diff,
+                        }
+                        for stat in [item for item in by_line if item.size_diff > 0][:12]
+                    ],
+                }
+            ),
+            flush=True,
+        )
+
+    def close(self):
+        if self.owns_trace:
+            tracemalloc.stop()
 
 
 class DiagnosticServer(uvicorn.Server):
@@ -362,10 +469,13 @@ async def test_pg17_authority_outages_terminal_resync_and_recovery(monkeypatch, 
                     await asyncio.sleep(0.1)
             print("R15 recovery: permits=8 runtime_connections=0")
 
+        memory_probe = None
+
         async def sustained_pair(client, streams):
+            nonlocal memory_probe
             started = time.monotonic()
             memory = []
-            tracemalloc.start()
+            memory_probe = MemoryProbe(caplog)
             try:
                 for index in range(1, 9):
                     await asyncio.to_thread(poll_pair, index)
@@ -420,6 +530,7 @@ async def test_pg17_authority_outages_terminal_resync_and_recovery(monkeypatch, 
                             "db_connections": counts[0],
                             "idle_tx": counts[1],
                             "tasks": len(server.server_state.tasks),
+                            "caplog_records": len(caplog.records),
                         }
                     )
                     await asyncio.sleep(max(0, started + index * 8 - time.monotonic()))
@@ -435,8 +546,10 @@ async def test_pg17_authority_outages_terminal_resync_and_recovery(monkeypatch, 
                     ),
                     flush=True,
                 )
-            finally:
-                tracemalloc.stop()
+            except BaseException:
+                memory_probe.close()
+                memory_probe = None
+                raise
 
         try:
             async with asyncio.timeout(10):
@@ -463,6 +576,7 @@ async def test_pg17_authority_outages_terminal_resync_and_recovery(monkeypatch, 
                     await snapshot(valid, 1, "23.12345", "before-outage")
                     if sustained:
                         await sustained_pair(valid, (first, second))
+                        memory_probe.report("cycles_complete")
                     with interrupt("autoaxe_market", "autoaxe_market_read", reader):
                         await asyncio.gather(terminal(first), terminal(second))
                         await denied(valid, 503)
@@ -502,6 +616,8 @@ async def test_pg17_authority_outages_terminal_resync_and_recovery(monkeypatch, 
                     await snapshot(valid, 4, "26.12345", "after-recovery")
                     await denied(invalid, 401)
             await resources()
+            if memory_probe is not None:
+                memory_probe.report("clients_closed")
             no_private_data(caplog.text)
             assert "dashboard authority failure stage=market code=" in caplog.text
             assert "dashboard authority failure stage=identity code=" in caplog.text
@@ -510,5 +626,9 @@ async def test_pg17_authority_outages_terminal_resync_and_recovery(monkeypatch, 
             server.should_exit = True
             try:
                 await asyncio.wait_for(task, timeout=5)
+                if memory_probe is not None:
+                    memory_probe.report("server_stopped")
             finally:
                 sock.close()
+                if memory_probe is not None:
+                    memory_probe.close()

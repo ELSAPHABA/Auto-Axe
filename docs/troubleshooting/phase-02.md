@@ -1,5 +1,11 @@
 # Phase 2 트러블슈팅
 
+## TS-02-174 (2026-12-15) — SSE memory attribution / native transport
+
+- Weakref regression: 32 actual generator polls with synthetic authority, max2 SnapshotState alive, zero after close; 3 iterator tests and related23 nonintegration tests pass. New test-only MemoryProbe separates GC-reclaimable objects, logging/pytest capture, per-allocation file/line and post-client/server state; no clearing logs or suppressing failures.
+- Actual disposable PG17 two-source/two-stream session90629 pass102.72s, 8 cycles64.015s, final permits8/DB0. After client close GC tracked SnapshotState/AuthorizedSnapshot0/0, server stop traced824634 B. Largest persistent site CPython Proactor read buffer393558 B, linecache151989 B, log capture also contributes. Actual native graceful timeout 0/0/[2] persists. No whole-process leak-free claim.
+- Native Windows unchanged natural matrix300 cases: 298 pass, one Proactor peer FIN WinError10022, one separate Selector FIN notification timeout, all cleanup confirmed. CPython3.12.10 socket.shutdown error after protocol callback skips close/detach; injected Uvicorn test corroborates zero-task wait_closed timeout mechanism. Underlying Winsock trigger unproved; no host/stdlib/loop workaround or runtime modification. [Detailed evidence](../../.ai-context/phases/phase-02/2026-12-15-P2-R15-sse-resource-diagnostics.md). Phase2 VALIDATION_PENDING; P2-DEFER gates unchanged.
+
 ## TS-02-173 (2026-12-15) — integrated runtime correctness / teardown
 
 - ECB/BOJ wire provenance/strict shape/unit/status/source filter; actual 62212 58 rows/HTTPS UI/SSE grant revoke/reapprove. Equity v1 date-only new finality unsafe, v2 exact original review+generation+grant binding, PG exact/changed/rotate 및 impacted R03 pass. Expiry checked same-contract conflict unsafe definitive classification/DTE: shared conflict fence, PG revision/PIT/revoke.
