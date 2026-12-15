@@ -1,5 +1,11 @@
 # Auto-Axe operational context — authoritative re-entry handoff
 
+## LATEST DEVELOPMENT — R15 current source/adapter grant parity (2026-12-16 session log)
+
+- Same user directive continues Phase2 only; no repeated Windows socket reproduction, no Phase3, at most two reused agents. First bundle published and synced at `f3af5ab141c22fba674a2f01ae8fc0e195f9224e` (22 files, exact staged/remote tree match, staged Gitleaks clean). Second bundle addresses demonstrated grant admission divergence across generic market/official/document/manual/options/SEIBro/scraper and dashboard/SSE/inventory. Current DB clock and nonblank evidence required; existing action bits, raw proof, audience, version, PIT and circuit preserved.
+- Migration0077 adds generated Boolean to SEIBro adapter grant, read role sees flag only, not private evidence. Actual fresh PG role deny plus populated 0076→0077 legacy malformed grant unchanged/false, then restored fixture; five-ledger current grant SSE resync and adapter-only refresh passed. Worker red/green and actual tests, exact commands, known Unicode boundary and remaining gates: [current-grant parity](phases/phase-02/2026-12-16-P2-R15-current-grant-parity.md). Full backend1236 pass/10 native opt-in skip/102 deselected, Ruff489/mypy198/schema pass; no frontend changes. First-bundle hosted CI49573323750 last checked three jobs success, contracts-backend running. Check actual Git and CI, not inferred from prepublication record.
+- Phase2 VALIDATION_PENDING / R15 OPEN; Direct default/Pool NO-GO/LIVE OFF. No provider I/O or real grants, no operating migration or host/clock changes. Actual source originals/rights, production IdP/edge/zone/egress/rotation, all-source actual E2E, native/long-run and independent Linux P2-DEFER-01..06 remain mandatory.
+
 ## LATEST DEVELOPMENT — 2026-12-15 R15 source/ledger admission
 
 - User authorizes ongoing Phase2 development until actual gates; compare P2.1–8/FR/SEC/contracts with code, largest linked feasible group, implement/integrate/regress/document, continue remaining feasible work; no Windows socket repetition, no Phase3, max2 agents. Entry clean main/local/origin/remote `39dabd9`. Reused two workers, completed. [New detailed evidence and commands](phases/phase-02/2026-12-15-P2-R15-source-ledger-admission.md).

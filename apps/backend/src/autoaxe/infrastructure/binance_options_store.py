@@ -64,7 +64,8 @@ def query_snapshot(
                JOIN catalog.source_registry r USING(source_id,permission_version)
                WHERE s.available_at<=%s AND r.permission_status='approved' AND r.enabled
                  AND r.free_only AND r.allow_fetch AND r.allow_storage
-                 AND r.verified_at IS NOT NULL AND length(trim(r.evidence_ref))>0
+                 AND r.verified_at<=clock_timestamp()
+                 AND r.evidence_ref ~ '[^[:space:]]'
                  AND (r.allow_redistribution OR %s::boolean)
                ORDER BY s.available_at DESC,s.id DESC LIMIT 1""",
             (cutoff, private_use),

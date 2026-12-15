@@ -99,7 +99,7 @@ def read_top50(
                         WHERE r.source_id='seibro' AND r.permission_status='approved'
                           AND r.enabled AND r.free_only AND r.allow_fetch AND r.allow_storage
                           AND r.allow_trading AND r.verified_at<=clock_timestamp()
-                          AND length(trim(r.evidence_ref))>0
+                          AND r.evidence_ref ~ '[^[:space:]]'
                           AND r.permission_version=s.permission_version
                           AND (s.quality='manual_checked' OR EXISTS (
                             SELECT 1 FROM ops.seibro_adapter_grants g
@@ -107,6 +107,7 @@ def read_top50(
                               AND g.permission_version=r.permission_version
                               AND g.adapter_version=1 AND g.schema_version=1
                               AND g.verified_at<=clock_timestamp()
+                              AND g.evidence_present IS TRUE
                           ))
                       )) AS automated_trading_allowed,
                       (SELECT max(b.available_at) FROM ops.seibro_validated_promotions p

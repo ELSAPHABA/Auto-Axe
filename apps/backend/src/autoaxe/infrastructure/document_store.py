@@ -175,7 +175,7 @@ def record_review(
         """SELECT permission_version,clock_timestamp() FROM catalog.source_registry
            WHERE source_id=%s AND permission_status='approved' AND enabled
              AND free_only AND allow_fetch AND allow_storage
-             AND verified_at IS NOT NULL AND length(trim(evidence_ref))>0""",
+             AND verified_at<=clock_timestamp() AND evidence_ref ~ '[^[:space:]]'""",
         (source,),
     ).fetchone()
     if row is None or candidate.first_seen_at > row[1]:
@@ -419,7 +419,7 @@ def query_guidance(
                  AND g.available_at<=%s AND r.permission_status='approved' AND r.enabled
                  AND r.free_only AND r.allow_fetch AND r.allow_storage
                  AND (r.allow_redistribution OR %s::boolean)
-                 AND r.verified_at IS NOT NULL AND length(trim(r.evidence_ref))>0
+                 AND r.verified_at<=clock_timestamp() AND r.evidence_ref ~ '[^[:space:]]'
                  AND (g.source_id='sec_edgar' OR r.permission_version=g.permission_version)
                  AND (%s::text IS NULL OR g.cik=%s)
                ORDER BY g.available_at DESC,g.cik,g.source_id,g.accession,

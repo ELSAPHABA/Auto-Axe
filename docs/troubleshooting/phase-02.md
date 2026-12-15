@@ -1,5 +1,10 @@
 # Phase 2 트러블슈팅
 
+## TS-02-176 — current source/adapter grant parity
+
+- 미래 verified_at 및 공백/탭/줄바꿈 근거 허용이 write/read/SSE/inventory마다 달랐음. 실제 dashboard red15826 1 fail, green72551 1 pass. Official red57029 8 fail/1 pass→58410 13 pass, 실제 PG69312 1 pass; market red84469 8 fail/2 pass→18923 10 pass, 실제 PG93921 1 pass. 현재 DB 시각과 nonblank evidence 검사를 추가하되 PIT/권한 action/audience/version/원문 보존. SQL collation별 전체 Unicode 공백 검증 아님.
+- 0024 SEIBro adapter evidence는 read 역할에 비공개: 0077 generated Boolean에만 SELECT 부여, raw evidence SELECT InsufficientPrivilege 확인. Actual populated 0076→0077 54202 1 pass18.39s, 이전 검수 row 동일/false 및 정상 fixture 복원, SSE resync/refresh와 inventory 검증. Fresh head33513 1 pass. 전체 backend1236 pass/static/schema pass; 운영 migration/새 provider/grant/host 설정 없음. [실행 및 판정](../../.ai-context/phases/phase-02/2026-12-16-P2-R15-current-grant-parity.md).
+
 ## TS-02-175 (2026-12-15) — source admission / reviewed ledger
 
 - BLS legacy explicit CLI separate reservation bypassed scheduled leader/slot/circuit; missing POST wire SHA red77087. Shared poll report and immutable provenance, actual disposable PG65145 validates slot/quota/429/rotation/late result/PIT. Equity old health/failure overwrote stronger current state red30292 (2 fail); source-locked grant/circuit fence, related71 pass, actual PG68410 late429/rotation pass.

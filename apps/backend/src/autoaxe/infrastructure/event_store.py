@@ -38,15 +38,16 @@ def require_event_permission(conn: Connection[Any], source_id: str) -> int:
         raise PermissionDenied("unrecognized official event source")
     row = conn.execute(
         """SELECT permission_status,enabled,free_only,allow_fetch,allow_storage,
-                  verified_at,evidence_ref,permission_version
+                  verified_at<=clock_timestamp(),evidence_ref,permission_version
            FROM catalog.source_registry WHERE source_id=%s""",
         (source_id,),
     ).fetchone()
     if (
         not row
         or tuple(row[:5]) != ("approved", True, True, True, True)
-        or row[5] is None
+        or row[5] is not True
         or not row[6]
+        or not row[6].strip()
     ):
         raise PermissionDenied("official event source not approved")
     return int(row[7])
@@ -306,7 +307,7 @@ def query_events(
         AND r.permission_status='approved' AND r.enabled
         AND r.free_only AND r.allow_storage
         AND (r.allow_redistribution OR %s::boolean)
-        AND r.verified_at IS NOT NULL AND r.evidence_ref IS NOT NULL
+        AND r.verified_at<=clock_timestamp() AND r.evidence_ref ~ '[^[:space:]]'
         AND (%s::text IS NULL OR e.source_id=%s)
       ORDER BY e.source_id,e.event_uid,e.revision DESC
     ) current_rows ORDER BY available_at DESC,source_id,
@@ -355,7 +356,7 @@ def query_event_links(
                     AND r.permission_status='approved' AND r.enabled
                     AND r.free_only AND r.allow_storage
                     AND (r.allow_redistribution OR %s::boolean)
-                    AND r.verified_at IS NOT NULL AND r.evidence_ref IS NOT NULL
+                    AND r.verified_at<=clock_timestamp() AND r.evidence_ref ~ '[^[:space:]]'
                   ORDER BY e.event_uid,e.revision DESC
                 ) latest WHERE unit='event' LIMIT 2001""",
                 (source, cutoff, private_use),

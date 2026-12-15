@@ -41,7 +41,8 @@ def _read_authority(
         raise ValueError("unknown market series")
     row = conn.execute(
         """SELECT s.source_id,s.mapping_version,r.permission_status,r.enabled,
-           r.free_only,r.allow_storage,r.allow_redistribution,r.verified_at,
+           r.free_only,r.allow_storage,r.allow_redistribution,
+           r.verified_at<=clock_timestamp(),
            r.evidence_ref,r.permission_version
            FROM catalog.series s JOIN catalog.source_registry r USING (source_id)
            WHERE s.series_id=%s""",
@@ -57,8 +58,9 @@ def _read_authority(
         or row[5] is not True
         or (row[6] is not True and not private_use)
         or (series.source_id in PRIVATE_MARKET_SOURCES and not private_use)
-        or row[7] is None
-        or not row[8]
+        or row[7] is not True
+        or not isinstance(row[8], str)
+        or not row[8].strip()
     ):
         raise PermissionDenied("source not approved for this audience")
     return series, int(row[9])

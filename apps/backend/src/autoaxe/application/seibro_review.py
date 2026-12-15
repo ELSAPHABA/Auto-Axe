@@ -41,14 +41,15 @@ ROW_FIELDS = {"rank", "country_name", "isin", "security_name", *AMOUNTS}
 def storage_permission(conn: Connection[Any], *, private_use: bool = True) -> int:
     """Manual storage/read approval never authorizes automatic source requests."""
     row = conn.execute(
-        """SELECT permission_status,free_only,allow_storage,verified_at,evidence_ref,
+        """SELECT permission_status,free_only,allow_storage,
+                  verified_at<=clock_timestamp(),evidence_ref,
                   permission_version,allow_redistribution
            FROM catalog.source_registry WHERE source_id='seibro'"""
     ).fetchone()
     if (
         not row
         or row[:3] != ("approved", True, True)
-        or row[3] is None
+        or row[3] is not True
         or not row[4]
         or not row[4].strip()
         or (not private_use and row[6] is not True)
@@ -61,13 +62,13 @@ def browser_permission(conn: Connection[Any]) -> int:
     """Separate explicit automatic-fetch grant, never implied by storage approval."""
     row = conn.execute(
         """SELECT permission_status,enabled,free_only,allow_fetch,allow_storage,
-                  verified_at,evidence_ref,permission_version
+                  verified_at<=clock_timestamp(),evidence_ref,permission_version
            FROM catalog.source_registry WHERE source_id='seibro'"""
     ).fetchone()
     if (
         not row
         or tuple(row[:5]) != ("approved", True, True, True, True)
-        or row[5] is None
+        or row[5] is not True
         or not row[6]
         or not row[6].strip()
     ):
@@ -82,7 +83,7 @@ def trading_permission(conn: Connection[Any], version: int) -> bool:
             """SELECT 1 FROM catalog.source_registry WHERE source_id='seibro'
            AND permission_version=%s AND permission_status='approved' AND enabled
            AND free_only AND allow_fetch AND allow_storage AND allow_trading
-           AND verified_at<=clock_timestamp() AND length(trim(evidence_ref))>0""",
+           AND verified_at<=clock_timestamp() AND evidence_ref ~ '[^[:space:]]'""",
             (version,),
         ).fetchone()
         is not None

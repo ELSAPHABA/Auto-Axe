@@ -132,7 +132,8 @@ def gate(conn: Connection[Any], series_id: str, action: str = "storage") -> dict
         row = cur.execute(
             """SELECT s.*, r.permission_status,r.enabled,r.free_only,r.allow_fetch,
             r.allow_storage,r.allow_redistribution,r.allow_trading,r.permission_version,
-            r.verified_at,r.evidence_ref FROM catalog.series s
+            r.verified_at,r.verified_at<=clock_timestamp() AS grant_current,r.evidence_ref
+            FROM catalog.series s
             JOIN catalog.source_registry r USING(source_id) WHERE series_id=%s""",
             (series_id,),
         ).fetchone()
@@ -141,8 +142,9 @@ def gate(conn: Connection[Any], series_id: str, action: str = "storage") -> dict
         or row["permission_status"] != "approved"
         or not row["enabled"]
         or not row["free_only"]
-        or not row["verified_at"]
-        or not row["evidence_ref"]
+        or row["grant_current"] is not True
+        or not isinstance(row["evidence_ref"], str)
+        or not row["evidence_ref"].strip()
         or not row[f"allow_{action}"]
     ):
         raise PermissionDenied(f"source action denied: {action}")

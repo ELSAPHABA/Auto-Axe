@@ -41,6 +41,24 @@ class ManualPage(Contract):
     meta: ManualMeta
 
 
+def _manual_permission(conn: psycopg.Connection, series_id: str) -> int:
+    if series_id not in TYPED_MANUAL:
+        raise PermissionDenied("manual source not approved")
+    series = catalog()[series_id]
+    permission = conn.execute(
+        """SELECT r.permission_version FROM catalog.source_registry r
+        JOIN catalog.series s USING(source_id) WHERE s.series_id=%s AND s.source_id=%s
+        AND s.mapping_version=%s AND r.enabled AND r.free_only
+        AND r.allow_fetch AND r.allow_storage AND r.permission_status='approved'
+        AND r.verified_at<=clock_timestamp()
+        AND r.evidence_ref ~ '[^[:space:]]'""",
+        (series_id, series.source_id, series.mapping_version),
+    ).fetchone()
+    if not permission:
+        raise PermissionDenied("manual source not approved")
+    return int(permission[0])
+
+
 @router.get(
     "/manual/{series_id}", response_model=ManualPage, operation_id="getAuthorizedManualReference"
 )
@@ -70,16 +88,7 @@ def manual_reference(
             cutoff = as_of or clock[0]
             if cutoff > clock[0]:
                 raise HTTPException(400, "future cutoff")
-            permission = market.execute(
-                """SELECT r.permission_version FROM catalog.source_registry r
-                JOIN catalog.series s USING(source_id) WHERE s.series_id=%s AND s.source_id=%s
-                AND s.mapping_version=%s AND r.enabled AND r.free_only
-                AND r.allow_fetch AND r.allow_storage AND r.permission_status='approved'
-                AND r.verified_at IS NOT NULL AND r.evidence_ref<>''""",
-                (series_id, catalog()[series_id].source_id, catalog()[series_id].mapping_version),
-            ).fetchone()
-            if not permission:
-                raise PermissionDenied("manual source not approved")
+            permission = _manual_permission(market, series_id)
             with market.cursor(row_factory=dict_row) as cur:
                 rows = cur.execute(
                     """WITH latest AS (
@@ -98,7 +107,7 @@ def manual_reference(
                     ORDER BY r.reviewed_at DESC,o.series_version DESC LIMIT %s""",
                     (
                         series_id,
-                        permission[0],
+                        permission,
                         catalog()[series_id].mapping_version,
                         cutoff,
                         cutoff,

@@ -170,10 +170,10 @@ def test_daily_daemon_waits_after_failure_and_respects_not_due():
 def test_browser_requires_fetch_not_storage_only():
     conn = MagicMock()
     cursor = conn.execute.return_value
-    cursor.fetchone.return_value = ("approved", False, True, False, True, NOW, "reviewed", 7)
+    cursor.fetchone.return_value = ("approved", False, True, False, True, True, "reviewed", 7)
     with pytest.raises(PermissionDenied):
         browser_permission(conn)
-    cursor.fetchone.return_value = ("approved", True, True, True, True, NOW, "reviewed", 7)
+    cursor.fetchone.return_value = ("approved", True, True, True, True, True, "reviewed", 7)
     assert browser_permission(conn) == 7
 
 

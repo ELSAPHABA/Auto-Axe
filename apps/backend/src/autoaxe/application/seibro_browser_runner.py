@@ -220,7 +220,9 @@ def daily_adapter_grant(conn: Connection[Any], version: int) -> bool:
            WHERE g.source_id='seibro' AND g.permission_version=%s
              AND g.adapter_version=1 AND g.schema_version=1
              AND g.interval_seconds=86400 AND g.verified_at<=clock_timestamp()
-             AND r.verified_at<=clock_timestamp()""",
+             AND g.evidence_present IS TRUE
+             AND r.verified_at<=clock_timestamp()
+             AND r.evidence_ref ~ '[^[:space:]]'""",
         (version,),
     ).fetchone()
     if row is None:

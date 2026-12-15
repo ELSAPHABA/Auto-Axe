@@ -70,7 +70,8 @@ def adapter_grant(conn: Connection[Any], source: str, version: int) -> int:
     row = conn.execute(
         """SELECT interval_seconds,mapping_versions FROM ops.scrape_adapter_grants
            WHERE source_id=%s AND permission_version=%s AND adapter_version=1
-           AND schema_version=1 AND verified_at<=clock_timestamp()""",
+           AND schema_version=1 AND verified_at<=clock_timestamp()
+           AND evidence_ref ~ '[^[:space:]]'""",
         (source, version),
     ).fetchone()
     if row is None:
@@ -286,11 +287,17 @@ def permission(conn: Connection[Any], source: str) -> int:
     # The API-only source adapter pins /api/dashboard-data, not the homepage.
     row = conn.execute(
         """SELECT permission_status,enabled,allow_fetch,allow_storage,free_only,
-        verified_at,evidence_ref,permission_version
+        verified_at<=clock_timestamp(),evidence_ref,permission_version
         FROM catalog.source_registry WHERE source_id=%s""",
         (source,),
     ).fetchone()
-    if not row or row[:5] != ("approved", True, True, True, True) or row[5] is None or not row[6]:
+    if (
+        not row
+        or row[:5] != ("approved", True, True, True, True)
+        or row[5] is not True
+        or not isinstance(row[6], str)
+        or not row[6].strip()
+    ):
         raise PermissionDenied("scrape source not authorized")
     return int(row[7])
 

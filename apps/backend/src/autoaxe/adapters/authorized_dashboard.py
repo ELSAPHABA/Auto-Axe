@@ -163,7 +163,7 @@ def read_snapshot(
                          AND (r.allow_redistribution OR %s::boolean)
                          AND (NOT (s.source_id=ANY(%s))
                               OR %s::boolean)
-                         AND r.verified_at IS NOT NULL AND r.evidence_ref <> ''
+                         AND r.verified_at<=clock_timestamp() AND r.evidence_ref ~ '[^[:space:]]'
                          AND s.source_id <> 'fixture'
                        ORDER BY s.series_id""",
                     (
@@ -259,7 +259,7 @@ def read_snapshot(
                        WHERE r.source_id=ANY(%s) AND r.permission_status='approved'
                          AND r.enabled AND r.free_only AND r.allow_storage
                          AND (r.allow_redistribution OR %s::boolean)
-                         AND r.verified_at IS NOT NULL AND r.evidence_ref IS NOT NULL
+                         AND r.verified_at<=clock_timestamp() AND r.evidence_ref ~ '[^[:space:]]'
                        GROUP BY r.source_id,r.permission_version""",
                     (as_of, sorted(OFFICIAL_EVENT_SOURCES), private),
                 ).fetchall()
@@ -277,7 +277,7 @@ def read_snapshot(
                          AND r.permission_status='approved' AND r.enabled AND r.free_only
                          AND r.allow_fetch AND r.allow_storage
                          AND (r.allow_redistribution OR %s::boolean)
-                         AND r.verified_at IS NOT NULL AND length(trim(r.evidence_ref))>0
+                         AND r.verified_at<=clock_timestamp() AND r.evidence_ref ~ '[^[:space:]]'
                        GROUP BY r.source_id,r.permission_version""",
                     (as_of, private),
                 ).fetchall()
@@ -321,7 +321,7 @@ def read_snapshot(
                        ) s ON true
                        WHERE r.source_id='binance_options' AND r.permission_status='approved'
                          AND r.enabled AND r.free_only AND r.allow_fetch AND r.allow_storage
-                         AND r.verified_at IS NOT NULL AND length(trim(r.evidence_ref))>0
+                         AND r.verified_at<=clock_timestamp() AND r.evidence_ref ~ '[^[:space:]]'
                          AND (r.allow_redistribution OR %s::boolean)""",
                     (as_of, private),
                 ).fetchone()
@@ -342,10 +342,11 @@ def read_snapshot(
                        EXISTS (SELECT 1 FROM ops.seibro_adapter_grants g
                         WHERE g.source_id=r.source_id AND g.permission_version=r.permission_version
                           AND g.adapter_version=1 AND g.schema_version=1
-                          AND g.verified_at<=clock_timestamp()) AS adapter
+                          AND g.verified_at<=clock_timestamp()
+                          AND g.evidence_present IS TRUE) AS adapter
                        FROM catalog.source_registry r WHERE r.source_id='seibro'
                          AND r.permission_status='approved' AND r.free_only AND r.allow_storage
-                         AND r.verified_at IS NOT NULL AND length(trim(r.evidence_ref))>0
+                         AND r.verified_at<=clock_timestamp() AND r.evidence_ref ~ '[^[:space:]]'
                          AND (r.allow_redistribution OR %s::boolean)""",
                     (as_of, as_of, private),
                 ).fetchone()

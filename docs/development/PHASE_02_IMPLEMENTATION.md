@@ -1,5 +1,7 @@
 # Phase 2 — 지표·격리 스크래퍼·대시보드 개발 결과
 
+> R15 current-grant parity 추가: 공식/문서/시장/스크래퍼/SEIBro/수동/Options 및 dashboard/SSE/inventory의 현재 DB 시각·nonblank 근거 확인을 일치시킴. 0077은 SEIBro adapter 근거 유효성 Boolean만 읽기 권한 부여, 기존 근거 원문/검수자 접근 불가 유지. Fresh 및 populated upgrade PG 검증, backend1236/static/schema pass. [상세](../../.ai-context/phases/phase-02/2026-12-16-P2-R15-current-grant-parity.md). 실제 권리/운영/장기 검증 별도, VALIDATION_PENDING.
+
 > 2026-12-15 source/ledger admission: BLS legacy CLI 공통 scheduler 예약/leader/circuit/quota와 POST 원본 SHA, equity 늦은 오류/health 현재 grant/circuit 재확인, expiry strict JSON 및 opt-in pinned read-only ledger 대조, 미래 검증/blank grant 저장·조회·SSE 차단. 실제 PG17 synthetic3/3 및 영향 R07 HTTPS Chromium1/1, backend1213/Web99/build/static/schema pass; 기존 native 종료 경고, 실제 원본/권리/운영/별도 Linux 검증 유지. [상세](../../.ai-context/phases/phase-02/2026-12-15-P2-R15-source-ledger-admission.md). VALIDATION_PENDING.
 
 > 2026-12-15 integrated runtime: ECB/BOJ 실제 통계 58 rows 원본 해시/권한 버전/PIT/HTTPS UI/native SSE 통합, 단위·CSV/JSON·관측 상태 검사 및 공급원별 조회. Equity v2 exact-review runtime 저장/cache/display fence, expiry checked conflict→PENDING/DTE 차단, official/document/PizzINT stale reservation/circuit fence, SSE iterator finally close, Playwright 준비용 async lifecycle, mTLS current pin pre/post-body fence. [실제/합성 구분·회귀·장애/미해결](../../.ai-context/phases/phase-02/2026-12-15-P2-R15-integrated-runtime-pass.md). 운영 권리/qualified Linux/장시간 수용 별도, VALIDATION_PENDING.

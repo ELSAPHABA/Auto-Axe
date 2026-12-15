@@ -100,7 +100,7 @@ def inspect(conn: Connection[Any]) -> dict[str, Any]:
             """SELECT r.source_id,r.permission_status,r.enabled,r.free_only,
                  r.permission_version,r.allow_fetch,r.allow_storage,
                  r.allow_redistribution,r.allow_trading,r.verified_at,
-                 COALESCE(length(trim(r.evidence_ref))>0,false) AS evidence_present,
+                 COALESCE(r.evidence_ref ~ '[^[:space:]]',false) AS evidence_present,
                  array_agg(s.series_id) FILTER (WHERE s.series_id IS NOT NULL)
                    AS registered_series,
                  array_agg(s.series_id) FILTER (WHERE o.observation_id IS NOT NULL
