@@ -1,5 +1,11 @@
 # Auto-Axe operational context — authoritative re-entry handoff
 
+## NEW RE-ENTRY — 2026-12-16 01:30 KST
+
+- User requests inheritance, designated handoff/template/plan and relevant specs, actual repo reconciliation, accurate Phase2 progress and durable detailed records; completion only from actual verification. This turn is assessment/documentation, not new functional changes. Previous save-only stop is historical for that operation; preserved latest development priority and restrictions apply on explicit continuation. [Current re-entry audit](phases/phase-02/2026-12-16-reentry-0130.md).
+- Clean entry main/local/origin/independent remote `484894c13427cd194ae515b45acbe74088107ac0`, tree `4ff12c0902e2bcbeab864cc927785e0494dfdfb7`; only three context/log documents changed since functional `e2a832e`. Exact functional CI49585000547 and docs CI49585870016 now both completed success (four jobs each). Exact entry CI49589639957 in_progress at check, frontend/secret-scan success. Actual functional hosted Linux job152686433109 backend1340 pass/41 skip/29 warnings, both persistent pin and TLS rotation tests passed, SSE DB recovery passed, sustained load opt-in skipped; full isolated Chromium scraper316 pass/2 skip/114 warnings. Frontend/Compose/secret scan success. Local native3906 failure and local scraper57648 missing terminal result remain as recorded; hosted full result is new distinct evidence, not a Windows repair or independent Linux qualification.
+- Phase2 VALIDATION_PENDING / R15 OPEN / R01–R14 scoped14/15; Direct default/Pool NO-GO/LIVE OFF, P2-DEFER-01..06 OPEN. No Phase3 Session94, no new app workloads/agents/provider/operating/host changes. Continue from new CI evidence rather than repeated Windows reproduction or already accepted coverage; highest feasible next gaps and external blockers in audit and prior handoff. Verify exact new documentation commit and CI separately.
+
 ## AUTHORITATIVE SAVE-ONLY HANDOFF — 2026-12-16 (latest)
 
 - **Final user instruction: STOP original development, persist context only, then end.** No development, worker revival, app tests/workloads, provider traffic, source/unrelated documentation or settings changes during this operation. A later explicit continuation is required before any development resumes. Prior save-only and development scopes below are historical where superseded.
