@@ -1,5 +1,9 @@
 # Phase 2 트러블슈팅
 
+## TS-02-159 — shared WSL2 guest clock discipline anomaly (2026-12-15)
+
+- Same kernel boot ID WSL/Docker, hyperv_clocksource_tsc_page, implicit time integration and guest timesyncd active. Read-only adjtimex tick9728us nominal10000, freq−21.90ppm. Earlier Windows hardware clock event+2054.598s not proved causal. New 90s numeric trace, Windows mono−0.006122%/wall max0.015739s, WSL−3.262801%/1.099088s, Docker−3.163983%/1.099087s. Matching guest steps at19:24:45 and19:25:19, BOOTTIME−MONO <3us net, variable nominal10s block rates. Strong shared adjusted-clock anomaly, time writer unproved, no AdGuard attribution. Trace process exit0 not qualification. 37 focused tests/Ruff pass; no host changes or Pool workload. [Evidence and proposed controlled next step](../../.ai-context/phases/phase-02/2026-12-15-P2-R15-guest-clock-discipline.md).
+
 ## TS-02-158 — CI #192 lexical false positive; inventory diagnostic stopped by guest time recurrence (2026-12-15)
 
 - Exact local historical Gitleaks report comparison (83089) confirms captured 19-character text is ordinary slash-separated HBA, TLS and certificate terminology, not an API credential. Independent worker reviewed same prose and runtime literal absence. Original/rephrased stdin exits1/0 (5947); one document phrase changed, no scanner config, ignore, range, history or credential change. #192 failed history retained; #194 secret-scan pass different range.
