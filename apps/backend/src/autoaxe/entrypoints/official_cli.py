@@ -5,12 +5,10 @@ import json
 import os
 
 import httpx
-import psycopg
 
 from autoaxe.adapters.macro_sources import BLS_IDS
 from autoaxe.application.official_macro import collect_bls_v1
-from autoaxe.infrastructure.event_store import persist_event, require_event_permission
-from autoaxe.infrastructure.official_quota import reserve_bls_v1
+from autoaxe.application.official_poll import poll_once_report
 
 
 def main() -> None:
@@ -27,31 +25,25 @@ def main() -> None:
     dsn = os.environ.get("AUTOAXE_MARKET_RUNTIME_DSN")
     if not dsn:
         parser.error("AUTOAXE_MARKET_RUNTIME_DSN not configured")
-    # Commit the request reservation before any external I/O. No auto retries.
-    with psycopg.connect(dsn, connect_timeout=3) as conn:
-        _, used, permission_version = reserve_bls_v1(conn)
-
-    def authorized() -> None:
-        with psycopg.connect(dsn, connect_timeout=3) as conn:
-            current = require_event_permission(conn, "bls")
-            if current != permission_version:
-                raise PermissionError("source approval changed during the request")
-
+    if len(set(args.series)) != len(args.series):
+        parser.error("duplicate BLS series")
+    # Share the scheduled task's durable slot, daily quota, source circuit and
+    # late-result admission. The explicit CLI still supports a series subset.
     with httpx.Client(trust_env=False, follow_redirects=False, timeout=10.0) as client:
-        actuals = collect_bls_v1(client, authorize=authorized, series_ids=tuple(args.series))
-    with psycopg.connect(dsn, connect_timeout=3) as conn:
-        # All actuals are committed in one transaction or none at all.
-        written = [
-            persist_event(conn, item, expected_permission_version=permission_version)[1]
-            for item in actuals
-        ]
+        outcome = poll_once_report(
+            dsn,
+            "bls_actual",
+            lambda permit: collect_bls_v1(client, authorize=permit, series_ids=tuple(args.series)),
+        )
+    if outcome.status != "stored":
+        parser.exit(1, f"BLS collection {outcome.status}\n")
     print(
         json.dumps(
             {
                 "source": "bls",
-                "observations": len(actuals),
-                "new_revisions": sum(written),
-                "daily_requests_used": used,
+                "observations": outcome.observations,
+                "new_revisions": outcome.new_revisions,
+                "daily_requests_used": outcome.daily_requests_used,
             },
         )
     )

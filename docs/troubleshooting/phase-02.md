@@ -1,5 +1,10 @@
 # Phase 2 트러블슈팅
 
+## TS-02-175 (2026-12-15) — source admission / reviewed ledger
+
+- BLS legacy explicit CLI separate reservation bypassed scheduled leader/slot/circuit; missing POST wire SHA red77087. Shared poll report and immutable provenance, actual disposable PG65145 validates slot/quota/429/rotation/late result/PIT. Equity old health/failure overwrote stronger current state red30292 (2 fail); source-locked grant/circuit fence, related71 pass, actual PG68410 late429/rotation pass.
+- Expiry malformed JSON and pinned bundle mismatch, future/blank grant permitted by insufficient predicates: strict parse, explicit read-only historical/current ledger compare, current DB verification evidence fence through storage/calendar/SSE. First full82219 2 failed from old fake returning datetime instead of new SQL boolean; corrected mock, targeted14 pass, final71136 1213 pass. Actual combined PG65145 2 pass, R07 PG/Chromium72392 1 pass74.09s with prior zero-task Uvicorn graceful timeout warning; native issue not re-diagnosed. Web99/build pass with existing chunk warning. [Detailed evidence](../../.ai-context/phases/phase-02/2026-12-15-P2-R15-source-ledger-admission.md). No provider IO, no actual rights/operating/independent Linux acceptance, Phase2 VALIDATION_PENDING.
+
 ## TS-02-174 (2026-12-15) — SSE memory attribution / native transport
 
 - Weakref regression: 32 actual generator polls with synthetic authority, max2 SnapshotState alive, zero after close; 3 iterator tests and related23 nonintegration tests pass. New test-only MemoryProbe separates GC-reclaimable objects, logging/pytest capture, per-allocation file/line and post-client/server state; no clearing logs or suppressing failures.

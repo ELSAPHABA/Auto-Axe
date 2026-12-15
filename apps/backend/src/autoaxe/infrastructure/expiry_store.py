@@ -30,7 +30,7 @@ def _permit(conn: Connection[Any], source: str, expected: int) -> None:
         raise PermissionDenied("invalid expiry source grant")
     conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (f"source:{source}",))
     row = conn.execute(
-        """SELECT permission_status,free_only,allow_storage,verified_at,
+        """SELECT permission_status,free_only,allow_storage,verified_at<=clock_timestamp(),
                   evidence_ref,permission_version
            FROM catalog.source_registry WHERE source_id=%s""",
         (source,),
@@ -38,8 +38,9 @@ def _permit(conn: Connection[Any], source: str, expected: int) -> None:
     if (
         not row
         or tuple(row[:3]) != ("approved", True, True)
-        or row[3] is None
+        or row[3] is not True
         or not row[4]
+        or not row[4].strip()
         or row[5] != expected
     ):
         raise PermissionDenied("expiry storage permission denied or changed")
@@ -178,7 +179,7 @@ def query_expiry(
             JOIN catalog.source_registry r ON r.source_id=e.source_id
             WHERE v.decision='checked' AND v.reviewed_at<=%s
               AND r.permission_status='approved' AND r.free_only AND r.allow_storage
-              AND r.verified_at IS NOT NULL AND NULLIF(r.evidence_ref,'') IS NOT NULL
+              AND r.verified_at<=clock_timestamp() AND r.evidence_ref ~ '[^[:space:]]'
               AND r.permission_version=e.permission_version
               AND (r.allow_redistribution OR %s::boolean)
             ORDER BY e.session_date,e.family,e.evidence_key LIMIT 201""",

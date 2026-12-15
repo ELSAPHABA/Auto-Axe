@@ -15,9 +15,11 @@ import pytest
 from testcontainers.postgres import PostgresContainer
 
 from autoaxe.application import equity_worker
+from autoaxe.application.collection import FetchError
+from autoaxe.application.market_worker import record_health
 from autoaxe.domain.equity_samples import VOLUME_IDS
 from autoaxe.infrastructure.db_bootstrap import provision
-from autoaxe.infrastructure.market_store import set_permission
+from autoaxe.infrastructure.market_store import gate, set_permission
 
 IMAGE = "postgres:17@sha256:87c8b42f423b45d5247e6aa8fdb2e7762fec164c68a50fe3eb07e7bfcaf4dbcf"
 ROOT = Path(__file__).resolve().parents[3]
@@ -109,3 +111,54 @@ def test_yahoo_equity_volume_disposable_db(monkeypatch):
                 {k: len(v) for k, v in per_symbol.items()},
                 flush=True,
             )
+
+        with psycopg.connect(runtime, autocommit=True) as conn:
+            version = int(gate(conn, VOLUME_IDS[0], "fetch")["permission_version"])
+            for sid in VOLUME_IDS:
+                record_health(conn, sid, "healthy", "newer_fixture_state")
+            conn.execute(
+                """INSERT INTO ops.poll_circuits
+                   (source_id,permission_version,blocked,retry_at,reason)
+                   VALUES ('yfinance',%s,true,NULL,'existing_block')
+                   ON CONFLICT(source_id) DO UPDATE SET
+                   permission_version=EXCLUDED.permission_version,blocked=EXCLUDED.blocked,
+                   retry_at=EXCLUDED.retry_at,reason=EXCLUDED.reason""",
+                (version,),
+            )
+            equity_worker._provider_error(conn, VOLUME_IDS, version, FetchError(429, "60"))
+            assert conn.execute(
+                "SELECT permission_version,blocked,retry_at,reason FROM ops.poll_circuits "
+                "WHERE source_id='yfinance'"
+            ).fetchone() == (version, True, None, "existing_block")
+            assert conn.execute(
+                "SELECT series_id,status,reason FROM ops.collector_health "
+                "WHERE series_id=ANY(%s) ORDER BY series_id",
+                (list(VOLUME_IDS),),
+            ).fetchall() == sorted((sid, "healthy", "newer_fixture_state") for sid in VOLUME_IDS)
+
+        with psycopg.connect(admin, dbname="autoaxe_market") as conn:
+            set_permission(
+                conn,
+                "yfinance",
+                approved=True,
+                fetch=True,
+                storage=True,
+                redistribution=False,
+                trading=False,
+                evidence="rotated isolated Yahoo fixture; still no provider entitlement",
+            )
+
+        with psycopg.connect(runtime, autocommit=True) as conn:
+            assert not equity_worker._health_if_current(
+                conn,
+                VOLUME_IDS,
+                version,
+                "blocked",
+                "stale_worker_must_not_overwrite",
+            )
+            assert conn.execute(
+                "SELECT series_id,status,reason FROM ops.collector_health "
+                "WHERE series_id=ANY(%s) ORDER BY series_id",
+                (list(VOLUME_IDS),),
+            ).fetchall() == sorted((sid, "healthy", "newer_fixture_state") for sid in VOLUME_IDS)
+            print("YAHOO_EQUITY_CURRENT_GRANT_HEALTH_FENCE_PASS", flush=True)

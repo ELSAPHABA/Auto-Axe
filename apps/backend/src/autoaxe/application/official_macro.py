@@ -1,11 +1,13 @@
 """Explicitly authorized, bounded BLS Public Data API v1 collection.
 
-No scheduler or public route invokes this module. It is a transport adapter,
-not permission to operate: caller must verify and record source rights before
-each request and before the resulting database transaction.
+This is a transport adapter shared by the scheduled and explicit poll paths,
+not permission to operate: the caller must verify and record source rights
+before each request and before the resulting database transaction.
 """
 
+import hashlib
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -109,6 +111,7 @@ def collect_bls_v1(
         requested = {BLS_IDS[item][0] for item in series_ids}
         if not events or returned != requested:
             raise ValueError("BLS returned incomplete or unexpected series")
-        return events
+        digest = hashlib.sha256(raw).hexdigest()
+        return [replace(event, response_sha256=digest) for event in events]
     except (ValueError, TypeError, KeyError) as exc:
         raise OfficialSourceError("invalid BLS release payload") from exc

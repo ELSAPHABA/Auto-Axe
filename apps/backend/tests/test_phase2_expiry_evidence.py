@@ -174,13 +174,15 @@ class FakeConnection:
         pass
 
 
-def grant(version=1, approved=True):
-    return Cursor(("approved" if approved else "unverified", True, True, NOW, "grant", version))
+def grant(version=1, approved=True, verified=True, evidence="grant"):
+    return Cursor(
+        ("approved" if approved else "unverified", True, True, verified, evidence, version)
+    )
 
 
 def test_submit_permission_denial_before_write(monkeypatch):
     monkeypatch.setattr(expiry_store, "verify_connection", lambda conn, *, write: None)
-    for g in (grant(2), grant(approved=False)):
+    for g in (grant(2), grant(approved=False), grant(verified=False), grant(evidence="   ")):
         conn = FakeConnection([Cursor(), g])
         with pytest.raises(PermissionDenied):
             expiry_store.submit_expiry(

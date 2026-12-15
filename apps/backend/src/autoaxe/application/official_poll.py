@@ -47,6 +47,21 @@ class Task:
     key_env: str | None = None
 
 
+@dataclass(frozen=True)
+class Reservation:
+    permission_version: int
+    requested_at: datetime
+    daily_requests_used: int | None = None
+
+
+@dataclass(frozen=True)
+class PollOutcome:
+    status: str
+    observations: int = 0
+    new_revisions: int = 0
+    daily_requests_used: int | None = None
+
+
 JSON = ("application/json",)
 CSV = ("text/csv", "application/vnd.sdmx.data+csv", "application/csv")
 TASKS = {
@@ -223,7 +238,7 @@ def _grant(conn: Connection[Any], source: str) -> int:
     return version
 
 
-def reserve(conn: Connection[Any], task_id: str) -> tuple[int, datetime] | None:
+def reserve(conn: Connection[Any], task_id: str) -> Reservation | None:
     """Called inside a transaction; commit before invoking the network."""
     verify_connection(conn, write=True)
     task = TASKS[task_id]
@@ -241,16 +256,24 @@ def reserve(conn: Connection[Any], task_id: str) -> tuple[int, datetime] | None:
     ).fetchone()
     if row is None:
         return None
+    used = None
     if task_id == "bls_actual":
-        _, _, reserved_version = reserve_bls_v1(conn)
+        _, used, reserved_version = reserve_bls_v1(conn)
         if reserved_version != version:
             raise PermissionDenied("BLS approval changed")
-    return version, row[0]
+    return Reservation(version, row[0], used)
 
 
 def poll_once(
     dsn: str, task_id: str, fetch: Callable[[Callable[[], None]], list[EventRevision]]
 ) -> str:
+    return poll_once_report(dsn, task_id, fetch).status
+
+
+def poll_once_report(
+    dsn: str, task_id: str, fetch: Callable[[Callable[[], None]], list[EventRevision]]
+) -> PollOutcome:
+    """One shared reservation/admission path; report counts only after commit."""
     task = TASKS[task_id]
     with psycopg.connect(dsn, autocommit=True, connect_timeout=3) as conn:
         verify_connection(conn, write=True)
@@ -259,15 +282,15 @@ def poll_once(
             ("official:" + task.source,),
         ).fetchone()
         if not leader or not leader[0]:
-            return "busy"
+            return PollOutcome("busy")
         try:
             with conn.transaction():
                 reservation = reserve(conn, task_id)
         except PermissionDenied:
-            return "blocked"
+            return PollOutcome("blocked")
         if reservation is None:
-            return "not_due"
-        version, reserved_at = reservation
+            return PollOutcome("not_due")
+        version, reserved_at = reservation.permission_version, reservation.requested_at
 
         def permit() -> None:
             if _grant(conn, task.source) != version:
@@ -291,14 +314,16 @@ def poll_once(
                     ("source:" + task.source,),
                 )
                 permit()
+                new_revisions = 0
                 for row in rows:
                     try:
-                        persist_event(conn, row, expected_permission_version=version)
+                        _, inserted = persist_event(conn, row, expected_permission_version=version)
+                        new_revisions += int(inserted)
                     except ValueError as exc:
                         raise OfficialSourceError("official revision contract failed") from exc
-            return "stored"
+            return PollOutcome("stored", len(rows), new_revisions, reservation.daily_requests_used)
         except PermissionDenied:
-            return "blocked"
+            return PollOutcome("blocked")
         except OfficialSourceError as exc:
             with conn.transaction():
                 conn.execute(
@@ -310,7 +335,7 @@ def poll_once(
                 try:
                     permit()
                 except PermissionDenied:
-                    return "blocked"
+                    return PollOutcome("blocked")
                 now = conn.execute("SELECT clock_timestamp()").fetchone()
                 assert now is not None
                 delay = max(task.seconds, retry_after(1, exc.retry_header, now[0]))
@@ -328,4 +353,4 @@ def poll_once(
                         "official_http_" + str(exc.status or "error"),
                     ),
                 )
-            return "failed"
+            return PollOutcome("failed")

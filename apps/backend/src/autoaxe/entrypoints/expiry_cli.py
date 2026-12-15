@@ -15,6 +15,7 @@ import psycopg
 from pydantic import BaseModel, ConfigDict, Field
 
 from autoaxe.adapters.expiry_api import ExpiryClaimView
+from autoaxe.domain.canonical import strict_json
 from autoaxe.domain.expiry_evidence import ExpiryClaim, Family, Source
 from autoaxe.infrastructure.expiry_session_store import review_calendar, submit_calendar
 from autoaxe.infrastructure.expiry_store import review_expiry, submit_expiry
@@ -31,6 +32,16 @@ class CalendarInput(BaseModel):
     sessions: tuple[date, ...] = Field(min_length=1, max_length=800)
     source_url: str
     evidence_ref: str
+
+
+def parse_submission(payload: bytes, *, calendar: bool) -> ExpiryClaim | CalendarInput:
+    """Reject ambiguous bytes before decoding the typed operator submission."""
+    if not 1 <= len(payload) <= 32768:
+        raise ValueError("invalid evidence size")
+    strict_json(payload.decode("utf-8"))
+    if calendar:
+        return CalendarInput.model_validate_json(payload, strict=True)
+    return ExpiryClaim(**ExpiryClaimView.model_validate_json(payload, strict=True).model_dump())
 
 
 def main() -> None:
@@ -63,13 +74,11 @@ def main() -> None:
         if args.command in ("submit", "submit-calendar"):
             with args.file.open("rb") as file:
                 payload = file.read(32769)
-            if len(payload) > 32768:
-                raise ValueError("evidence too large")
-            if args.command == "submit":
-                view = ExpiryClaimView.model_validate_json(payload)
-                claim = ExpiryClaim(**view.model_dump())
+            parsed = parse_submission(payload, calendar=args.command == "submit-calendar")
+            if isinstance(parsed, ExpiryClaim):
+                claim = parsed
             else:
-                calendar = CalendarInput.model_validate_json(payload)
+                calendar = parsed
         with psycopg.connect(dsn, connect_timeout=3) as conn:
             if claim is not None:
                 identifier, revision, created = submit_expiry(
@@ -111,7 +120,7 @@ def main() -> None:
     except PermissionDenied:
         print("expiry evidence: permission denied", flush=True)
         raise SystemExit(1) from None
-    except (ValueError, OSError, psycopg.Error):
+    except (ValueError, OSError, psycopg.Error, OverflowError, RecursionError):
         print("expiry evidence: invalid input or authority unavailable", flush=True)
         raise SystemExit(1) from None
 

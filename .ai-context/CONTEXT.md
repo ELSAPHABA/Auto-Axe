@@ -1,5 +1,11 @@
 # Auto-Axe operational context — authoritative re-entry handoff
 
+## LATEST DEVELOPMENT — 2026-12-15 R15 source/ledger admission
+
+- User authorizes ongoing Phase2 development until actual gates; compare P2.1–8/FR/SEC/contracts with code, largest linked feasible group, implement/integrate/regress/document, continue remaining feasible work; no Windows socket repetition, no Phase3, max2 agents. Entry clean main/local/origin/remote `39dabd9`. Reused two workers, completed. [New detailed evidence and commands](phases/phase-02/2026-12-15-P2-R15-source-ledger-admission.md).
+- BLS explicit CLI now shares scheduler leader/3600s slot/circuit/25-day quota and late admission; identity POST raw SHA/capture grant persists on new semantic revision, duplicate preserves first proof. Dedicated equity worker late error/health writes fenced on source lock/current grant/circuit; daily storage-only semantics preserved. Expiry strict JSON, optional pinned read-only `--compare-ledger` historical+current exact reviewed records/calendar, future/blank current grant denied in writer/read/calendar/SSE. Actual disposable PG synthetic tests2+1 pass; impacted R07 PG17/HTTPS Chromium 13 stages pass74.09s, native Uvicorn zero-task shutdown warning persists. Full backend1213 pass/10 intentional socket skips/99 deselected, Web99/build, Ruff408/mypy198/schema pass. First full2 failures due changed mock SQL boolean corrected and regression passed. No provider IO, actual rights/originals or new operating approval.
+- R15 OPEN/Phase2 VALIDATION_PENDING, Direct default/Pool NO-GO/LIVE OFF. Actual source/independent review/operating IdP/edge/egress/all-source E2E, native/long-run and independent Linux P2-DEFER-01..06 remain. No new host settings or Phase3. Do not infer publication/CI from precommit text; verify exact Git and hosted run. Continue feasible gaps, no assertion of exhaustion.
+
 ## LATEST DEVELOPMENT — 2026-12-15 R15 SSE resource diagnostics
 
 - User explicitly requested continue with at most two subagents. Entry clean main/local/origin/remote `3e4bcb4`; prior re-entry assessment-only scope superseded for this authorized development. Exactly two workers used, both completed/sleeping. [Detailed new evidence, commands, failures, cleanup and next tasks](phases/phase-02/2026-12-15-P2-R15-sse-resource-diagnostics.md).

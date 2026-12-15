@@ -1,11 +1,14 @@
 import asyncio
 import json
+from contextlib import contextmanager
 from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
 
 from autoaxe.adapters import equity_yahoo
+from autoaxe.application import equity_worker
+from autoaxe.application.collection import FetchError
 from autoaxe.application.equity_worker import run_daily, run_volume, sample_stream
 from autoaxe.domain.equity_calendar import CALENDAR_VERSION, scheduled_close
 from autoaxe.domain.equity_samples import (
@@ -228,6 +231,221 @@ def test_daily_worker_local_only_without_http_contract(monkeypatch):
     monkeypatch.setattr(equity_yahoo, "_yahoo", unexpected)
     with pytest.raises(PermissionDenied):
         run_daily("invalid-dsn", enabled=False)
+
+
+def test_late_equity_provider_error_preserves_existing_source_circuit(monkeypatch):
+    calls = []
+
+    class Conn:
+        @contextmanager
+        def transaction(self):
+            yield
+
+        def execute(self, sql, params=None):
+            if "pg_advisory_xact_lock" in sql:
+                return SimpleNamespace(fetchone=lambda: None)
+            if "FROM ops.poll_circuits" in sql:
+                return SimpleNamespace(fetchone=lambda: (7, True, False))
+            raise AssertionError(sql)
+
+    monkeypatch.setattr(equity_worker, "_version", lambda conn, ids, fetch=True: 7)
+    monkeypatch.setattr(
+        equity_worker,
+        "record_failure",
+        lambda conn, sid, exc, version: calls.append(("failure", sid, exc.status, version)),
+    )
+    monkeypatch.setattr(
+        equity_worker,
+        "record_health",
+        lambda conn, sid, status, reason: calls.append(("health", sid, status, reason)),
+    )
+
+    equity_worker._provider_error(Conn(), ("NVDA_DAILY_OHLCV",), 7, FetchError(429, "60"))
+    assert calls == []
+
+
+def test_current_equity_provider_error_still_records_failure_and_health(monkeypatch):
+    calls = []
+
+    class Conn:
+        @contextmanager
+        def transaction(self):
+            yield
+
+        def execute(self, sql, params=None):
+            if "pg_advisory_xact_lock" in sql:
+                return SimpleNamespace(fetchone=lambda: None)
+            if "FROM ops.poll_circuits" in sql:
+                return SimpleNamespace(fetchone=lambda: None)
+            raise AssertionError(sql)
+
+    monkeypatch.setattr(equity_worker, "_version", lambda conn, ids, fetch=True: 7)
+    monkeypatch.setattr(
+        equity_worker,
+        "record_failure",
+        lambda conn, sid, exc, version: calls.append(("failure", sid, exc.status, version)),
+    )
+    monkeypatch.setattr(
+        equity_worker,
+        "record_health",
+        lambda conn, sid, status, reason: calls.append(("health", sid, status, reason)),
+    )
+
+    equity_worker._provider_error(Conn(), ("NVDA_DAILY_OHLCV",), 7, FetchError(429, "60"))
+    assert calls == [
+        ("failure", "NVDA_DAILY_OHLCV", 429, 7),
+        ("health", "NVDA_DAILY_OHLCV", "disconnected", "http_429"),
+    ]
+
+
+def test_daily_stale_permission_failure_does_not_overwrite_new_grant_health(monkeypatch):
+    health = []
+    version_checks = []
+
+    class Conn:
+        current_version = 7
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        @contextmanager
+        def transaction(self):
+            yield
+
+        def execute(self, sql, params=None):
+            if "pg_try_advisory_lock" in sql:
+                return SimpleNamespace(fetchone=lambda: (True,))
+            if "pg_advisory_xact_lock" in sql:
+                return SimpleNamespace(fetchone=lambda: None)
+            if "FROM ops.poll_circuits" in sql:
+                return SimpleNamespace(fetchone=lambda: None)
+            raise AssertionError(sql)
+
+    conn = Conn()
+    monkeypatch.setattr(equity_worker.psycopg, "connect", lambda *args, **kwargs: conn)
+    monkeypatch.setattr(equity_worker, "verify_connection", lambda *args, **kwargs: None)
+    monkeypatch.setattr(equity_worker, "load_approved_http", lambda: None)
+
+    def current_version(current, ids, fetch=True):
+        version_checks.append(fetch)
+        return current.current_version
+
+    monkeypatch.setattr(equity_worker, "_version", current_version)
+
+    def stale(current, symbol, version, contract):
+        current.current_version = version + 1
+        raise PermissionDenied("rotated while collecting")
+
+    monkeypatch.setattr(equity_worker, "daily_symbol", stale)
+    monkeypatch.setattr(
+        equity_worker,
+        "record_health",
+        lambda current, sid, status, reason: health.append((sid, status, reason)),
+    )
+
+    with pytest.raises(PermissionDenied, match="rotated while collecting"):
+        equity_worker.run_daily("fixture", enabled=True)
+    assert health == []
+    assert version_checks == [False, False]
+
+
+def test_daily_initial_storage_permission_denial_has_no_unpinned_health(monkeypatch):
+    health = []
+
+    class Conn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def execute(self, sql, params=None):
+            if "pg_try_advisory_lock" in sql:
+                return SimpleNamespace(fetchone=lambda: (True,))
+            raise AssertionError(sql)
+
+    monkeypatch.setattr(equity_worker.psycopg, "connect", lambda *args, **kwargs: Conn())
+    monkeypatch.setattr(equity_worker, "verify_connection", lambda *args, **kwargs: None)
+    monkeypatch.setattr(equity_worker, "load_approved_http", lambda: None)
+
+    def denied(conn, ids, fetch=True):
+        assert fetch is False
+        raise PermissionDenied("storage grant absent")
+
+    monkeypatch.setattr(equity_worker, "_version", denied)
+    monkeypatch.setattr(
+        equity_worker,
+        "record_health",
+        lambda conn, sid, status, reason: health.append((sid, status, reason)),
+    )
+
+    with pytest.raises(PermissionDenied, match="storage grant absent"):
+        equity_worker.run_daily("fixture", enabled=True)
+    assert health == []
+
+
+@pytest.mark.asyncio
+async def test_volume_initial_and_rotated_permission_failures_do_not_overwrite_health(monkeypatch):
+    health = []
+
+    class Conn:
+        current_version = 7
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        @contextmanager
+        def transaction(self):
+            yield
+
+        def execute(self, sql, params=None):
+            if "pg_try_advisory_lock" in sql:
+                return SimpleNamespace(fetchone=lambda: (True,))
+            if "pg_advisory_xact_lock" in sql:
+                return SimpleNamespace(fetchone=lambda: None)
+            if "FROM ops.poll_circuits" in sql:
+                return SimpleNamespace(fetchone=lambda: None)
+            raise AssertionError(sql)
+
+    conn = Conn()
+    monkeypatch.setattr(equity_worker.psycopg, "connect", lambda *args, **kwargs: conn)
+    monkeypatch.setattr(equity_worker, "verify_connection", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        equity_worker,
+        "record_health",
+        lambda current, sid, status, reason: health.append((sid, status, reason)),
+    )
+
+    def denied_fetch(current, ids, fetch=True):
+        assert fetch is True
+        raise PermissionDenied("fetch grant absent")
+
+    monkeypatch.setattr(equity_worker, "_version", denied_fetch)
+    with pytest.raises(PermissionDenied, match="fetch grant absent"):
+        await equity_worker.run_volume("fixture", enabled=True, duration=1)
+    assert health == []
+
+    def current_version(current, ids, fetch=True):
+        assert fetch is True
+        return current.current_version
+
+    monkeypatch.setattr(equity_worker, "_version", current_version)
+    monkeypatch.setattr(equity_worker, "_reserve", lambda *args: True)
+
+    async def rotated(*args, **kwargs):
+        conn.current_version = 8
+        raise PermissionDenied("rotated while streaming")
+
+    monkeypatch.setattr(equity_worker, "sample_stream", rotated)
+    with pytest.raises(PermissionDenied, match="rotated while streaming"):
+        await equity_worker.run_volume("fixture", enabled=True, duration=1)
+    assert health == []
 
 
 @pytest.mark.asyncio

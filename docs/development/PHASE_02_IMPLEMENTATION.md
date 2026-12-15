@@ -1,5 +1,7 @@
 # Phase 2 — 지표·격리 스크래퍼·대시보드 개발 결과
 
+> 2026-12-15 source/ledger admission: BLS legacy CLI 공통 scheduler 예약/leader/circuit/quota와 POST 원본 SHA, equity 늦은 오류/health 현재 grant/circuit 재확인, expiry strict JSON 및 opt-in pinned read-only ledger 대조, 미래 검증/blank grant 저장·조회·SSE 차단. 실제 PG17 synthetic3/3 및 영향 R07 HTTPS Chromium1/1, backend1213/Web99/build/static/schema pass; 기존 native 종료 경고, 실제 원본/권리/운영/별도 Linux 검증 유지. [상세](../../.ai-context/phases/phase-02/2026-12-15-P2-R15-source-ledger-admission.md). VALIDATION_PENDING.
+
 > 2026-12-15 integrated runtime: ECB/BOJ 실제 통계 58 rows 원본 해시/권한 버전/PIT/HTTPS UI/native SSE 통합, 단위·CSV/JSON·관측 상태 검사 및 공급원별 조회. Equity v2 exact-review runtime 저장/cache/display fence, expiry checked conflict→PENDING/DTE 차단, official/document/PizzINT stale reservation/circuit fence, SSE iterator finally close, Playwright 준비용 async lifecycle, mTLS current pin pre/post-body fence. [실제/합성 구분·회귀·장애/미해결](../../.ai-context/phases/phase-02/2026-12-15-P2-R15-integrated-runtime-pass.md). 운영 권리/qualified Linux/장시간 수용 별도, VALIDATION_PENDING.
 
 > 2026-12-15 후속: BLS malformed JSON/series/value 경계 fail closed, 동일 receipt BLS 기간 내림차순 페이지, BLS 이용약관 고지 및 10열 Chromium 검사 보완. 실제 BLS v1 105 rows/기존 CPI archive 일치, PIT/owner/revoke/native SSE 검증. SEIBro dedicated slot/version/clock/circuit/source lock launch·admission fence 및 실제 PG process exit/recovery 검증. Offline equity_bar_audit / expiry_evidence_audit 추가. [실제 명령·원본 해시·실패·회귀·blocker](../../.ai-context/phases/phase-02/2026-12-15-P2-R15-bls-seibro-evidence-pass.md). 운영 권리/시간/실제 확정봉·만기·24h 미충족, VALIDATION_PENDING.

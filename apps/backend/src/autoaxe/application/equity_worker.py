@@ -170,10 +170,42 @@ def _reserve(conn: Connection[Any], ids: tuple[str, ...], version: int, interval
     return True
 
 
-def _health(conn: Connection[Any], ids: tuple[str, ...], status: str, reason: str) -> None:
+def _current_open(
+    conn: Connection[Any],
+    ids: tuple[str, ...],
+    version: int,
+    *,
+    fetch: bool = True,
+) -> bool:
+    try:
+        if _version(conn, ids, fetch=fetch) != version:
+            return False
+    except PermissionDenied:
+        return False
+    circuit = conn.execute(
+        "SELECT permission_version,blocked,retry_at>clock_timestamp() "
+        "FROM ops.poll_circuits WHERE source_id='yfinance'"
+    ).fetchone()
+    return not (circuit and ((circuit[0] == version and circuit[1]) or circuit[2]))
+
+
+def _health_if_current(
+    conn: Connection[Any],
+    ids: tuple[str, ...],
+    version: int,
+    status: str,
+    reason: str,
+    *,
+    fetch: bool = True,
+) -> bool:
+    """Do not let an old grant or in-flight result overwrite current source health."""
     with conn.transaction():
+        conn.execute("SELECT pg_advisory_xact_lock(hashtextextended('source:yfinance',0))")
+        if not _current_open(conn, ids, version, fetch=fetch):
+            return False
         for sid in ids:
             record_health(conn, sid, status, reason)
+    return True
 
 
 def _provider_error(
@@ -181,8 +213,8 @@ def _provider_error(
 ) -> None:
     with conn.transaction():
         conn.execute("SELECT pg_advisory_xact_lock(hashtextextended('source:yfinance',0))")
-        if _version(conn, ids) != version:
-            raise PermissionDenied("equity approval changed")
+        if not _current_open(conn, ids, version):
+            return
         record_failure(conn, ids[0], exc, version)
         for sid in ids:
             record_health(
@@ -215,6 +247,7 @@ async def run_volume(
         sampler = EquitySampler()
         sampler.disconnect()
         failures = 0
+        version: int | None = None
         try:
             version = _version(conn, ids)
 
@@ -261,7 +294,7 @@ async def run_volume(
                         raise
                 finally:
                     sampler.disconnect()
-                _health(conn, ids, "disconnected", "yahoo_stream_closed")
+                _health_if_current(conn, ids, version, "disconnected", "yahoo_stream_closed")
                 if not continuous or stopped():
                     return True
                 # Long healthy connections reset backoff; repeated disconnects
@@ -269,7 +302,14 @@ async def run_volume(
                 failures = 0 if time.monotonic() - started >= 300 else min(3, failures + 1)
                 await backoff(min(300, 60 * (2 ** max(0, failures - 1))))
         except PermissionDenied:
-            _health(conn, ids, "blocked", "source_permission_required_or_changed")
+            if version is not None:
+                _health_if_current(
+                    conn,
+                    ids,
+                    version,
+                    "blocked",
+                    "source_permission_required_or_changed",
+                )
             raise
     return True
 
@@ -458,6 +498,7 @@ def run_daily(
         ).fetchone()
         if not locked or not locked[0]:
             return False
+        version: int | None = None
         try:
             version = _version(conn, ids, fetch=False)
 
@@ -472,13 +513,27 @@ def run_daily(
                     _provider_error(conn, ids, version, exc)
                     raise
                 except (ConnectionError, TimeoutError, OSError):
-                    _health(conn, ids, "disconnected", "yahoo_daily_transport_error")
+                    _health_if_current(
+                        conn,
+                        ids,
+                        version,
+                        "disconnected",
+                        "yahoo_daily_transport_error",
+                    )
                     if not continuous:
                         raise
                 if not continuous:
                     return complete
                 wait(30)
         except PermissionDenied:
-            _health(conn, ids, "blocked", "source_permission_required_or_changed")
+            if version is not None:
+                _health_if_current(
+                    conn,
+                    ids,
+                    version,
+                    "blocked",
+                    "source_permission_required_or_changed",
+                    fetch=False,
+                )
             raise
     return True

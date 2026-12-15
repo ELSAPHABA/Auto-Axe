@@ -304,7 +304,7 @@ def read_snapshot(
                        FROM catalog.source_registry r
                        WHERE r.source_id IN ('occ','cme','cboe_expiry')
                          AND r.permission_status='approved' AND r.free_only AND r.allow_storage
-                         AND r.verified_at IS NOT NULL AND NULLIF(r.evidence_ref,'') IS NOT NULL
+                         AND r.verified_at<=clock_timestamp() AND r.evidence_ref ~ '[^[:space:]]'
                          AND (r.allow_redistribution OR %s::boolean)""",
                     (as_of, as_of, as_of, as_of, as_of, as_of, private),
                 ).fetchall()

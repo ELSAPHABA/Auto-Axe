@@ -165,7 +165,7 @@ def query_calendar(
           JOIN catalog.source_registry r USING(source_id)
           WHERE v.decision='checked' AND v.reviewed_at<=%s
             AND r.permission_status='approved' AND r.free_only AND r.allow_storage
-            AND r.verified_at IS NOT NULL AND NULLIF(r.evidence_ref,'') IS NOT NULL
+            AND r.verified_at<=clock_timestamp() AND r.evidence_ref ~ '[^[:space:]]'
             AND r.permission_version=l.permission_version
             AND (r.allow_redistribution OR %s::boolean)""",
             (source_id, family, contract_ref, cutoff, cutoff, private_use),
