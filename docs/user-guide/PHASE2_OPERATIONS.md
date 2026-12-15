@@ -18,6 +18,8 @@
 
 2026-12-15 실제 Pool PG/TCP 장애 진단 5/5 통과. 기존 app/pool의 양 역할 active backend terminate→503/new PID 및 동일 PG container SIGKILL/restart→committed ledger 보존/미완료 제거/폐기 세션 유지와 fresh REST/SSE 확인. Market Read 전용 reset/new startup drop 중 identity/direct writer 정상, 복원 후 reader 새 PID, DB0/permits8/relay0/no fallback. 단 기존 TCP 연결 유지 상태의 packet blackhole 및 HTTP disconnect cancellation/credential rotation/장시간·운영 이미지/UTC 검증은 별도이며 기본 false 유지. [ADR-011 §12](../tech-stack/bff-connection-pool.md) · [상세 증거](../../.ai-context/phases/phase-02/2026-12-15-P2-R15-pool-recovery.md).
 
+2026-12-15 실제 BFF password rotation fixture 진단 5/5 통과. 비밀번호 변경만으로 기존 인증된 DB 세션/Pool 접근이 끊기지 않음(신규 구 password 거부에도 기존 pooled HTTP200)을 확인했다. 운영 절차는 실제 ingress admission 차단→기존 요청 drain/잔여 DB backend terminate→credential 안전 변경→구/신 login 확인→새 app/pool 및 권한/원장 검증→admission 재개이며 실패 시 차단을 유지한다. 시험에서는 의도적 password-only 대조군 후 gate503/4 old sessions terminate/old pool close/rollback, all-old·mixed startup fail-clean, new pool/fresh REST·SSE/ledger3/revoked401/DB0/permits8 검증. 실제 운영 ingress/다중 프로세스 및 secret 전달/HBA/TLS/다른 DB role 회전은 미검증이며 설정 false 유지. [ADR-011 §13](../tech-stack/bff-connection-pool.md) · [상세 증거](../../.ai-context/phases/phase-02/2026-12-15-P2-R15-pool-rotation.md).
+
 2026-12-14~15 후속 profile은 direct/max4/max2 세 arm 모두 통과했으나 직접 연결/동일 writer 경로의 성능 편차가 커 앞선 회귀 판정을 면제하지 않는다. max2의 Market Read 대기열 증가를 근거로 실험 기본 max4를 유지하고 실제 운영은 false 유지. 중단된 guard/reset 연결 폐기·원래 오류 보존·commit 결과 불명 시 재시도 금지 보완 후 실제 PG17/단위46 pass 및 기본 direct 전체 비통합796 pass. 기존 Windows 종료 경고와 실제 DB 취소/회전/장시간/재빌드 검증은 남아 있다. [ADR-011 §8](../tech-stack/bff-connection-pool.md).
 
 ```dotenv
