@@ -14,6 +14,8 @@
 
 2026-12-15 후속 AdGuard ON, independent NTP point-in-time 확인 및 test-only in-run guard를 적용한 `--balanced` 진단은 session37354 전체 exit0, 모든 arm 기능+시계 통과(3935 checks/max step0.046ms), 물리 연결1514/80/80/1518 및 양 비교쌍 p95 개선으로 제안 성능 기준 충족. `R15_POOL_CLOCK`와 `R15_POOL_RESULT`가 모두 정상이고 전체 host exit0 및 fixture 제거까지 확인해야 수용 가능하다. 지속 절대 UTC/실제 운영 환경/더 긴 부하/rotation 등 검증 미완료이므로 운영 설정 false 유지. [ADR-011 §10](../tech-stack/bff-connection-pool.md) · [상세 증거](../../.ai-context/phases/phase-02/2026-12-15-P2-R15-monitored-balanced.md).
 
+2026-12-15 실제 PG17 SQL cancel 및 held lease shutdown 진단 6/6 통과. Server/libpq cancel 후 rollback/reset/정상 재대여, 실제 REST503→200 및 SSE terminal resync/EOF→fresh version3 확인. Lifespan close가 대기/신규 대여를 거부하더라도 이미 빌린 DB 연결은 반환할 때까지 사용 가능하므로 운영 중 즉시 권한 차단이나 credential rotation의 충분조건으로 취급하지 않는다. 별도 admission fence/drain/terminate/새 인증 필요. 실제 backend termination/restart/TCP/rotation 및 장시간/운영 gate 미완료. [ADR-011 §11](../tech-stack/bff-connection-pool.md) · [상세 증거](../../.ai-context/phases/phase-02/2026-12-15-P2-R15-active-cancel-close.md).
+
 2026-12-14~15 후속 profile은 direct/max4/max2 세 arm 모두 통과했으나 직접 연결/동일 writer 경로의 성능 편차가 커 앞선 회귀 판정을 면제하지 않는다. max2의 Market Read 대기열 증가를 근거로 실험 기본 max4를 유지하고 실제 운영은 false 유지. 중단된 guard/reset 연결 폐기·원래 오류 보존·commit 결과 불명 시 재시도 금지 보완 후 실제 PG17/단위46 pass 및 기본 direct 전체 비통합796 pass. 기존 Windows 종료 경고와 실제 DB 취소/회전/장시간/재빌드 검증은 남아 있다. [ADR-011 §8](../tech-stack/bff-connection-pool.md).
 
 ```dotenv
