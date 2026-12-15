@@ -192,6 +192,21 @@ def complete(snapshot: GroupSnapshot) -> bool:
     )
 
 
+def speed_observation_conflict(current: GroupSnapshot, previous: GroupSnapshot) -> bool:
+    """A carried-forward observation cannot change its source time or fixed-basis return."""
+    if current.group_checksum != previous.group_checksum:
+        return False
+    for key in current.input_refs.keys() & previous.input_refs.keys():
+        observation, baseline = current.input_refs[key]
+        old_observation, old_baseline = previous.input_refs[key]
+        if observation == old_observation and (
+            current.source_times.get(key) != previous.source_times.get(key)
+            or (baseline == old_baseline and current.returns.get(key) != previous.returns.get(key))
+        ):
+            return True
+    return False
+
+
 def return_speed(current: GroupSnapshot, previous: GroupSnapshot) -> str | None:
     if not (
         complete(current)
@@ -200,14 +215,18 @@ def return_speed(current: GroupSnapshot, previous: GroupSnapshot) -> str | None:
         and current.policy_checksum == previous.policy_checksum
         and current.policy.as_of > previous.policy.as_of
         and current.source_times.keys() == previous.source_times.keys()
+        and current.returns.keys() == current.source_times.keys()
+        and previous.returns.keys() == previous.source_times.keys()
+        and not speed_observation_conflict(current, previous)
     ):
         return None
     for key, stamp in current.source_times.items():
         old_stamp = previous.source_times[key]
+        same_observation = current.input_refs[key][0] == previous.input_refs[key][0]
         if (
             stamp < old_stamp
             or current.input_refs[key][1] != previous.input_refs[key][1]
-            or (stamp == old_stamp and current.input_refs[key][0] != previous.input_refs[key][0])
+            or (stamp == old_stamp and not same_observation)
         ):
             return None
     elapsed = (

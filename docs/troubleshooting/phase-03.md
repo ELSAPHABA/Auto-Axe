@@ -1,5 +1,11 @@
 # Phase 3 트러블슈팅
 
+## TS-03-90 — Session94 group speed / latch expiry / editor edge validation (2026-12-16)
+
+- 동일 observation ID의 timestamp 또는 fixed-basis return 변경이 fixture derived speed/evaluator TRUE에 반영됨(red45128,89216). 동일 ID 충돌 검사, trusted denominator 유지/UNKNOWN 및 same-ref fast path 보호,34 pass1868, static2449. 일반 upstream watermark·실제 source/committed proof는 별도.
+- 포화 latch의 FALSE→distinct TRUE를 무시한 후 expiry에서 여전히 TRUE가 새 achievement 생성(red27191 5 fail). cap에서도 rearm 소진/last_ref 기록, count/expiry 불변, 진짜 재무장 요구. core13 pass16112/related81 pass34202. 과거 immutable state/replay mismatch는 자동 수정 금지.
+- 편집기 generic port check는 invalid edge를 허용; node kind/case/arity/cycle/Stop ancestry local validation 추가(backend authority 그대로). Red10712 missing helper, npx shim85400 실패 후 locked local module 사용,60610 TS strict tuple 수정. Final39030 전체103/typecheck/lint/build/format pass, 10185 기존 browser fixture1 pass with unmocked localhost API unavailable warnings. [상세와 제한](../../.ai-context/phases/phase-03/2026-12-16-94.md).
+
 - TS-03-89 subsequent hosted verification 2026-12-08: [Actions #157](https://github.com/ELSAPHABA/Auto-Axe/actions/runs/48008773895) on c53e211 completed SUCCESS, full backend 716 passed/17 skipped/31 warnings (342.34s). All previously failing Publisher fixture cases passed; future-event production guard and original hashes preserved. Resolved CI regression, not Phase3 acceptance. [Shared repair](../../.ai-context/phases/phase-02/2026-12-08-shared-ci-repair.md).
 
 ## TS-03-89 — Publisher PG17 fixture time versus actual Outbox timestamp (2026-12-08; UNRESOLVED)

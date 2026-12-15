@@ -28,6 +28,7 @@ from autoaxe.domain.stock_groups import (
     aggregate,
     relative_metric,
     return_speed,
+    speed_observation_conflict,
 )
 from autoaxe.domain.types import decimal_string
 from autoaxe.domain.workflow_calendar import SUPPORTED_VERSIONS, Cycle, advance
@@ -1027,8 +1028,12 @@ def evaluate_group(
         )
     assert isinstance(node, GroupNode)
     gc = node.config
-    old = baseline_memory(old, first_baselines)
     if gc.metric == "GROUP_RETURN_SPEED":
+        # Check immutable identities before the same-frame fast path or a
+        # baseline reset. An invalid frame must not become the next reference.
+        if old.group_snapshot is not None and speed_observation_conflict(first, old.group_snapshot):
+            return sample_condition(gc, None, (), old)
+        old = baseline_memory(old, first_baselines)
         # Use source timestamps, not evaluation frequency, and only distinct
         # complete observations. Never move the baseline on an identical frame.
         frame = frames[(gc.group_id, gc.group_version)]
@@ -1054,7 +1059,9 @@ def evaluate_group(
         return result, memory.model_copy(
             update={"group_snapshot": first, "group_refs": refs_tuple, "last_sample_at": stamp}
         )
-    return sample_condition(gc, first.metrics[gc.metric], refs_tuple, old)
+    return sample_condition(
+        gc, first.metrics[gc.metric], refs_tuple, baseline_memory(old, first_baselines)
+    )
 
 
 def valid_committed_group(
@@ -1784,18 +1791,16 @@ def evaluate(
             key = canonical_sha256(refs)
             if raw == Truth.FALSE:
                 armed = True
-            elif (
-                raw == Truth.TRUE
-                and armed
-                and refs
-                and key != old.last_ref
-                and hits < node.config.hits
-            ):
-                hits = min(hits + 1, node.config.hits)
+            elif raw == Truth.TRUE and armed and refs and key != old.last_ref:
+                # Consume the rearmed transition even at saturation. It
+                # cannot extend the existing latch or be counted later
+                # merely because its expiry has cleared the hit counter.
                 armed = False
-                if hits == node.config.hits and node.config.expires_seconds is not None:
-                    expiry = now + timedelta(seconds=node.config.expires_seconds)
                 old = old.model_copy(update={"last_ref": key})
+                if hits < node.config.hits:
+                    hits += 1
+                    if hits == node.config.hits and node.config.expires_seconds is not None:
+                        expiry = now + timedelta(seconds=node.config.expires_seconds)
             memory[i] = old.model_copy(update={"hits": hits, "armed": armed, "expires": expiry})
             v = (
                 Truth.TRUE

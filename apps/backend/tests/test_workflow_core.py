@@ -10,7 +10,17 @@ from pydantic import ValidationError
 
 from autoaxe.adapters.schema import documents
 from autoaxe.domain.stock_groups import GroupPolicy, PriceSample, StockGroup, aggregate
-from autoaxe.domain.workflow_core import Evaluation, Graph, RunState, Truth, combine, evaluate
+from autoaxe.domain.workflow_committed_clock import transition
+from autoaxe.domain.workflow_core import (
+    CommittedObservation,
+    CommittedSequenceEvaluation,
+    Evaluation,
+    Graph,
+    RunState,
+    Truth,
+    combine,
+    evaluate,
+)
 
 NOW = datetime(2026, 11, 27, 15, 0, tzinfo=UTC)
 BASE = NOW - timedelta(hours=1)
@@ -342,6 +352,110 @@ def test_latch_counts_distinct_rearmed_events():
     assert result.nodes["r"].effective == Truth.TRUE
     expiry = evaluate(graph, s, event(36))
     assert expiry.nodes["l"].effective == Truth.FALSE
+
+
+@pytest.mark.parametrize("required_hits", [1, 2])
+@pytest.mark.parametrize("clock_expiry", [False, True])
+def test_latch_saturated_rearm_does_not_count_repeated_true_after_expiry(
+    required_hits, clock_expiry
+):
+    graph = Graph.model_validate(
+        {
+            **graph_data(),
+            "nodes": [
+                node("c", "indicator", series_id="signal", unit="index", threshold="10"),
+                node("l", "latch", hits=required_hits, expires_seconds=10),
+                node("r", "condition_result"),
+            ],
+            "edges": [edge("c", "l"), edge("l", "r")],
+        }
+    )
+
+    def committed(state, i, value, stamp=None):
+        at = NOW + timedelta(seconds=i if stamp is None else stamp)
+        return evaluate(
+            graph,
+            state,
+            CommittedSequenceEvaluation(
+                event_id=f"e{i}",
+                evaluation_at=NOW + timedelta(seconds=i),
+                observations=(
+                    CommittedObservation(
+                        series_id="signal",
+                        observation_id=f"obs-{i if stamp is None else stamp}",
+                        unit="index",
+                        value=value,
+                        source_event_at=at,
+                        available_at=at,
+                    ),
+                ),
+            ),
+        )
+
+    first = committed(RunState(run_id="run"), 0, "11")
+    saturated = first
+    if required_hits == 2:
+        false = committed(first.state, 1, "9")
+        saturated = committed(false.state, 2, "11")
+    reached = 2 if required_hits == 2 else 0
+    expiry = NOW + timedelta(seconds=reached + 10)
+    assert saturated.nodes["l"].hits == required_hits
+    assert saturated.state.memory["l"].expires == expiry
+    rearmed = committed(saturated.state, reached + 1, "9")
+    assert rearmed.state.memory["l"].armed
+    true_again = committed(rearmed.state, reached + 2, "11")
+    assert true_again.nodes["r"].effective == Truth.TRUE
+    assert true_again.nodes["l"].hits == required_hits
+    assert true_again.state.memory["l"].expires == expiry
+    # Reload the actual serialized run state. Optional clock-only expiry
+    # must not manufacture another achievement either.
+    state = RunState.model_validate_json(true_again.state.model_dump_json())
+    offset = reached + 10
+    if clock_expiry:
+        expired = transition(graph, state, expiry, {"signal"}, {}, all_ready=True)
+        assert expired.state.memory["l"].hits == 0
+        assert not expired.new_intents and not expired.refresh_requests
+        state, offset = expired.state, offset + 1
+    duplicate = committed(state, offset, "11", stamp=reached + 2)
+    assert duplicate.nodes["l"].raw == Truth.TRUE
+    assert duplicate.nodes["l"].effective == Truth.FALSE
+    assert duplicate.nodes["l"].hits == 0
+    assert duplicate.state.memory["l"].expires is None
+    assert not duplicate.state.memory["l"].armed
+    persistent_true = committed(duplicate.state, offset + 1, "11")
+    assert persistent_true.nodes["l"].hits == 0
+    assert not persistent_true.new_intents and not persistent_true.refresh_requests
+    false_again = committed(persistent_true.state, offset + 2, "9")
+    new_hit = committed(false_again.state, offset + 3, "11")
+    assert new_hit.nodes["l"].hits == 1
+    assert new_hit.nodes["l"].effective == (Truth.TRUE if required_hits == 1 else Truth.FALSE)
+
+
+def test_latch_expiry_breaks_wait_before_dry_run_refresh():
+    data = graph_data()
+    data["nodes"] += [
+        node("l", "latch", hits=1, expires_seconds=6),
+        node("wait", "wait", seconds=8),
+    ]
+    data["edges"] = [
+        edge("c", "l"),
+        edge("l", "wait"),
+        edge("wait", "intent"),
+        edge("stop-c", "stop"),
+    ]
+    graph = Graph.model_validate(data)
+    state = RunState(run_id="run")
+    for i, value, stamp in [(0, "11", 0), (1, "9", 1), (2, "11", 2), (6, "11", 2)]:
+        result = evaluate(graph, state, event(i, signal=value, stamp=stamp))
+        state = RunState.model_validate_json(result.state.model_dump_json())
+        assert not result.refresh_requests and not result.new_intents
+    after_wait = evaluate(graph, state, event(8))
+    assert after_wait.nodes["l"].hits == 0
+    assert after_wait.nodes["wait"].effective == Truth.FALSE
+    assert after_wait.state.memory["wait"].since is None
+    assert not after_wait.state.pending
+    assert not after_wait.refresh_requests and not after_wait.new_intents
+    assert not after_wait.state.emitted
 
 
 def test_group_condition_pins_both_group_and_policy():

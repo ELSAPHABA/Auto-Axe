@@ -45,6 +45,12 @@ import {
 } from "./strategy-group-market";
 import { ServerDrafts } from "./strategy-drafts";
 import { edgeStatus, sameDefinition } from "./strategy-paths";
+import {
+  activationKinds,
+  connectionIssue,
+  sourceKinds,
+  terminalKinds,
+} from "./strategy-connections";
 
 function message(error: unknown): string {
   return error instanceof Error ? error.message : "요청 실패";
@@ -633,22 +639,6 @@ type CanvasNode = Node<
   },
   "workflow"
 >;
-const sourceKinds = [
-  "indicator",
-  "group_condition",
-  "group_member_condition",
-  "group_comparison",
-  "workflow_condition",
-  "controlled_loop",
-];
-const terminalKinds = ["condition_result", "stop", "intent"];
-const activationKinds = [
-  ...sourceKinds,
-  "latch",
-  "wait",
-  "timeout",
-  "cooldown",
-];
 function WorkflowBlock({ data }: NodeProps<CanvasNode>) {
   const caseCount = Math.max(
     2,
@@ -1033,26 +1023,9 @@ export function WorkflowsPage() {
       });
   }
   function connect(c: Connection) {
-    if (!c.source || !c.target || c.source === c.target) return;
+    if (!c.source || !c.target) return;
     const source = c.sourceHandle ?? "result",
       target = c.targetHandle ?? "condition";
-    if (
-      (!["result", "true", "false", "unknown", "default"].includes(source) &&
-        !/^case_[1-8]$/.test(source)) ||
-      (!["condition", "activation"].includes(target) &&
-        !/^case_[1-8]$/.test(target))
-    )
-      return;
-    if (
-      draft.edges.some(
-        (e) =>
-          e.source_node_id === c.source &&
-          e.target_node_id === c.target &&
-          e.source_port === source &&
-          e.target_port === target,
-      )
-    )
-      return;
     const edge: GraphEdge = {
       edge_id: newId("edge"),
       source_node_id: c.source,
@@ -1060,6 +1033,12 @@ export function WorkflowsPage() {
       source_port: source as GraphEdge["source_port"],
       target_port: target as GraphEdge["target_port"],
     };
+    const issue = connectionIssue(draft, edge);
+    if (issue) {
+      setError(issue);
+      return;
+    }
+    setError("");
     edit({ ...draft, edges: [...draft.edges, edge] });
   }
   function add(kind: Kind, copy?: GraphNode) {
