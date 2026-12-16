@@ -14,7 +14,7 @@ from autoaxe.domain import workflow_path_audit as path_audit
 from autoaxe.domain import workflow_reference_checkpoint as checkpoint
 from autoaxe.domain.canonical import canonical_sha256
 from autoaxe.domain.owner_access import is_configured_owner
-from autoaxe.domain.stock_groups import Id, Model, Time
+from autoaxe.domain.stock_groups import Id, Model, Time, Version
 from autoaxe.domain.types import decimal_string, utc_string
 from autoaxe.domain.workflow_calendar import Cycle, new_cycle
 from autoaxe.domain.workflow_core import (
@@ -39,6 +39,7 @@ MAX_FRAMES = 32
 MAX_CLOCK_FRAMES = 32
 MAX_ADVANCE = 32
 MAX_LEDGER_FRAMES = 65536
+MAX_HISTORY_PAGE = 20
 MAX_SEGMENT = MAX_FRAMES + MAX_CLOCK_FRAMES + 1
 CHECKPOINT_INTERVAL = 32
 MAX_CHECKPOINT_REFS = 128
@@ -118,6 +119,25 @@ class HistoryAudit(Model):
     source_quality_ok: bool
     nodes: dict[str, NodeResult]
     paths: tuple[path_audit.InvocationAudit, ...]
+
+
+HistoryOrdinal = Annotated[int, Field(strict=True, ge=1, le=MAX_LEDGER_FRAMES)]
+
+
+class IngressHistoryRef(Model):
+    ordinal: HistoryOrdinal
+    as_of: Time
+    frame_hash: Hash
+    frame_kind: Literal["market", "clock"]
+
+
+class IngressHistoryPage(Model):
+    run_id: Id
+    workflow_id: Id
+    workflow_version: Version
+    approval_hash: Hash
+    data: Annotated[list[IngressHistoryRef], Field(max_length=MAX_HISTORY_PAGE)]
+    next_cursor: HistoryOrdinal | None
 
 
 class ResetAnchor(Model):
@@ -1207,6 +1227,176 @@ def read_history(
     return result
 
 
+def _require_history_authority(
+    app: Connection[Any],
+    owner: str,
+    run_id: str,
+    digest: str,
+    auth_version: int,
+    enrolled_auth: int,
+) -> None:
+    grant = app.execute(
+        "SELECT scopes,auth_version,revoked_at FROM identity.user_grants "
+        "WHERE subject_ref=%s FOR SHARE",
+        (owner,),
+    ).fetchone()
+    if (
+        not is_configured_owner(owner)
+        or enrolled_auth != auth_version
+        or grant is None
+        or grant[1:] != (auth_version, None)
+        or not {"workflows:read", "indicators:read"} <= set(grant[0])
+        or store.check_import(app, owner, run_id) != digest
+    ):
+        raise PermissionDenied("ingress history authority changed")
+
+
+def _enrolled_rows(mode: Connection[Any], run_id: str) -> list[tuple[Any, ...]]:
+    return mode.execute(
+        """SELECT series_id,source_id,permission_version,mapping_version,
+                  baseline_version,last_version
+           FROM workflow.market_ingress_series WHERE run_id=%s ORDER BY series_id""",
+        (run_id,),
+    ).fetchall()
+
+
+def _checked_source_heads(
+    mode: Connection[Any],
+    market: Connection[Any],
+    run_id: str,
+    deps: dict[str, tuple[str, int]],
+    bindings: dict[str, tuple[str, int, int]],
+    baseline: dict[str, int],
+    latest: dict[str, int],
+) -> dict[str, int]:
+    heads: dict[str, int] = {}
+    for sid, (unit, _) in deps.items():
+        if ingress.binding(market, sid, unit) != bindings[sid]:
+            raise PermissionDenied("consumer source authority changed")
+    # Verify complete receipt range, not only references selected in a frame.
+    for sid in deps:
+        range_row = mode.execute(
+            "SELECT count(*),min(series_version),max(series_version) "
+            "FROM workflow.market_ingress_refs WHERE run_id=%s AND series_id=%s",
+            (run_id, sid),
+        ).fetchone()
+        assert range_row is not None
+        count, low, high = range_row
+        if count != latest[sid] - baseline[sid] or (
+            count and (low, high) != (baseline[sid] + 1, latest[sid])
+        ):
+            raise store.Conflict("consumer checkpoint gap")
+        head = market.execute(
+            "SELECT version FROM market.series_versions WHERE series_id=%s", (sid,)
+        ).fetchone()
+        version = head[0] if head else 0
+        if version < latest[sid]:
+            raise store.Conflict("consumer source version regressed")
+        heads[sid] = int(version)
+    return heads
+
+
+def _history_size(mode: Connection[Any], run_id: str) -> int:
+    totals = mode.execute(
+        "SELECT count(*),COALESCE(max(ordinal),0) "
+        "FROM workflow.market_ingress_evaluations WHERE run_id=%s",
+        (run_id,),
+    ).fetchone()
+    assert totals is not None
+    if totals[0] != totals[1] or totals[1] > MAX_LEDGER_FRAMES:
+        raise store.Conflict("consumer ledger ordinal gap")
+    return int(totals[1])
+
+
+def read_history_page(
+    app: Connection[Any],
+    mode: Connection[Any],
+    market: Connection[Any],
+    owner: str,
+    run_id: str,
+    digest: str,
+    auth_version: int,
+    before: int | None,
+    limit: int,
+) -> IngressHistoryPage:
+    """Return committed pointers, not observation, outcome or result replay."""
+    if not 1 <= limit <= MAX_HISTORY_PAGE:
+        raise ValueError("ingress history page capacity")
+    config = mode.execute(
+        "SELECT auth_version FROM workflow.market_ingress_runs WHERE run_id=%s", (run_id,)
+    ).fetchone()
+    if config is None:
+        raise KeyError("ingress history not found")
+    _require_history_authority(app, owner, run_id, digest, auth_version, config[0])
+    payload, fixture = store._run(mode, owner, run_id, digest)
+    if fixture.evaluation_seq or not ingress.clean_fixture_lane(mode, run_id):
+        raise store.Conflict("ingress history fixture lane changed")
+    deps = ingress.dependencies(payload)
+    rows = _enrolled_rows(mode, run_id)
+    if {r[0] for r in rows} != deps.keys():
+        raise store.Conflict("ingress history dependency integrity")
+    baseline = {r[0]: r[4] for r in rows}
+    latest = {r[0]: r[5] for r in rows}
+    now = ingress.market_snapshot(market)
+    _checked_source_heads(
+        mode, market, run_id, deps, {r[0]: r[1:4] for r in rows}, baseline, latest
+    )
+    maximum = _history_size(mode, run_id)
+    if not maximum or (before is not None and not 1 <= before <= maximum):
+        raise KeyError("ingress history cursor not found")
+
+    # Validate the cursor row too, without emitting it or resolving its originals.
+    through = maximum if before is None else before
+    size = min(through, limit + int(before is not None))
+    page = mode.execute(
+        """SELECT ordinal,as_of,frame,frame_hash FROM workflow.market_ingress_evaluations
+           WHERE run_id=%s AND ordinal<=%s ORDER BY ordinal DESC LIMIT %s""",
+        (run_id, through, size),
+    ).fetchall()
+    if len(page) != size:
+        raise store.Conflict("ingress history page gap")
+    approval_hash = payload.graph.approval_hash()
+    refs = []
+    newer = None
+    for index, (ordinal, at, raw, frame_hash) in enumerate(page):
+        frame = Frame.model_validate(raw)
+        if (
+            (ordinal, frame.ordinal, frame.as_of) != (through - index, ordinal, at)
+            or frame.run_id != run_id
+            or frame.as_of > now
+            or frame.approval_hash != approval_hash
+            or frame.points.keys() != deps.keys()
+            or canonical_sha256(raw) != frame_hash
+            or (newer and frame.as_of >= newer.as_of)
+        ):
+            raise store.Conflict("ingress history frame integrity")
+        for sid, point in frame.points.items():
+            if (
+                not baseline[sid] <= point.version <= latest[sid]
+                or (newer and point.version > newer.points[sid].version)
+                or (frame.kind == "clock" and point.advanced_hashes)
+            ):
+                raise store.Conflict("ingress history cursor integrity")
+        newer = frame
+        if ordinal != before:
+            refs.append(
+                IngressHistoryRef(
+                    ordinal=ordinal,
+                    as_of=at,
+                    frame_hash=frame_hash,
+                    frame_kind="clock" if frame.kind else "market",
+                )
+            )
+    return IngressHistoryPage(
+        run_id=run_id,
+        workflow_id=payload.graph.workflow_id,
+        workflow_version=payload.graph.workflow_version,
+        approval_hash=approval_hash,
+        data=refs,
+        next_cursor=refs[-1].ordinal if refs and refs[-1].ordinal > 1 else None,
+    )
+
+
 def _consume(
     app: Connection[Any],
     mode: Connection[Any],
@@ -1242,20 +1432,7 @@ def _consume(
     history_ordinal = None
     if history_request is not None:
         history_ordinal, auth_version = history_request
-        grant = app.execute(
-            "SELECT scopes,auth_version,revoked_at FROM identity.user_grants "
-            "WHERE subject_ref=%s FOR SHARE",
-            (owner,),
-        ).fetchone()
-        if (
-            not is_configured_owner(owner)
-            or config[0] != auth_version
-            or grant is None
-            or grant[1:] != (auth_version, None)
-            or not {"workflows:read", "indicators:read"} <= set(grant[0])
-            or store.check_import(app, owner, run_id) != digest
-        ):
-            raise PermissionDenied("ingress history authority changed")
+        _require_history_authority(app, owner, run_id, digest, auth_version, config[0])
         allowed = True
     else:
         allowed = ingress.authority(app, owner, run_id, digest, config[0])
@@ -1275,12 +1452,7 @@ def _consume(
             raise store.Conflict("ingress history fixture lane changed")
         return ingress.block(mode, run_id, "consumer_authority_or_fixture_changed")
     deps = ingress.dependencies(payload)
-    rows = mode.execute(
-        """SELECT series_id,source_id,permission_version,mapping_version,
-                  baseline_version,last_version
-           FROM workflow.market_ingress_series WHERE run_id=%s ORDER BY series_id""",
-        (run_id,),
-    ).fetchall()
+    rows = _enrolled_rows(mode, run_id)
     if {r[0] for r in rows} != deps.keys():
         if history_request is not None:
             raise store.Conflict("ingress history dependency integrity")
@@ -1294,10 +1466,8 @@ def _consume(
     prior_points: dict[str, FramePoint] = {}
     previous_nodes: dict[str, NodeResult] = {}
     previous_trace: Trace = {}
-    heads: dict[str, int] = {}
     workflows = {(g.workflow_id, g.workflow_version): g for g in payload.children}
     market_frames = clock_frames = 0
-    ahead = False
     previous_ordinal = 0
     previous_hash: str | None = None
     chain = seed(None)
@@ -1305,40 +1475,11 @@ def _consume(
     last_anchor: Anchor | None = None
     pool: checkpoint.EvidencePool = {}
     try:
-        for sid, (unit, _) in deps.items():
-            if ingress.binding(market, sid, unit) != bindings[sid]:
-                raise PermissionDenied("consumer source authority changed")
-        # Verify complete receipt range, not only references selected in a frame.
-        for sid in deps:
-            range_row = mode.execute(
-                "SELECT count(*),min(series_version),max(series_version) "
-                "FROM workflow.market_ingress_refs WHERE run_id=%s AND series_id=%s",
-                (run_id, sid),
-            ).fetchone()
-            assert range_row is not None
-            count, low, high = range_row
-            if count != latest[sid] - baseline[sid] or (
-                count and (low, high) != (baseline[sid] + 1, latest[sid])
-            ):
-                raise store.Conflict("consumer checkpoint gap")
-            head = market.execute(
-                "SELECT version FROM market.series_versions WHERE series_id=%s", (sid,)
-            ).fetchone()
-            version = head[0] if head else 0
-            if version < latest[sid]:
-                raise store.Conflict("consumer source version regressed")
-            ahead |= version > latest[sid]
-            heads[sid] = version
-        totals = mode.execute(
-            "SELECT count(*),COALESCE(max(ordinal),0) "
-            "FROM workflow.market_ingress_evaluations WHERE run_id=%s",
-            (run_id,),
-        ).fetchone()
-        assert totals is not None
-        if totals[0] != totals[1] or totals[1] > MAX_LEDGER_FRAMES:
-            raise store.Conflict("consumer ledger ordinal gap")
+        heads = _checked_source_heads(mode, market, run_id, deps, bindings, baseline, latest)
+        ahead = any(heads[sid] > latest[sid] for sid in deps)
+        maximum = _history_size(mode, run_id)
         if history_ordinal is not None:
-            if not 1 <= history_ordinal <= totals[1]:
+            if not 1 <= history_ordinal <= maximum:
                 raise KeyError("ingress history ordinal not found")
             target = load_anchor(mode, payload, run_id, now, through=history_ordinal, market=market)
             if target is not None and target[0].ordinal == history_ordinal:
@@ -1372,11 +1513,11 @@ def _consume(
             and not clock_only
             and base
             and isinstance(base[0], StateAnchor)
-            and base[0].ordinal == totals[1]
+            and base[0].ordinal == maximum
             and base[2].kind is None
         ):
             tail_anchor = base
-            base = load_anchor(mode, payload, run_id, now, through=totals[1] - 1, market=market)
+            base = load_anchor(mode, payload, run_id, now, through=maximum - 1, market=market)
         if base:
             anchor, previous_hash, frame = base
             previous_ordinal = anchor.ordinal
@@ -1421,7 +1562,7 @@ def _consume(
             if history_ordinal is not None
             else audit_through
             if audit_through is not None
-            else totals[1]
+            else maximum
         )
         if end - previous_ordinal > MAX_SEGMENT:
             raise store.Conflict("consumer replay segment capacity")

@@ -183,6 +183,7 @@ test("ingress audit requires explicit fetch, binds the frame and clears stale de
     .mockResolvedValueOnce({ ok: true, json: async () => audit });
   vi.stubGlobal("fetch", fetcher);
   const { rerender } = render(<CommittedMonitor runId="run" view={view} />);
+  expect(screen.queryByText("시장 평가 목록 조회")).not.toBeInTheDocument();
   expect(fetcher).not.toHaveBeenCalled();
   fireEvent.click(
     screen.getByRole("button", { name: "원본 검증 및 상세 조건 조회" }),
@@ -211,6 +212,307 @@ test("ingress audit requires explicit fetch, binds the frame and clears stale de
   );
   expect(screen.queryByRole("button")).not.toBeInTheDocument();
 });
+
+function ingressHistory() {
+  const { pinned } = mixedFixture();
+  const run = "ingress";
+  const approval = pinned.approval_hash;
+  const ref = (ordinal: number) => ({
+    ordinal,
+    frame_hash: ordinal.toString(16).repeat(64),
+    as_of: new Date(Date.UTC(2026, 10, 25, 16, 0, ordinal)).toISOString(),
+    frame_kind: (ordinal === 2 ? "clock" : "market") as "clock" | "market",
+  });
+  const audit = (ordinal: number) => {
+    const truth = ordinal === 2 ? ("UNKNOWN" as const) : ("TRUE" as const);
+    const nodes = {
+      invoke: {
+        raw: truth,
+        effective: truth,
+        reason: "fixture-result-" + ordinal,
+        hits: 0,
+        input_refs: [],
+        value: null,
+      },
+    };
+    const withChild = ordinal === 1;
+    const root = {
+      path: [],
+      workflow_id: pinned.data.workflow_id,
+      workflow_version: 1,
+      approval_hash: approval,
+      reset_epoch: 0,
+      nodes,
+      edges: [],
+    };
+    return {
+      ...ref(ordinal),
+      run_id: run,
+      approval_hash: approval,
+      execution_allowed: false as const,
+      reset_epoch: root.reset_epoch,
+      source_quality_ok: ordinal !== 2,
+      nodes,
+      paths: withChild
+        ? [
+            root,
+            {
+              ...root,
+              path: ["invoke"],
+              workflow_id: "child",
+              approval_hash: "d".repeat(64),
+            },
+          ]
+        : [root],
+    };
+  };
+  const head = audit(12);
+  const page = {
+    run_id: run,
+    workflow_id: pinned.data.workflow_id,
+    workflow_version: 1,
+    approval_hash: approval,
+    data: Array.from({ length: 10 }, (_, i) => ref(12 - i)),
+    next_cursor: 3,
+  };
+  const view: NonNullable<RunLiveView["committed"]> = {
+    ...head,
+    status: "stopped",
+    reason: "operator",
+    evaluated_at: head.as_of,
+    historical: head,
+    polls: [],
+    series: [],
+    poll_recent_seconds: 120,
+  };
+  const fetcher = vi.fn();
+  vi.stubGlobal("fetch", fetcher);
+  const respond = (data: unknown) =>
+    fetcher.mockResolvedValueOnce({ ok: true, json: async () => data });
+  const monitor = (next: typeof view) => (
+    <CommittedMonitor runId={run} pinned={pinned} view={next} />
+  );
+  const { rerender } = render(monitor(view));
+  const list = () => fireEvent.click(screen.getByText("시장 평가 목록 조회"));
+  const select = async (ordinal: number) => {
+    const picker = await screen.findByLabelText("과거 시장 평가");
+    fireEvent.change(picker, { target: { value: String(ordinal) } });
+  };
+  return {
+    page,
+    ref,
+    audit,
+    head,
+    fetcher,
+    respond,
+    list,
+    select,
+    read: () => screen.getByText("원본 검증 및 상세 조건 조회"),
+    advance: () =>
+      rerender(monitor({ ...view, ...ref(13), evaluated_at: ref(13).as_of })),
+    revoke: () =>
+      rerender(
+        monitor({ ...view, status: "authority_changed", historical: null }),
+      ),
+  };
+}
+
+test("ingress page uses ordinals only and reads earlier projections on exact choice", async () => {
+  const { page, ref, audit, fetcher, respond, list, select, read } =
+    ingressHistory();
+  respond(page);
+  respond({ ...page, data: [ref(2), ref(1)], next_cursor: null });
+  respond(audit(2));
+  respond(audit(1));
+  expect(fetcher).not.toHaveBeenCalled();
+  list();
+  await select(3);
+  fireEvent.click(screen.getByText("더 이전 평가"));
+  expect(await screen.findByLabelText("과거 시장 평가")).toHaveValue("");
+  expect(read()).toBeDisabled();
+  await select(2);
+  expect(fetcher).toHaveBeenCalledTimes(2);
+  fireEvent.click(read());
+  expect(await screen.findByText(/선택한 평가 #2 · clock/)).toBeInTheDocument();
+  expect(screen.getByText(/fixture-result-2/)).toBeInTheDocument();
+  expect(screen.queryByText(/invoke · child/)).not.toBeInTheDocument();
+  await select(1);
+  expect(screen.queryByText(/fixture-result-2/)).not.toBeInTheDocument();
+  expect(fetcher).toHaveBeenCalledTimes(3);
+  fireEvent.click(read());
+  expect(await screen.findByText(/invoke · child v1/)).toBeInTheDocument();
+  expect(screen.getAllByText(/fixture-result-1 · hit/)[0]).toBeVisible();
+  expect(screen.getByText(/fixture-result-12/)).toBeInTheDocument();
+  fireEvent.click(screen.getByText("최신 평가로 돌아가기"));
+  expect(screen.queryByText(/invoke · child/)).not.toBeInTheDocument();
+  expect(read()).toBeEnabled();
+  const base = "/api/v1/strategy/dry-runs/ingress/ingress-history";
+  expect(fetcher.mock.calls.map(([url]) => url)).toEqual([
+    base + "?limit=10",
+    base + "?limit=10&before=3",
+    base + "/2",
+    base + "/1",
+  ]);
+  for (const [, options] of fetcher.mock.calls)
+    expect(options).toMatchObject({
+      method: "GET",
+      cache: "no-store",
+      credentials: "same-origin",
+    });
+});
+
+test("ingress rejects unbound or malformed cursor pages without falling back to latest", async () => {
+  const { page, ref, respond, list, read } = ingressHistory();
+  for (const mismatch of [
+    { run_id: "other" },
+    { workflow_id: "other" },
+    { workflow_version: 2 },
+    { approval_hash: "9".repeat(64) },
+    { next_cursor: 4 },
+    { data: [ref(13), ...page.data.slice(1)] },
+    { data: [{ ...ref(12), frame_kind: "clock" }, ...page.data.slice(1)] },
+    {
+      data: [
+        ref(12),
+        { ...ref(11), frame_kind: "ready" },
+        ...page.data.slice(2),
+      ],
+    },
+    {
+      data: [
+        ...page.data.slice(0, 9),
+        { ...ref(3), frame_hash: ref(4).frame_hash },
+      ],
+    },
+  ]) {
+    respond({ ...page, ...mismatch });
+    list();
+    expect(await screen.findByText(/상세 조회 불가/)).toBeInTheDocument();
+    expect(read()).toBeDisabled();
+    expect(screen.queryByLabelText("과거 시장 평가")).not.toBeInTheDocument();
+  }
+});
+
+test("ingress selection rejects wrong pins, frame/epoch or Clock invocation and keeps the latest projection contract", async () => {
+  const { page, ref, audit, head, respond, list, select, read } =
+    ingressHistory();
+  const clock = audit(2);
+  const root = clock.paths[0]!;
+  for (const mismatch of [
+    { run_id: "other" },
+    { ordinal: 3 },
+    { frame_hash: "9".repeat(64) },
+    { as_of: "2026-11-25T16:00:00Z" },
+    { frame_kind: "market" },
+    { reset_epoch: 1 },
+    { approval_hash: "9".repeat(64) },
+    { paths: [{ ...root, workflow_version: 2 }] },
+    {
+      paths: [
+        root,
+        {
+          ...root,
+          path: ["invoke"],
+          workflow_id: "child",
+          approval_hash: "d".repeat(64),
+        },
+      ],
+    },
+    {
+      paths: [
+        {
+          ...root,
+          edges: [
+            {
+              edge_id: "forged",
+              source_node_id: "invoke",
+              target_node_id: "invoke",
+              status: "evaluated",
+            },
+          ],
+        },
+      ],
+    },
+    { execution_allowed: true },
+    { nodes: { invoke: { ...clock.nodes.invoke, value: "12.3" } } },
+  ]) {
+    respond(page);
+    respond({ ...page, data: [ref(2), ref(1)], next_cursor: null });
+    respond({ ...clock, ...mismatch });
+    list();
+    await screen.findByLabelText("과거 시장 평가");
+    fireEvent.click(screen.getByText("더 이전 평가"));
+    await select(2);
+    fireEvent.click(read());
+    expect(await screen.findByText(/상세 조회 불가/)).toBeInTheDocument();
+    expect(screen.queryByLabelText("과거 시장 평가")).not.toBeInTheDocument();
+    expect(screen.queryByText(/과거 Ingress 평가 #2/)).not.toBeInTheDocument();
+    expect(read()).toBeDisabled();
+  }
+
+  const first = audit(1);
+  respond(page);
+  respond({ ...page, data: [ref(2), ref(1)], next_cursor: null });
+  respond({
+    ...first,
+    paths: [
+      first.paths[0],
+      { ...first.paths[1], approval_hash: "9".repeat(64) },
+    ],
+  });
+  list();
+  await screen.findByLabelText("과거 시장 평가");
+  fireEvent.click(screen.getByText("더 이전 평가"));
+  await select(1);
+  fireEvent.click(read());
+  expect(await screen.findByText(/상세 조회 불가/)).toBeInTheDocument();
+  expect(screen.queryByText(/invoke · child/)).not.toBeInTheDocument();
+
+  respond(page);
+  respond({ ...head, source_quality_ok: false });
+  list();
+  await select(12);
+  fireEvent.click(read());
+  expect(await screen.findByText(/상세 조회 불가/)).toBeInTheDocument();
+  expect(screen.queryByText(/과거 Ingress 평가 #12/)).not.toBeInTheDocument();
+});
+
+test.each(["new head", "authority loss"])(
+  "delayed ingress replay remains discarded after %s",
+  async (change) => {
+    const {
+      page,
+      audit,
+      fetcher,
+      respond,
+      list,
+      select,
+      read,
+      advance,
+      revoke,
+    } = ingressHistory();
+    respond(page);
+    list();
+    await select(3);
+    let finish!: (data: unknown) => void;
+    const late = new Promise((resolve) => {
+      finish = resolve;
+    });
+    fetcher.mockResolvedValueOnce({ ok: true, json: () => late });
+    fireEvent.click(read());
+    expect(read()).toBeDisabled();
+    if (change === "new head") advance();
+    else revoke();
+    await act(async () => {
+      finish(audit(3));
+      await late;
+    });
+    expect(screen.queryByLabelText("과거 시장 평가")).not.toBeInTheDocument();
+    expect(screen.queryByText(/과거 Ingress 평가 #3/)).not.toBeInTheDocument();
+    if (change === "authority loss")
+      expect(screen.queryByRole("button")).not.toBeInTheDocument();
+  },
+);
 
 test("group metadata is separate from permission-checked historical replay", async () => {
   const view: NonNullable<RunLiveView["committed_group"]> = {

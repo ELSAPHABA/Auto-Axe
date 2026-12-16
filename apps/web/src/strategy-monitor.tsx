@@ -232,12 +232,46 @@ function RefreshAudit({
   );
 }
 
+type IngressView = NonNullable<RunLiveView["committed"]>;
+type IngressAudit = components["schemas"]["HistoryAudit"];
+type IngressPage = components["schemas"]["IngressHistoryPage"];
+
+function HistoricalConditions({
+  projection,
+}: {
+  projection: NonNullable<IngressView["historical"]>;
+}) {
+  return (
+    <>
+      <small>
+        리셋 주기 {projection.reset_epoch} · 당시 입력 품질{" "}
+        {projection.source_quality_ok ? "확인" : "불완전"} · 실행 불허
+      </small>
+      <div className="strategy-metrics">
+        {Object.entries(projection.nodes).map(([id, n]) => (
+          <div key={id}>
+            <small>{id}</small>
+            <strong>
+              {n.raw} / {n.effective}
+            </strong>
+            <span>
+              {n.reason} · hit {n.hits}
+            </span>
+          </div>
+        ))}
+      </div>
+    </>
+  );
+}
+
 export function CommittedMonitor({
   view,
   runId,
+  pinned,
 }: {
-  view: NonNullable<RunLiveView["committed"]>;
+  view: IngressView;
   runId?: string;
+  pinned?: GraphRecord;
 }) {
   return (
     <section aria-label="확정 시장 조건 모니터링" className="strategy-stack">
@@ -283,23 +317,7 @@ export function CommittedMonitor({
       {view.historical && (
         <>
           <h4>마지막 확정 평가 기록 (과거)</h4>
-          <small>
-            리셋 주기 {view.historical.reset_epoch} · 당시 입력 품질{" "}
-            {view.historical.source_quality_ok ? "확인" : "불완전"} · 실행 불허
-          </small>
-          <div className="strategy-metrics">
-            {Object.entries(view.historical.nodes).map(([id, n]) => (
-              <div key={id}>
-                <small>{id}</small>
-                <strong>
-                  {n.raw} / {n.effective}
-                </strong>
-                <span>
-                  {n.reason} · hit {n.hits}
-                </span>
-              </div>
-            ))}
-          </div>
+          <HistoricalConditions projection={view.historical} />
         </>
       )}
       {runId &&
@@ -307,19 +325,22 @@ export function CommittedMonitor({
         view.ordinal > 0 &&
         view.frame_hash &&
         view.approval_hash &&
+        (!pinned || pinned.approval_hash === view.approval_hash) &&
         view.status !== "authority_changed" && (
           <IngressHistory
-            key={
-              runId +
-              ":" +
-              view.ordinal +
-              ":" +
-              view.frame_hash +
-              ":" +
-              view.approval_hash
-            }
+            key={JSON.stringify([
+              runId,
+              view.ordinal,
+              view.frame_hash,
+              view.approval_hash,
+              view.frame_kind,
+              view.evaluated_at,
+              pinned?.data.workflow_id,
+              pinned?.data.workflow_version,
+            ])}
             runId={runId}
             view={view}
+            pinned={pinned}
           />
         )}
     </section>
@@ -329,50 +350,84 @@ export function CommittedMonitor({
 function IngressHistory({
   runId,
   view,
+  pinned,
 }: {
   runId: string;
-  view: NonNullable<RunLiveView["committed"]>;
+  view: IngressView;
+  pinned?: GraphRecord;
 }) {
-  type Audit = components["schemas"]["HistoryAudit"];
-  const [result, setResult] = useState<Audit | null>(null);
-  const [status, setStatus] = useState<"idle" | "loading" | "error">("idle");
-  async function load() {
-    setResult(null);
-    setStatus("loading");
-    try {
-      const data = await strategyRequest<Audit>(
-        "/dry-runs/" +
-          encodeURIComponent(runId) +
-          "/ingress-history/" +
-          view.ordinal,
-      );
-      if (
-        data.run_id !== runId ||
-        data.ordinal !== view.ordinal ||
-        data.frame_hash !== view.frame_hash ||
-        data.approval_hash !== view.approval_hash ||
-        data.as_of !== view.evaluated_at ||
-        data.frame_kind !== view.frame_kind ||
-        data.reset_epoch !== view.historical?.reset_epoch ||
-        data.source_quality_ok !== view.historical?.source_quality_ok ||
-        data.execution_allowed !== false ||
-        !data.nodes ||
-        Object.values(data.nodes).some((n) => n.value != null) ||
-        !Array.isArray(data.paths) ||
-        data.paths[0]?.reset_epoch !== data.reset_epoch ||
-        !validPaths(data.paths, data.nodes, data.approval_hash) ||
-        !validPaths(data.paths, view.historical.nodes, data.approval_hash)
+  const path = "/dry-runs/" + encodeURIComponent(runId) + "/ingress-history";
+  const history = useHistorySelection(listPage, readExact);
+  const { status, result, selected } = history;
+
+  async function listPage(before?: number) {
+    const data = await strategyRequest<IngressPage>(
+      path + "?limit=" + pageSize + (before ? "&before=" + before : ""),
+    );
+    if (
+      !pinned ||
+      !validLedgerPage(data, runId, pinned, view, before) ||
+      (before === undefined && data.data[0]?.frame_kind !== view.frame_kind) ||
+      data.data.some(
+        (r) => r.frame_kind !== "clock" && r.frame_kind !== "market",
       )
-        throw Error("invalid ingress history");
-      setResult(data);
-      setStatus("idle");
-    } catch {
-      setStatus("error");
-    }
+    )
+      throw Error("invalid ingress history page");
+    return data;
+  }
+
+  async function readExact(selected?: IngressPage["data"][number]) {
+    const target = selected ?? {
+      ordinal: view.ordinal,
+      frame_hash: view.frame_hash,
+      frame_kind: view.frame_kind,
+      as_of: view.evaluated_at,
+    };
+    const data = await strategyRequest<IngressAudit>(
+      path + "/" + target.ordinal,
+    );
+    if (
+      data.run_id !== runId ||
+      data.ordinal !== target.ordinal ||
+      data.frame_hash !== target.frame_hash ||
+      data.approval_hash !== view.approval_hash ||
+      data.as_of !== target.as_of ||
+      data.frame_kind !== target.frame_kind ||
+      !Number.isSafeInteger(data.reset_epoch) ||
+      data.reset_epoch < 0 ||
+      typeof data.source_quality_ok !== "boolean" ||
+      data.execution_allowed !== false ||
+      !data.nodes ||
+      Object.values(data.nodes).some((n) => n.value != null) ||
+      !Array.isArray(data.paths) ||
+      data.paths[0]?.reset_epoch !== data.reset_epoch ||
+      !validPaths(data.paths, data.nodes, data.approval_hash) ||
+      (data.frame_kind === "clock" &&
+        (data.paths.length !== 1 ||
+          data.paths[0]?.edges.some((e) => e.status !== "unevaluated"))) ||
+      (pinned && !matchesPinnedPaths(data.paths, pinned)) ||
+      (target.ordinal === view.ordinal &&
+        (!view.historical ||
+          data.reset_epoch !== view.historical.reset_epoch ||
+          data.source_quality_ok !== view.historical.source_quality_ok ||
+          !validPaths(data.paths, view.historical.nodes, data.approval_hash)))
+    )
+      throw Error("invalid ingress history");
+    return data;
   }
   return (
     <>
-      <button disabled={status === "loading"} onClick={() => void load()}>
+      {pinned && view.ordinal > 1 && (
+        <HistoryNavigation
+          label="시장"
+          history={history}
+          kind={(r) => r.frame_kind}
+        />
+      )}
+      <button
+        disabled={history.busy || (history.browsing && !selected)}
+        onClick={() => void history.load()}
+      >
         원본 검증 및 상세 조건 조회
       </button>
       {status === "error" && (
@@ -380,9 +435,18 @@ function IngressHistory({
       )}
       {result && (
         <>
+          {selected && (
+            <small>
+              선택한 평가 #{selected.ordinal} · {selected.frame_kind} ·{" "}
+              {selected.as_of}
+            </small>
+          )}
           <small>
             과거 Ingress 평가 #{result.ordinal} 원본 재생 · 실행 불허
           </small>
+          {result.ordinal !== view.ordinal && (
+            <HistoricalConditions projection={result} />
+          )}
           <PathAudit paths={result.paths} />
         </>
       )}
@@ -420,6 +484,7 @@ type Lane = "group" | "mixed";
 type HistoryPage =
   | components["schemas"]["GroupSequencePage"]
   | components["schemas"]["MixedSequencePage"];
+type LedgerPage = HistoryPage | IngressPage;
 type GroupView = NonNullable<RunLiveView["committed_group"]>;
 const pageSize = 10;
 
@@ -427,11 +492,11 @@ function laneLabel(lane: Lane) {
   return lane === "mixed" ? "혼합" : "그룹";
 }
 
-function validHistoryPage(
-  page: HistoryPage,
+function validLedgerPage(
+  page: LedgerPage,
   runId: string,
   pinned: GraphRecord,
-  view: GroupView,
+  view: GroupView | IngressView,
   before?: number,
 ) {
   const top = before ? before - 1 : view.ordinal;
@@ -454,30 +519,166 @@ function validHistoryPage(
   if (
     !before &&
     (!first ||
-      first.request_id !== view.request_id ||
       first.frame_hash !== view.frame_hash ||
-      first.reason !== view.frame_kind ||
       first.as_of !== view.evaluated_at)
   )
     return false;
   const last = top - page.data.length + 1;
   return (
     page.next_cursor === (last > 1 ? last : null) &&
-    new Set(page.data.map((r) => r.request_id)).size === page.data.length &&
     new Set(page.data.map((r) => r.frame_hash)).size === page.data.length &&
     page.data.every(
       (r, i) =>
         r.ordinal === top - i &&
+        typeof r.frame_hash === "string" &&
+        /^[a-f0-9]{64}$/.test(r.frame_hash) &&
+        typeof r.as_of === "string" &&
+        Number.isFinite(Date.parse(r.as_of)),
+    )
+  );
+}
+
+function validSequencePage(
+  page: HistoryPage,
+  runId: string,
+  pinned: GraphRecord,
+  view: GroupView,
+  before?: number,
+) {
+  return (
+    validLedgerPage(page, runId, pinned, view, before) &&
+    (before !== undefined ||
+      (page.data[0]?.request_id === view.request_id &&
+        page.data[0]?.reason === view.frame_kind)) &&
+    new Set(page.data.map((r) => r.request_id)).size === page.data.length &&
+    page.data.every(
+      (r) =>
         typeof r.request_id === "string" &&
         /^[A-Za-z0-9_.:-]{1,128}$/.test(r.request_id) &&
         r.request_id !== "." &&
         r.request_id !== ".." &&
-        typeof r.frame_hash === "string" &&
-        /^[a-f0-9]{64}$/.test(r.frame_hash) &&
-        ["ready", "clock", "unknown"].includes(r.reason) &&
-        typeof r.as_of === "string" &&
-        Number.isFinite(Date.parse(r.as_of)),
+        ["ready", "clock", "unknown"].includes(r.reason),
     )
+  );
+}
+
+type HistoryRef = LedgerPage["data"][number];
+type HistorySlice<T> = { data: T[]; next_cursor: number | null };
+
+function useHistorySelection<T extends HistoryRef, Audit>(
+  listPage: (before?: number) => Promise<HistorySlice<T>>,
+  readExact: (selected?: T) => Promise<Audit>,
+) {
+  const [result, setResult] = useState<Audit | null>(null);
+  const [status, setStatus] = useState<"idle" | "loading" | "error">("idle");
+  const [page, setPage] = useState<HistorySlice<T> | null>(null);
+  const [choice, setChoice] = useState("");
+  const [browsing, setBrowsing] = useState(false);
+  const selected = page?.data.find((r) => String(r.ordinal) === choice);
+  const busy = status === "loading";
+
+  function choose(value: string) {
+    setChoice(value);
+    setResult(null);
+  }
+
+  function reset(open: boolean) {
+    setBrowsing(open);
+    setPage(null);
+    choose("");
+    setStatus("idle");
+  }
+
+  async function list(before?: number) {
+    reset(true);
+    setStatus("loading");
+    try {
+      setPage(await listPage(before));
+      setStatus("idle");
+    } catch {
+      setStatus("error");
+    }
+  }
+
+  async function load() {
+    if (browsing && !selected) return;
+    setResult(null);
+    setStatus("loading");
+    try {
+      setResult(await readExact(selected));
+      setStatus("idle");
+    } catch {
+      // Clear stale metadata as well as the audit; never fall through to latest on denial.
+      setPage(null);
+      setChoice("");
+      setStatus("error");
+    }
+  }
+
+  return {
+    result,
+    status,
+    page,
+    choice,
+    browsing,
+    selected,
+    busy,
+    list,
+    load,
+    choose,
+    latest: () => reset(false),
+  };
+}
+
+function HistoryNavigation<T extends HistoryRef>({
+  label,
+  history,
+  kind,
+}: {
+  label: string;
+  history: Pick<
+    ReturnType<typeof useHistorySelection<T, unknown>>,
+    "page" | "choice" | "busy" | "browsing" | "list" | "choose" | "latest"
+  >;
+  kind: (row: T) => string;
+}) {
+  const { browsing, busy, page, choice, list, choose, latest } = history;
+  const choiceLabel = "과거 " + label + " 평가";
+  const next = page?.next_cursor;
+  return (
+    <div className="strategy-toolbar">
+      <button disabled={busy} onClick={() => void list()}>
+        {label} 평가 목록 조회
+      </button>
+      {page && (
+        <label>
+          {choiceLabel}
+          <select
+            aria-label={choiceLabel}
+            value={choice}
+            disabled={busy}
+            onChange={(e) => choose(e.target.value)}
+          >
+            <option value="">조회할 평가 선택</option>
+            {page.data.map((r) => (
+              <option key={r.ordinal} value={r.ordinal}>
+                #{r.ordinal} · {kind(r)} · {r.as_of}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+      {next && (
+        <button disabled={busy} onClick={() => void list(next)}>
+          더 이전 평가
+        </button>
+      )}
+      {browsing && (
+        <button disabled={busy} onClick={latest}>
+          최신 평가로 돌아가기
+        </button>
+      )}
+    </div>
   );
 }
 
@@ -492,157 +693,94 @@ function GroupHistory({
   lane: Lane;
   pinned?: GraphRecord;
 }) {
-  const [result, setResult] = useState<GroupResult | null>(null);
-  const [status, setStatus] = useState<"idle" | "loading" | "error">("idle");
-  const [page, setPage] = useState<HistoryPage | null>(null);
-  const [choice, setChoice] = useState("");
-  const [browsing, setBrowsing] = useState(false);
-  const selected = page?.data.find((r) => String(r.ordinal) === choice);
-  const target = browsing ? selected : view;
-  const busy = status === "loading";
   const path =
     "/dry-runs/" + encodeURIComponent(runId) + "/" + lane + "-sequence";
   const label = laneLabel(lane);
-  const choiceLabel = "과거 " + label + " 평가";
-  function reset(open: boolean) {
-    setBrowsing(open);
-    setPage(null);
-    setChoice("");
-    setResult(null);
-    setStatus("idle");
+  const history = useHistorySelection(listPage, readExact);
+  const { status, result, selected } = history;
+
+  async function listPage(before?: number) {
+    const data = await strategyRequest<HistoryPage>(
+      path + "?limit=" + pageSize + (before ? "&before=" + before : ""),
+    );
+    if (!pinned || !validSequencePage(data, runId, pinned, view, before))
+      throw Error("invalid history page");
+    return data;
   }
-  async function list(before?: number) {
-    if (!pinned) return;
-    reset(true);
-    setStatus("loading");
-    try {
-      const data = await strategyRequest<HistoryPage>(
-        path + "?limit=" + pageSize + (before ? "&before=" + before : ""),
-      );
-      if (!validHistoryPage(data, runId, pinned, view, before))
-        throw Error("invalid history page");
-      setPage(data);
-      setStatus("idle");
-    } catch {
-      setStatus("error");
-    }
-  }
-  async function load() {
-    if (!target?.request_id) return;
-    setResult(null);
-    setStatus("loading");
-    try {
-      const data = await strategyRequest<GroupResult>(
-        path + "/" + encodeURIComponent(target.request_id),
-      );
-      if (
-        data.run_id !== runId ||
-        data.request_id !== target.request_id ||
-        data.ordinal !== target.ordinal ||
-        data.frame_hash !== target.frame_hash ||
-        (selected &&
-          (data.mode !== `committed_${lane}_condition_sequence` ||
-            data.as_of !== selected.as_of ||
-            data.reason !== selected.reason ||
-            !Array.isArray(data.paths) ||
-            (lane === "group" && data.paths.length !== 1))) ||
-        data.execution_allowed !== false ||
-        Object.values(data.nodes).some((n) => n.value != null) ||
-        !validPaths(data.paths, data.nodes) ||
-        (pinned &&
-          data.paths !== undefined &&
-          !matchesPinnedPaths(data.paths, pinned)) ||
-        (("refresh_generation" in data || "refresh_reason" in data) &&
-          (data.refresh_generation != null || data.refresh_reason != null) &&
-          (lane !== "group" ||
-            data.reason !== "unknown" ||
-            !/^[a-f0-9]{64}$/.test(data.refresh_generation ?? "") ||
-            ![
-              "unsupported_group_transport",
-              "deadline",
-              "clock_or_input_discontinuity",
-            ].includes(data.refresh_reason ?? "") ||
-            data.source_quality_ok !== false ||
-            Object.values(data.nodes).some(
-              (n) =>
-                n.raw !== "UNKNOWN" ||
-                n.effective !== "UNKNOWN" ||
-                n.input_refs?.length,
-            ))) ||
-        ("action_decisions" in data &&
-          (lane !== "mixed" ||
-            !Array.isArray(data.action_decisions) ||
-            data.action_decisions.some(
-              (a) =>
-                a.external_order_allowed !== false ||
-                a.action_ordinal !== 0 ||
-                !/^[a-f0-9]{64}$/.test(a.activation_id) ||
-                !/^[a-f0-9]{64}$/.test(a.generation) ||
-                !["awaiting_refresh", "intent", "rejected"].includes(
-                  a.status,
-                ) ||
-                !(a.node_id in data.nodes) ||
-                (a.status === "intent"
-                  ? !/^[a-f0-9]{64}$/.test(a.intent_id ?? "")
-                  : a.intent_id != null),
-            )))
-      )
-        throw Error("invalid group history");
-      setResult(data);
-      setStatus("idle");
-    } catch {
-      // Never leave a stale list/selection visible after access is lost.
-      setPage(null);
-      setChoice("");
-      setStatus("error");
-    }
+
+  async function readExact(selected?: HistoryPage["data"][number]) {
+    const target = selected ?? view;
+    if (!target.request_id) throw Error("missing evaluation reference");
+    const data = await strategyRequest<GroupResult>(
+      path + "/" + encodeURIComponent(target.request_id),
+    );
+    if (
+      data.run_id !== runId ||
+      data.request_id !== target.request_id ||
+      data.ordinal !== target.ordinal ||
+      data.frame_hash !== target.frame_hash ||
+      (selected &&
+        (data.mode !== `committed_${lane}_condition_sequence` ||
+          data.as_of !== selected.as_of ||
+          data.reason !== selected.reason ||
+          !Array.isArray(data.paths) ||
+          (lane === "group" && data.paths.length !== 1))) ||
+      data.execution_allowed !== false ||
+      Object.values(data.nodes).some((n) => n.value != null) ||
+      !validPaths(data.paths, data.nodes) ||
+      (pinned &&
+        data.paths !== undefined &&
+        !matchesPinnedPaths(data.paths, pinned)) ||
+      (("refresh_generation" in data || "refresh_reason" in data) &&
+        (data.refresh_generation != null || data.refresh_reason != null) &&
+        (lane !== "group" ||
+          data.reason !== "unknown" ||
+          !/^[a-f0-9]{64}$/.test(data.refresh_generation ?? "") ||
+          ![
+            "unsupported_group_transport",
+            "deadline",
+            "clock_or_input_discontinuity",
+          ].includes(data.refresh_reason ?? "") ||
+          data.source_quality_ok !== false ||
+          Object.values(data.nodes).some(
+            (n) =>
+              n.raw !== "UNKNOWN" ||
+              n.effective !== "UNKNOWN" ||
+              n.input_refs?.length,
+          ))) ||
+      ("action_decisions" in data &&
+        (lane !== "mixed" ||
+          !Array.isArray(data.action_decisions) ||
+          data.action_decisions.some(
+            (a) =>
+              a.external_order_allowed !== false ||
+              a.action_ordinal !== 0 ||
+              !/^[a-f0-9]{64}$/.test(a.activation_id) ||
+              !/^[a-f0-9]{64}$/.test(a.generation) ||
+              !["awaiting_refresh", "intent", "rejected"].includes(a.status) ||
+              !(a.node_id in data.nodes) ||
+              (a.status === "intent"
+                ? !/^[a-f0-9]{64}$/.test(a.intent_id ?? "")
+                : a.intent_id != null),
+          )))
+    )
+      throw Error("invalid group history");
+    return data;
   }
   return (
     <>
       {pinned && view.ordinal > 1 && (
-        <div className="strategy-toolbar">
-          <button disabled={busy} onClick={() => void list()}>
-            {label} 평가 목록 조회
-          </button>
-          {page && (
-            <label>
-              {choiceLabel}
-              <select
-                aria-label={choiceLabel}
-                value={choice}
-                disabled={busy}
-                onChange={(e) => {
-                  setChoice(e.target.value);
-                  setResult(null);
-                }}
-              >
-                <option value="">조회할 평가 선택</option>
-                {page.data.map((r) => (
-                  <option key={r.ordinal} value={r.ordinal}>
-                    #{r.ordinal} · {r.reason} · {r.as_of}
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
-          {page?.next_cursor && (
-            <button
-              disabled={busy}
-              onClick={() => void list(page.next_cursor!)}
-            >
-              더 이전 평가
-            </button>
-          )}
-          {browsing && (
-            <button disabled={busy} onClick={() => reset(false)}>
-              최신 평가로 돌아가기
-            </button>
-          )}
-        </div>
+        <HistoryNavigation
+          label={label}
+          history={history}
+          kind={(r) => r.reason}
+        />
       )}
       <button
-        disabled={busy || !target?.request_id}
-        onClick={() => void load()}
+        disabled={
+          history.busy || (history.browsing ? !selected : !view.request_id)
+        }
+        onClick={() => void history.load()}
       >
         원본 검증 및 상세 조건 조회
       </button>
@@ -841,7 +979,11 @@ export function RunLiveMonitor({
               pinned={pinned}
             />
           ) : v.committed ? (
-            <CommittedMonitor runId={runId} view={v.committed} />
+            <CommittedMonitor
+              runId={runId}
+              view={v.committed}
+              pinned={pinned}
+            />
           ) : v.committed_enrolled ? (
             <small>확정 조건 전용 실행 · 상세 조회 권한 필요</small>
           ) : (

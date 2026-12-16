@@ -1173,15 +1173,14 @@ def get_sequence(run_id: Id, request_id: Id, sid: Sid = None) -> sequence.Sequen
         return _sequence_result(app, grant, run_id, request_id, append=False)
 
 
-@router.get(
-    "/dry-runs/{run_id}/ingress-history/{ordinal}",
-    operation_id="getCommittedIngressHistory",
-)
-def get_ingress_history(
-    run_id: Id,
-    ordinal: Annotated[int, Path(ge=1, le=ingress_evaluation.MAX_LEDGER_FRAMES)],
-    sid: Sid = None,
-) -> ingress_evaluation.HistoryAudit:
+@contextmanager
+def _ingress_history_connections(
+    sid: str | None, run_id: str
+) -> Iterator[
+    tuple[
+        psycopg.Connection[Any], psycopg.Connection[Any], psycopg.Connection[Any], SessionGrant, str
+    ]
+]:
     with authority(sid, "workflows:read", touch=False) as (app, grant):
         if "indicators:read" not in grant.scopes or not is_configured_owner(grant.subject_ref):
             raise HTTPException(403, "private ingress history denied")
@@ -1192,18 +1191,40 @@ def get_ingress_history(
         try:
             with dry() as mode, psycopg.connect(dsn, connect_timeout=3) as market:
                 mode.execute("SET LOCAL transaction_timeout='15s'")
-                return ingress_evaluation.read_history(
-                    app,
-                    mode,
-                    market,
-                    grant.subject_ref,
-                    run_id,
-                    digest,
-                    grant.auth_version,
-                    ordinal,
-                )
+                yield app, mode, market, grant, digest
         except PermissionDenied as exc:
             raise HTTPException(403, "ingress history source authority denied") from exc
+
+
+@router.get(
+    "/dry-runs/{run_id}/ingress-history",
+    operation_id="listCommittedIngressHistory",
+)
+def list_ingress_history(
+    run_id: Id,
+    sid: Sid = None,
+    before: int | None = Query(None, ge=1, le=ingress_evaluation.MAX_LEDGER_FRAMES),
+    limit: int = Query(10, ge=1, le=ingress_evaluation.MAX_HISTORY_PAGE),
+) -> ingress_evaluation.IngressHistoryPage:
+    with _ingress_history_connections(sid, run_id) as (app, mode, market, grant, digest):
+        return ingress_evaluation.read_history_page(
+            app, mode, market, grant.subject_ref, run_id, digest, grant.auth_version, before, limit
+        )
+
+
+@router.get(
+    "/dry-runs/{run_id}/ingress-history/{ordinal}",
+    operation_id="getCommittedIngressHistory",
+)
+def get_ingress_history(
+    run_id: Id,
+    ordinal: Annotated[int, Path(ge=1, le=ingress_evaluation.MAX_LEDGER_FRAMES)],
+    sid: Sid = None,
+) -> ingress_evaluation.HistoryAudit:
+    with _ingress_history_connections(sid, run_id) as (app, mode, market, grant, digest):
+        return ingress_evaluation.read_history(
+            app, mode, market, grant.subject_ref, run_id, digest, grant.auth_version, ordinal
+        )
 
 
 @contextmanager

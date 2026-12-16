@@ -501,6 +501,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/strategy/dry-runs/{run_id}/ingress-history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Ingress History */
+        get: operations["listCommittedIngressHistory"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/strategy/dry-runs/{run_id}/ingress-history/{ordinal}": {
         parameters: {
             query?: never;
@@ -3009,6 +3026,35 @@ export interface components {
             unit: string;
             /** Value */
             value: string | null;
+        };
+        /** IngressHistoryPage */
+        IngressHistoryPage: {
+            /** Approval Hash */
+            approval_hash: string;
+            /** Data */
+            data: components["schemas"]["IngressHistoryRef"][];
+            /** Next Cursor */
+            next_cursor: number | null;
+            /** Run Id */
+            run_id: string;
+            /** Workflow Id */
+            workflow_id: string;
+            /** Workflow Version */
+            workflow_version: number;
+        };
+        /** IngressHistoryRef */
+        IngressHistoryRef: {
+            /** As Of */
+            as_of: string;
+            /** Frame Hash */
+            frame_hash: string;
+            /**
+             * Frame Kind
+             * @enum {string}
+             */
+            frame_kind: "market" | "clock";
+            /** Ordinal */
+            ordinal: number;
         };
         /** Intent */
         Intent: {
@@ -6339,6 +6385,42 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["InboxReceipt"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    listCommittedIngressHistory: {
+        parameters: {
+            query?: {
+                before?: number | null;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: {
+                "__Host-autoaxe-sid"?: string | null;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IngressHistoryPage"];
                 };
             };
             /** @description Validation Error */

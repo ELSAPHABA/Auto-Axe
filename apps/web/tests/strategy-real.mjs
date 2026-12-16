@@ -13,6 +13,7 @@ const {
   mixedRun,
   archivedMixed,
   archivedGroup,
+  archivedIngress,
   statefulEditor,
 } = JSON.parse(readFileSync(0, "utf8"));
 if (!/^https:\/\/127\.0\.0\.1:\d+$/.test(origin))
@@ -182,30 +183,41 @@ try {
     await page.getByRole("button", { name: "Stop", exact: true }).click();
     await page.getByText(/STOPPED/).waitFor();
     console.log("Session95 stateful editor HTTPS/PG roundtrip passed");
-  } else if (archivedMixed || archivedGroup) {
-    const originals = archivedMixed ?? archivedGroup;
+  } else if (archivedMixed || archivedGroup || archivedIngress) {
+    const originals = archivedMixed ?? archivedGroup ?? archivedIngress;
     const latest = originals.at(-1);
     const mixed = !!archivedMixed;
-    const lane = mixed ? "mixed" : "group";
-    const label = mixed ? "혼합" : "그룹";
-    expect(originals.map((r) => [r.ordinal, r.reason])).toEqual(
-      mixed
+    const ingress = !!archivedIngress;
+    const lane = ingress ? "ingress" : mixed ? "mixed" : "group";
+    const label = ingress ? "시장" : mixed ? "혼합" : "그룹";
+    expect(
+      originals.map((r) => [r.ordinal, ingress ? r.frame_kind : r.reason]),
+    ).toEqual(
+      ingress
         ? [
-            [4, "ready"],
-            [5, "clock"],
-            [6, "ready"],
-          ]
-        : [
+            [1, "market"],
             [2, "clock"],
-            [4, "ready"],
-            [5, "unknown"],
-            [7, "ready"],
-          ],
+            [3, "market"],
+          ]
+        : mixed
+          ? [
+              [4, "ready"],
+              [5, "clock"],
+              [6, "ready"],
+            ]
+          : [
+              [2, "clock"],
+              [4, "ready"],
+              [5, "unknown"],
+              [7, "ready"],
+            ],
     );
+    if (ingress) expect(latest.source_quality_ok).toBe(false);
     const root = latest.paths[0];
     const runPath =
       origin + "/api/v1/strategy/dry-runs/" + encodeURIComponent(latest.run_id);
-    const history = runPath + "/" + lane + "-sequence";
+    const history =
+      runPath + (ingress ? "/ingress-history" : "/" + lane + "-sequence");
     const mutations = [];
     const reads = [];
     const otherLaneReads = [];
@@ -217,9 +229,11 @@ try {
         mutations.push(request.method());
       if (request.url().startsWith(history)) reads.push(request.url());
       if (
-        request
-          .url()
-          .startsWith(runPath + (mixed ? "/group-sequence" : "/mixed-sequence"))
+        ["/group-sequence", "/mixed-sequence", "/ingress-history"].some(
+          (segment) =>
+            request.url().startsWith(runPath + segment) &&
+            runPath + segment !== history,
+        )
       )
         otherLaneReads.push(request.url());
     });
@@ -261,7 +275,10 @@ try {
       name: "확정 " + label + " 조건 모니터링",
     });
     const head = monitor.getByText(
-      "등록 상태 stopped · " + label + " 평가 #" + latest.ordinal,
+      "등록 상태 stopped · " +
+        (ingress ? "별도" : label) +
+        " 평가 #" +
+        latest.ordinal,
     );
     await expect(head).toBeVisible();
     await expect(
@@ -295,27 +312,36 @@ try {
     await expect(select).toHaveValue("");
     const paths = monitor.getByRole("region", { name: "과거 평가 경로 감사" });
     for (const original of originals) {
-      const { ordinal, request_id, frame_hash, reason, as_of } = original;
-      if (mixed && reason === "ready")
+      const { ordinal, request_id, frame_hash, reason, as_of, frame_kind } =
+        original;
+      const kind = ingress ? frame_kind : reason;
+      if (ingress) {
+        if (kind === "clock") {
+          expect(original.paths).toHaveLength(1);
+          expect(
+            original.paths[0].edges.every((e) => e.status === "unevaluated"),
+          ).toBe(true);
+        } else expect(original.paths.length).toBeGreaterThanOrEqual(1);
+      } else if (mixed && reason === "ready")
         expect(original.paths.length).toBeGreaterThan(1);
       else expect(original.paths).toHaveLength(1);
       expect(list.data[latest.ordinal - ordinal]).toEqual({
         ordinal,
-        request_id,
         frame_hash,
-        reason,
         as_of,
+        ...(ingress ? { frame_kind } : { request_id, reason }),
       });
       await select.selectOption(String(ordinal));
       await expect(paths).toHaveCount(0);
       expect(reads).toEqual(expected);
-      const auditPath = history + "/" + encodeURIComponent(request_id);
+      const auditPath =
+        history + "/" + (ingress ? ordinal : encodeURIComponent(request_id));
       expect(await read(auditPath, "원본 검증 및 상세 조건 조회")).toEqual(
         original,
       );
       expected.push(auditPath);
       await expect(
-        monitor.getByText("선택한 평가 #" + ordinal + " · " + reason),
+        monitor.getByText("선택한 평가 #" + ordinal + " · " + kind),
       ).toBeVisible();
       await expect(paths.locator("summary")).toHaveCount(original.paths.length);
       for (const invocation of original.paths) {
@@ -331,7 +357,15 @@ try {
         await expect(summary).toBeVisible();
         if (invocation.path.length) await summary.click();
         await expect(
-          paths.getByText(invocation.approval_hash, { exact: false }),
+          summary
+            .locator("xpath=..")
+            .getByText(
+              "리셋 주기 " +
+                invocation.reset_epoch +
+                " · " +
+                invocation.approval_hash,
+              { exact: true },
+            ),
         ).toBeVisible();
       }
       if (mixed && reason === "clock") {
@@ -342,7 +376,17 @@ try {
           monitor.getByText(/mixed_clock_wait_invalidated/).first(),
         ).toBeVisible();
       }
-      if (!mixed && reason === "unknown") {
+      if (ingress) {
+        await expect(
+          monitor.getByText(
+            "과거 Ingress 평가 #" + ordinal + " 원본 재생 · 실행 불허",
+          ),
+        ).toBeVisible();
+        await expect(
+          monitor.getByText("마지막 확정 평가 기록 (과거)"),
+        ).toBeVisible();
+      }
+      if (!ingress && !mixed && reason === "unknown") {
         expect(original.refresh_reason).toBe("unsupported_group_transport");
         expect(original.refresh_generation).toMatch(/^[a-f0-9]{64}$/);
         await expect(

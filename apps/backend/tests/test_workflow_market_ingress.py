@@ -1,5 +1,6 @@
 """Actual committed outbox ingress; only disposable PG17 data and grants."""
 
+import os
 import secrets
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
@@ -8,9 +9,10 @@ from pathlib import Path
 import psycopg
 import pytest
 from fastapi.testclient import TestClient
-from psycopg.errors import InsufficientPrivilege
+from psycopg.errors import InsufficientPrivilege, LockNotAvailable
 from test_workflow_core import child_graph, edge, event, graph_data, node
 from test_workflow_db import IMAGE, ISSUER, ORIGIN, OTHER, OWNER, ROOT, SCOPES
+from test_workflow_mixed_clock_db import lifecycle_owner
 from testcontainers.postgres import PostgresContainer
 
 from autoaxe.domain.market import Candidate
@@ -308,8 +310,114 @@ def test_worker_readiness_gap_requires_clock_recovery(monkeypatch):
             assert c.execute("SELECT evaluation_seq FROM workflow.runs").fetchone() == (0,)
 
 
+def assert_archived_ingress_history(
+    monkeypatch, *, admin, app, dry, reader, graph, child, run, history, worker
+):
+    run_uri = ROOT + f"/dry-runs/{run}"
+    listing = run_uri + "/ingress-history"
+    parent_uri = ROOT + f"/workflows/{graph.workflow_id}"
+    child_uri = ROOT + f"/workflows/{child.workflow_id}"
+    root = {
+        "run_id": run,
+        "workflow_id": graph.workflow_id,
+        "workflow_version": 1,
+        "approval_hash": graph.approval_hash(),
+    }
+
+    def ledger():
+        with psycopg.connect(dry) as c:
+            return [
+                c.execute(query, (run,)).fetchall()
+                for query in (
+                    "SELECT * FROM workflow.market_ingress_runs WHERE run_id=%s",
+                    "SELECT * FROM workflow.market_ingress_series WHERE run_id=%s",
+                    "SELECT * FROM workflow.market_ingress_polls WHERE run_id=%s ORDER BY kind",
+                    "SELECT * FROM workflow.market_ingress_refs "
+                    "WHERE run_id=%s ORDER BY series_version",
+                    "SELECT * FROM workflow.market_ingress_evaluations "
+                    "WHERE run_id=%s ORDER BY ordinal",
+                    "SELECT * FROM workflow.market_ingress_anchors "
+                    "WHERE run_id=%s ORDER BY ordinal",
+                    "SELECT * FROM workflow.runs WHERE run_id=%s",
+                )
+            ]
+
+    with lifecycle_owner(monkeypatch, app=app, dry=dry, reader=reader) as owner:
+        next_child = child.model_copy(update={"workflow_version": 2})
+        response = owner.put(
+            child_uri,
+            json={"expected_version": 1, "definition": next_child.model_dump(mode="json")},
+        )
+        assert response.status_code == 200
+        raw = graph.model_dump(mode="json")
+        raw["workflow_version"] = 2
+        for n in raw["nodes"]:
+            if n["node_type"] == "workflow_condition":
+                n["config"].update(workflow_version=2, approval_hash=next_child.approval_hash())
+        response = owner.put(parent_uri, json={"expected_version": 1, "definition": raw})
+        assert response.status_code == 200
+        assert owner.delete(parent_uri + "/versions/1").status_code == 409
+        stopped = owner.post(run_uri + "/stop")
+        assert stopped.status_code == 200 and stopped.json()["stopped"] is True
+        assert worker() == "stopped"
+        release = owner.post(ROOT + f"/run-reservations/{run}/release")
+        assert release.status_code == 200 and release.json()["status"] == "released"
+        assert owner.delete(child_uri + "/versions/1").status_code == 409
+        assert owner.delete(parent_uri + "/versions/1").status_code == 204
+        assert owner.delete(child_uri + "/versions/1").status_code == 204
+        assert owner.get(parent_uri + "?version=1").status_code == 404
+        assert owner.get(child_uri + "?version=1").status_code == 404
+        detail = owner.get(run_uri + "/detail")
+        assert detail.status_code == 200
+        assert detail.json()["reservation_status"] == "released"
+        assert detail.json()["definition_archived"] is True
+        assert detail.json()["definition"]["approval_hash"] == root["approval_hash"]
+        assert owner.post(ROOT + "/dry-runs", json=root).status_code == 409
+        fresh = owner.post(ROOT + "/dry-runs", json={**root, "run_id": run + "-archived"})
+        assert fresh.status_code == 404
+        with pytest.raises(store.Conflict, match="^run reference released$"):
+            worker()
+
+        def page(query=""):
+            response = owner.get(listing + query)
+            assert response.status_code == 200, response.json()
+            assert response.headers["Cache-Control"] == "no-store"
+            return response.json()
+
+        old_ledger = ledger()
+        fields = {"ordinal", "as_of", "frame_kind", "frame_hash"}
+        pointers = [{key: row[key] for key in fields} for row in reversed(history)]
+        snapshot_binding = ingress.binding
+
+        def binding_with_lock(market, sid, unit):
+            with psycopg.connect(admin, dbname="autoaxe_app", autocommit=True) as c:
+                with pytest.raises(LockNotAvailable):
+                    c.execute(
+                        "SELECT 1 FROM identity.user_grants WHERE subject_ref=%s FOR UPDATE NOWAIT",
+                        (OWNER,),
+                    )
+            return snapshot_binding(market, sid, unit)
+
+        with monkeypatch.context() as metadata:
+            metadata.setattr(evaluation, "resolve", lambda *a, **kw: pytest.fail("implicit replay"))
+            metadata.setattr(ingress, "binding", binding_with_lock)
+            assert page("?limit=2") == {**root, "data": pointers[:2], "next_cursor": 2}
+            assert page("?before=2") == {**root, "data": pointers[2:], "next_cursor": None}
+            assert page() == {**root, "data": pointers, "next_cursor": None}
+            assert page("?before=1") == {**root, "data": [], "next_cursor": None}
+            for query in ("limit=0", "limit=21", "before=0", "before=65537", "before=bad"):
+                assert owner.get(listing + "?" + query).status_code == 422
+            assert owner.get(listing + "?before=4").status_code == 404
+        for row in history:
+            response = owner.get(f"{listing}/{row['ordinal']}")
+            assert response.status_code == 200 and response.headers["Cache-Control"] == "no-store"
+            assert response.json() == row
+        assert ledger() == old_ledger
+
+
 @pytest.mark.integration
-def test_committed_market_ingress_reference_checkpoint(monkeypatch):
+@pytest.mark.parametrize("archive", [False, True], ids=["active-integrity", "archived-history"])
+def test_committed_market_ingress_reference_checkpoint(monkeypatch, tmp_path, archive):
     monkeypatch.setenv("AUTOAXE_DISPOSABLE_DB", "true")
     monkeypatch.setenv("AUTOAXE_OWNER_SUBJECT_REF", OWNER)
     with PostgresContainer(
@@ -342,7 +450,7 @@ def test_committed_market_ingress_reference_checkpoint(monkeypatch):
             c.execute(
                 "INSERT INTO identity.user_grants(subject_ref,role,scopes) "
                 "VALUES (%s,'strategy_editor',%s::jsonb)",
-                (OTHER, SCOPES),
+                (OTHER, SCOPES.replace("]", ',"indicators:read"]')),
             )
         with psycopg.connect(app) as c:
             sessions = {
@@ -453,14 +561,18 @@ def test_committed_market_ingress_reference_checkpoint(monkeypatch):
                 workflow_inbox.enqueue(c, OWNER, "ingress-run", digest, auth, event(0))
             with pytest.raises(store.Conflict, match="reserved for committed"):
                 workflow_capture.enqueue(c, OWNER, "ingress-run", digest, auth, "fixture-capture")
-        # Conversely, an existing capture lane cannot be enrolled.
-        new_run("existing-capture")
-        with psycopg.connect(app) as c:
-            capture_digest = store.check_import(c, OWNER, "existing-capture")
-        with psycopg.connect(dry) as c:
-            workflow_capture.enqueue(c, OWNER, "existing-capture", capture_digest, auth, "prior")
-        with pytest.raises(store.Conflict, match="fresh active"):
-            tick("existing-capture", enroll=True)
+        # The unrelated existing-capture control retains a live pin, so it
+        # belongs only to the unchanged active-integrity variant.
+        if not archive:
+            new_run("existing-capture")
+            with psycopg.connect(app) as c:
+                capture_digest = store.check_import(c, OWNER, "existing-capture")
+            with psycopg.connect(dry) as c:
+                workflow_capture.enqueue(
+                    c, OWNER, "existing-capture", capture_digest, auth, "prior"
+                )
+            with pytest.raises(store.Conflict, match="fresh active"):
+                tick("existing-capture", enroll=True)
         with psycopg.connect(writer) as c:
             stamp = datetime.now(UTC) - timedelta(seconds=1)
             ingest(c, Candidate("UST_10Y", "rolled-back", "4.2", stamp, stamp, stamp))
@@ -548,8 +660,9 @@ def test_committed_market_ingress_reference_checkpoint(monkeypatch):
         assert snapshot["frame_kind"] == "clock" and snapshot["ordinal"] == 2
         response = owner_client.get(history_path + "2")
         assert response.status_code == 200, response.text
-        assert response.json()["frame_kind"] == "clock"
-        assert len(response.json()["paths"]) == 1
+        clock_audit = response.json()
+        assert clock_audit["frame_kind"] == "clock"
+        assert len(clock_audit["paths"]) == 1
         assert all(e["status"] == "unevaluated" for e in response.json()["paths"][0]["edges"])
         assert owner_client.get(history_path + "1").json() == audited
         assert snapshot["series"][0]["evaluated_version"] == 2
@@ -604,6 +717,71 @@ def test_committed_market_ingress_reference_checkpoint(monkeypatch):
                 c.execute("UPDATE workflow.market_ingress_refs SET reason='fake' WHERE false")
         with psycopg.connect(reader) as c, pytest.raises(InsufficientPrivilege):
             c.execute("SELECT envelope FROM ops.outbox LIMIT 1")
+        if archive:
+            listed = history_path.rstrip("/")
+            third = owner_client.get(history_path + "3")
+            assert third.status_code == 200 and third.json()["source_quality_ok"] is False
+            historical = (audited, clock_audit, third.json())
+            assert_archived_ingress_history(
+                monkeypatch,
+                admin=admin,
+                app=app,
+                dry=dry,
+                reader=reader,
+                graph=graph,
+                child=child,
+                run="ingress-run",
+                history=historical,
+                worker=lambda: tick("ingress-run", evaluate=True),
+            )
+            assert other_client.get(listed).status_code == 403
+            with TestClient(create_app(), base_url=ORIGIN) as anonymous:
+                assert anonymous.get(listed).status_code == 401
+            if os.getenv("AUTOAXE_PHASE3_BROWSER") == "1":
+                from test_workflow_browser import assert_retained_history_browser
+
+                assert_retained_history_browser(
+                    monkeypatch,
+                    tmp_path,
+                    app=app,
+                    dry=dry,
+                    reader=reader,
+                    expected=historical,
+                    lane="ingress",
+                )
+            with psycopg.connect(admin, dbname="autoaxe_market") as c:
+                set_permission(
+                    c,
+                    "yfinance",
+                    approved=True,
+                    evidence="disposable-ingress-history-permission-rotation",
+                    fetch=True,
+                    storage=True,
+                    trading=True,
+                )
+            # Source authorization remains currently enabled; the old binding is not.
+            for endpoint in (listed + "?before=3&limit=1", history_path + "2"):
+                denied = owner_client.get(endpoint)
+                assert denied.status_code == 403 and denied.headers["Cache-Control"] == "no-store"
+                assert "data" not in denied.json()
+            with psycopg.connect(admin, dbname="autoaxe_app") as c:
+                c.execute(
+                    "UPDATE identity.user_grants SET auth_version=auth_version+1 "
+                    "WHERE subject_ref=%s",
+                    (OWNER,),
+                )
+            assert owner_client.get(listed).status_code == 401
+            with lifecycle_owner(monkeypatch, app=app, dry=dry, reader=reader) as new_owner:
+                assert new_owner.get(listed).status_code == 403
+            with psycopg.connect(dry) as c:
+                assert c.execute(
+                    "SELECT count(*) FROM workflow.market_ingress_evaluations"
+                ).fetchone() == (3,)
+                assert c.execute("SELECT count(*) FROM workflow.intents").fetchone() == (0,)
+            with psycopg.connect(reader) as c:
+                assert c.execute("SELECT count(*) FROM ops.jobs").fetchone() == (0,)
+            return
+
         # Missing outbox version must not advance the cursor or commit later refs.
         new_run("gap-run")
         assert tick("gap-run", enroll=True) == "active"
@@ -619,6 +797,11 @@ def test_committed_market_ingress_reference_checkpoint(monkeypatch):
             assert point["reason"] == "coalesced_gap" and len(point["advanced_hashes"]) == 2
         with psycopg.connect(admin, dbname="autoaxe_market") as c:
             c.execute("DELETE FROM ops.outbox WHERE aggregate_id='UST_10Y' AND aggregate_version=4")
+        # Pointer metadata does not claim the originals can still be replayed.
+        pointer = owner_client.get(history_path.rstrip("/") + "?limit=1")
+        assert pointer.status_code == 200 and pointer.headers["Cache-Control"] == "no-store"
+        assert pointer.json()["data"][0]["ordinal"] == 4
+        assert pointer.json()["data"][0]["frame_kind"] == "market"
         assert owner_client.get(history_path + "4").status_code == 409
         assert view()["status"] == "active"  # Read failure must not block the worker.
         assert tick("gap-run") == "blocked"

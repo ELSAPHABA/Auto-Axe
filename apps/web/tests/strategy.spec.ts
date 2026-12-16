@@ -422,12 +422,24 @@ test("released Group run keeps its pinned history and cannot start a new run", a
   await checkReleasedHistory(page, "group");
 });
 
-async function checkReleasedHistory(page: Page, lane: "mixed" | "group") {
+test("released Ingress run keeps its pinned history and cannot start a new run", async ({
+  page,
+}) => {
+  await checkReleasedHistory(page, "ingress");
+});
+
+async function checkReleasedHistory(
+  page: Page,
+  lane: "mixed" | "group" | "ingress",
+) {
   const mixed = lane === "mixed";
-  const label = mixed ? "혼합" : "그룹";
+  const ingress = lane === "ingress";
+  const nested = mixed || ingress;
+  const label = ingress ? "시장" : mixed ? "혼합" : "그룹";
   const at = "2026-11-25T16:00:00Z";
   const parent = lane.toLowerCase() + "-parent";
-  const run = "stopped-" + lane.toLowerCase() + "-run";
+  const run = "stopped-" + lane + "-run";
+  const childId = lane + "-child";
   const approval = "a".repeat(64);
   const childApproval = "b".repeat(64);
   const call: Extract<
@@ -438,7 +450,7 @@ async function checkReleasedHistory(page: Page, lane: "mixed" | "group") {
     node_type: "workflow_condition",
     node_schema_version: 1,
     config: {
-      workflow_id: "mixed-child",
+      workflow_id: childId,
       workflow_version: 1,
       approval_hash: childApproval,
     },
@@ -473,7 +485,7 @@ async function checkReleasedHistory(page: Page, lane: "mixed" | "group") {
       calendar_version: "fixture-1",
       timezone: "America/New_York",
     },
-    nodes: [mixed ? call : signal],
+    nodes: [nested ? call : signal],
     edges: [],
   };
   const v1 = { data: graph, approval_hash: approval };
@@ -481,7 +493,7 @@ async function checkReleasedHistory(page: Page, lane: "mixed" | "group") {
     data: {
       ...graph,
       workflow_version: 2,
-      nodes: mixed
+      nodes: nested
         ? [
             {
               ...call,
@@ -526,7 +538,30 @@ async function checkReleasedHistory(page: Page, lane: "mixed" | "group") {
     value: null,
     input_refs: [],
   };
-  const history = "/dry-runs/" + run + "/" + lane.toLowerCase() + "-sequence";
+  const history =
+    "/dry-runs/" +
+    run +
+    (ingress ? "/ingress-history" : "/" + lane + "-sequence");
+  const ingressNodes = { "due-child": outcome };
+  const ingressView = {
+    status: frame.status,
+    reason: "operator",
+    ordinal: frame.ordinal,
+    frame_hash: frame.frame_hash,
+    approval_hash: approval,
+    evaluated_at: at,
+    frame_kind: "market",
+    execution_allowed: false,
+    poll_recent_seconds: 120,
+    polls: [],
+    series: [],
+    historical: {
+      execution_allowed: false,
+      reset_epoch: 0,
+      source_quality_ok: true,
+      nodes: ingressNodes,
+    },
+  };
   const refs = [6, 5, 4, 3, 2, 1].map((ordinal) => ({
     ordinal,
     request_id: "original-" + ordinal,
@@ -535,8 +570,16 @@ async function checkReleasedHistory(page: Page, lane: "mixed" | "group") {
       ordinal === 6
         ? at
         : new Date(Date.parse(at) - (6 - ordinal) * 1000).toISOString(),
-    reason: ordinal === 5 ? (mixed ? "clock" : "unknown") : "ready",
+    reason: ordinal === 5 ? (nested ? "clock" : "unknown") : "ready",
   }));
+  function ingressRef({ ordinal, frame_hash, as_of }: (typeof refs)[number]) {
+    return {
+      ordinal,
+      frame_hash,
+      as_of,
+      frame_kind: ordinal === 5 ? "clock" : "market",
+    };
+  }
   const reads = () =>
     requests
       .filter((r) => r.path.startsWith(history))
@@ -602,34 +645,48 @@ async function checkReleasedHistory(page: Page, lane: "mixed" | "group") {
         condition_summary: [],
         clock,
         committed_enrolled: true,
-        [mixed ? "committed_mixed" : "committed_group"]: frame,
+        ...(ingress
+          ? { committed: ingressView }
+          : mixed
+            ? { committed_mixed: frame }
+            : { committed_group: frame }),
       },
       [history]: {
         run_id: run,
         workflow_id: graph.workflow_id,
         workflow_version: 1,
         approval_hash: approval,
-        data: refs,
+        data: ingress ? refs.map(ingressRef) : refs,
         next_cursor: null,
       },
     };
     for (const ref of refs) {
-      const rejected = !mixed && ref.reason === "unknown";
+      const rejected = !nested && ref.reason === "unknown";
       const nodes = {
-        [mixed ? "due-child" : "group-signal"]: rejected
+        [nested ? "due-child" : "group-signal"]: rejected
           ? {
               ...outcome,
               raw: "UNKNOWN",
               effective: "UNKNOWN",
               reason: "refresh_rejected",
             }
-          : outcome,
+          : ingress && ref.ordinal < 6
+            ? {
+                ...outcome,
+                reason:
+                  ref.ordinal === 5 ? "clock_fixture" : "older_market_fixture",
+              }
+            : outcome,
       };
-      responses[history + "/" + ref.request_id] = {
-        ...ref,
-        mode: "committed_" + lane.toLowerCase() + "_condition_sequence",
+      responses[history + "/" + (ingress ? ref.ordinal : ref.request_id)] = {
+        ...(ingress
+          ? { ...ingressRef(ref), approval_hash: approval, reset_epoch: 0 }
+          : {
+              ...ref,
+              mode: "committed_" + lane + "_condition_sequence",
+              result_hash: "e".repeat(64),
+            }),
         run_id: run,
-        result_hash: "e".repeat(64),
         source_quality_ok: ref.reason === "ready",
         execution_allowed: false,
         ...(rejected
@@ -651,14 +708,14 @@ async function checkReleasedHistory(page: Page, lane: "mixed" | "group") {
           },
           {
             path: ["due-child"],
-            workflow_id: "mixed-child",
+            workflow_id: childId,
             workflow_version: 1,
             approval_hash: childApproval,
             reset_epoch: 0,
             nodes: { result: outcome },
             edges: [],
           },
-        ].slice(0, mixed && ref.reason === "ready" ? 2 : 1),
+        ].slice(0, nested && ref.reason === "ready" ? 2 : 1),
       };
     }
     return route.fulfill(
@@ -684,7 +741,9 @@ async function checkReleasedHistory(page: Page, lane: "mixed" | "group") {
   const monitor = page.getByRole("region", {
     name: "확정 " + label + " 조건 모니터링",
   });
-  const live = monitor.getByText("등록 상태 stopped · " + label + " 평가 #6");
+  const live = monitor.getByText(
+    "등록 상태 stopped · " + (ingress ? "별도" : label) + " 평가 #6",
+  );
   await expect(live).toBeVisible();
   await expect(start).toBeDisabled();
   await expect(
@@ -723,7 +782,14 @@ async function checkReleasedHistory(page: Page, lane: "mixed" | "group") {
     await expect(audit).toHaveCount(0);
     expect(reads()).toEqual(expected);
     await replay.click();
-    const kind = ordinal === 5 ? (mixed ? "clock" : "unknown") : "ready";
+    const kind =
+      ordinal === 5
+        ? nested
+          ? "clock"
+          : "unknown"
+        : ingress
+          ? "market"
+          : "ready";
     await expect(
       monitor.getByText("선택한 평가 #" + ordinal + " · " + kind, {
         exact: false,
@@ -733,10 +799,10 @@ async function checkReleasedHistory(page: Page, lane: "mixed" | "group") {
       audit.getByText("최상위 Workflow · " + parent + " v1"),
     ).toBeVisible();
     await expect(audit.getByText("리셋 주기 0 · " + approval)).toBeVisible();
-    const child = audit.getByText("due-child · mixed-child v1", {
+    const child = audit.getByText("due-child · " + childId + " v1", {
       exact: true,
     });
-    if (!mixed || ordinal === 5) {
+    if (!nested || ordinal === 5) {
       await expect(child).toHaveCount(0);
     } else {
       await child.click();
@@ -750,11 +816,19 @@ async function checkReleasedHistory(page: Page, lane: "mixed" | "group") {
     );
     if (kind === "unknown") await expect(blocked).toBeVisible();
     else await expect(blocked).toHaveCount(0);
+    if (ingress) {
+      const older = monitor.getByText(/older_market_fixture/);
+      if (ordinal === 4) await expect(older).toBeVisible();
+      else await expect(older).toHaveCount(0);
+      await expect(
+        monitor.getByText("마지막 확정 평가 기록 (과거)"),
+      ).toBeVisible();
+    }
     await expect(live).toBeVisible();
     await expect(start).toBeDisabled();
     expected.push({
       method: "GET",
-      path: history + "/original-" + ordinal,
+      path: history + "/" + (ingress ? ordinal : "original-" + ordinal),
     });
     expect(reads()).toEqual(expected);
   }
@@ -780,8 +854,10 @@ async function checkReleasedHistory(page: Page, lane: "mixed" | "group") {
   expect(requests.filter((r) => r.method !== "GET")).toEqual([]);
   expect(requests.filter((r) => r.path.startsWith("/workflows/"))).toEqual([]);
   expect(
-    requests.filter((r) =>
-      r.path.includes(mixed ? "/group-sequence" : "/mixed-sequence"),
+    requests.filter(
+      (r) =>
+        /\/(group-sequence|mixed-sequence|ingress-history)/.test(r.path) &&
+        !r.path.startsWith(history),
     ),
   ).toEqual([]);
 }

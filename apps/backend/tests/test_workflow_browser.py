@@ -151,7 +151,8 @@ def assert_retained_history_browser(monkeypatch, tmp_path, *, app, dry, reader, 
                         "csrf": csrf,
                         "spki": spki,
                         f"archived{lane.title()}": [
-                            row.model_dump(mode="json") for row in expected
+                            row if lane == "ingress" else row.model_dump(mode="json")
+                            for row in expected
                         ],
                     }
                 ),
