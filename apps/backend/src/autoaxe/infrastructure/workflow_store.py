@@ -434,6 +434,25 @@ class Imported(Model):
     children: tuple[Graph, ...] = ()
 
 
+def verify_imported(payload: Imported) -> None:
+    """Check the complete immutable pin closure, not just the enclosing digest."""
+    children = {(g.workflow_id, g.workflow_version): g for g in payload.children}
+    groups = {(g.group_id, g.version): g for g in payload.groups}
+    try:
+        closure = validate_dependencies(payload.graph, children)
+    except ValueError as exc:
+        raise Conflict("imported reference integrity mismatch") from exc
+    pins = [p for g in (payload.graph, *closure) for n in g.nodes for p in group_pins(n)]
+    if (
+        len(children) != len(payload.children)
+        or len(closure) != len(children)
+        or len(groups) != len(payload.groups)
+        or groups.keys() != {(p.group_id, p.group_version) for p in pins}
+        or any(groups[(p.group_id, p.group_version)].checksum() != p.group_checksum for p in pins)
+    ):
+        raise Conflict("imported reference integrity mismatch")
+
+
 def reserve_run(
     conn: Connection[Any],
     owner: str,
@@ -468,6 +487,7 @@ def reserve_run(
             raise Conflict("reservation integrity mismatch")
         if payload.graph.approval_hash() != approval_hash:
             raise Conflict("run approval hash mismatch")
+        verify_imported(payload)
         return payload
     graph = cast(Graph, get_definition(conn, owner, "workflow", workflow_id, version))
     if graph.approval_hash() != approval_hash:
@@ -495,6 +515,7 @@ def reserve_run(
 
 def import_run(conn: Connection[Any], owner: str, run_id: str, payload: Imported) -> RunState:
     _dry(conn)
+    verify_imported(payload)
     value = payload.model_dump(mode="json")
     digest = canonical_sha256(value)
     state = RunState(run_id=run_id)
@@ -565,6 +586,7 @@ def _run(conn: Connection[Any], owner: str, run_id: str, digest: str) -> tuple[I
         or state.stopped != row[3]
     ):
         raise Conflict("mode ledger integrity mismatch")
+    verify_imported(payload)
     return payload, state
 
 

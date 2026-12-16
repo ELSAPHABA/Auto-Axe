@@ -1,5 +1,12 @@
 # Phase 3 트러블슈팅
 
+## TS-03-96 — Session98 absolute/business expiry, committed source gap, imported closure
+
+- 기존 LatchConfig 절대/영업일 만료 입력 불가(red67001 6 fail), green39837 32 pass 및23265 10 pass. 새 optional 필드 None 생략, 기존 승인 해시 보존, 검수된 달력·주기 상한·고정 절대 cutoff·미완료 달성·지연 clock/repeat/Stop 검증. UI red76699 후 schema Graph-Input/Output 분리로 tsc 실패, generated Graph-Output 사용 및 브라우저 설정/내보내기/Undo 검증; 기존 계약 수동 수정 없음.
+- committed group 이전 원본 age를 새 평가 시각 대신 새 원본 시각으로 판단하여 TTL+1 crossing/Wait가 TRUE(red9968 3 fail). 초기 global clear는 genuine latch last_ref와 rearm 훼손(red60205 2 fail). Source-local discontinuity 및 기존 latch barrier로 수정, 직접·중첩 Wait, exact TTL, stale TRUE 반복과 실제 FALSE→TRUE 검증(green12162 21 pass). Explicit incomplete/correction/declared invalidation은 기존 fail-closed 유지. 원본 receipt 변경 금지, 과거 재평가 mismatch review 별도.
+- 자체 digest가 유효해도 persisted Imported의 누락/중복/extra/wrong approval child를 retry/ledger read에서 허용(red24206 4 fail). Exact transitive child/group pin closure 검증, lifecycle lock 포함(green37750 26 pass); scripted corrupted DB row이지 정상 API 공격 증거 아님. 실제 PG17 clock/draft 2 pass, pinned v1/v2·archive·concurrent claim/consume 및 기존 history 보존 확인.
+- 장시간 PG group sequence 51483 1 fail/2 pass/1 deselect: line843 waiting_refresh 두 번째 poll, writer `SELECT current_database(), current_user`에서 TransactionTimeout. 기존 writer 5s transaction/3s statement 제한 그대로, 원인·Windows 고유성 미확정. 다른 회귀와 동시 수행하지 않는 동일 시험 단독 재검증89756 1 pass256.97s, 기존 제한/시험/코드 불변. 재현되지 않았으나 간헐 원인 OPEN, 운영 성능 증거 아님. [Session98](../../.ai-context/phases/phase-03/2026-12-16-98.md). TS-03-94 신규 실패 없음(Session97 hosted frontend success, Session98 local target3.3/2.4s), 기존 OPEN 유지/재개하지 않음.
+
 ## TS-03-95 — Session97 fixture loop clock deadline / group policy editor
 
 - 미완료 controlled loop의 timeout과 활성 고정 body의 latch 만료를 next_due가 누락하여 cycle close까지 지연. 신규 red34412 2 fail/4 pass, green43637 loop/clock15 pass. Fixture clock에서 미완료 deadline 및 활성 pinned body만 재귀, timeout에서 child 제거 및 하위 Wait 연속성 차단, stage/dedupe/invocation/history 유지. 완료 loop frozen body 및 committed wrapper 계약 보존. 실제 PG17 47990 1 pass36.10s: body 만료 정확한 스케줄, 지연 worker timeout catch-up, 동일 epoch, no intent, future next_due. 운영 clock 또는 전체 timer/committed group 수용 증거는 아님.

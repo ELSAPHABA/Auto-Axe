@@ -5,7 +5,8 @@ export type StockGroup = Schema["StockGroup"];
 export type GroupRecord = Schema["GroupRecord"];
 export type GroupPage = Schema["GroupPage"];
 export type GroupSnapshot = Schema["GroupSnapshot"];
-export type Graph = Schema["Graph"];
+// Optional new expiry fields are omitted from historical serialized graphs.
+export type Graph = Schema["Graph-Output"];
 export type GraphRecord = Schema["GraphRecord"];
 export type DraftMigration = Schema["DraftMigration"];
 export type MigratedDraft = Schema["MigratedDraft"];

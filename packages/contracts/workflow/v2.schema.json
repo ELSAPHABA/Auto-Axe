@@ -864,6 +864,32 @@
     "LatchConfig": {
       "additionalProperties": false,
       "properties": {
+        "expires_at": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Expires At"
+        },
+        "expires_business_days": {
+          "anyOf": [
+            {
+              "maximum": 250,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Expires Business Days"
+        },
         "expires_seconds": {
           "anyOf": [
             {

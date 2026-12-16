@@ -93,6 +93,45 @@ test("filtered palette drag and typed draft settings survive export and undo", a
   });
 });
 
+test("latch expiry settings are exclusive and survive export and undo", async ({
+  page,
+}) => {
+  await page.route("**/api/v1/auth/session", (route) =>
+    route.fulfill({ status: 401, json: {} }),
+  );
+  await page.route("**/api/v1/strategy/**", (route) =>
+    route.fulfill({ json: { data: [], next_cursor: null } }),
+  );
+  await page.goto("/workflows");
+  await page.getByLabel("노드 종류").selectOption("latch");
+  await page.getByRole("button", { name: "노드 추가", exact: true }).click();
+  const seconds = page.getByLabel("유효 기한 (초, 비우면 리셋까지)");
+  const days = page.getByLabel("유효 기한 (영업일)");
+  const absolute = page.getByLabel("절대 만료 시각 (UTC/오프셋)");
+  const apply = page.getByRole("button", { name: "설정 적용", exact: true });
+  await seconds.fill("");
+  await days.fill("2");
+  await apply.click();
+  const exported = page.getByLabel("Workflow JSON 가져오기 / 내보내기");
+  const exportButton = page.getByRole("button", { name: "JSON 내보내기" });
+  const readLatch = async () => {
+    await exportButton.click();
+    return (JSON.parse(await exported.inputValue()) as Graph).nodes.find(
+      (node) => node.node_type === "latch",
+    )?.config;
+  };
+  expect(await readLatch()).toMatchObject({ expires_business_days: 2 });
+  await absolute.fill("2027-01-04T16:00:00Z");
+  await expect(apply).toBeDisabled();
+  await days.fill("");
+  await apply.click();
+  expect(await readLatch()).toMatchObject({
+    expires_at: "2027-01-04T16:00:00Z",
+  });
+  await page.getByRole("button", { name: "실행 취소", exact: true }).click();
+  expect(await readLatch()).toMatchObject({ expires_business_days: 2 });
+});
+
 test("multi-selection copies internal wiring, deletes atomically and undoes movement", async ({
   page,
 }) => {

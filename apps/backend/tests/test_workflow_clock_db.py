@@ -372,6 +372,109 @@ def test_clock_worker_lease_recovery_and_stop(monkeypatch):
                     (loop_id,),
                 ).fetchone() == (True,)
             assert client.post(loop_url + "/stop").json()["stopped"]
+            # Both new expiry modes use the pinned child's calendar/config,
+            # not the latest registry version or the host's local time.
+            for suffix, expiry, expected in (
+                (
+                    "absolute",
+                    {"expires_at": (prior + timedelta(seconds=10)).isoformat()},
+                    prior + timedelta(seconds=10),
+                ),
+                ("business", {"expires_business_days": 1}, session[1]),
+            ):
+                raw_child = child.model_dump(mode="json")
+                raw_child["workflow_id"] = "expiry-child-" + suffix
+                for n in raw_child["nodes"]:
+                    if n["node_type"] == "latch":
+                        n["config"] = {"hits": 1, **expiry}
+                expiry_child = Graph.model_validate(raw_child)
+                raw_parent = parent.model_dump(mode="json")
+                raw_parent["workflow_id"] = "expiry-parent-" + suffix
+                for n in raw_parent["nodes"]:
+                    if n["node_type"] == "workflow_condition":
+                        n["config"] = {
+                            "workflow_id": expiry_child.workflow_id,
+                            "workflow_version": 1,
+                            "approval_hash": expiry_child.approval_hash(),
+                        }
+                expiry_parent = Graph.model_validate(raw_parent)
+                for definition in (expiry_child, expiry_parent):
+                    saved_definition = client.put(
+                        ROOT + "/workflows/" + definition.workflow_id,
+                        json={
+                            "expected_version": 0,
+                            "definition": definition.model_dump(mode="json"),
+                        },
+                    )
+                    assert saved_definition.status_code == 200, saved_definition.json()
+                run_id = "expiry-clock-" + suffix
+                path = ROOT + "/dry-runs/" + run_id
+                created = client.post(
+                    ROOT + "/dry-runs",
+                    json={
+                        "run_id": run_id,
+                        "workflow_id": expiry_parent.workflow_id,
+                        "workflow_version": 1,
+                        "approval_hash": expiry_parent.approval_hash(),
+                    },
+                )
+                assert created.status_code == 200, created.json()
+                initial = client.post(
+                    path + "/evaluate", json=event(offset).model_dump(mode="json")
+                )
+                assert initial.status_code == 200, initial.json()
+                original = initial.json()["state"]
+                assert original["children"]["child"]["memory"]["l"]["hits"] == 1
+                with psycopg.connect(app) as c:
+                    digest = store.check_import(c, OWNER, run_id)
+                with psycopg.connect(dry) as c:
+                    payload, state = store._run(c, OWNER, run_id, digest)
+                    c.execute(
+                        "INSERT INTO workflow.clock_schedules(run_id,auth_version,status,next_due) "
+                        "VALUES (%s,%s,'active',%s)",
+                        (run_id, old.auth_version, state.cycle.last_close),
+                    )
+                    store._reschedule_clock(c, state, payload)
+                    assert (
+                        c.execute(
+                            "SELECT next_due FROM workflow.clock_schedules WHERE run_id=%s",
+                            (run_id,),
+                        ).fetchone()[0]
+                        == expected
+                    )
+                # A newer version cannot alter the active imported child.
+                revised = expiry_child.model_copy(
+                    update={"workflow_version": 2, "name": "New version"}
+                )
+                child_url = ROOT + "/workflows/" + expiry_child.workflow_id
+                assert (
+                    client.put(
+                        child_url,
+                        json={"expected_version": 1, "definition": revised.model_dump(mode="json")},
+                    ).status_code
+                    == 200
+                )
+                assert client.delete(child_url + "/versions/1").status_code == 409
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    leases = list(pool.map(claim, (1, 2)))
+                assert sum(x is not None for x in leases) == 1
+                lease = next(x for x in leases if x is not None)
+                assert lease.run_id == run_id
+                with psycopg.connect(app) as a:
+                    assert store.check_clock_authority(a, lease)
+                    with psycopg.connect(dry) as c:
+                        assert store.consume_clock(c, lease, authorized=True).status == "active"
+                with psycopg.connect(dry) as c, pytest.raises(store.Conflict, match="lease stale"):
+                    store.consume_clock(c, lease, authorized=True)
+                after = client.get(path).json()
+                assert (
+                    after["evaluation_seq"] == 2 and after["reset_epoch"] == original["reset_epoch"]
+                )
+                assert after["children"]["child"]["memory"]["l"]["hits"] == 0
+                assert after["memory"]["wait"]["since"] is None and not after["emitted"]
+                history = client.get(path + "/evaluations").json()["data"]
+                assert history[0]["state"] == original and len(history) == 2
+                assert client.post(path + "/stop").json()["stopped"]
             rev = start("revoked-worker")
             assert client.post(rev + "/clock").status_code == 200
             with psycopg.connect(admin, dbname="autoaxe_app") as c:

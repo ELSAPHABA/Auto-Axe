@@ -63,6 +63,24 @@ def new_cycle(start: datetime, days: int, version: str) -> Cycle:
     raise ValueError("workflow cycle outside supported horizon")
 
 
+def business_expiry(start: datetime, days: int, version: str, cycle: Cycle) -> datetime:
+    """Inclusive attainment session, capped at the current pinned cycle close."""
+    if not 1 <= days <= 250 or not in_regular_session(start, version):
+        raise ValueError("business expiry requires a valid attainment session")
+    day = start.astimezone(NY).date()
+    final_day = cycle.last_close.astimezone(NY).date()
+    for _ in range(800):
+        if day > final_day:
+            return cycle.last_close
+        session = bounds(day, version)
+        if session is not None:
+            days -= 1
+            if days == 0 or session[1] >= cycle.last_close:
+                return min(session[1], cycle.last_close)
+        day += timedelta(days=1)
+    raise ValueError("business expiry outside supported horizon")
+
+
 def advance(
     cycle: Cycle | None, epoch: int, at: datetime, days: int, version: str
 ) -> tuple[Cycle, int, bool]:

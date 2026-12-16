@@ -132,6 +132,7 @@ def lock_reservation(
         payload.graph.workflow_version,
     ) != (reservation.workflow_id, reservation.workflow_version):
         raise store.Conflict("reservation integrity mismatch")
+    store.verify_imported(payload)
     return reservation, payload
 
 

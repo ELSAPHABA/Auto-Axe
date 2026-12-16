@@ -4,6 +4,7 @@ No network, order submission, external code, or implicit market permission.
 All state transitions are returned for the mode-local transaction to commit.
 """
 
+import re
 from collections.abc import Sequence
 from datetime import datetime, timedelta
 from decimal import ROUND_CEILING, Decimal
@@ -11,7 +12,7 @@ from enum import StrEnum
 from graphlib import CycleError, TopologicalSorter
 from typing import Annotated, Any, Literal
 
-from pydantic import Field, StringConstraints, model_validator
+from pydantic import Field, StringConstraints, field_validator, model_validator
 
 from autoaxe.domain.canonical import canonical_sha256
 from autoaxe.domain.stock_groups import (
@@ -36,6 +37,7 @@ from autoaxe.domain.workflow_calendar import (
     SUPPORTED_VERSIONS,
     Cycle,
     advance,
+    business_expiry,
     in_regular_session,
 )
 
@@ -146,6 +148,33 @@ class LogicConfig(Model):
 class LatchConfig(Model):
     hits: Annotated[int, Field(strict=True, ge=1, le=100)] = 1
     expires_seconds: PositiveSeconds | None = None
+    expires_at: Time | None = Field(default=None, exclude_if=lambda v: v is None)
+    expires_business_days: Annotated[int, Field(strict=True, ge=1, le=250)] | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
+
+    @field_validator("expires_at", mode="before")
+    @classmethod
+    def absolute_timestamp(cls, value: object) -> object:
+        if value is None or isinstance(value, datetime):
+            return value
+        if not isinstance(value, str) or not re.fullmatch(
+            r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})", value
+        ):
+            raise ValueError("explicit offset-aware ISO timestamp required")
+        return value
+
+    @model_validator(mode="after")
+    def expiry_check(self) -> "LatchConfig":
+        if (
+            sum(
+                v is not None
+                for v in (self.expires_seconds, self.expires_at, self.expires_business_days)
+            )
+            > 1
+        ):
+            raise ValueError("choose exactly one latch expiry or reset only")
+        return self
 
 
 class TimerConfig(Model):
@@ -1398,15 +1427,26 @@ def evaluate(
             del frames[frame_key]
 
     committed_group = event.snapshot if isinstance(event, CommittedGroupEvaluation) else None
-    group_continuity_lost = False
+
+    def previous_group_gap(snapshot: CommittedGroupSnapshot) -> bool:
+        key = snapshot.group_id, snapshot.version
+        return (
+            session_crossed
+            or (
+                state.evaluation_at is not None
+                and (now - state.evaluation_at).total_seconds() > snapshot.policy.max_age_seconds
+            )
+            or any(
+                (now - previous[0]).total_seconds() > snapshot.policy.max_age_seconds
+                for ident in snapshot.source_times
+                if (previous := state.watermarks.get(canonical_sha256(["group", *key, ident])))
+                is not None
+            )
+        )
+
     if committed_group is not None:
         before = dict(watermarks)
         group_key = (committed_group.group_id, committed_group.version)
-        group_continuity_lost = any(
-            (t - previous[0]).total_seconds() > committed_group.policy.max_age_seconds
-            for ident, t in committed_group.source_times.items()
-            if (previous := before.get(canonical_sha256(["group", *group_key, ident]))) is not None
-        )
         if (
             group_key not in allowed_groups
             or committed_group.source_times.keys() != committed_group.input_refs.keys()
@@ -1427,15 +1467,9 @@ def evaluate(
         ):
             watermarks = before
             committed_group = None
-    if isinstance(event, CommittedGroupEvaluation) and (
-        committed_group is None
-        or group_continuity_lost
-        or (
-            state.evaluation_at is not None
-            and (now - state.evaluation_at).total_seconds() > committed_group.policy.max_age_seconds
-        )
-    ):
-        # A verified gap must not carry a previous crossing, extreme or latch.
+    if isinstance(event, CommittedGroupEvaluation) and committed_group is None:
+        # Preserve the explicit invalid-frame fail-closed contract. Temporal
+        # gaps in valid frames are handled per source below, not as reactivation.
         memory.clear()
 
     mixed_groups: dict[tuple[str, int], CommittedGroupSnapshot] = {}
@@ -1453,11 +1487,6 @@ def evaluate(
                 c = source.config
                 o = obs.get(c.series_id)
                 invalid |= not fresh(o, now, c.unit, c.freshness_seconds)
-                previous_mark = state.watermarks.get(canonical_sha256(["series", c.series_id]))
-                if o and o.source_event_at is not None and previous_mark:
-                    continuity_lost |= (
-                        o.source_event_at - previous_mark[0]
-                    ).total_seconds() > c.freshness_seconds
             if isinstance(source, (GroupNode, GroupMemberNode, GroupCompareNode)):
                 for pin in group_pins(source):
                     mixed_key = pin.group_id, pin.group_version
@@ -1527,11 +1556,6 @@ def evaluate(
             )
             for ident, stamp in snap.source_times.items():
                 mark = canonical_sha256(["group", *mixed_key, ident])
-                prior_mark = before.get(mark)
-                continuity_lost |= bool(
-                    prior_mark
-                    and (stamp - prior_mark[0]).total_seconds() > snap.policy.max_age_seconds
-                )
                 invalid |= not (
                     eligible_source(stamp) and accept(mark, stamp, snap.input_refs[ident][0])
                 )
@@ -1556,13 +1580,7 @@ def evaluate(
                 refresh_requests=(),
                 new_intents=(),
             )
-        if continuity_lost or (
-            state.evaluation_at is not None
-            and any(
-                (now - state.evaluation_at).total_seconds() > s.policy.max_age_seconds
-                for s in mixed_groups.values()
-            )
-        ):
+        if continuity_lost:
             memory.clear()
             children.clear()
 
@@ -1651,6 +1669,12 @@ def evaluate(
             if isinstance(event, CommittedMixedEvaluation):
                 mixed_cfg = node.config
                 first = mixed_groups[(mixed_cfg.group_id, mixed_cfg.group_version)]
+                if any(
+                    previous_group_gap(mixed_groups[(p.group_id, p.group_version)])
+                    for p in group_pins(node)
+                ):
+                    discontinuous.add(i)
+                    old = Memory()
                 if isinstance(node, GroupCompareNode):
                     second = mixed_groups[
                         (node.config.benchmark.group_id, node.config.benchmark.group_version)
@@ -1680,6 +1704,9 @@ def evaluate(
                     )
             elif isinstance(event, CommittedGroupEvaluation):
                 assert isinstance(node, (GroupNode, GroupMemberNode))
+                if committed_group is not None and previous_group_gap(committed_group):
+                    discontinuous.add(i)
+                    old = Memory()
                 results[i], memory[i] = evaluate_committed_group(
                     node,
                     old,
@@ -1861,6 +1888,21 @@ def evaluate(
                 record(i, raw, "inactive_latch", refs)
                 continue
             hits, armed, expiry = old.hits, old.armed, old.expires
+            absolute = node.config.expires_at
+            if absolute is not None and now >= absolute:
+                # A fixed cutoff is not a rolling TTL: no attainment can
+                # start or restart this latch after the approved timestamp.
+                memory[i] = old.model_copy(update={"hits": 0, "expires": None})
+                if hits or expiry is not None:
+                    discontinuous.add(i)
+                record(
+                    i,
+                    Truth.UNKNOWN if raw == Truth.UNKNOWN else Truth.FALSE,
+                    "latch_absolute_expired",
+                    refs,
+                    raw=raw,
+                )
+                continue
             if expiry and now >= expiry:
                 hits, expiry = 0, None
                 discontinuous.add(i)
@@ -1881,8 +1923,16 @@ def evaluate(
                 old = old.model_copy(update={"last_ref": key})
                 if hits < node.config.hits:
                     hits += 1
-                    if hits == node.config.hits and node.config.expires_seconds is not None:
-                        expiry = now + timedelta(seconds=node.config.expires_seconds)
+                    if hits == node.config.hits:
+                        if node.config.expires_seconds is not None:
+                            expiry = now + timedelta(seconds=node.config.expires_seconds)
+                        elif node.config.expires_business_days is not None:
+                            expiry = business_expiry(
+                                now, node.config.expires_business_days, calendar_version, cycle
+                            )
+            if absolute is not None:
+                # Also expire partially accumulated hits at the absolute cutoff.
+                expiry = min(absolute, cycle.last_close)
             memory[i] = old.model_copy(update={"hits": hits, "armed": armed, "expires": expiry})
             v = (
                 Truth.TRUE

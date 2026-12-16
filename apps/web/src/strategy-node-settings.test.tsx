@@ -96,6 +96,48 @@ test("latch validates strict bounds and explicit reset-only expiry", () => {
   expect(apply).toHaveBeenCalledWith({ hits: 3, expires_seconds: null });
 });
 
+test("latch accepts one explicit UTC or business session deadline and rejects ambiguous forms", () => {
+  expect(
+    configIssue("latch", '{"hits":1,"expires_at":"2026-11-27T18:00:00Z"}'),
+  ).toBeNull();
+  expect(
+    configIssue("latch", '{"expires_at":"2026-11-27T18:00:00"}'),
+  ).toBeTruthy();
+  expect(
+    configIssue("latch", '{"expires_at":"2026-02-30T18:00:00Z"}'),
+  ).toBeTruthy();
+  expect(configIssue("latch", '{"expires_business_days":2}')).toBeNull();
+  expect(configIssue("latch", '{"expires_business_days":251}')).toBeTruthy();
+  expect(
+    configIssue("latch", '{"expires_business_days":2,"expires_seconds":1}'),
+  ).toBeTruthy();
+  const apply = vi.fn();
+  render(
+    <Harness
+      node={{ node_id: "l", node_type: "latch", config: { hits: 1 } }}
+      onApply={apply}
+    />,
+  );
+  fireEvent.change(screen.getByLabelText("유효 기한 (영업일)"), {
+    target: { value: "2" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "설정 적용" }));
+  expect(apply).toHaveBeenCalledWith({ hits: 1, expires_business_days: 2 });
+  fireEvent.change(screen.getByLabelText("절대 만료 시각 (UTC/오프셋)"), {
+    target: { value: "2026-11-27T18:00:00Z" },
+  });
+  expect(screen.getByRole("button", { name: "설정 적용" })).toBeDisabled();
+  fireEvent.change(screen.getByLabelText("유효 기한 (영업일)"), {
+    target: { value: "" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "설정 적용" }));
+  expect(apply).toHaveBeenLastCalledWith({
+    hits: 1,
+    expires_business_days: null,
+    expires_at: "2026-11-27T18:00:00Z",
+  });
+});
+
 test("rejects malformed raw JSON, wrong integer types and missing explicit bounds", () => {
   expect(configIssue("wait", "null")).toBeTruthy();
   expect(configIssue("wait", '{"seconds":"5"}')).toBeTruthy();

@@ -153,3 +153,59 @@ def test_fresh_reservation_checks_pinned_group_checksum(monkeypatch, nested, mis
             "INSERT INTO control.run_imports" in call.args[0]
             for call in conn.execute.call_args_list
         )
+
+
+@pytest.mark.parametrize("defect", ["missing", "duplicate", "wrong_hash", "extra", "none"])
+def test_retry_and_mode_read_require_exact_pinned_child_closure(defect):
+    child = child_graph()
+    root = Graph.model_validate(
+        {
+            **child.model_dump(mode="json"),
+            "workflow_id": "parent",
+            "nodes": [
+                node(
+                    "sub",
+                    "workflow_condition",
+                    workflow_id=child.workflow_id,
+                    workflow_version=1,
+                    approval_hash=child.approval_hash(),
+                ),
+                node("out", "condition_result"),
+            ],
+            "edges": [edge("sub", "out")],
+        }
+    )
+    children = {
+        "missing": (),
+        "duplicate": (child, child),
+        "wrong_hash": (child.model_copy(update={"name": "wrong"}),),
+        "extra": (child, child.model_copy(update={"workflow_id": "unreferenced"})),
+        "none": (child,),
+    }[defect]
+    payload = store.Imported(graph=root, groups=(), children=children)
+    value = payload.model_dump(mode="json")
+    digest = canonical_sha256(value)
+    retry = connection(
+        ("autoaxe_app", "autoaxe_app_runtime"),
+        None,
+        None,
+        None,
+        ("owner", root.workflow_id, 1, value, digest),
+        None,
+    )
+    state = store.RunState(run_id="run")
+    mode = connection(
+        ("autoaxe_dry_run", "autoaxe_dry_run_runtime"),
+        (value, state.model_dump(mode="json"), 0, False),
+    )
+    if defect == "none":
+        assert (
+            store.reserve_run(retry, "owner", "run", root.workflow_id, 1, root.approval_hash())
+            == payload
+        )
+        assert store._run(mode, "owner", "run", digest) == (payload, state)
+    else:
+        with pytest.raises(store.Conflict, match="imported reference integrity mismatch"):
+            store.reserve_run(retry, "owner", "run", root.workflow_id, 1, root.approval_hash())
+        with pytest.raises(store.Conflict, match="imported reference integrity mismatch"):
+            store._run(mode, "owner", "run", digest)

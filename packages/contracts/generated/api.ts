@@ -1540,7 +1540,7 @@ export interface components {
             content_hash: string;
             /** Created At */
             created_at: string;
-            definition: components["schemas"]["Graph"];
+            definition: components["schemas"]["Graph-Output"];
             /** Draft Id */
             draft_id: string;
             /**
@@ -1576,7 +1576,7 @@ export interface components {
         DraftSave: {
             /** Base Version */
             base_version: number;
-            definition: components["schemas"]["Graph"];
+            definition: components["schemas"]["Graph-Input"];
             /** Expected Revision */
             expected_revision: number;
         };
@@ -2003,7 +2003,7 @@ export interface components {
             trigger_nodes: string[];
         };
         /** Graph */
-        Graph: {
+        "Graph-Input": {
             /**
              * Edges
              * @default []
@@ -2026,7 +2026,54 @@ export interface components {
             /** Name */
             name: string;
             /** Nodes */
-            nodes: (components["schemas"]["IndicatorNode"] | components["schemas"]["GroupNode"] | components["schemas"]["GroupMemberNode"] | components["schemas"]["GroupCompareNode"] | components["schemas"]["WorkflowConditionNode"] | components["schemas"]["LoopNode"] | components["schemas"]["LogicNode"] | components["schemas"]["LatchNode"] | components["schemas"]["ControlNode"] | components["schemas"]["JoinNode"] | components["schemas"]["SwitchNode"] | components["schemas"]["TimerNode"] | components["schemas"]["IntentNode"])[];
+            nodes: (components["schemas"]["IndicatorNode"] | components["schemas"]["GroupNode"] | components["schemas"]["GroupMemberNode"] | components["schemas"]["GroupCompareNode"] | components["schemas"]["WorkflowConditionNode"] | components["schemas"]["LoopNode"] | components["schemas"]["LogicNode"] | components["schemas"]["LatchNode-Input"] | components["schemas"]["ControlNode"] | components["schemas"]["JoinNode"] | components["schemas"]["SwitchNode"] | components["schemas"]["TimerNode"] | components["schemas"]["IntentNode"])[];
+            /** Presentation */
+            presentation?: {
+                [key: string]: components["schemas"]["Position"];
+            };
+            /**
+             * Priority
+             * @default 50
+             */
+            priority: number;
+            reset_policy: components["schemas"]["ResetPolicy"];
+            risk?: components["schemas"]["RiskPolicy"];
+            /**
+             * Schema Version
+             * @default 2
+             * @constant
+             */
+            schema_version: 2;
+            /** Workflow Id */
+            workflow_id: string;
+            /** Workflow Version */
+            workflow_version: number;
+        };
+        /** Graph */
+        "Graph-Output": {
+            /**
+             * Edges
+             * @default []
+             */
+            edges: components["schemas"]["Edge"][];
+            /** Execution Policy */
+            execution_policy?: ("once" | "repeat_per_cycle" | "repeat_per_activation") | null;
+            /**
+             * Fixture Only
+             * @default true
+             * @constant
+             */
+            fixture_only: true;
+            /**
+             * Mode
+             * @default DRY_RUN
+             * @constant
+             */
+            mode: "DRY_RUN";
+            /** Name */
+            name: string;
+            /** Nodes */
+            nodes: (components["schemas"]["IndicatorNode"] | components["schemas"]["GroupNode"] | components["schemas"]["GroupMemberNode"] | components["schemas"]["GroupCompareNode"] | components["schemas"]["WorkflowConditionNode"] | components["schemas"]["LoopNode"] | components["schemas"]["LogicNode"] | components["schemas"]["LatchNode-Output"] | components["schemas"]["ControlNode"] | components["schemas"]["JoinNode"] | components["schemas"]["SwitchNode"] | components["schemas"]["TimerNode"] | components["schemas"]["IntentNode"])[];
             /** Presentation */
             presentation?: {
                 [key: string]: components["schemas"]["Position"];
@@ -2060,11 +2107,11 @@ export interface components {
         GraphRecord: {
             /** Approval Hash */
             approval_hash: string;
-            data: components["schemas"]["Graph"];
+            data: components["schemas"]["Graph-Output"];
         };
         /** GraphSave */
         GraphSave: {
-            definition: components["schemas"]["Graph"];
+            definition: components["schemas"]["Graph-Input"];
             /** Expected Version */
             expected_version: number;
         };
@@ -3075,7 +3122,25 @@ export interface components {
             node_type: "join";
         };
         /** LatchConfig */
-        LatchConfig: {
+        "LatchConfig-Input": {
+            /** Expires At */
+            expires_at?: string | null;
+            /** Expires Business Days */
+            expires_business_days?: number | null;
+            /** Expires Seconds */
+            expires_seconds?: number | null;
+            /**
+             * Hits
+             * @default 1
+             */
+            hits: number;
+        };
+        /** LatchConfig */
+        "LatchConfig-Output": {
+            /** Expires At */
+            expires_at?: string | null;
+            /** Expires Business Days */
+            expires_business_days?: number | null;
             /** Expires Seconds */
             expires_seconds?: number | null;
             /**
@@ -3085,8 +3150,25 @@ export interface components {
             hits: number;
         };
         /** LatchNode */
-        LatchNode: {
-            config: components["schemas"]["LatchConfig"];
+        "LatchNode-Input": {
+            config: components["schemas"]["LatchConfig-Input"];
+            /** Node Id */
+            node_id: string;
+            /**
+             * Node Schema Version
+             * @default 1
+             * @constant
+             */
+            node_schema_version: 1;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            node_type: "latch";
+        };
+        /** LatchNode */
+        "LatchNode-Output": {
+            config: components["schemas"]["LatchConfig-Output"];
             /** Node Id */
             node_id: string;
             /**
@@ -3424,7 +3506,7 @@ export interface components {
         };
         /** MigratedDraft */
         MigratedDraft: {
-            draft: components["schemas"]["Graph"];
+            draft: components["schemas"]["Graph-Output"];
             /** Draft Approval Hash */
             draft_approval_hash: string;
             /** Source Approval Hash */

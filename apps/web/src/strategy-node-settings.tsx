@@ -6,7 +6,7 @@ type Config = Record<string, unknown>;
 type Field = {
   key: string;
   label: string;
-  type: "id" | "hash" | "decimal" | "integer" | "select";
+  type: "id" | "hash" | "decimal" | "integer" | "select" | "instant";
   options?: readonly string[];
   fallback?: string | number;
   optional?: boolean;
@@ -194,6 +194,16 @@ function fields(kind: Kind, config: Config): Field[] {
           ),
           optional: true,
         },
+        {
+          ...integer("expires_business_days", "유효 기한 (영업일)", 1, 250),
+          optional: true,
+        },
+        {
+          key: "expires_at",
+          label: "절대 만료 시각 (UTC/오프셋)",
+          type: "instant",
+          optional: true,
+        },
       ];
     case "switch":
       return [integer("case_count", "분기 수", 2, 8, 2)];
@@ -231,6 +241,29 @@ function decimalCompare(left: string, right: string): number {
   const a = scaled(left),
     b = scaled(right);
   return a < b ? -1 : a > b ? 1 : 0;
+}
+
+function validInstant(value: unknown): boolean {
+  if (typeof value !== "string") return false;
+  const m =
+    /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,6})?(Z|[+-]\d{2}:\d{2})$/.exec(
+      value,
+    );
+  if (!m) return false;
+  const [year, month, day, hour, minute, second] = m.slice(1, 7).map(Number);
+  if (
+    !year ||
+    !month ||
+    month > 12 ||
+    !day ||
+    hour! > 23 ||
+    minute! > 59 ||
+    second! > 59
+  )
+    return false;
+  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  return day <= days[month - 1]! && Number.isFinite(Date.parse(value));
 }
 
 export function configIssue(kind: Kind, value: string): string | null {
@@ -290,6 +323,9 @@ export function configIssue(kind: Kind, value: string): string | null {
       case "select":
         valid = typeof v === "string" && !!field.options?.includes(v);
         break;
+      case "instant":
+        valid = validInstant(v);
+        break;
     }
     if (!valid) return field.label + ": 유효한 값을 입력하세요.";
   }
@@ -300,6 +336,15 @@ export function configIssue(kind: Kind, value: string): string | null {
         config.reversal != null))
   )
     return "현재 연산 또는 평가 방식과 맞지 않는 추가 값이 있습니다.";
+  if (
+    kind === "latch" &&
+    [
+      config.expires_seconds,
+      config.expires_at,
+      config.expires_business_days,
+    ].filter((v) => v != null).length > 1
+  )
+    return "래치 만료 방식은 하나만 선택하세요.";
   if (
     comparison &&
     config.operator === "BETWEEN" &&
@@ -362,7 +407,9 @@ export function NodeSettings({
           : /^\d+$/.test(raw) && Number.isSafeInteger(Number(raw))
             ? Number(raw)
             : raw
-        : raw;
+        : field.optional && raw === ""
+          ? null
+          : raw;
     const [parent = field.key, child] = field.key.split(".");
     if (child) next[parent] = { ...object(next[parent]), [child]: v };
     else next[parent] = v;
@@ -484,8 +531,9 @@ export function NodeSettings({
         </small>
       ) : kind === "latch" ? (
         <small>
-          LATCHED: 유효 달성 횟수만 누적하고 만료 또는 Workflow 거래일 리셋까지
-          유지합니다.
+          LATCHED: 초, 영업일(성립 세션부터 포함), 절대 UTC/오프셋 시각 중
+          하나만 설정하세요. 모두 비우면 Workflow 리셋까지 유지합니다. 절대 만료
+          이후에는 다시 달성하지 않습니다.
         </small>
       ) : null}
       {config && !fields(kind, config).length && (
