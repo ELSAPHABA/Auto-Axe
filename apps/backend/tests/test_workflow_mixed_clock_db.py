@@ -914,6 +914,7 @@ def test_mixed_clock_order_preserves_checkpoint_and_fences_pending_refresh_pg17(
                     assert c.execute(
                         "SELECT count(*) FROM market.workflow_collection_results"
                     ).fetchone() == (0,)
+                final_audits = []
                 for row, truth in zip(finished[12:], ("FALSE", "TRUE"), strict=True):
                     checked = audit(clock_first, row[0])
                     assert checked and checked.source_quality_ok and not checked.execution_allowed
@@ -930,15 +931,125 @@ def test_mixed_clock_order_preserves_checkpoint_and_fences_pending_refresh_pg17(
                     assert len(group_refs) == 2
                     assert group_refs <= set(checked.nodes["relative"].input_refs)
                     assert (checked.frame_hash, checked.result_hash) == row[2:]
+                    final_audits.append(checked)
                 with psycopg.connect(dry) as c:
                     assert refresh.pending(c, clock_first) is None and hits(c) == saved_hits
-                    assert set(outcomes(c)) == {
+                    terminal_outcomes = set(outcomes(c))
+                    assert terminal_outcomes == {
                         (fresh.generation, "applied", "one_followup_evaluation", 12),
                         (queued.generation, "applied", "one_followup_evaluation", 14),
                     }
                 assert rows(clock_first) == finished and anchor(clock_first, 14) == later12
                 assert witnesses() == originals and witnesses(queued) == recorded
                 assert [audit(clock_first, row[0]) for row in committed[8:]] == verified
+
+                # A fresh complete vector can legitimately create another generation.
+                # This is not re-admission on either of the previous consumed inputs.
+                def market_dispatch_state():
+                    with psycopg.connect(writer) as c:
+                        return (
+                            c.execute(
+                                "SELECT request_hash,receipt,created_at "
+                                "FROM ops.workflow_refresh_admissions ORDER BY request_hash"
+                            ).fetchall(),
+                            c.execute(
+                                "SELECT last_slot,last_enqueued_at FROM ops.poll_slots "
+                                "WHERE series_id='UST_10Y'"
+                            ).fetchone(),
+                            c.execute(
+                                "SELECT id::text,status,finished_at FROM ops.jobs"
+                            ).fetchall(),
+                        )
+
+                dispatch_before = market_dispatch_state()
+                assert all(
+                    item.nodes["relative"].effective == "FALSE" for item in final_audits[-1].paths
+                )
+                quotes("106", "50.5", advance=pace)
+                child_deadline = later12[0].state.control.children["due-child"].memory["short"]
+                assert child_deadline.expires is not None and simulated < child_deadline.expires
+                recross_id = UUID("00000000-0000-0000-0000-000000000107")
+                request = f"mixed-event-{recross_id}"
+                with monkeypatch.context() as recross:
+                    recross.setattr(mixed_cli, "uuid4", lambda: recross_id)
+                    assert evaluate(clock_first) == "evaluated"
+                recross_rows = rows(clock_first)
+                assert len(recross_rows) == 15 and recross_rows[:14] == finished
+                req, raw, digest, result_hash = recross_rows[-1]
+                assert req == request
+                newest = sequence.Frame.model_validate(raw)
+                assert newest.reason == "ready" and not newest.discontinuity
+                assert newest.clock_ttl_proof is None and newest.witness_selection is None
+                assert newest.refresh_generation is None and newest.pending_refresh is None
+                assert newest.scalars == high.scalars
+                group_refs = set()
+                for old, new in zip(high.groups, newest.groups, strict=True):
+                    assert old.group_checksum == new.group_checksum
+                    assert old.policy.checksum() == new.policy.checksum()
+                    assert old.pairs.keys() == new.pairs.keys()
+                    for key, before in old.pairs.items():
+                        after = new.pairs[key]
+                        assert before.baseline == after.baseline
+                        assert after.current.series_version == before.current.series_version + 1
+                        assert after.current.source_event_at > before.current.source_event_at
+                        assert after.current.observation_id != before.current.observation_id
+                        group_refs.add(after.current.observation_id)
+                assert len(group_refs) == 2
+
+                result = audit(clock_first, request)
+                assert result and result.ordinal == 15 and result.source_quality_ok
+                assert not result.execution_allowed
+                assert (result.frame_hash, result.result_hash) == (digest, result_hash)
+                invocations = {item.path: item for item in result.paths}
+                assert set(invocations) == {(), ("due-child",)}
+                epoch = invocations[()].reset_epoch
+                keys = set()
+                for path, item in invocations.items():
+                    signal = item.nodes["relative"]
+                    assert signal.raw == signal.effective == "TRUE"
+                    assert group_refs <= set(signal.input_refs)
+                    keys.add(
+                        canonical_sha256(
+                            [
+                                "mixed-refresh-hit-v1",
+                                clock_first,
+                                epoch,
+                                (*path, "relative"),
+                                signal.input_refs,
+                            ]
+                        )
+                    )
+                assert len(keys) == 2 and not keys & {key for _, key in saved_hits}
+                with monkeypatch.context() as duplicate:
+                    duplicate.setattr(mixed_cli, "uuid4", lambda: recross_id)
+                    assert evaluate(clock_first) == "evaluated"
+                assert (
+                    evaluate(clock_first) == "idle"
+                )  # No progress on another UUID at the same cut.
+                with psycopg.connect(dry) as c:
+                    gen = refresh.pending(c, clock_first)
+                    assert gen and (gen.parent_ordinal, gen.frame_hash, gen.epoch) == (
+                        15,
+                        digest,
+                        epoch,
+                    )
+                    assert gen.targets == (scalar,)
+                    assert gen.generation == canonical_sha256(
+                        ["mixed-refresh-v1", clock_first, epoch, digest, sorted(keys), [scalar]]
+                    )
+                    assert gen.generation not in {fresh.generation, queued.generation}
+                    assert set(hits(c)) == set(saved_hits) | {(gen.generation, key) for key in keys}
+                    assert set(outcomes(c)) == terminal_outcomes
+                assert rows(clock_first) == recross_rows and anchor(clock_first, 15) == later12
+                assert (
+                    witnesses() == originals
+                    and witnesses(queued) == recorded
+                    and witnesses(gen) == []
+                )
+                assert market_dispatch_state() == dispatch_before
+                assert [
+                    audit(clock_first, row[0]) for row in finished[8:]
+                ] == verified + final_audits
         elif renewed:
             retry = UUID("00000000-0000-0000-0000-000000000103")
             req = f"mixed-event-{retry}"
@@ -1009,7 +1120,7 @@ def test_mixed_clock_order_preserves_checkpoint_and_fences_pending_refresh_pg17(
             ).fetchone() == (0,)
             assert c.execute(
                 "SELECT count(*) FROM workflow.committed_mixed_refresh"
-            ).fetchone() == (1 + int(scenario in {"due", "checkpoint_seal"}),)
+            ).fetchone() == (1 + int(scenario == "due") + 2 * int(scenario == "checkpoint_seal"),)
         with psycopg.connect(writer) as c:
             assert c.execute("SELECT count(*) FROM ops.workflow_refresh_admissions").fetchone() == (
                 int(renewed) + int(scenario == "checkpoint_seal"),
