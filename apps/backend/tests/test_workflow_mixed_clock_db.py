@@ -2,6 +2,7 @@
 
 import secrets
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import timedelta
 from pathlib import Path
 from threading import Event
@@ -210,6 +211,26 @@ def assert_closed_mixed_http(
             assert limited["committed_mixed"] is None
 
 
+@contextmanager
+def lifecycle_owner(monkeypatch, *, app, dry, reader):
+    with psycopg.connect(app) as c:
+        sid, csrf_token = create_session(c, OWNER, ISSUER, store.db_now(c) + timedelta(hours=1))
+    with monkeypatch.context() as env:
+        for name, value in (
+            ("AUTOAXE_APP_RUNTIME_DSN", app),
+            ("AUTOAXE_DRY_RUN_RUNTIME_DSN", dry),
+            ("AUTOAXE_MARKET_READ_DSN", reader),
+            ("AUTOAXE_PUBLIC_ORIGIN", ORIGIN),
+            ("AUTOAXE_BFF_POOL_ENABLED", "false"),
+        ):
+            env.setenv(name, value)
+        with TestClient(create_app(), base_url=ORIGIN) as owner:
+            owner.cookies.set(SESSION_COOKIE, sid)
+            owner.cookies.set(CSRF_COOKIE, csrf_token)
+            owner.headers.update({"Origin": ORIGIN, "X-CSRF-Token": csrf_token})
+            yield owner
+
+
 def revise_child_during_exact_replay(
     monkeypatch, *, app, dry, reader, graph, child, run, prefix, audit, before
 ):
@@ -238,75 +259,203 @@ def revise_child_during_exact_replay(
         assert registry_finished.wait(timeout=8)
         return historical
 
-    with psycopg.connect(app) as c:
-        sid, csrf_token = create_session(c, OWNER, ISSUER, store.db_now(c) + timedelta(hours=1))
     path = ROOT + "/workflows/" + child.workflow_id
-    with monkeypatch.context() as env:
-        for name, value in (
-            ("AUTOAXE_APP_RUNTIME_DSN", app),
-            ("AUTOAXE_DRY_RUN_RUNTIME_DSN", dry),
-            ("AUTOAXE_MARKET_READ_DSN", reader),
-            ("AUTOAXE_PUBLIC_ORIGIN", ORIGIN),
-            ("AUTOAXE_BFF_POOL_ENABLED", "false"),
-        ):
-            env.setenv(name, value)
-        with TestClient(create_app(), base_url=ORIGIN) as owner:
-            owner.cookies.set(SESSION_COOKIE, sid)
-            owner.cookies.set(CSRF_COOKIE, csrf_token)
-            owner.headers.update({"Origin": ORIGIN, "X-CSRF-Token": csrf_token})
-            # Exact #4 holds the real Mode run lock and original Market snapshot.
-            # A separate App transaction can commit v2 while replay is suspended.
-            with monkeypatch.context() as pause, ThreadPoolExecutor(max_workers=1) as pool:
-                pause.setattr(sequence, "history_rows", held_history)
-                in_flight = pool.submit(audit, run, before.request_id)
-                try:
-                    assert history_loaded.wait(timeout=8)
-                    response = owner.put(path, json={"expected_version": 1, "definition": raw})
-                    assert response.status_code == 200, response.json()
-                    assert response.json() == {
-                        "data": revised.model_dump(mode="json"),
-                        "approval_hash": revised.approval_hash(),
-                    }
-                    archive = owner.delete(path + "/versions/1")
-                    assert archive.status_code == 409
-                    assert archive.json()["error"]["reason"] == (
-                        "latest or referenced workflow version cannot be archived"
-                    )
-                    retire = owner.delete(path + "?expected_version=2")
-                    assert retire.status_code == 409
-                    assert retire.json()["error"]["reason"] == "definition has pinned references"
-                finally:
-                    registry_finished.set()
-                assert in_flight.result(timeout=10) == before
-            latest = owner.get(path)
-            original = owner.get(path + "?version=1")
-            assert latest.status_code == original.status_code == 200
-            assert latest.json() == response.json()
-            assert original.json() == {
-                "data": child.model_dump(mode="json"),
-                "approval_hash": child.approval_hash(),
-            }
-            refs = owner.get(path + "/references")
-            assert refs.status_code == 200 and refs.json()["truncated"] is False
-            assert [
-                (v["version"], v["latest"], v["archived"], v["blocked"])
-                for v in refs.json()["versions"]
-            ] == [(2, True, False, False), (1, False, False, True)]
-            assert refs.json()["incoming"] == [
-                {
-                    "workflow_id": graph.workflow_id,
-                    "workflow_version": 1,
-                    "workflow_name": graph.name,
-                    "kind": "workflow",
-                    "node_id": "due-child",
-                    "target_id": child.workflow_id,
-                    "target_version": 1,
-                    "active_pin": True,
+    with lifecycle_owner(monkeypatch, app=app, dry=dry, reader=reader) as owner:
+        # Exact #4 holds the real Mode run lock and original Market snapshot.
+        # A separate App transaction can commit v2 while replay is suspended.
+        with monkeypatch.context() as pause, ThreadPoolExecutor(max_workers=1) as pool:
+            pause.setattr(sequence, "history_rows", held_history)
+            in_flight = pool.submit(audit, run, before.request_id)
+            try:
+                assert history_loaded.wait(timeout=8)
+                response = owner.put(path, json={"expected_version": 1, "definition": raw})
+                assert response.status_code == 200, response.json()
+                assert response.json() == {
+                    "data": revised.model_dump(mode="json"),
+                    "approval_hash": revised.approval_hash(),
                 }
-            ]
-            exact = owner.get(ROOT + f"/dry-runs/{run}/mixed-sequence/{before.request_id}")
-            assert exact.status_code == 200
-            assert exact.json() == before.model_dump(mode="json")
+                archive = owner.delete(path + "/versions/1")
+                assert archive.status_code == 409
+                assert archive.json()["error"]["reason"] == (
+                    "latest or referenced workflow version cannot be archived"
+                )
+                retire = owner.delete(path + "?expected_version=2")
+                assert retire.status_code == 409
+                assert retire.json()["error"]["reason"] == "definition has pinned references"
+            finally:
+                registry_finished.set()
+            assert in_flight.result(timeout=10) == before
+        latest = owner.get(path)
+        original = owner.get(path + "?version=1")
+        assert latest.status_code == original.status_code == 200
+        assert latest.json() == response.json()
+        assert original.json() == {
+            "data": child.model_dump(mode="json"),
+            "approval_hash": child.approval_hash(),
+        }
+        refs = owner.get(path + "/references")
+        assert refs.status_code == 200 and refs.json()["truncated"] is False
+        assert [
+            (v["version"], v["latest"], v["archived"], v["blocked"])
+            for v in refs.json()["versions"]
+        ] == [(2, True, False, False), (1, False, False, True)]
+        assert refs.json()["incoming"] == [
+            {
+                "workflow_id": graph.workflow_id,
+                "workflow_version": 1,
+                "workflow_name": graph.name,
+                "kind": "workflow",
+                "node_id": "due-child",
+                "target_id": child.workflow_id,
+                "target_version": 1,
+                "active_pin": True,
+            }
+        ]
+        exact = owner.get(ROOT + f"/dry-runs/{run}/mixed-sequence/{before.request_id}")
+        assert exact.status_code == 200
+        assert exact.json() == before.model_dump(mode="json")
+
+
+def assert_released_mixed_history(
+    monkeypatch, *, app, dry, reader, run, graph, child, body, audit_results, worker
+):
+    parent_path = ROOT + "/workflows/" + graph.workflow_id
+    child_path = ROOT + "/workflows/" + child.workflow_id
+    run_path = ROOT + "/dry-runs/" + run
+    release_path = ROOT + "/run-reservations/" + run + "/release"
+    new_id = run + "-fresh-archived-parent"
+
+    def reservation():
+        with psycopg.connect(app) as c:
+            return c.execute(
+                "SELECT payload,payload_hash,status,imported_at "
+                "FROM control.run_imports WHERE run_id=%s",
+                (run,),
+            ).fetchone()
+
+    def polls():
+        with psycopg.connect(dry) as c:
+            return c.execute(
+                "SELECT kind,checked_at,result,continuity_since "
+                "FROM workflow.committed_mixed_polls WHERE run_id=%s ORDER BY kind",
+                (run,),
+            ).fetchall()
+
+    old_import = reservation()
+    assert old_import is not None and old_import[2] == "imported"
+    payload = store.Imported.model_validate(old_import[0])
+    assert payload.graph == graph and payload.children == (child,)
+    assert canonical_sha256(old_import[0]) == old_import[1]
+    ready_polls = polls()
+    assert [p[0] for p in ready_polls] == ["clock", "event"]
+
+    def blocked(response, reason):
+        assert response.status_code == 409, response.json()
+        assert response.json()["error"]["reason"] == reason
+
+    archive_refusal = "latest or referenced workflow version cannot be archived"
+    with lifecycle_owner(monkeypatch, app=app, dry=dry, reader=reader) as owner:
+        latest_child = owner.get(child_path)
+        assert latest_child.status_code == 200
+        child2 = Graph.model_validate(latest_child.json()["data"])
+        assert child2.workflow_version == 2
+        raw = graph.model_dump(mode="json")
+        raw["workflow_version"] = 2
+        pin = next(n for n in raw["nodes"] if n["node_id"] == "due-child")
+        pin["config"].update(workflow_version=2, approval_hash=child2.approval_hash())
+        parent2 = Graph.model_validate(raw)
+        saved_parent = owner.put(parent_path, json={"expected_version": 1, "definition": raw})
+        assert saved_parent.status_code == 200, saved_parent.json()
+        assert saved_parent.json() == {
+            "data": parent2.model_dump(mode="json"),
+            "approval_hash": parent2.approval_hash(),
+        }
+        parent_v1, child_v1 = parent_path + "/versions/1", child_path + "/versions/1"
+        blocked(owner.delete(parent_v1), archive_refusal)
+        blocked(owner.post(release_path), "run must be durably stopped")
+
+        stop_path = run_path + "/stop"
+        assert owner.post(stop_path, headers={"X-CSRF-Token": "wrong"}).status_code == 403
+        stopped = owner.post(stop_path)
+        assert stopped.status_code == 200
+        assert stopped.json()["stopped"] is True and stopped.json()["stop_reason"] == "operator"
+        assert worker() == "stopped"
+        blocked(owner.delete(parent_v1), archive_refusal)
+
+        released = owner.post(release_path)
+        assert released.status_code == 200, released.json()
+        tombstone = released.json()
+        assert (tombstone["run_id"], tombstone["workflow_id"], tombstone["workflow_version"]) == (
+            run,
+            graph.workflow_id,
+            1,
+        )
+        assert tombstone["status"] == "released" and tombstone["released_at"] is not None
+        repeated = owner.post(release_path)
+        assert repeated.status_code == 200 and repeated.json() == tombstone
+        # Releasing the run does not lift its parent's saved definition edge.
+        blocked(owner.delete(child_v1), archive_refusal)
+        assert owner.delete(parent_v1).status_code == 204
+        assert owner.delete(child_v1).status_code == 204
+        refs = owner.get(child_path + "/references")
+        assert refs.status_code == 200
+        assert [(v["version"], v["latest"], v["archived"]) for v in refs.json()["versions"]] == [
+            (2, True, False),
+            (1, False, True),
+        ]
+        assert [
+            (r["workflow_version"], r["target_version"], r["active_pin"])
+            for r in refs.json()["incoming"]
+        ] == [(1, 1, False), (2, 2, True)]
+        parent_refs = owner.get(parent_path + "/references")
+        assert parent_refs.status_code == 200
+        assert [
+            (v["version"], v["latest"], v["archived"]) for v in parent_refs.json()["versions"]
+        ] == [(2, True, False), (1, False, True)]
+        for item, newer in ((parent_path, saved_parent), (child_path, latest_child)):
+            assert owner.get(item + "?version=1").status_code == 404
+            latest = owner.get(item)
+            assert latest.status_code == 200 and latest.json() == newer.json()
+
+        start = {
+            "run_id": run,
+            "workflow_id": graph.workflow_id,
+            "workflow_version": 1,
+            "approval_hash": graph.approval_hash(),
+        }
+        start_path = ROOT + "/dry-runs"
+        blocked(owner.post(start_path, json=start), "run reservation terminal")
+        assert owner.post(start_path, json={**start, "run_id": new_id}).status_code == 404
+        blocked(
+            owner.post(
+                run_path + "/mixed-sequence/archived-append", json=body.model_dump(mode="json")
+            ),
+            "run reference released",
+        )
+        with pytest.raises(store.Conflict, match="^run reference released$"):
+            worker()
+
+        for expected in audit_results:
+            exact = owner.get(run_path + f"/mixed-sequence/{expected.request_id}")
+            assert exact.status_code == 200 and exact.headers["Cache-Control"] == "no-store"
+            assert exact.json() == expected.model_dump(mode="json")
+
+    assert reservation() == old_import and polls() == ready_polls
+    with psycopg.connect(app) as c:
+        assert c.execute(
+            "SELECT disposition FROM control.run_reference_releases WHERE run_id=%s", (run,)
+        ).fetchall() == [("released",)]
+        assert (
+            c.execute("SELECT 1 FROM control.run_imports WHERE run_id=%s", (new_id,)).fetchone()
+            is None
+        )
+    with psycopg.connect(dry) as c:
+        assert (
+            c.execute("SELECT 1 FROM workflow.runs WHERE run_id=%s", (new_id,)).fetchone() is None
+        )
+        assert c.execute(
+            "SELECT reason FROM workflow.stop_audit WHERE run_id=%s", (run,)
+        ).fetchall() == [("operator",)]
 
 
 def nested_deadline(graph: Graph) -> tuple[Graph, Graph]:
@@ -693,8 +842,22 @@ def test_mixed_clock_order_preserves_checkpoint_and_fences_pending_refresh_pg17(
                 and audit(run, frame5.request_id) == at_cutoff
             )
 
+            assert_released_mixed_history(
+                monkeypatch,
+                app=app,
+                dry=dry,
+                reader=reader,
+                run=run,
+                graph=graph,
+                child=child,
+                body=body,
+                audit_results=(before, at_cutoff, current),
+                worker=lambda: evaluate(run),
+            )
+            assert rows(run) == committed and anchor(run, 6) == saved
             with psycopg.connect(dry) as c, psycopg.connect(reader) as market:
-                imported, _ = store._run(c, OWNER, run, digests[run])
+                imported, stopped = store._run(c, OWNER, run, digests[run])
+                assert stopped.stopped and stopped.stop_reason == "operator" and not stopped.pending
                 assert imported.graph == graph and imported.children == (child,)
                 now = ingress.market_snapshot(market)
                 restored, _, previous, _ = sequence.restore_anchor(
