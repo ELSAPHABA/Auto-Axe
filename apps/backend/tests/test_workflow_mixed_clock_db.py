@@ -1524,6 +1524,168 @@ def test_mixed_clock_order_preserves_checkpoint_and_fences_pending_refresh_pg17(
                         assert set(outcomes(c)) == terminal_outcomes | {
                             (gen.generation, "applied", "one_followup_evaluation", 16)
                         }
+
+                    def market_versions():
+                        with psycopg.connect(reader) as c:
+                            return c.execute(
+                                "SELECT series_id,version FROM market.series_versions "
+                                "ORDER BY series_id"
+                            ).fetchall()
+
+                    heads_before = market_versions()
+                    # No new quote (or Clock proof) is introduced. Only the
+                    # Market cut moves; the unconsumed replacement is still fresh.
+                    simulated += timedelta(milliseconds=10)
+                    assert (
+                        delayed
+                        < simulated
+                        < min(
+                            pair.current.source_event_at
+                            + timedelta(seconds=min(g.policy.max_age_seconds, PRICE_TTL))
+                            for g in candidate.groups
+                            for pair in g.pairs.values()
+                        )
+                    )
+                    event18 = UUID("00000000-0000-0000-0000-000000000111")
+                    with monkeypatch.context() as recovery_id:
+                        recovery_id.setattr(mixed_cli, "uuid4", lambda: event18)
+                        assert evaluate(clock_first) == "evaluated"
+                    recovered_rows = rows(clock_first)
+                    assert len(recovered_rows) == 18 and recovered_rows[:17] == with_clock
+                    req18, raw18, frame_hash18, result_hash18 = recovered_rows[-1]
+                    assert req18 == f"mixed-event-{event18}"
+                    restored_frame = sequence.Frame.model_validate(raw18)
+                    assert restored_frame.ordinal == 18 and restored_frame.as_of == simulated
+                    assert restored_frame.reason == "ready" and not restored_frame.discontinuity
+                    assert restored_frame.scalars == candidate.scalars
+                    assert tuple(g.pairs for g in restored_frame.groups) == tuple(
+                        g.pairs for g in candidate.groups
+                    )
+                    assert (
+                        not {
+                            "invalidate",
+                            "clock_ttl_proof",
+                            "refresh_generation",
+                            "pending_refresh",
+                            "witness_hash",
+                            "witness_count",
+                            "witness_selection",
+                            "collection_origins",
+                        }
+                        & raw18.keys()
+                    )
+
+                    observed = audit(clock_first, req18)
+                    assert (
+                        observed and observed.source_quality_ok and not observed.execution_allowed
+                    )
+                    assert (observed.frame_hash, observed.result_hash) == (
+                        frame_hash18,
+                        result_hash18,
+                    )
+                    assert not observed.action_decisions
+                    with psycopg.connect(dry) as c, psycopg.connect(reader) as market:
+                        pinned, _ = store._run(c, OWNER, clock_first, digests[clock_first])
+                        now = ingress.market_snapshot(market)
+                        anchored, _, predecessor, _ = sequence.restore_anchor(
+                            c, market, pinned, sealed16[0], auth, now
+                        )
+                        hard_frame = sequence.Frame.model_validate(raw17)
+                        hard_state, hard_result = sequence.step(
+                            market, pinned, anchored, hard_frame, now, previous=predecessor
+                        )
+                        assert (hard_result.frame_hash, hard_result.result_hash) == (
+                            frame17,
+                            result17,
+                        )
+                        assert hard_state.memory == {} and hard_state.children == {}
+                        trace = {}
+                        recovered, projection = sequence.step(
+                            market,
+                            pinned,
+                            hard_state,
+                            restored_frame,
+                            now,
+                            previous=hard_frame,
+                            trace=trace,
+                        )
+                    assert (projection.frame_hash, projection.result_hash) == (
+                        frame_hash18,
+                        result_hash18,
+                    )
+                    assert (
+                        recovered.evaluation_seq == 18
+                        and recovered.reset_epoch == anchored.reset_epoch
+                    )
+                    assert not recovered.pending and not recovered.emitted
+                    assert not recovered.action_activations and not recovered.refresh_attempted
+                    child_state = trace[("due-child",)].state
+                    assert child_state == recovered.children["due-child"]
+                    assert child_state.run_id == anchored.children["due-child"].run_id
+                    assert child_state.reset_epoch == anchored.children["due-child"].reset_epoch
+                    assert child_state.evaluation_seq == 1
+                    assert recovered.memory["latch"].hits == child_state.memory["short"].hits == 0
+                    assert recovered.memory["latch"].expires is None
+                    assert child_state.memory["short"].expires is None
+                    assert recovered.memory["parent-wait"].since is None
+                    new_refs = {
+                        pair.current.observation_id
+                        for group in candidate.groups
+                        for pair in group.pairs.values()
+                    }
+                    previous_refs = {
+                        pair.current.observation_id
+                        for group in predecessor.groups
+                        for pair in group.pairs.values()
+                    }
+                    assert len(new_refs) == len(previous_refs) == 2 and not new_refs & previous_refs
+                    for node, memory in (
+                        (observed.nodes["relative"], recovered.memory["relative"]),
+                        (trace[("due-child",)].nodes["relative"], child_state.memory["relative"]),
+                    ):
+                        assert (
+                            node.raw == node.effective == "UNKNOWN" and node.reason == "evaluated"
+                        )
+                        assert new_refs <= set(node.input_refs) and not previous_refs & set(
+                            node.input_refs
+                        )
+                        assert memory.last_ref == canonical_sha256(node.input_refs)
+                    assert observed.nodes["scalar"].effective == "TRUE"
+                    assert all(
+                        observed.nodes[node_id].effective == "UNKNOWN"
+                        for node_id in ("latch", "parent-wait", "due-child")
+                    )
+                    assert observed.nodes["out"].effective != "TRUE"
+
+                    with monkeypatch.context() as duplicate:
+                        duplicate.setattr(mixed_cli, "uuid4", lambda: event18)
+                        assert evaluate(clock_first) == "evaluated"
+                    assert evaluate(clock_first) == "idle"
+                    assert (
+                        rows(clock_first) == recovered_rows and anchor(clock_first, 18) == sealed16
+                    )
+                    assert (
+                        market_versions() == heads_before
+                        and market_dispatch_state() == dispatch_final
+                    )
+                    assert (
+                        witnesses() == originals
+                        and witnesses(queued) == recorded
+                        and witnesses(gen) == []
+                    )
+                    assert audit(clock_first, clock_req17) == audited_clock
+                    assert [audit(clock_first, row[0]) for row in closed[8:]] == (
+                        verified + final_audits + [result, terminal]
+                    )
+                    assert audit(clock_first, req18) == observed
+                    with psycopg.connect(dry) as c:
+                        assert refresh.pending(c, clock_first) is None
+                        assert set(hits(c)) == set(saved_hits) | {
+                            (gen.generation, key) for key in keys
+                        }
+                        assert set(outcomes(c)) == terminal_outcomes | {
+                            (gen.generation, "applied", "one_followup_evaluation", 16)
+                        }
                 else:  # checkpoint_seal: independent authorized HTTP checks at #16.
 
                     def poll_rows():
