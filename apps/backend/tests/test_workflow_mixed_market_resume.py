@@ -15,21 +15,46 @@ from autoaxe.infrastructure.workflow_store import Imported
 
 
 @pytest.mark.parametrize(
-    ("age", "version", "baseline", "scalar_gap", "hard", "blocked"),
+    ("age", "version", "baseline", "scalar_gap", "hard", "blocked", "clock_case"),
     [
-        pytest.param(10, 3, 1, False, False, False, id="exact-ttl"),
-        pytest.param(11, 3, 1, False, False, True, id="group-ttl-only"),
-        pytest.param(11, 4, 1, False, True, True, id="revision-skip"),
-        pytest.param(11, 3, 2, False, True, True, id="baseline-correction"),
-        pytest.param(10, 3, 1, True, True, True, id="scalar-ttl-still-hard"),
+        pytest.param(10, 3, 1, False, False, False, None, id="exact-ttl"),
+        pytest.param(11, 3, 1, False, False, True, None, id="group-ttl-only"),
+        pytest.param(11, 4, 1, False, True, True, None, id="revision-skip"),
+        pytest.param(11, 3, 2, False, True, True, None, id="baseline-correction"),
+        pytest.param(10, 3, 1, True, True, True, None, id="scalar-ttl-still-hard"),
+        pytest.param(11, 3, 1, False, False, True, "quiet", id="clock-first-replacement"),
+        pytest.param(11, 4, 1, False, True, True, "version", id="clock-first-version-gap"),
+        pytest.param(11, 3, 2, False, True, True, "baseline", id="clock-first-correction"),
+        pytest.param(11, 3, 1, False, True, True, "pending", id="clock-first-pending"),
+        pytest.param(11, 3, 1, False, True, True, "expiry", id="clock-first-expiry-due"),
+        pytest.param(11, 3, 1, False, True, True, "stale", id="clock-first-stale-poll"),
+        pytest.param(11, 3, 1, False, True, True, "action", id="clock-first-action-mode"),
+        pytest.param(11, 3, 1, False, True, True, "skew", id="clock-first-cross-group-skew"),
+        pytest.param(11, 3, 1, False, True, True, "missing", id="clock-first-incomplete"),
+        pytest.param(11, 3, 1, False, True, True, "metric", id="clock-first-undefined-metric"),
+        pytest.param(10, 3, 1, False, False, False, "boundary", id="clock-first-exact-ttl"),
     ],
 )
-def test_automatic_market_reentry(monkeypatch, age, version, baseline, scalar_gap, hard, blocked):
+def test_automatic_market_reentry(
+    monkeypatch, age, version, baseline, scalar_gap, hard, blocked, clock_case
+):
     groups, p = definitions(), policy()
     graph = mixed_graph(groups, p)
     if scalar_gap:
         raw = graph.model_dump(mode="json")
         next(n for n in raw["nodes"] if n["node_id"] == "scalar")["config"]["freshness_seconds"] = 2
+        graph = Graph.model_validate(raw)
+    if clock_case == "metric":
+        raw = graph.model_dump(mode="json")
+        rel = next(n for n in raw["nodes"] if n["node_id"] == "relative")
+        rel["node_type"] = "group_condition"
+        rel["config"].pop("benchmark")
+        rel["config"]["metric"] = "GROUP_AVG_UP_RETURN"
+        graph = Graph.model_validate(raw)
+    if clock_case == "expiry":
+        raw = graph.model_dump(mode="json")
+        cfg = next(n for n in raw["nodes"] if n["node_id"] == "latch")["config"]
+        cfg.update(hits=1, expires_seconds=2)
         graph = Graph.model_validate(raw)
     payload = Imported(graph=graph, groups=groups)
     body = MixedPreviewInput(
@@ -64,9 +89,36 @@ def test_automatic_market_reentry(monkeypatch, age, version, baseline, scalar_ga
         )
         pairs = group_frame(rev, as_of, stamp=sample_at, baseline_version=baseline_version)
         frames, snapshots = [], []
-        for g, snapshot in zip(groups, e.snapshots, strict=True):
+        for idx, (g, snapshot) in enumerate(zip(groups, e.snapshots, strict=True)):
             ident = g.members[0].instrument_id
-            pair = pairs.pairs[ident]
+            members = pairs
+            member_at = sample_at
+            if clock_case == "skew" and ordinal == 2 and idx:
+                member_at += timedelta(seconds=6)
+                members = group_frame(
+                    rev, as_of, stamp=member_at, baseline_version=baseline_version
+                )
+            pair = members.pairs[ident]
+            if clock_case and ordinal == 2:
+                pair = pair.model_copy(
+                    update={
+                        "current": pair.current.model_copy(
+                            update={
+                                "available_at": as_of,
+                                "ingested_at": as_of,
+                            }
+                        )
+                    }
+                )
+            if clock_case == "metric" and idx == 0:
+                snapshot = snapshot.model_copy(
+                    update={
+                        "metrics": {
+                            **snapshot.metrics,
+                            "GROUP_AVG_UP_RETURN": "3" if ordinal == 1 else None,
+                        }
+                    }
+                )
             frames.append(
                 pairs.model_copy(
                     update={
@@ -79,7 +131,7 @@ def test_automatic_market_reentry(monkeypatch, age, version, baseline, scalar_ga
             snapshots.append(
                 snapshot.model_copy(
                     update={
-                        "source_times": {ident: sample_at},
+                        "source_times": {ident: member_at},
                         "input_refs": {
                             ident: (pair.current.observation_id, pair.baseline.observation_id)
                         },
@@ -102,6 +154,11 @@ def test_automatic_market_reentry(monkeypatch, age, version, baseline, scalar_ga
 
     first = ready(1, 8, 0, 2, 1)
     current = ready(2, age, 5, version, baseline)
+    if clock_case:
+        current = current.model_copy(update={"scalars": first.scalars})
+        pool[2] = (pool[1][0], pool[2][1])
+        if clock_case == "missing":
+            current = current.model_copy(update={"reason": "unknown", "scalars": {}, "groups": ()})
     state = RunState(run_id=run)
     first_state, first_result = seq.step(
         None, payload, state, first, current.as_of, evidence=pool[1]
@@ -128,14 +185,85 @@ def test_automatic_market_reentry(monkeypatch, age, version, baseline, scalar_ga
     monkeypatch.setattr(seq, "read_anchor", lambda *_: None)
     monkeypatch.setattr(seq, "history_rows", lambda *_args, **_kw: [row])
     monkeypatch.setattr(seq, "authority", lambda *_: pin)
-    monkeypatch.setattr(seq, "capture_frame", lambda *_: current)
-    monkeypatch.setattr(seq, "resolve", lambda _market, _payload, frame, _now: pool[frame.ordinal])
-    monkeypatch.setattr(seq.readiness, "clock_recent", lambda *_: True)
+    monkeypatch.setattr(
+        seq,
+        "capture_frame",
+        lambda _payload, _run, request, *_: current.model_copy(update={"request_id": request}),
+    )
+    monkeypatch.setattr(
+        seq,
+        "resolve",
+        lambda _market, _payload, frame, _now: (
+            pool[frame.ordinal] if frame.reason == "ready" else ((), ())
+        ),
+    )
+    monkeypatch.setattr(seq.readiness, "clock_recent", lambda *_: clock_case != "stale")
     monkeypatch.setattr(seq.store, "db_now", lambda *_: current.as_of)
     monkeypatch.setattr(seq.refresh, "pending", lambda *_: None)
     monkeypatch.setattr(seq.refresh, "queue", lambda *_args, **_kw: queued.append(True))
     monkeypatch.setattr(seq.actions, "observe", lambda *_args, **_kw: observed.append(True))
     monkeypatch.setattr(seq.actions, "decisions_at", lambda *_: ())
+    if clock_case:
+        if clock_case == "expiry":
+            assert seq.clock.needed(graph, first_state, current.as_of, invalidate=False)
+        candidate = seq.mixed.Capture(
+            evidence=[],
+            observations=list(pool[2][0]),
+            snapshots=list(pool[2][1]),
+            scalar_status={},
+            group_status=[],
+        )
+        if clock_case == "pending":
+            pending = SimpleNamespace(
+                parent_ordinal=first.ordinal,
+                epoch=first_state.reset_epoch,
+                deadline_at=current.as_of + timedelta(seconds=30),
+            )
+            monkeypatch.setattr(seq.refresh, "pending", lambda *_: pending)
+            monkeypatch.setattr(seq, "read_witnesses", lambda *_: ())
+            monkeypatch.setattr(seq, "record_witness", lambda *_: pytest.fail("stale witness"))
+        tick = seq.replay_ordinary(
+            SimpleNamespace(execute=execute),
+            None,
+            "owner",
+            run,
+            "digest",
+            1,
+            "clock-probe",
+            payload=payload,
+            fixture=state,
+            append=True,
+            managed=(1, seq.readiness.policy_hash(first.policies)),
+            action_mode=clock_case == "action",
+            now=current.as_of,
+            target=None,
+            independent=(True, False, candidate, pin),
+            body=None,
+            clock_only=True,
+            automatic=False,
+            dispatch_writer=None,
+            poll_scope="fixture",
+            refresh_series=frozenset(),
+            initial_enrollment_scope=None,
+        )
+        assert not queued and not observed
+        if clock_case in {"quiet", "boundary"}:
+            assert tick is None and not writes
+        else:
+            assert tick is not None and tick.reason == "clock"
+            assert len(writes) == 1 and writes[0][5].obj["invalidate"] is True
+            assert not tick.source_quality_ok and not tick.execution_allowed
+            write = writes[0]
+            saved_clock = seq.checked_frame(
+                (write[1], write[2], write[3], write[4], write[5].obj, write[6], write[7]), run, 1
+            )
+            assert saved_clock.invalidate and not saved_clock.scalars and not saved_clock.groups
+            legacy_state, legacy_result = seq.step(
+                None, payload, first_state, saved_clock, current.as_of, evidence=((), ())
+            )
+            assert not legacy_state.memory and not legacy_state.children
+            assert legacy_result.result_hash == tick.result_hash == write[7]
+            return
     result = seq.replay_ordinary(
         SimpleNamespace(execute=execute),
         None,

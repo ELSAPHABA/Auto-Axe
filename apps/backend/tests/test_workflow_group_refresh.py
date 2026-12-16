@@ -9,11 +9,13 @@ import pytest
 from psycopg.errors import InsufficientPrivilege
 from test_workflow_db import IMAGE, OWNER, SCOPES
 from test_workflow_group_sequence import pinned_graph
+from test_workflow_group_speed import frame as group_frame
 from test_workflow_intraday_market import NOW, REFERENCE, group, price
 from testcontainers.postgres import PostgresContainer
 
 from autoaxe.domain.equity_price import SOURCE
 from autoaxe.domain.stock_groups import GroupPolicy
+from autoaxe.domain.workflow_core import CommittedGroupSnapshot, Graph, RunState
 from autoaxe.entrypoints.workflow_group_clock_cli import run_once
 from autoaxe.infrastructure import workflow_group_refresh as refresh
 from autoaxe.infrastructure import workflow_group_sequence as sequence
@@ -21,6 +23,56 @@ from autoaxe.infrastructure import workflow_refresh_monitor
 from autoaxe.infrastructure import workflow_store as store
 from autoaxe.infrastructure.db_bootstrap import provision
 from autoaxe.infrastructure.market_store import PermissionDenied, gate, ingest, set_permission
+
+
+@pytest.mark.parametrize(("age", "admitted"), [(10, True), (11, False)])
+def test_group_refresh_requires_prior_original_freshness(age, admitted):
+    definition = group()
+    previous = group_frame(2, NOW + timedelta(seconds=8), stamp=NOW)
+    current = group_frame(3, NOW + timedelta(seconds=age), stamp=NOW + timedelta(seconds=5))
+    raw = pinned_graph(definition, previous.policy).model_dump(mode="json")
+    next(n for n in raw["nodes"] if n["node_id"] == "cross")["config"]["trigger"] = "level"
+    graph = Graph.model_validate(raw)
+    payload = store.Imported(graph=graph, groups=(definition,))
+    previous = previous.model_copy(
+        update={
+            "approval_hash": graph.approval_hash(),
+            "ordinal": 1,
+        }
+    )
+    current = current.model_copy(
+        update={
+            "approval_hash": graph.approval_hash(),
+            "ordinal": 2,
+        }
+    )
+
+    def snapshot(frame, value):
+        return CommittedGroupSnapshot(
+            group_id=definition.group_id,
+            version=definition.version,
+            group_checksum=definition.checksum(),
+            policy=frame.policy,
+            input_refs={
+                k: (p.current.observation_id, p.baseline.observation_id)
+                for k, p in frame.pairs.items()
+            },
+            source_times={k: p.current.source_event_at for k, p in frame.pairs.items()},
+            returns={k: value for k in frame.pairs},
+            metrics={"GROUP_AVG_RETURN": value},
+        )
+
+    before, old = sequence.step(
+        payload,
+        definition,
+        RunState(run_id=previous.run_id),
+        previous,
+        snapshot(previous, "0"),
+    )
+    after, result = sequence.step(payload, definition, before, current, snapshot(current, "2"))
+    assert result.nodes["cross"].effective == "TRUE"
+    keys, targets = refresh.select(payload, before, after, previous, current, result, old)
+    assert bool(keys) is admitted and bool(targets) is admitted
 
 
 @pytest.mark.integration
@@ -216,3 +268,139 @@ def test_group_refresh_rejects_unapproved_transport(monkeypatch):
             with pytest.raises(InsufficientPrivilege), c.transaction():
                 c.execute("UPDATE workflow.committed_group_refresh SET epoch=epoch WHERE false")
         assert tick() == "stopped"
+
+        # Fresh contiguous input after old member expiry: test both orderings
+        # with independent actual runs against the same committed price originals.
+        scoped_graph = graph.model_copy(
+            update={
+                "workflow_id": "group-clock-order",
+                "risk": graph.risk.model_copy(update={"refresh_timeout_seconds": 60}),
+            }
+        )
+        with psycopg.connect(app) as c:
+            store.save_definition(c, OWNER, scoped_graph, 0)
+
+        def create_trial(trial, *, refresh_audit):
+            with psycopg.connect(app) as c:
+                candidate = store.reserve_run(
+                    c,
+                    OWNER,
+                    trial,
+                    scoped_graph.workflow_id,
+                    1,
+                    scoped_graph.approval_hash(),
+                )
+            with psycopg.connect(dry) as c:
+                store.import_run(c, OWNER, trial, candidate)
+            with psycopg.connect(app) as c:
+                store.acknowledge_run(c, OWNER, trial, candidate)
+                imported = store.check_import(c, OWNER, trial)
+            with psycopg.connect(dry) as c, psycopg.connect(reader) as m:
+                assert sequence.replay(c, m, OWNER, trial, imported, auth, "seed", policy=policy)
+            args = (app, dry, reader, OWNER, trial)
+            assert run_once(*args, enroll=True, refresh_audit=refresh_audit) == "active"
+            return args, imported
+
+        def rows(trial):
+            with psycopg.connect(dry) as c:
+                return c.execute(
+                    "SELECT request_id,frame,frame_hash,result_hash FROM "
+                    "workflow.committed_group_history WHERE run_id=%s ORDER BY ordinal",
+                    (trial,),
+                ).fetchall()
+
+        def old_anchor(trial):
+            with psycopg.connect(dry) as c:
+                return sequence.read_anchor(c, trial, 4)
+
+        def lookup(trial, imported, request):
+            with psycopg.connect(dry) as c, psycopg.connect(reader) as m:
+                return sequence.replay(c, m, OWNER, trial, imported, auth, request)
+
+        quotes("100", "50")
+        clock_first, cd = create_trial("order-clock-first", refresh_audit=False)
+        market_first, md = create_trial("order-market-first", refresh_audit=False)
+        pending_case, pd = create_trial("order-pending", refresh_audit=True)
+        trial_args = (clock_first, market_first, pending_case)
+        simulated += timedelta(milliseconds=10)
+        for trial_args_item in trial_args:
+            assert run_once(*trial_args_item) == "clocked"
+        quotes("100", "50")
+        for trial_args_item in trial_args:
+            assert (
+                run_once(
+                    *trial_args_item, evaluate=True, refresh_audit=trial_args_item == pending_case
+                )
+                == "evaluated"
+            )
+        quotes("103", "51.5")
+        for trial_args_item in trial_args:
+            assert (
+                run_once(
+                    *trial_args_item, evaluate=True, refresh_audit=trial_args_item == pending_case
+                )
+                == "evaluated"
+            )
+        prior = {args[-1]: rows(args[-1]) for args in trial_args}
+        anchors = {args[-1]: old_anchor(args[-1]) for args in trial_args}
+        assert all(len(prefix) == 4 for prefix in prior.values())
+        assert all(a is not None for a in anchors.values())
+        with psycopg.connect(dry) as c:
+            generation = refresh.pending(c, pending_case[-1])
+            assert generation and generation.parent_ordinal == 4
+        simulated += timedelta(seconds=10)
+        quotes("103", "51.5")
+        assert run_once(*market_first, evaluate=True) == "evaluated"
+        assert run_once(*clock_first) == "idle"
+        assert rows(clock_first[-1]) == prior[clock_first[-1]]
+        assert run_once(*pending_case) == "clocked"
+        pending_rows = rows(pending_case[-1])
+        assert pending_rows[-1][1]["invalidate"] is True and pending_rows[-1][1]["pairs"] == {}
+        hard_clock = lookup(pending_case[-1], pd, pending_rows[-1][0])
+        assert hard_clock and not hard_clock.source_quality_ok and not hard_clock.execution_allowed
+        with psycopg.connect(dry) as c:
+            assert refresh.pending(c, pending_case[-1]) == generation
+        simulated += timedelta(milliseconds=10)
+        assert run_once(*clock_first, evaluate=True) == "evaluated"
+        assert run_once(*market_first) == "idle"
+        assert run_once(*pending_case, evaluate=True, refresh_audit=True) == "evaluated"
+        assert run_once(*pending_case, evaluate=True, refresh_audit=True) == "idle"
+        with psycopg.connect(dry) as c:
+            assert refresh.pending(c, pending_case[-1]) is None
+            assert c.execute(
+                "SELECT status,reason,ordinal FROM workflow.committed_group_refresh_outcomes "
+                "WHERE run_id=%s",
+                (pending_case[-1],),
+            ).fetchall() == [("rejected", "clock_or_input_discontinuity", 6)]
+        assert lookup(pending_case[-1], pd, pending_rows[-1][0]) == hard_clock
+        for args, imported in ((clock_first, cd), (market_first, md)):
+            name = args[-1]
+            fresh = rows(name)
+            assert fresh[:4] == prior[name] and len(fresh) == 5
+            assert old_anchor(name) == anchors[name]
+            before = lookup(name, imported, prior[name][-1][0])
+            after = lookup(name, imported, fresh[-1][0])
+            assert before and after
+            assert before.result_hash == prior[name][-1][3]
+            assert after.result_hash == fresh[-1][3]
+            assert after.nodes["cross"].effective == "UNKNOWN"
+            assert after.nodes["latch"].hits == before.nodes["latch"].hits == 1
+            with psycopg.connect(dry) as c:
+                assert refresh.pending(c, name) is None
+        assert rows(clock_first[-1])[-1][1]["pairs"] == rows(market_first[-1])[-1][1]["pairs"]
+        with psycopg.connect(writer) as c:
+            assert c.execute("SELECT count(*) FROM ops.jobs").fetchone() == (0,)
+
+        quotes("100", "50")
+        for args in (clock_first, market_first):
+            assert run_once(*args, evaluate=True) == "evaluated"
+        quotes("104", "52")
+        for args, imported in ((clock_first, cd), (market_first, md)):
+            assert run_once(*args, evaluate=True) == "evaluated"
+            newest = rows(args[-1])[-1]
+            result = lookup(args[-1], imported, newest[0])
+            assert result and result.nodes["latch"].hits == 2 and not result.execution_allowed
+        simulated += timedelta(milliseconds=10)
+        for args in (clock_first, market_first):
+            assert run_once(*args, evaluate=True) == "idle"
+            assert len(rows(args[-1])) == 7

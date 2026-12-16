@@ -8,6 +8,7 @@ from psycopg import Connection
 from autoaxe.domain.canonical import canonical_sha256
 from autoaxe.domain.workflow_core import GroupMemberNode, GroupNode, RunState, Truth
 from autoaxe.domain.workflow_refresh_scope import active_scope, composite_hits, related_paths
+from autoaxe.infrastructure.workflow_intraday_market import TTL
 from autoaxe.infrastructure.workflow_mixed_refresh import Generation, was_true
 
 if TYPE_CHECKING:
@@ -34,6 +35,14 @@ def select(
         or previous.pairs.keys() != frame.pairs.keys()
         or (frame.policy.as_of - previous.policy.as_of).total_seconds()
         > frame.policy.max_age_seconds
+        # Adjacent evaluation timestamps are not proof that the underlying
+        # original observations remained fresh across the trigger.
+        or any(
+            not 0
+            <= (frame.policy.as_of - p.current.source_event_at).total_seconds()
+            <= min(previous.policy.max_age_seconds, TTL)
+            for p in previous.pairs.values()
+        )
     ):
         return (), ()
     advanced = {

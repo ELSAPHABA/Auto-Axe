@@ -1,5 +1,11 @@
 # Phase 3 트러블슈팅
 
+## TS-03-98 — Session 100 Clock ordering / Group Refresh original-age fence
+
+- Clock-first bug: time-only managed path interpreted elapsed old Group TTL as full invalidation even though a complete, newly available, contiguous, immutable replacement was ready. It could clear genuine latch evidence before ordinary evaluation. RED Mixed scripted case 1 fail/11 pass; actual PG17 Group anchored comparison also returned clocked instead of idle. An existing due or hard Clock continues to emit its original frame; no marker/schema/hash reinterpretation.
+- Group Refresh selector accepted prior originals aged past TTL if successive evaluation timestamps were close. Unit case prior original t=0, prior evaluation t=8, candidate source t=5 and evaluation t=11 reproduced trigger keys despite the original's expiry; exact t=10 remains allowed. Use the previous original timestamp and policy/source TTL as a separate gate. Actual Group pending generation remains hard during Clock, then rejects once by parent mismatch; not real transport or order dispatch.
+- [Session 100 verification and limits](../../.ai-context/phases/phase-03/2026-12-16-100.md). Historical TS-03-70/96/97 transaction timeout observations are not fixed by this change. No Clock-first market replay acceptance beyond the bounded case, no cross-session policy rollover or LIVE approval.
+
 ## TS-03-97 — Session 99 committed append continuity
 
 - Single-Group manual API: a fresh quote was accepted after an unobserved source-version jump within TTL, and the crossing evaluator reused pre-gap memory from a reference checkpoint. Root cause: the append code computed the structural gap but serialized the existing discontinuity marker only in automatic mode. Actual disposable PostgreSQL 17 authenticated fixture reproduced TRUE instead of UNKNOWN (1 failure, 31.34s). Persist the existing flag for new ready manual frames as well; replay of old stored flags does not change. Same test passed (1 pass, 44.44s), with anchor at frame 2, untouched prior hashes, deterministic GET and duplicate POST, and legitimate fresh reactivation.

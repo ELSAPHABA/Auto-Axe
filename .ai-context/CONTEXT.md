@@ -5,6 +5,12 @@
 - 저장소에 기본 한도를 두지 않는다. 새 작업에 명시된 한도가 없으면 사용자에게 숫자를 확인한 뒤 위임한다. 전담 오케스트레이터도 총 한도에 포함하며, 과거 기록의 인원은 자동 승계하지 않는다. 모델·역할·실패 대응·독립 검증 규칙은 [AGENTS.md](../AGENTS.md#dot-에이전트-작업-절차-사용자-승인-2026-12-16)에 따른다.
 - 최신 [문서 변경 및 검증 기록](AGENT-WORKFLOW-2026-12-16.md)은 이전 세션의 인원 관련 지시보다 우선한다. 이전 기술적 범위와 실제 결과는 그대로다.
 
+## LATEST DEVELOPMENT — Phase 3 Session 100 (2026-12-16 KST)
+
+- Approved task-scoped maximum of four Dot subagents including an Astra 6.3 Persistent orchestrator; Astra 6.3 Max ordinary workers. No Work/Codex. This approval does not carry over. [Session 100 repro, implementation, verification and exact next work](phases/phase-03/2026-12-16-100.md).
+- Baseline d4c0a2b871ba9342e5ade6167e7d3a4117d7483d clean, Session 99 exact push #226 all four jobs green (backend 1499 pass/42 skip, Vitest 121 and Playwright 9). Agent-policy d4c0a2b exact push #227 all four jobs green. Session 100 local: final focused 34 pass, selected backend 1439 pass/10 existing opt-in skips/105 deselect, Ruff/format/mypy/schema pass, isolated PG17 Clock/Draft 2 pass and existing long Group/Mixed 1 pass (264.03s). Session 100 exact push CI remains separate. Prior reader/writer timeout causes remain unverified and no new Windows-only deferral.
+- P3.3/4/6: managed quiet Clock defers pure old Group TTL only when current committed same-session replacement is truly contiguous and valid, no genuine Clock work or pending Refresh. Group average-return/member and Mixed condition-only + unchanged fresh scalar + comparable current Group metrics only. No new history frame for idle, no old marker/hash change, no observation adoption. Strict original-age Refresh fence in Group; hard invalidation/Stop and pending paths remain. Phase 3 IN_PROGRESS; no LIVE or provider approval.
+
 ## LATEST DEVELOPMENT — Phase 3 Session 99 (2026-12-16 KST)
 
 - User explicitly authorized Session 99; durable proceeding rules: no ChatGPT Work or Codex, built-in Dot subagents only for independent parallel tasks, ordinary Astra 6.3 max, one dedicated Astra 6.3 persistent orchestrator for decomposition/dependencies/context/progress/integration, autonomous retry/reassignment, independent cross-verification, and detailed checkpoint/final docs sufficient for a new conversation. Reused the two Dot agents. [Session 99 evidence](phases/phase-03/2026-12-16-99.md).

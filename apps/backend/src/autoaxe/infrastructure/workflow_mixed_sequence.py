@@ -22,10 +22,14 @@ from autoaxe.domain.workflow_core import (
     CommittedGroupSnapshot,
     CommittedMixedEvaluation,
     CommittedObservation,
+    Graph,
+    GroupCompareNode,
+    GroupNode,
     Hash,
     NodeResult,
     RunState,
     Truth,
+    committed_relative,
     evaluate,
 )
 from autoaxe.domain.workflow_refresh_scope import Trace, refresh_targets
@@ -321,6 +325,46 @@ def classify_automatic_market_frame(
     blocked = continuity_gap(old, new, deps)
     invalidate = blocked and continuity_gap(old, new, deps, include_group_ttl=False)
     return new.model_copy(update={"discontinuity": invalidate}), blocked
+
+
+def quiet_mixed_group_replacement(
+    previous: Frame,
+    frame: Frame,
+    deps: dict[str, tuple[str, int]],
+    captured: mixed.Capture,
+    graph: Graph,
+    workflows: dict[tuple[str, int], Graph],
+) -> bool:
+    """Require complete, comparable Group inputs without running the evaluator."""
+    if (
+        previous.scalars != frame.scalars
+        or continuity_gap(previous, frame, deps, include_group_ttl=False)
+        or not groups.quiet_group_ttl_replacement(
+            (
+                (old.pairs, new.pairs, old.policy)
+                for old, new in zip(previous.groups, frame.groups, strict=True)
+            ),
+            frame.as_of,
+        )
+    ):
+        return False
+    snapshots = {(s.group_id, s.version): s for s in captured.snapshots}
+    for workflow in (graph, *workflows.values()):
+        for node in workflow.nodes:
+            if not isinstance(node, (GroupNode, GroupCompareNode)):
+                continue
+            cfg = node.config
+            primary = snapshots.get((cfg.group_id, cfg.group_version))
+            if primary is None or cfg.metric == "GROUP_RETURN_SPEED":
+                return False
+            if isinstance(node, GroupCompareNode):
+                benchmark = node.config.benchmark
+                other = snapshots.get((benchmark.group_id, benchmark.group_version))
+                if other is None or committed_relative(primary, other, cfg.metric) is None:
+                    return False
+            elif primary.metrics.get(cfg.metric) is None:
+                return False
+    return True
 
 
 def capture_frame(
@@ -2223,7 +2267,8 @@ def replay_ordinary(
                     record_witness(mode, market, payload, generation, previous, frame)
                 raise refresh.Waiting("mixed refresh waiting for committed collection")
     ready = frame.reason == "ready"
-    if (
+    waiting: refresh.Generation | None = None
+    quiet_clock = (
         clock_only
         and managed
         and not action_mode
@@ -2233,7 +2278,8 @@ def replay_ordinary(
         and ready
         and boundary(graph, state, now)[1]
         and not clock.needed(graph, state, now, invalidate=False, workflows=workflows)
-    ):
+    )
+    if quiet_clock and previous is not None:
         waiting = refresh.pending(mode, run_id)
         if (
             waiting is not None
@@ -2349,6 +2395,20 @@ def replay_ordinary(
             invalidate = continuity_gap(last_ready, frame, deps)
         if managed and not recent:
             invalidate = True
+        if (
+            invalidate
+            and quiet_clock
+            and not automatic
+            and waiting is None
+            and ready
+            and captured is not None
+            and last_ready is not None
+            and previous == last_ready
+            and quiet_mixed_group_replacement(last_ready, frame, deps, captured, graph, workflows)
+        ):
+            # No history row, witness or intent is created. The next ordinary
+            # evaluation owns this replacement and still gates admission.
+            return None
         if not clock.needed(graph, state, now, invalidate=invalidate, workflows=workflows):
             return None
         frame = frame.model_copy(

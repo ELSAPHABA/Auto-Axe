@@ -313,6 +313,7 @@ apps/backend/.venv/Scripts/python.exe -m pytest apps/backend/tests/test_workflow
 
 - 기존 0047 worker/API 버전 일치 필요. group-sequence 최초 평가 이후 `python -m autoaxe.entrypoints.workflow_group_clock_cli <run_id> --once` 또는 `--interval 5`로 명시 실행. 기존 APP_RUNTIME/DRY_RUN_RUNTIME/MARKET_READ DSN 및 configured owner 환경변수 사용. clocked/idle/stopped 결과.
 - Clock은 새 관측을 평가하지 않는다. 마지막 pair의 현재 유효성/identity 상실 시 group/member/latch continuity를 무효화하고, latch deadline 및 정규장 reset을 처리한다. history의 clock frame은 pairs={}이고 execution_allowed=false. 기존 GroupPolicy reference_at은 변경하지 않는다. source 권한/원본 검증 실패 시 중단; 수동 원장 변경 금지.
+- Session 100의 제한된 예외: 관리형 Clock이 최근에 정상 동작했고 마지막 원장이 ready이며, 같은 활성 세션에서 이전 그룹 원본의 TTL만 만료된 경우, 모든 만료 원본의 신선한 연속 교체(버전 +1, 새 원본 ID, 고정 기준가·권한·매핑·달력 불변, 이전 평가 때는 아직 조회 불가(가용·저장 시각 중 늦은 값 기준), 고정 TTL·skew 충족)가 증명되고 처리해야 할 시간 만료나 대기 Refresh가 없으면 Clock은 프레임을 만들지 않는다. 그룹에서는 평균 수익률과 구성원 조건으로 한정한다. 다음 일반 평가가 새 관측을 받아 상태 연속성을 판단하며 Clock이 조건을 갱신하거나 달성을 추가하지 않는다.
 - 자동 기동/heartbeat/readiness 및 market evaluation worker/UI는 아직 미지원. 실제 provider 호출/주문 실행 없음.
 
 ## 관리형 그룹 자동 평가 (Session 25)
@@ -348,6 +349,7 @@ apps/backend/.venv/Scripts/python.exe -m pytest apps/backend/tests/test_workflow
 
 - 0050 이후 기존 mixed-sequence seed가 있는 run에 `python -m autoaxe.entrypoints.workflow_mixed_clock_cli <run_id> --once` 또는 `--interval 5` 명시 실행. 기존 APP_RUNTIME/DRY_RUN_RUNTIME/MARKET_READ DSN 및 configured owner 환경변수 사용. clocked/idle/stopped 결과.
 - 마지막 정책을 사용해 원본 identity/품질/TTL/정규장 경계 확인. 새 가격을 평가하지 않고 이전 입력을 무효화할 수 있다. latch expiry, wait continuity 및 wait/timeout/cooldown deadline, epoch reset 처리. clock frame은 zero refs/실행 불허이며 기존 GET으로 재생 가능. 기준가 자동 변경/공급원 호출/주문 없음. 자동 event worker/readiness/UI는 후속.
+- Mixed에도 Session 100의 제한된 idle 예외를 적용한다. 조건 전용 Run에서 scalar 참조가 그대로이고 신선하며, 관련 그룹 지표가 실제로 정의되고 비교 그룹의 시각·기준가가 호환되는 경우만 해당한다. Action 모드, 비교/지표 미확정, GROUP_RETURN_SPEED 조건, 현재 입력 누락·정정, 이전 Clock 또는 unknown, 만료·경계·대기 Refresh는 기존 처리를 유지한다. idle은 마지막 저장 평가를 다시 유효한 현재 결과로 바꾸지 않는다. 저장된 invalidate=true의 재생 의미는 바뀌지 않는다.
 
 ## 관리형 혼합 조건 자동 평가 (Session 32)
 
@@ -487,6 +489,7 @@ apps/backend/.venv/Scripts/python.exe -m pytest apps/backend/tests/test_workflow
 
 - 0055 이후 새 group sequence seed run에 `python -m autoaxe.entrypoints.workflow_group_clock_cli <run_id> --enroll --refresh-audit`로 명시 등록. Event worker에 같은 `--evaluate --refresh-audit`, 독립 Clock 명령은 기존대로. 기존 등록은 변경 불가.
 - 신규 유효 그룹 조건 달성에서 고정 그룹 전체 가격 참조를 대상으로 generation을 기록한다. 현재 승인된 regular-price transport가 없으므로 수집 Job 생성 없이 unsupported_group_transport로 단일 UNKNOWN 후속 기록. Stop/reset은 pending 취소. 실제 갱신 성공이나 거래 허가가 아니다.
+- Refresh 후보는 직전 평가 시각과 현재 평가 시각의 간격뿐 아니라, 직전 그룹 각 원본의 source_event_at이 현재 평가 시각에서 직전 정책과 원본 TTL 이내인지 확인한다. 정확한 TTL 경계는 기존 허용, 초과는 새 generation 차단이다. 기존 pending이 있는 같은 epoch에서 별도 hard Clock 프레임이 기록되면, 다음 일반 평가가 그 generation을 한 번만 거절한다. 실제 epoch reset/Stop 취소와는 구분한다.
 - Ingress/Group/Mixed 확정 조건 모니터의 갱신 세대 감사에 pending/applied/rejected/canceled, 시작/후속 평가 순번, 대상 개수, 기한, 차단 사유 표시. 기한 경과는 최종 결과가 커밋되기 전까지 pending 상태로 표시. 원본 상세 조회에서 그룹 거절 확인 가능. 현재 권한/시장 신호 및 실행 허가를 뜻하지 않는다.
 
 ## 복합 조건·독립 다음 세대 및 경로 감사 (Session 41)

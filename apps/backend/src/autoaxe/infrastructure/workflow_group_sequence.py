@@ -1,5 +1,6 @@
 """Private, bounded, reference-replayed regular-price condition history."""
 
+from collections.abc import Iterable
 from datetime import datetime, timedelta
 from decimal import Decimal, localcontext
 from typing import Any, Literal
@@ -19,6 +20,7 @@ from autoaxe.domain.stock_groups import GroupPolicy, Id, Model, StockGroup, Time
 from autoaxe.domain.types import decimal_string
 from autoaxe.domain.volume import NEW_YORK
 from autoaxe.domain.workflow_calendar import XNYS_VERSION
+from autoaxe.domain.workflow_committed_clock import boundary
 from autoaxe.domain.workflow_core import (
     CommittedGroupEvaluation,
     CommittedGroupSnapshot,
@@ -103,6 +105,53 @@ class GroupSequenceResult(Model):
     refresh_generation: Hash | None = Field(default=None, exclude_if=lambda v: v is None)
     refresh_reason: str | None = Field(default=None, exclude_if=lambda v: v is None)
     paths: tuple[path_audit.InvocationAudit, ...] = Field(default=(), exclude_if=lambda v: not v)
+
+
+def quiet_group_ttl_replacement(
+    views: Iterable[tuple[dict[str, PairRef], dict[str, PairRef], GroupPolicy]], at: datetime
+) -> bool:
+    """Prove a pure old-age lapse, without accepting new market observations."""
+    expired = False
+    for old, new, pinned in views:
+        ttl = min(pinned.max_age_seconds, price.TTL)
+        if not old or old.keys() != new.keys():
+            return False
+        if any(
+            (max(times) - min(times)).total_seconds() > pinned.max_skew_seconds
+            for times in (
+                [p.current.source_event_at for p in new.values()],
+                [p.baseline.source_event_at for p in new.values()],
+            )
+        ):
+            return False
+        for member, pair in old.items():
+            after = new[member]
+            a, b = pair.current, after.current
+            age_before = (at - a.source_event_at).total_seconds()
+            age_after = (at - b.source_event_at).total_seconds()
+            if (
+                pair.baseline != after.baseline
+                or age_before < 0
+                or not 0 <= age_after <= ttl
+                or b.available_at > at
+                or b.ingested_at > at
+                or (a.series_id, a.permission_version, a.mapping_version, a.calendar_version)
+                != (b.series_id, b.permission_version, b.mapping_version, b.calendar_version)
+            ):
+                return False
+            if a != b and (
+                b.series_version != a.series_version + 1
+                or b.source_event_at <= a.source_event_at
+                or b.observation_id == a.observation_id
+                or max(b.available_at, b.ingested_at) <= pinned.as_of
+                or b.revision != 1
+            ):
+                return False
+            if age_before > ttl:
+                if a == b:
+                    return False
+                expired = True
+    return expired
 
 
 def definition(payload: store.Imported) -> StockGroup:
@@ -781,6 +830,27 @@ def replay(
             )
         if managed and not clock_recent:
             invalidate = True
+        if (
+            invalidate
+            and managed
+            and clock_recent
+            and generation is None
+            and last_ready is not None
+            and previous == last_ready
+            and not discontinuity
+            # Only the always-defined ordinary metric and member conditions
+            # qualify here; specialized or nullable metrics retain the fence.
+            and all(
+                not isinstance(n, GroupNode) or n.config.metric == "GROUP_AVG_RETURN"
+                for n in payload.graph.nodes
+            )
+            and boundary(payload.graph, state, now)[1]
+            and not clock.needed(payload.graph, state, now, invalidate=False)
+            and quiet_group_ttl_replacement(((last_ready.pairs, pairs, last_ready.policy),), now)
+        ):
+            # The market lane owns this proven replacement. An idle clock
+            # records no frame and cannot clear or advance any condition.
+            return None
         if not clock.needed(payload.graph, state, now, invalidate=invalidate):
             return None
         pairs = {}
