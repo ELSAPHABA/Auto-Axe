@@ -62,11 +62,11 @@ def nested_deadline(graph: Graph) -> tuple[Graph, Graph]:
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize("scenario", ["quiet", "due", "renewed"])
+@pytest.mark.parametrize("scenario", ["quiet", "due", "renewed", "merge_expiry"])
 def test_mixed_clock_order_preserves_checkpoint_and_fences_pending_refresh_pg17(
     monkeypatch, scenario
 ):
-    due, renewed = scenario != "quiet", scenario == "renewed"
+    due, renewed = scenario != "quiet", scenario in {"renewed", "merge_expiry"}
     monkeypatch.setenv("AUTOAXE_DISPOSABLE_DB", "true")
     monkeypatch.setenv("AUTOAXE_OWNER_SUBJECT_REF", OWNER)
     monkeypatch.setattr(sequence, "CHECKPOINT_INTERVAL", 4)
@@ -588,6 +588,90 @@ def test_mixed_clock_order_preserves_checkpoint_and_fences_pending_refresh_pg17(
                     == 1
                 )
             simulated += timedelta(milliseconds=10)
+
+        if scenario == "merge_expiry":
+            # A second contiguous advance recrosses the threshold during the follow-up.
+            # Each step is valid; directly comparing the parent to the tail would see a gap.
+            quotes("105", "50.5")
+            original_db_now = store.db_now
+            provisional_request = None
+
+            def hits(c):
+                return c.execute(
+                    "SELECT generation,trigger_key FROM workflow.committed_mixed_refresh_hits "
+                    "WHERE run_id=%s ORDER BY generation,trigger_key",
+                    (clock_first,),
+                ).fetchall()
+
+            with psycopg.connect(dry) as c:
+                initial_hits = hits(c)
+                assert initial_hits and all(g == fresh.generation for g, _ in initial_hits)
+
+            def expire_after_merge(c):
+                nonlocal provisional_request
+                if c.info.dbname != "autoaxe_dry_run":
+                    return original_db_now(c)
+                if provisional_request is not None:
+                    return fresh.deadline_at
+                # Observe the real savepoint writes in this transaction. Do not inject
+                # a synthetic exception, row, result, dispatch response or market time.
+                queued = refresh.pending(c, clock_first)
+                if queued is None or queued == fresh:
+                    return original_db_now(c)
+                assert queued.parent_ordinal == 10 and queued.targets == ("UST_10Y",)
+                assert c.execute(
+                    "SELECT generation,status,reason,ordinal "
+                    "FROM workflow.committed_mixed_refresh_outcomes"
+                ).fetchall() == [(fresh.generation, "applied", "one_followup_evaluation", 10)]
+                mid, tail = (
+                    sequence.Frame.model_validate(r[0])
+                    for r in c.execute(
+                        "SELECT frame FROM workflow.committed_mixed_history "
+                        "WHERE run_id=%s AND ordinal>8 ORDER BY ordinal",
+                        (clock_first,),
+                    ).fetchall()
+                )
+                assert mid.reason == tail.reason == "ready"
+                assert mid.ordinal == 9 and mid.pending_refresh == fresh.generation
+                assert mid.witness_hash == witness_hash and tail.witness_count == 1
+                assert tail.ordinal == 10 and tail.refresh_generation == fresh.generation
+                assert tail.deferred_hits and {
+                    key for generation, key in hits(c) if generation == queued.generation
+                } == set(tail.deferred_hits)
+                first = sequence.Frame.model_validate(parent[-1][1])
+                start, middle, end = map(sequence.versions, (first, mid, tail))
+                assert start.keys() == middle.keys() == end.keys()
+                assert len(start) == 3 and first.scalars == mid.scalars == tail.scalars
+                for sid in start.keys() - first.scalars.keys():
+                    assert start[sid][0] + 1 == middle[sid][0] == end[sid][0] - 1
+                    assert start[sid][1] < middle[sid][1] < end[sid][1]
+                    assert len({start[sid][2], middle[sid][2], end[sid][2]}) == 3
+                provisional_request = tail.request_id
+                return fresh.deadline_at
+
+            with monkeypatch.context() as deadline_clock:
+                deadline_clock.setattr(store, "db_now", expire_after_merge)
+                assert evaluate(clock_first) == "evaluated"
+            committed = rows(clock_first)
+            assert len(committed) == 9 and committed[:8] == parent
+            request, rejected, frame_hash, result_hash = committed[-1]
+            assert request == provisional_request and request.startswith("mixed-event-")
+            assert rejected["refresh_generation"] == fresh.generation
+            assert rejected["groups"] == [] and rejected["scalars"] == {}
+            assert not {"pending_refresh", "witness_hash", "witness_count"} & rejected.keys()
+            final = audit(clock_first, request)
+            assert final and final.reason == "unknown" and final.ordinal == 9
+            assert not final.source_quality_ok and not final.execution_allowed
+            assert (final.frame_hash, final.result_hash) == (frame_hash, result_hash)
+            assert evaluate(clock_first) == "idle" and rows(clock_first) == committed
+            assert witnesses() == originals and anchor(clock_first, 10) == later
+            with psycopg.connect(dry) as c:
+                assert refresh.pending(c, clock_first) is None and hits(c) == initial_hits
+                assert c.execute(
+                    "SELECT generation,status,reason,ordinal "
+                    "FROM workflow.committed_mixed_refresh_outcomes"
+                ).fetchall() == [(fresh.generation, "rejected", "deadline", 9)]
+        elif renewed:
             retry = UUID("00000000-0000-0000-0000-000000000103")
             req = f"mixed-event-{retry}"
             with psycopg.connect(dry) as c, psycopg.connect(reader) as market:

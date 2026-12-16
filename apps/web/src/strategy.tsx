@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Background,
   Controls,
@@ -990,6 +990,11 @@ export function WorkflowsPage() {
   );
   const selectedKind = matchingKinds.includes(kind) ? kind : matchingKinds[0];
   const [flow, setFlow] = useState<ReactFlowInstance<CanvasNode> | null>(null);
+  // Controlled React Flow nodes without measurements become hidden on adoption.
+  // Keep their sizes in the canvas only, never in graph history or exports.
+  const [measured, setMeasured] = useState(
+    () => new Map<string, CanvasNode["measured"]>(),
+  );
   const [selected, setSelected] = useState<string | null>(null);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [clipboard, setClipboard] = useState<DraftSelection | null>(null);
@@ -1083,6 +1088,7 @@ export function WorkflowsPage() {
     setDraft(next);
   }
   function load(next: Graph, record: GraphRecord | null) {
+    setMeasured(new Map());
     setDraft(next);
     setSaved(record);
     setRegisteredDraft(null);
@@ -1137,6 +1143,18 @@ export function WorkflowsPage() {
     if (removed.length) {
       removeNodes(removed);
       return;
+    }
+    const dimensions = changes.filter((c) => c.type === "dimensions");
+    if (dimensions.length) {
+      const updates = new Map(dimensions.map((c) => [c.id, c.dimensions]));
+      setMeasured((current) => {
+        const next = new Map<string, CanvasNode["measured"]>();
+        for (const { node_id: id } of draft.nodes) {
+          const size = updates.get(id) ?? current.get(id);
+          if (size) next.set(id, size);
+        }
+        return next;
+      });
     }
     const selections = changes.filter((c) => c.type === "select");
     if (selections.length) {
@@ -1366,19 +1384,24 @@ export function WorkflowsPage() {
     sameDefinition(draft, saved.data)
       ? result.nodes
       : undefined;
-  const flowNodes: CanvasNode[] = draft.nodes.map((n, i) => ({
-    id: n.node_id,
-    type: "workflow",
-    selected: selectedIds.includes(n.node_id),
-    position: draft.presentation?.[n.node_id] ?? { x: i * 180, y: 50 },
-    data: {
-      title: n.node_id.slice(0, 12),
-      kind: n.node_type,
-      result: canvasResult?.[n.node_id]?.effective,
-      caseCount: n.node_type === "switch" ? n.config.case_count : undefined,
-      selectedPort: canvasResult?.[n.node_id]?.selected_port,
-    },
-  }));
+  const flowNodes = useMemo(
+    () =>
+      draft.nodes.map<CanvasNode>((n, i) => ({
+        id: n.node_id,
+        type: "workflow",
+        measured: measured.get(n.node_id),
+        selected: selectedIds.includes(n.node_id),
+        position: draft.presentation?.[n.node_id] ?? { x: i * 180, y: 50 },
+        data: {
+          title: n.node_id.slice(0, 12),
+          kind: n.node_type,
+          result: canvasResult?.[n.node_id]?.effective,
+          caseCount: n.node_type === "switch" ? n.config.case_count : undefined,
+          selectedPort: canvasResult?.[n.node_id]?.selected_port,
+        },
+      })),
+    [draft.nodes, draft.presentation, selectedIds, canvasResult, measured],
+  );
   return (
     <div className="dashboard-view">
       <div className="page-heading">

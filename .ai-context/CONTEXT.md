@@ -5,6 +5,12 @@
 - 사용자의 최신 지시: 별도 지정이 없으면 Dot 내장 서브에이전트 4개로 진행한다(전담 오케스트레이터 1개와 일반 3개). 기본값일 때 매번 묻지 않고, 새 요청에 별도 지정한 값이 우선한다. 과거의 실제 투입 수와 일회성 지정은 기본값이 아니다. 모델·역할·실패 대응·독립 검증 규칙은 [AGENTS.md](../AGENTS.md#dot-에이전트-작업-절차-사용자-승인-2026-12-16)에 따른다.
 - [이전 문서 변경 및 검증 기록](AGENT-WORKFLOW-2026-12-16.md)의 “기본값 없음/매번 확인”은 Session 103부터 대체되었다. 이전 기술적 범위와 실제 결과는 그대로다.
 
+## LATEST DEVELOPMENT - Phase 3 Session 104 (2026-12-16 KST)
+
+- Owner authorized the next session using the standing four built-in Dot agents (one Astra 6.3 Persistent orchestrator plus three Astra 6.3 Max workers); no Work or Codex. Defer confirmed Windows-only faults to pre-operation final testing; do not defer hosted Ubuntu failures or classify unknown causes as Windows-only. [Session 104 re-entry](phases/phase-03/2026-12-16-104.md).
+- Entry local and remote main fda67bc0e7884b8c11787fab25e71d1a1c8936bf. Exact [CI #231](https://github.com/ELSAPHABA/Auto-Axe/actions/runs/49752770946) was 3/4: Ubuntu Playwright multi-selection timed out (TS-03-94); backend 1533 passed/42 skipped, executor 3 passed, scraper 316 passed/2 skipped.
+- Actual PG17 coverage shows witnessed merge expiry after provisional writes rolls back Mode results and new hits, preserves the old anchor and separate Market job, then commits one rejected/deadline result. Backend runtime unchanged. Canvas geometry now survives application rerenders; native browser 9/9 and Vitest 121/121. This does not identify the exact old hosted click or certify the new CI. Keep Phase 3 IN_PROGRESS, DRY_RUN intent-only, LIVE OFF, Phase 2 VALIDATION_PENDING/R15 OPEN, Direct default/Pool NO-GO and existing authority gates. The session log records detailed tests, deferrals and next scope.
+
 ## LATEST DEVELOPMENT — Phase 3 Session 103 (2026-12-16 KST)
 
 - Owner authorized Session 103 and established a standing total of four built-in Dot subagents including the Astra 6.3 Persistent orchestrator (ordinary three Astra 6.3 Max) unless explicitly overridden. Four used, no Work/Codex. [Session 103 runnable evidence and re-entry](phases/phase-03/2026-12-16-103.md).

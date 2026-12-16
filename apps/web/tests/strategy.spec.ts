@@ -151,12 +151,45 @@ test("multi-selection copies internal wiring, deletes atomically and undoes move
     await exportButton.click();
     return JSON.parse(await json.inputValue()) as Graph;
   }
+  // Retrying clicks can hide a transient loss of measured dimensions. Watch
+  // the two existing nodes while unrelated editor and selection state change.
+  await expect(nodes.filter({ visible: true })).toHaveCount(2);
+  const hiddenNodes = await page.evaluateHandle(() => {
+    const hidden = new Set<string>();
+    const observer = new MutationObserver((changes) => {
+      for (const change of changes) {
+        const node = change.target as HTMLElement;
+        if (
+          node.style.visibility === "hidden" ||
+          /(?:^|;)\s*visibility:\s*hidden(?:;|$)/.test(change.oldValue ?? "")
+        )
+          hidden.add(node.dataset.id!);
+      }
+    });
+    for (const node of document.querySelectorAll(".react-flow__node"))
+      observer.observe(node, {
+        attributeFilter: ["style"],
+        attributeOldValue: true,
+      });
+    return { hidden, observer };
+  });
   const original = await test.step("export original graph", readDraft);
-  await test.step("select both nodes using Control", async () => {
+  expect(await hiddenNodes.evaluate(({ hidden }) => [...hidden])).toEqual([]);
+  expect(original.nodes.some((node) => "measured" in node)).toBe(false);
+  await test.step("select first node", async () => {
     await nodes.nth(0).click();
+    await expect(page.getByText(/선택 1개/)).toBeVisible();
+  });
+  await test.step("extend selection using Control", async () => {
     await nodes.nth(1).click({ modifiers: ["Control"] });
     await expect(page.getByText(/선택 2개/)).toBeVisible();
   });
+  expect(
+    await hiddenNodes.evaluate(({ hidden, observer }) => {
+      observer.disconnect();
+      return [...hidden];
+    }),
+  ).toEqual([]);
   await test.step("copy and paste internal wiring", async () => {
     await page.getByRole("button", { name: "선택 복사", exact: true }).click();
     await page.getByRole("button", { name: "붙여넣기", exact: true }).click();
