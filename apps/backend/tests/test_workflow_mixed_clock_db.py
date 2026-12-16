@@ -7,8 +7,9 @@ from uuid import UUID
 
 import psycopg
 import pytest
+from fastapi.testclient import TestClient
 from test_workflow_core import edge, node
-from test_workflow_db import IMAGE, OWNER, SCOPES
+from test_workflow_db import IMAGE, ISSUER, ORIGIN, OTHER, OWNER, ROOT, SCOPES
 from test_workflow_intraday_market import NOW, REFERENCE, price
 from test_workflow_mixed_preview import definitions, mixed_graph, policy
 from testcontainers.postgres import PostgresContainer
@@ -19,6 +20,8 @@ from autoaxe.domain.equity_price import SOURCE
 from autoaxe.domain.market import Candidate
 from autoaxe.domain.workflow_core import Graph
 from autoaxe.entrypoints import workflow_mixed_clock_cli as mixed_cli
+from autoaxe.entrypoints.api import create_app
+from autoaxe.entrypoints.auth import SESSION_COOKIE
 from autoaxe.entrypoints.market_poll_cli import SCOPES as POLL_SCOPES
 from autoaxe.infrastructure import workflow_group_sequence as group_sequence
 from autoaxe.infrastructure import workflow_market_ingress as ingress
@@ -27,7 +30,176 @@ from autoaxe.infrastructure import workflow_mixed_sequence as sequence
 from autoaxe.infrastructure import workflow_store as store
 from autoaxe.infrastructure.db_bootstrap import provision
 from autoaxe.infrastructure.market_store import ingest, set_permission
+from autoaxe.infrastructure.sessions import create_session
+from autoaxe.infrastructure.workflow_ingress_readiness import RECENT_SECONDS
 from autoaxe.infrastructure.workflow_mixed_preview import MixedPreviewInput, PinnedPolicy
+
+
+def assert_closed_mixed_http(
+    monkeypatch, *, app, dry, reader, admin, run, audits, final_generation
+):
+    """Exercise the actual authenticated, fixture-only HTTP surface in process."""
+    run_uri = ROOT + f"/dry-runs/{run}"
+    audit_uri = run_uri + "/mixed-sequence/"
+    live_uri = run_uri + "/live-view"
+    latest = audits[-1]
+
+    def get(client, path, code=200):
+        response = client.get(path)
+        assert response.status_code == code
+        assert response.headers["Cache-Control"] == "no-store"
+        body = response.json()
+        if code != 200:
+            reason = "strategy authority denied" if code == 401 else "strategy resource not found"
+            assert body == {
+                "error": {
+                    "code": f"HTTP_{code}",
+                    "message": reason,
+                    "reason": reason,
+                    "retryable": False,
+                    "request_id": response.headers["X-Request-ID"],
+                }
+            }
+        return body
+
+    def redacted_nodes(nodes):
+        assert nodes
+        for result in nodes.values():
+            assert result.keys() == {
+                "raw",
+                "effective",
+                "reason",
+                "input_refs",
+                "value",
+                "hits",
+                "selected_port",
+            }
+            assert result["value"] is None
+
+    with psycopg.connect(admin, dbname="autoaxe_app") as c:
+        c.execute(
+            "INSERT INTO identity.user_grants(subject_ref,role,scopes) "
+            "VALUES (%s,'strategy_editor',%s::jsonb)",
+            (OTHER, SCOPES.replace("]", ',"indicators:read"]')),
+        )
+    with psycopg.connect(app) as c:
+        expires = store.db_now(c) + timedelta(hours=1)
+        owner_sid, _ = create_session(c, OWNER, ISSUER, expires)
+        other_sid, _ = create_session(c, OTHER, ISSUER, expires)
+    with monkeypatch.context() as env:
+        for name, value in (
+            ("AUTOAXE_APP_RUNTIME_DSN", app),
+            ("AUTOAXE_DRY_RUN_RUNTIME_DSN", dry),
+            ("AUTOAXE_MARKET_READ_DSN", reader),
+            ("AUTOAXE_PUBLIC_ORIGIN", ORIGIN),
+            ("AUTOAXE_BFF_POOL_ENABLED", "false"),
+        ):
+            env.setenv(name, value)
+        with TestClient(create_app(), base_url=ORIGIN) as client:
+            get(client, audit_uri + latest.request_id, 401)
+            client.cookies.set(SESSION_COOKIE, other_sid)
+            get(client, audit_uri + latest.request_id, 401)
+            get(client, live_uri, 404)
+            client.cookies.set(SESSION_COOKIE, owner_sid)
+            for expected in audits:
+                body = get(client, audit_uri + expected.request_id)
+                assert body == expected.model_dump(mode="json")
+                assert body.keys() == {
+                    "mode",
+                    "execution_allowed",
+                    "run_id",
+                    "request_id",
+                    "ordinal",
+                    "as_of",
+                    "reason",
+                    "frame_hash",
+                    "result_hash",
+                    "source_quality_ok",
+                    "nodes",
+                    "paths",
+                }
+                assert body["execution_allowed"] is False
+                redacted_nodes(body["nodes"])
+                expected_paths = {()} if expected.reason == "clock" else {(), ("due-child",)}
+                assert {tuple(item["path"]) for item in body["paths"]} == expected_paths
+                if expected.reason == "clock":
+                    assert all(not item["input_refs"] for item in body["nodes"].values())
+                for item in body["paths"]:
+                    assert item.keys() == {
+                        "path",
+                        "workflow_id",
+                        "workflow_version",
+                        "approval_hash",
+                        "reset_epoch",
+                        "nodes",
+                        "edges",
+                    }
+                    redacted_nodes(item["nodes"])
+            get(client, audit_uri + "missing-fixture-result", 404)
+
+            view = get(client, live_uri)
+            assert view["mode"] == "DRY_RUN" and view["committed_enrolled"] is True
+            assert view["committed"] is None and view["committed_group"] is None
+            metadata = view["committed_mixed"]
+            assert metadata.keys() == {
+                "execution_allowed",
+                "status",
+                "ordinal",
+                "evaluated_at",
+                "request_id",
+                "frame_hash",
+                "frame_kind",
+                "checkpoint_ordinal",
+                "polls",
+                "poll_recent_seconds",
+                "refresh",
+            }
+            assert metadata["execution_allowed"] is False
+            assert metadata["status"] in {"managed", "waiting_clock_poll"}
+            assert metadata["ordinal"] == metadata["checkpoint_ordinal"] == latest.ordinal == 16
+            assert metadata["evaluated_at"] == latest.model_dump(mode="json")["as_of"]
+            assert metadata["request_id"] == latest.request_id
+            assert metadata["frame_hash"] == latest.frame_hash
+            assert metadata["frame_kind"] == "ready"
+            assert metadata["poll_recent_seconds"] == RECENT_SECONDS
+            assert [poll["kind"] for poll in metadata["polls"]] == ["clock", "event"]
+            assert all(
+                poll.keys() == {"kind", "checked_at", "result", "recent"}
+                for poll in metadata["polls"]
+            )
+            times = final_generation.model_dump(mode="json")
+            assert metadata["refresh"] == {
+                "execution_allowed": False,
+                "generation": final_generation.generation,
+                "parent_ordinal": 15,
+                "status": "applied",
+                "reason": "one_followup_evaluation",
+                "followup_ordinal": 16,
+                "created_at": times["created_at"],
+                "deadline_at": times["deadline_at"],
+                "target_count": 1,
+                "deadline_elapsed": False,
+            }
+
+            # Existing supported versioned grant setup, restricted only in this
+            # disposable test DB. A fresh valid session keeps workflows:read and
+            # can read fixture metadata, but cannot see the private Mixed view.
+            with psycopg.connect(admin, dbname="autoaxe_app") as c:
+                assert (
+                    c.execute(
+                        "UPDATE identity.user_grants SET scopes=%s::jsonb, "
+                        "auth_version=auth_version+1 WHERE subject_ref=%s",
+                        (SCOPES, OWNER),
+                    ).rowcount
+                    == 1
+                )
+            with psycopg.connect(app) as c:
+                narrowed_sid, _ = create_session(c, OWNER, ISSUER, expires)
+            client.cookies.set(SESSION_COOKIE, narrowed_sid)
+            get(client, audit_uri + latest.request_id, 401)
+            limited = get(client, live_uri)
+            assert limited["run_id"] == run and limited["committed_enrolled"] is True
+            assert limited["committed_mixed"] is None
 
 
 def nested_deadline(graph: Graph) -> tuple[Graph, Graph]:
@@ -1167,6 +1339,40 @@ def test_mixed_clock_order_preserves_checkpoint_and_fences_pending_refresh_pg17(
                 assert [audit(clock_first, row[0]) for row in closed[8:]] == (
                     verified + final_audits + [result, terminal]
                 )
+                with psycopg.connect(dry) as c:
+                    assert refresh.pending(c, clock_first) is None
+                    assert set(hits(c)) == set(saved_hits) | {(gen.generation, key) for key in keys}
+                    assert set(outcomes(c)) == terminal_outcomes | {
+                        (gen.generation, "applied", "one_followup_evaluation", 16)
+                    }
+
+                def poll_rows():
+                    with psycopg.connect(dry) as c:
+                        return c.execute(
+                            "SELECT kind,checked_at,result,continuity_since "
+                            "FROM workflow.committed_mixed_polls WHERE run_id=%s ORDER BY kind",
+                            (clock_first,),
+                        ).fetchall()
+
+                original_polls = poll_rows()
+                assert_closed_mixed_http(
+                    monkeypatch,
+                    app=app,
+                    dry=dry,
+                    reader=reader,
+                    admin=admin,
+                    run=clock_first,
+                    audits=(due_result, final_audits[-1], terminal),
+                    final_generation=gen,
+                )
+                assert rows(clock_first) == closed and poll_rows() == original_polls
+                assert (anchor(clock_first, 12), anchor(clock_first, 16)) == (later12, sealed16)
+                assert (
+                    witnesses() == originals
+                    and witnesses(queued) == recorded
+                    and witnesses(gen) == []
+                )
+                assert market_dispatch_state() == dispatch_final
                 with psycopg.connect(dry) as c:
                     assert refresh.pending(c, clock_first) is None
                     assert set(hits(c)) == set(saved_hits) | {(gen.generation, key) for key in keys}
