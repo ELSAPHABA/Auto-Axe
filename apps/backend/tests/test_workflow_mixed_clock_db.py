@@ -1686,6 +1686,232 @@ def test_mixed_clock_order_preserves_checkpoint_and_fences_pending_refresh_pg17(
                         assert set(outcomes(c)) == terminal_outcomes | {
                             (gen.generation, "applied", "one_followup_evaluation", 16)
                         }
+
+                    # The recovered high sample only seeded memory. Re-arm with a
+                    # real lower original, then cross on ANOTHER new complete cut.
+                    def newly_committed_quote(nvda, prior, ordinal, req_no):
+                        request_id = UUID(f"00000000-0000-0000-0000-{req_no:012}")
+                        prior_freshness = min(
+                            pair.current.source_event_at
+                            + timedelta(seconds=min(g.policy.max_age_seconds, PRICE_TTL))
+                            for g in prior.groups
+                            for pair in g.pairs.values()
+                        )
+                        quotes(nvda, "50.5", advance=pace)
+                        assert prior.as_of < simulated < prior_freshness
+                        with monkeypatch.context() as capture_id:
+                            capture_id.setattr(mixed_cli, "uuid4", lambda: request_id)
+                            assert evaluate(clock_first) == "evaluated"
+                        req, raw, digest, result_hash = rows(clock_first)[-1]
+                        assert req == f"mixed-event-{request_id}"
+                        cut = sequence.Frame.model_validate(raw)
+                        assert cut.ordinal == ordinal and cut.as_of == simulated
+                        assert cut.reason == "ready" and not cut.discontinuity
+                        assert cut.scalars == prior.scalars
+                        assert (
+                            not {
+                                "invalidate",
+                                "clock_ttl_proof",
+                                "refresh_generation",
+                                "pending_refresh",
+                                "witness_selection",
+                                "collection_origins",
+                            }
+                            & raw.keys()
+                        )
+                        for before, after in zip(prior.groups, cut.groups, strict=True):
+                            assert before.group_checksum == after.group_checksum
+                            assert before.policy.checksum() == after.policy.checksum()
+                            assert before.pairs.keys() == after.pairs.keys()
+                            for instrument, pair in before.pairs.items():
+                                fresh_pair = after.pairs[instrument]
+                                assert fresh_pair.baseline == pair.baseline
+                                assert (
+                                    fresh_pair.current.series_version
+                                    == pair.current.series_version + 1
+                                )
+                                assert (
+                                    fresh_pair.current.observation_id != pair.current.observation_id
+                                )
+                                assert (
+                                    fresh_pair.current.source_event_at
+                                    > pair.current.source_event_at
+                                )
+                        result = audit(clock_first, req)
+                        assert result and result.ordinal == ordinal and result.source_quality_ok
+                        assert not result.execution_allowed and not result.action_decisions
+                        assert (result.frame_hash, result.result_hash) == (digest, result_hash)
+                        return request_id, cut, result
+
+                    _, cut_low, low_read = newly_committed_quote("100", restored_frame, 19, 1119)
+                    assert (
+                        low_read.nodes["relative"].raw
+                        == low_read.nodes["relative"].effective
+                        == "FALSE"
+                    )
+                    low_paths = {item.path: item for item in low_read.paths}
+                    assert low_paths[("due-child",)].nodes["relative"].effective == "FALSE"
+                    assert all(
+                        low_read.nodes[n].effective != "TRUE"
+                        for n in ("latch", "parent-wait", "out")
+                    )
+                    with psycopg.connect(dry) as c:
+                        assert refresh.pending(c, clock_first) is None
+                        assert set(hits(c)) == set(saved_hits) | {
+                            (gen.generation, key) for key in keys
+                        }
+                    assert (
+                        rows(clock_first)[:18] == recovered_rows
+                        and anchor(clock_first, 19) == sealed16
+                    )
+                    assert market_dispatch_state() == dispatch_final
+
+                    high_id, crossing, high_read = newly_committed_quote("107", cut_low, 20, 1120)
+                    all_rows = rows(clock_first)
+                    assert len(all_rows) == 20 and all_rows[:18] == recovered_rows
+                    assert all_rows[18][0] == low_read.request_id
+                    rearm_refs = {
+                        pair.current.observation_id
+                        for g in crossing.groups
+                        for pair in g.pairs.values()
+                    }
+                    assert len(rearm_refs) == 2
+                    projected_paths = {item.path: item for item in high_read.paths}
+                    assert set(projected_paths) == set(low_paths) == {(), ("due-child",)}
+                    fresh_keys = set()
+                    for node_path, invocation in projected_paths.items():
+                        relative = invocation.nodes["relative"]
+                        assert relative.raw == relative.effective == "TRUE"
+                        assert rearm_refs <= set(relative.input_refs)
+                        fresh_keys.add(
+                            canonical_sha256(
+                                [
+                                    "mixed-refresh-hit-v1",
+                                    clock_first,
+                                    recovered.reset_epoch,
+                                    (*node_path, "relative"),
+                                    relative.input_refs,
+                                ]
+                            )
+                        )
+                    assert len(fresh_keys) == 2
+                    sealed_keys = set(saved_hits) | {(gen.generation, key) for key in keys}
+                    assert not fresh_keys & {key for _, key in sealed_keys}
+                    with psycopg.connect(dry) as c:
+                        queued4 = refresh.pending(c, clock_first)
+                        assert queued4 and (
+                            queued4.parent_ordinal,
+                            queued4.frame_hash,
+                            queued4.epoch,
+                        ) == (
+                            20,
+                            high_read.frame_hash,
+                            recovered.reset_epoch,
+                        )
+                        assert queued4.targets == (scalar,)
+                        assert queued4.generation == canonical_sha256(
+                            [
+                                "mixed-refresh-v1",
+                                clock_first,
+                                recovered.reset_epoch,
+                                high_read.frame_hash,
+                                sorted(fresh_keys),
+                                [scalar],
+                            ]
+                        )
+                        assert queued4.generation not in {
+                            fresh.generation,
+                            queued.generation,
+                            gen.generation,
+                        }
+                        assert set(hits(c)) == sealed_keys | {
+                            (queued4.generation, key) for key in fresh_keys
+                        }
+
+                    seal20 = anchor(clock_first, 20)
+                    assert seal20 is not None
+                    saved20, _ = seal20
+                    assert (saved20.ordinal, saved20.previous_ordinal, saved20.previous_hash) == (
+                        20,
+                        16,
+                        sealed16[1],
+                    )
+                    assert (saved20.frame_hash, saved20.result_hash) == (
+                        high_read.frame_hash,
+                        high_read.result_hash,
+                    )
+                    assert (saved20.last_ready_ordinal, saved20.last_ready_hash) == (
+                        20,
+                        high_read.frame_hash,
+                    )
+                    rebuilt_chain = sequence.chain_start(sealed16[1])
+                    for ordinal, (_, _, cut_hash, projection_hash) in enumerate(all_rows[16:], 17):
+                        rebuilt_chain = group_sequence.chain_next(
+                            rebuilt_chain, ordinal, cut_hash, projection_hash
+                        )
+                    assert saved20.segment_hash == rebuilt_chain
+                    with psycopg.connect(dry) as c, psycopg.connect(reader) as market:
+                        pinned, _ = store._run(c, OWNER, clock_first, digests[clock_first])
+                        now = ingress.market_snapshot(market)
+                        end_state, pooled, end_frame, last_ready = sequence.restore_anchor(
+                            c, market, pinned, saved20, auth, now
+                        )
+                        end_nodes, invocations = sequence.recover_anchor_projection(
+                            c, market, pinned, saved20, end_state, auth, now
+                        )
+                    assert end_frame == last_ready == crossing and not {5, 17} & pooled.keys()
+                    assert end_nodes == high_read.nodes
+                    assert (
+                        path_audit.build(
+                            graph, pinned_workflows, end_nodes, invocations, end_state.reset_epoch
+                        )
+                        == high_read.paths
+                    )
+                    latest_child = end_state.children["due-child"]
+                    assert latest_child == invocations[("due-child",)].state
+                    assert latest_child.run_id == child_state.run_id
+                    assert latest_child.reset_epoch == child_state.reset_epoch
+                    assert latest_child.evaluation_seq == child_state.evaluation_seq + 2 == 3
+                    assert (
+                        end_state.memory["latch"].hits == 1
+                        and end_state.memory["latch"].expires is None
+                    )
+                    short_config = next(n.config for n in child.nodes if n.node_id == "short")
+                    new_short = latest_child.memory["short"]
+                    assert new_short.hits == 1 and new_short.expires == crossing.as_of + timedelta(
+                        seconds=short_config.expires_seconds
+                    )
+                    assert end_state.memory["parent-wait"].since == crossing.as_of
+                    assert high_read.nodes["out"].effective != "TRUE"
+                    assert (
+                        not end_state.pending
+                        and not end_state.emitted
+                        and not end_state.action_activations
+                    )
+
+                    with monkeypatch.context() as duplicate:
+                        duplicate.setattr(mixed_cli, "uuid4", lambda: high_id)
+                        assert evaluate(clock_first) == "evaluated"
+                    assert evaluate(clock_first) == "idle"
+                    assert rows(clock_first) == all_rows and anchor(clock_first, 20) == seal20
+                    assert anchor(clock_first, 16) == sealed16
+                    assert market_dispatch_state() == dispatch_final
+                    assert witnesses() == originals and witnesses(queued) == recorded
+                    assert witnesses(gen) == witnesses(queued4) == []
+                    assert [audit(clock_first, row[0]) for row in all_rows[8:]] == (
+                        verified
+                        + final_audits
+                        + [result, terminal, audited_clock, observed, low_read, high_read]
+                    )
+                    assert audit(clock_first, clock_req) == due_result
+                    with psycopg.connect(dry) as c:
+                        assert refresh.pending(c, clock_first) == queued4
+                        assert set(hits(c)) == sealed_keys | {
+                            (queued4.generation, key) for key in fresh_keys
+                        }
+                        assert set(outcomes(c)) == terminal_outcomes | {
+                            (gen.generation, "applied", "one_followup_evaluation", 16)
+                        }
                 else:  # checkpoint_seal: independent authorized HTTP checks at #16.
 
                     def poll_rows():
@@ -1794,7 +2020,12 @@ def test_mixed_clock_order_preserves_checkpoint_and_fences_pending_refresh_pg17(
             ).fetchone() == (0,)
             assert c.execute(
                 "SELECT count(*) FROM workflow.committed_mixed_refresh"
-            ).fetchone() == (1 + int(scenario == "due") + 2 * int(seals),)
+            ).fetchone() == (
+                1
+                + int(scenario == "due")
+                + 2 * int(seals)
+                + int(scenario == "checkpoint_due_clock"),
+            )
         with psycopg.connect(writer) as c:
             assert c.execute("SELECT count(*) FROM ops.workflow_refresh_admissions").fetchone() == (
                 int(renewed) + 2 * int(seals),
