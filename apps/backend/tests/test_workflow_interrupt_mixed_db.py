@@ -1,15 +1,17 @@
 """Isolated PostgreSQL17 receipt integration; never pollute Group checkpoint fixtures."""
 
 import secrets
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from uuid import UUID
 
 import psycopg
 import pytest
 from fastapi.testclient import TestClient
 from psycopg import sql
+from psycopg.pq import TransactionStatus
 from test_workflow_core import edge, graph_data, node
 from test_workflow_db import IMAGE, ISSUER, ORIGIN, OWNER, ROOT, SCOPES
 from test_workflow_intraday_market import NOW, REFERENCE, group, price
@@ -35,8 +37,10 @@ from autoaxe.infrastructure.sessions import create_session
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize("writer_failure", [False, True], ids=["interrupt_only", "writer_failure"])
-def test_group_and_scalar_outbox_interrupt_fifo_pg17(monkeypatch, writer_failure):
+@pytest.mark.parametrize("scenario", ["interrupt_only", "writer_failure", "mode_precommit_close"])
+def test_group_and_scalar_outbox_interrupt_fifo_pg17(monkeypatch, scenario):
+    writer_failure = scenario != "interrupt_only"
+    close_mode = scenario == "mode_precommit_close"
     mixed_clock_once = cli.run_once
     monkeypatch.setenv("AUTOAXE_DISPOSABLE_DB", "true")
     monkeypatch.setenv("AUTOAXE_OWNER_SUBJECT_REF", OWNER)
@@ -224,16 +228,16 @@ def test_group_and_scalar_outbox_interrupt_fifo_pg17(monkeypatch, writer_failure
         serial_id = "mixed-original-serial-stop"
         serial = make_run(serial_id)
 
-        def fifo():
-            with psycopg.connect(dry) as c:
+        def fifo(mode=None):
+            with nullcontext(mode) if mode is not None else psycopg.connect(dry) as c:
                 return c.execute(
                     "SELECT ordinal,receipt,receipt_hash "
                     "FROM workflow.committed_interrupt_receipts WHERE run_id=%s ORDER BY ordinal",
                     (serial_id,),
                 ).fetchall()
 
-        def outcomes():
-            with psycopg.connect(dry) as c:
+        def outcomes(mode=None):
+            with nullcontext(mode) if mode is not None else psycopg.connect(dry) as c:
                 return c.execute(
                     "SELECT ordinal,outcome,outcome_hash "
                     "FROM workflow.committed_interrupt_receipt_outcomes "
@@ -241,8 +245,8 @@ def test_group_and_scalar_outbox_interrupt_fifo_pg17(monkeypatch, writer_failure
                     (serial_id,),
                 ).fetchall()
 
-        def journal():
-            with psycopg.connect(dry) as c:
+        def journal(mode=None):
+            with nullcontext(mode) if mode is not None else psycopg.connect(dry) as c:
                 return c.execute(
                     "SELECT ordinal,frame,frame_hash,result_hash "
                     "FROM workflow.committed_scalar_interrupt_history "
@@ -304,20 +308,53 @@ def test_group_and_scalar_outbox_interrupt_fifo_pg17(monkeypatch, writer_failure
             "dispatch_dsn": psycopg.conninfo.make_conninfo(writer, dbname=missing_db),
         }
 
-        def unavailable_poll(*, terminal=False):
-            trace = []
+        def unavailable_poll(*, terminal=False, before_mode_close=None):
+            trace, mode_handles, native_errors, commit_attempts = [], [], [], []
+            actual_connect = psycopg.connect
             actual_dispatch = cli.dispatch_connection
             actual_resolve, actual_ack = receipts.resolve, receipts.acknowledge
             actual_current, actual_ordinary = sequence.mixed.capture, sequence.replay_ordinary
+
+            class OwnedMode(psycopg.Connection):
+                def commit(self):
+                    commit_attempts.append(True)
+                    raise AssertionError("lost test Mode transaction requested COMMIT")
+
+            def connect(dsn, **kwargs):
+                if dsn != dry:
+                    return actual_connect(dsn, **kwargs)
+                conn = OwnedMode.connect(dsn, **kwargs)
+                mode_handles.append(conn)
+                return conn
 
             @contextmanager
             def observe_writer(dsn):
                 configured_db = psycopg.conninfo.conninfo_to_dict(dsn)["dbname"]
                 assert configured_db == missing_db
                 trace.append(("writer_requested", None))
-                with actual_dispatch(dsn) as connection:
-                    trace.append(("writer_opened", None))
-                    yield connection
+                try:
+                    with actual_dispatch(dsn) as connection:
+                        trace.append(("writer_opened", None))
+                        yield connection
+                except psycopg.OperationalError as original:
+                    if before_mode_close is not None:
+                        assert trace[-1] == ("writer_requested", None)
+                        (mode,) = mode_handles
+                        assert mode.info.dbname == "autoaxe_dry_run"
+                        assert mode.info.user == "autoaxe_dry_run_runtime"
+                        assert mode.info.port == int(opts["port"])
+                        assert mode.info.transaction_status == TransactionStatus.INTRANS
+                        before_mode_close(mode)
+                        # Close the owned driver in the existing savepoint,
+                        # before the caller can reach an outer COMMIT.
+                        mode.close()
+                        assert (
+                            mode.closed
+                            and mode.info.transaction_status != TransactionStatus.INTRANS
+                        )
+                        native_errors.append(original)
+                        trace.append(("mode_closed_before_commit", None))
+                    raise
 
             def observe_resolve(market, payload, seed, receipt, now):
                 trace.append(("resolve", receipt.ordinal))
@@ -336,6 +373,8 @@ def test_group_and_scalar_outbox_interrupt_fifo_pg17(monkeypatch, writer_failure
                 return actual_ordinary(*args, **kwargs)
 
             with monkeypatch.context() as probe:
+                if before_mode_close is not None:
+                    probe.setattr(cli, "psycopg", SimpleNamespace(connect=connect))
                 probe.setattr(cli, "dispatch_connection", observe_writer)
                 probe.setattr(receipts, "resolve", observe_resolve)
                 probe.setattr(receipts, "acknowledge", observe_outcome)
@@ -344,8 +383,14 @@ def test_group_and_scalar_outbox_interrupt_fifo_pg17(monkeypatch, writer_failure
                 if terminal:
                     assert mixed_clock_once(*serial, **unavailable) == "stopped"
                 else:
-                    with pytest.raises(psycopg.OperationalError, match=missing_db):
+                    with pytest.raises(psycopg.OperationalError, match=missing_db) as failure:
                         mixed_clock_once(*serial, **unavailable)
+                    if before_mode_close is not None:
+                        (original,) = native_errors
+                        assert failure.value is original and not commit_attempts
+                        assert not isinstance(
+                            original.__cause__, sequence.IndependentObservationRetained
+                        )
             return trace
 
         if writer_failure:
@@ -377,20 +422,9 @@ def test_group_and_scalar_outbox_interrupt_fifo_pg17(monkeypatch, writer_failure
                 assert canonical_sha256(enrolled) == digest
                 proof = interrupt.Enrollment.model_validate(enrolled)
                 assert receipts.bounds(mode, proof)[:2] == (2, 0)
-            request = UUID("00000000-0000-0000-0000-000000000119")
-            with monkeypatch.context() as fixed:
-                fixed.setattr(cli, "uuid4", lambda: request)
-                assert unavailable_poll() == [
-                    ("resolve", 1),
-                    ("mode_outcome", 1),
-                    ("resolve", 2),
-                    ("mode_outcome", 2),
-                    ("current", None),
-                    ("writer_requested", None),
-                ]
-                assert ordinary_state() == before and market_state() == market_before
-                assert fifo() == queued
-                saved_outcomes, saved_journal = outcomes(), journal()
+
+            def verified_prefix(conn=None):
+                saved_outcomes, saved_journal = outcomes(conn), journal(conn)
                 assert [row[0] for row in saved_outcomes] == [1, 2]
                 for (_, result, result_hash), (ordinal, _, receipt_hash) in zip(
                     saved_outcomes, queued, strict=True
@@ -410,7 +444,7 @@ def test_group_and_scalar_outbox_interrupt_fifo_pg17(monkeypatch, writer_failure
                 assert frame["coverage"] == "observed" and frame["receipt_hash"] == queued[1][2]
                 assert frame["groups"][0]["pairs"] == queued[1][1]["groups"][0]["pairs"]
                 assert canonical_sha256(frame) == frame_hash and len(projection_hash) == 64
-                with psycopg.connect(dry) as mode:
+                with nullcontext(conn) if conn is not None else psycopg.connect(dry) as mode:
                     assert receipts.bounds(mode, proof)[:2] == (2, 2)
                     receipts.verify_link(mode, interrupt.Frame.model_validate(frame))
                     assert mode.execute(
@@ -424,14 +458,63 @@ def test_group_and_scalar_outbox_interrupt_fifo_pg17(monkeypatch, writer_failure
                         (serial_id,),
                     ).fetchone() == (0,)
 
-                # Same cut, no new consumption. Normal evaluation can proceed
-                # only after the real configured writer is healthy again.
-                assert unavailable_poll() == [("current", None), ("writer_requested", None)]
+                return saved_outcomes, saved_journal
+
+            provisional = []
+
+            def not_consumed():
+                assert (fifo(), outcomes(), journal()) == (queued, [], prior_journal)
+                with psycopg.connect(dry) as fresh:
+                    assert receipts.bounds(fresh, proof)[:2] == (2, 0)
+
+            def verify_before_close(mode):
+                assert fifo(mode) == queued
+                provisional.append(verified_prefix(mode))
+                not_consumed()
+
+            request = UUID(
+                "00000000-0000-0000-0000-000000000120"
+                if close_mode
+                else "00000000-0000-0000-0000-000000000119"
+            )
+            with monkeypatch.context() as fixed:
+                fixed.setattr(cli, "uuid4", lambda: request)
+                trace = unavailable_poll(
+                    before_mode_close=verify_before_close if close_mode else None
+                )
+                expected = [
+                    ("resolve", 1),
+                    ("mode_outcome", 1),
+                    ("resolve", 2),
+                    ("mode_outcome", 2),
+                    ("current", None),
+                    ("writer_requested", None),
+                ]
+                if close_mode:
+                    expected.append(("mode_closed_before_commit", None))
+                assert trace == expected
                 assert ordinary_state() == before and market_state() == market_before
-                assert (fifo(), outcomes(), journal()) == (queued, saved_outcomes, saved_journal)
+                if close_mode:
+                    not_consumed()
+                else:
+                    # A still-healthy Mode committed; this exact failed retry
+                    # cannot advance the FIFO a second time.
+                    assert fifo() == queued
+                    saved_outcomes, saved_journal = verified_prefix()
+                    assert unavailable_poll() == [("current", None), ("writer_requested", None)]
+                    assert ordinary_state() == before and market_state() == market_before
+                    assert (fifo(), outcomes(), journal()) == (
+                        queued,
+                        saved_outcomes,
+                        saved_journal,
+                    )
                 assert mixed_clock_once(*serial, **ordinary_opts) == "evaluated"
+            if close_mode:
+                saved_outcomes, saved_journal = verified_prefix()
+                assert provisional == [(saved_outcomes, saved_journal)]
             healthy = ordinary_state()
             assert len(healthy[0]) == len(before[0]) + 1
+            assert all(row in healthy[0] for row in before[0])
             assert healthy[1] == before[1] and healthy[3:] == before[3:]
             assert (fifo(), outcomes(), journal()) == (queued, saved_outcomes, saved_journal)
             with psycopg.connect(dry) as mode:
