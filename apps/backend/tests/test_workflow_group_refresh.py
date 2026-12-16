@@ -404,3 +404,108 @@ def test_group_refresh_rejects_unapproved_transport(monkeypatch):
         for args in (clock_first, market_first):
             assert run_once(*args, evaluate=True) == "idle"
             assert len(rows(args[-1])) == 7
+
+        # A real deadline must still advance the Clock, but only the due
+        # latch expires when the old Group TTL lapse has a proven replacement.
+        raw = scoped_graph.model_dump(mode="json")
+        raw["workflow_id"] = "group-due-clock-order"
+        short_latch = next(n for n in raw["nodes"] if n["node_id"] == "latch").copy()
+        short_latch["node_id"] = "short"
+        short_latch["config"] = {"hits": 1, "expires_seconds": 11}
+        raw["nodes"].append(short_latch)
+        raw["edges"].append(
+            {"edge_id": "cross-short", "source_node_id": "cross", "target_node_id": "short"}
+        )
+        scoped_graph = Graph.model_validate(raw)
+        with psycopg.connect(app) as c:
+            store.save_definition(c, OWNER, scoped_graph, 0)
+        quotes("100", "50")
+        due_first, due_import = create_trial("due-clock-first", refresh_audit=False)
+        ordinary_first, ordinary_import = create_trial("due-ordinary-first", refresh_audit=False)
+        due_cases = ((due_first, due_import), (ordinary_first, ordinary_import))
+        simulated += timedelta(milliseconds=10)
+        for trial_args_item, _ in due_cases:
+            assert run_once(*trial_args_item) == "clocked"
+        quotes("100", "50")
+        for trial_args_item, _ in due_cases:
+            assert run_once(*trial_args_item, evaluate=True) == "evaluated"
+        quotes("103", "51.5")
+        for trial_args_item, _ in due_cases:
+            assert run_once(*trial_args_item, evaluate=True) == "evaluated"
+        prefix = {trial[-1]: rows(trial[-1]) for trial, _ in due_cases}
+        sealed = {trial[-1]: old_anchor(trial[-1]) for trial, _ in due_cases}
+        assert all(len(history) == 4 for history in prefix.values())
+        assert all(a is not None for a in sealed.values())
+        simulated += timedelta(seconds=10)
+        quotes("103", "51.5")  # exactly 11 seconds after the original attainment
+        assert run_once(*ordinary_first, evaluate=True) == "evaluated"
+        assert run_once(*due_first) == "clocked"
+        history = rows(due_first[-1])
+        request, raw_clock, _, result_hash = history[-1]
+        recorded = lookup(due_first[-1], due_import, request)
+        assert recorded and recorded.reason == "clock"
+        assert recorded.nodes["short"].reason == "group_clock_latch_expired"
+        assert recorded.nodes["latch"].reason == "clock_only"
+        assert raw_clock["pairs"] == {} and "invalidate" not in raw_clock
+        evidence = raw_clock["clock_ttl_proof"]
+        assert evidence["schema_version"] == 1
+        assert evidence["prior_ordinal"] == 4
+        assert evidence["prior_frame_hash"] == prefix[due_first[-1]][-1][2]
+        assert evidence["pairs"] == rows(ordinary_first[-1])[-1][1]["pairs"]
+        before_clock = sequence.Frame.model_validate(prefix[due_first[-1]][-1][1])
+        proof_frame = sequence.Frame.model_validate(raw_clock)
+        proof = proof_frame.clock_ttl_proof
+        assert proof is not None
+        key, pair = next(iter(proof.pairs.items()))
+        wrong_original = pair.current.model_copy(update={"observation_id": "not-the-original"})
+        forged_pairs = {**proof.pairs, key: pair.model_copy(update={"current": wrong_original})}
+        wrong_proof = proof_frame.model_copy(
+            update={"clock_ttl_proof": proof.model_copy(update={"pairs": forged_pairs})}
+        )
+        payload = store.Imported(graph=scoped_graph, groups=(definition,))
+        with psycopg.connect(reader) as m:
+            assert sequence.quiet_group_ttl_replacement(
+                ((before_clock.pairs, forged_pairs, before_clock.policy),), simulated
+            )
+            with pytest.raises(store.Conflict, match="group original reference changed"):
+                sequence.resolve_clock_ttl_proof(
+                    m,
+                    payload,
+                    definition,
+                    wrong_proof,
+                    before_clock,
+                    sequence.bindings(m, definition),
+                    simulated,
+                )
+        assert recorded.result_hash == result_hash and not recorded.execution_allowed
+        assert all(not n.input_refs and n.effective != "TRUE" for n in recorded.nodes.values())
+        simulated += timedelta(milliseconds=10)
+        assert run_once(*due_first) == "idle"  # fresh Clock request, same immutable replacement
+        assert rows(due_first[-1]) == history
+        assert run_once(*due_first, evaluate=True) == "evaluated"
+        assert run_once(*ordinary_first, evaluate=True) == "idle"
+        for trial, imported in due_cases:
+            name = trial[-1]
+            journal = rows(name)
+            assert journal[:4] == prefix[name] and old_anchor(name) == sealed[name]
+            after = lookup(name, imported, journal[-1][0])
+            assert after and after.nodes["cross"].effective == "UNKNOWN"
+            assert after.nodes["short"].hits == 0 and after.nodes["latch"].hits == 1
+        quotes("100", "50")
+        for trial, _ in due_cases:
+            assert run_once(*trial, evaluate=True) == "evaluated"
+        quotes("104", "52")
+        for trial, imported in due_cases:
+            assert run_once(*trial, evaluate=True) == "evaluated"
+            name = trial[-1]
+            final = lookup(name, imported, rows(name)[-1][0])
+            assert final and final.nodes["latch"].hits == 2 and final.nodes["short"].hits == 1
+            assert not final.execution_allowed
+        with psycopg.connect(dry) as c:
+            sealed_after_clock = sequence.read_anchor(c, due_first[-1], 8)
+            assert sealed_after_clock and sealed_after_clock[0].ordinal == 8
+        simulated += timedelta(milliseconds=10)
+        assert run_once(*due_first, evaluate=True) == "idle"  # restore segment containing proof
+        assert lookup(due_first[-1], due_import, request) == recorded
+        with psycopg.connect(writer) as c:
+            assert c.execute("SELECT count(*) FROM ops.jobs").fetchone() == (0,)

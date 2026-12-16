@@ -5,6 +5,13 @@
 - 저장소에 기본 한도를 두지 않는다. 새 작업에 명시된 한도가 없으면 사용자에게 숫자를 확인한 뒤 위임한다. 전담 오케스트레이터도 총 한도에 포함하며, 과거 기록의 인원은 자동 승계하지 않는다. 모델·역할·실패 대응·독립 검증 규칙은 [AGENTS.md](../AGENTS.md#dot-에이전트-작업-절차-사용자-승인-2026-12-16)에 따른다.
 - 최신 [문서 변경 및 검증 기록](AGENT-WORKFLOW-2026-12-16.md)은 이전 세션의 인원 관련 지시보다 우선한다. 이전 기술적 범위와 실제 결과는 그대로다.
 
+## LATEST DEVELOPMENT — Phase 3 Session 101 (2026-12-16 KST)
+
+- The owner authorized the next session and selected a maximum of five Dot subagents, including one Astra 6.3 Persistent orchestrator, for this task only. Astra 6.3 Max ordinary workers; four actually used. Dot built-ins only, no Work/Codex; do not inherit this cap. [Session 101 commands, decisions, results and resumable next steps](phases/phase-03/2026-12-16-101.md).
+- Baseline local and GitHub `main` both 490294f38887d0b96e8171f4c3fd7556fcff9598. Exact baseline GitHub #228 verification is separate from this candidate. Review exact current ref and Actions before claiming publication or hosted success. No timeout extension or new platform-specific exclusion.
+- P3.3/P3.4, narrow managed committed Group only: around a genuine same-session latch deadline, a versioned detached proof of complete fresh contiguous replacement allows the Clock to expire just the due latch. No new price is admitted by Clock; old hard stored flags/hashes remain. Proof-only references are validated on exact replay and bounded sealed-segment restore; later failed proof conditions remain conservative, and the ordinary lane owns new price evaluation. Older strict readers cannot decode proof-bearing frames; no rollout/DB/API change was authorized.
+- Dedicated disposable PG17 Mixed validation now covers quiet Clock-first vs ordinary-first through a sealed checkpoint and a real pending-generation hard Clock with one rejection. No Mixed due/timer, Action, nested, transport or cross-session behavior was changed by Session 101. Follow the session log for exact local results and next candidate. Phase 3 remains IN_PROGRESS; DRY_RUN intent-only, LIVE OFF; Phase 2 VALIDATION_PENDING/R15 OPEN, Direct default and Pool NO-GO.
+
 ## LATEST DEVELOPMENT — Phase 3 Session 100 (2026-12-16 KST)
 
 - Approved task-scoped maximum of four Dot subagents including an Astra 6.3 Persistent orchestrator; Astra 6.3 Max ordinary workers. No Work/Codex. This approval does not carry over. [Session 100 repro, implementation, verification and exact next work](phases/phase-03/2026-12-16-100.md).

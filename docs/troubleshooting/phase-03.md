@@ -1,5 +1,11 @@
 # Phase 3 트러블슈팅
 
+## TS-03-99 — Session 101 due Group Clock and unrelated latch state
+
+- Reproduced in disposable PG17: when a short latch became due at exactly 11 seconds and fresh contiguous Group originals were available, the old Group Clock issued a hard input invalidation and also erased an unrelated latch's retained hit. The Session 100 quiet rule correctly could not skip a real deadline, but the fallback conflated the deadline with input invalidation.
+- The managed single-Group lane can now record versioned proof for this narrow case. It checks the exact prior ready frame and captured original refs; the Clock does not evaluate the replacement. A later poll may idle while those exact refs are still current and there is no new deadline/pending Refresh; inconclusive input, pending, or a second due transition before a new ready frame retain the conservative path. Immutable historical hard flags and checkpoints are not rewritten.
+- [Session 101 commands, timing and compatibility](../../.ai-context/phases/phase-03/2026-12-16-101.md). This is not a fix for older 10s reader/5s writer timing incidents or authorization for rollout with pre-Session 101 binaries; there is no provider or LIVE status change.
+
 ## TS-03-98 — Session 100 Clock ordering / Group Refresh original-age fence
 
 - Clock-first bug: time-only managed path interpreted elapsed old Group TTL as full invalidation even though a complete, newly available, contiguous, immutable replacement was ready. It could clear genuine latch evidence before ordinary evaluation. RED Mixed scripted case 1 fail/11 pass; actual PG17 Group anchored comparison also returned clocked instead of idle. An existing due or hard Clock continues to emit its original frame; no marker/schema/hash reinterpretation.

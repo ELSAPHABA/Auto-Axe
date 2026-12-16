@@ -3,7 +3,7 @@
 from collections.abc import Iterable
 from datetime import datetime, timedelta
 from decimal import Decimal, localcontext
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from psycopg import Connection
 from psycopg.types.json import Jsonb
@@ -56,6 +56,15 @@ class SpeedPrior(Model):
     pairs: dict[Id, PairRef]
 
 
+class ClockTTLProof(Model):
+    """Versioned, reference-only evidence; never an evaluated market input."""
+
+    schema_version: Literal[1]
+    prior_ordinal: Annotated[int, Field(strict=True, ge=1, lt=MAX_FRAMES)]
+    prior_frame_hash: Hash
+    pairs: Annotated[dict[Id, PairRef], Field(min_length=1, max_length=100)]
+
+
 class Frame(Model):
     run_id: Id
     request_id: Id
@@ -71,6 +80,7 @@ class Frame(Model):
         default=None, exclude_if=lambda value: value is None
     )
     speed_prior: SpeedPrior | None = Field(default=None, exclude_if=lambda v: v is None)
+    clock_ttl_proof: ClockTTLProof | None = Field(default=None, exclude_if=lambda v: v is None)
     refresh_generation: Hash | None = Field(default=None, exclude_if=lambda v: v is None)
     refresh_reason: (
         Literal["unsupported_group_transport", "deadline", "clock_or_input_discontinuity"] | None
@@ -152,6 +162,50 @@ def quiet_group_ttl_replacement(
                     return False
                 expired = True
     return expired
+
+
+def supports_group_ttl_replacement(payload: store.Imported) -> bool:
+    # Only always-defined ordinary averages and member conditions qualify.
+    return all(
+        not isinstance(n, GroupNode) or n.config.metric == "GROUP_AVG_RETURN"
+        for n in payload.graph.nodes
+    )
+
+
+def check_clock_ttl_shape(frame: Frame) -> None:
+    if frame.clock_ttl_proof is not None and (
+        frame.reason != "clock"
+        or frame.invalidate is not None
+        or frame.discontinuity is not None
+        or frame.pairs
+        or frame.speed_prior is not None
+        or frame.refresh_generation is not None
+        or frame.refresh_reason is not None
+    ):
+        raise store.Conflict("invalid group clock TTL proof shape")
+
+
+def check_clock_ttl_binding(payload: store.Imported, frame: Frame, previous: Frame | None) -> None:
+    check_clock_ttl_shape(frame)
+    proof = frame.clock_ttl_proof
+    if proof is not None and (
+        previous is None
+        or previous.reason != "ready"
+        or previous.ordinal != proof.prior_ordinal
+        or previous.ordinal != frame.ordinal - 1
+        or proof.prior_frame_hash != canonical_sha256(previous.model_dump(mode="json"))
+        or previous.run_id != frame.run_id
+        or previous.approval_hash != frame.approval_hash
+        or previous.group_checksum != frame.group_checksum
+        or previous.permissions != frame.permissions
+        or previous.policy.checksum() != frame.policy.checksum()
+        or previous.policy.as_of >= frame.policy.as_of
+        or not supports_group_ttl_replacement(payload)
+        or not quiet_group_ttl_replacement(
+            ((previous.pairs, proof.pairs, previous.policy),), frame.policy.as_of
+        )
+    ):
+        raise store.Conflict("group clock TTL proof binding")
 
 
 def definition(payload: store.Imported) -> StockGroup:
@@ -288,6 +342,7 @@ def resolve(
     info: dict[str, dict[str, Any]],
     now: datetime,
 ) -> CommittedGroupSnapshot | None:
+    check_clock_ttl_shape(frame)
     if frame.permissions != {i: v["permission_version"] for i, v in info.items()}:
         raise PermissionDenied("group source permission version changed")
     at = frame.policy.as_of
@@ -399,16 +454,50 @@ def resolve(
     return snapshot
 
 
+def resolve_clock_ttl_proof(
+    market: Connection[Any],
+    payload: store.Imported,
+    group: StockGroup,
+    frame: Frame,
+    previous: Frame | None,
+    info: dict[str, dict[str, Any]],
+    now: datetime,
+) -> None:
+    check_clock_ttl_binding(payload, frame, previous)
+    proof = frame.clock_ttl_proof
+    if proof is not None:
+        check_policy(payload, group, frame.policy)
+        if frame.approval_hash != payload.graph.approval_hash():
+            raise store.Conflict("group clock TTL proof graph binding")
+        # Re-check the immutable candidate at Clock as_of, not the live
+        # head or collector-health table. Only admission checks live state.
+        candidate = frame.model_copy(
+            update={"reason": "ready", "pairs": proof.pairs, "clock_ttl_proof": None}
+        )
+        if resolve(market, group, candidate, info, now) is None:
+            raise store.Conflict("group clock TTL proof originals unavailable")
+
+
 def step(
     payload: store.Imported,
     group: StockGroup,
     state: RunState,
     frame: Frame,
     snapshot: CommittedGroupSnapshot | None,
+    *,
+    previous: Frame | None = None,
 ) -> tuple[RunState, GroupSequenceResult]:
     check_policy(payload, group, frame.policy)
     if frame.approval_hash != payload.graph.approval_hash() or frame.run_id != state.run_id:
         raise store.Conflict("group frame graph binding mismatch")
+    check_clock_ttl_binding(payload, frame, previous)
+    if frame.clock_ttl_proof is not None and (
+        previous is None
+        or (state.evaluation_seq, state.evaluation_at) != (previous.ordinal, previous.policy.as_of)
+        or boundary(payload.graph, state, frame.policy.as_of) != (False, True, False)
+        or not clock.needed(payload.graph, state, frame.policy.as_of, invalidate=False)
+    ):
+        raise store.Conflict("group clock TTL proof requires a same-session latch deadline")
     digest = canonical_sha256(frame.model_dump(mode="json"))
     if (frame.refresh_generation is None) != (frame.refresh_reason is None) or (
         frame.refresh_generation
@@ -486,6 +575,7 @@ def chain_next(chain: str, ordinal: int, frame_hash: str, result_hash: str) -> s
 
 def checked_frame(row: tuple[Any, ...], run_id: str, auth_version: int) -> Frame:
     frame = Frame.model_validate(row[4])
+    check_clock_ttl_shape(frame)
     if row[2] != auth_version:
         raise PermissionDenied("group sequence authority changed")
     if (
@@ -558,11 +648,26 @@ def restore_anchor(
     last_ready = previous[0].last_ready_ordinal if previous else None
     last_ready_hash = previous[0].last_ready_hash if previous else None
     rows = history_rows(mode, anchor.run_id, anchor.previous_ordinal, anchor.ordinal)
+    preceding: Frame | None = None
+    proof_priors: set[int] = set()
     for row in rows:
         frame = checked_frame(row, anchor.run_id, auth_version)
+        if frame.clock_ttl_proof is not None:
+            if preceding is None and previous is not None:
+                # The proof can start a segment, immediately after a ready
+                # frame that sealed the preceding checkpoint.
+                prior_row = history_rows(
+                    mode, anchor.run_id, anchor.previous_ordinal - 1, anchor.previous_ordinal
+                )[0]
+                if prior_row[5:7] != (previous[0].frame_hash, previous[0].result_hash):
+                    raise store.Conflict("group clock TTL proof previous checkpoint binding")
+                preceding = checked_frame(prior_row, anchor.run_id, auth_version)
+            resolve_clock_ttl_proof(market, payload, group, frame, preceding, info, now)
+            proof_priors.add(frame.clock_ttl_proof.prior_ordinal)
         if frame.pairs:
             last_ready, last_ready_hash = frame.ordinal, row[5]
         chain = chain_next(chain, row[0], row[5], row[6])
+        preceding = frame
     if (
         chain != anchor.segment_hash
         or (rows[-1][5], rows[-1][6]) != (anchor.frame_hash, anchor.result_hash)
@@ -578,7 +683,9 @@ def restore_anchor(
         raise store.Conflict("group checkpoint reference capacity")
     pool: checkpoint.Pool = {}
     ready_frame = None
-    for ordinal in sorted(ordinals | {anchor.ordinal} | ({last_ready} if last_ready else set())):
+    for ordinal in sorted(
+        ordinals | proof_priors | {anchor.ordinal} | ({last_ready} if last_ready else set())
+    ):
         row = history_rows(mode, anchor.run_id, ordinal - 1, ordinal)[0]
         origin = checked_frame(row, anchor.run_id, auth_version)
         check_policy(payload, group, origin.policy)
@@ -729,8 +836,9 @@ def replay(
     rows = history_rows(mode, run_id, previous_ordinal, end)
     for row in rows:
         frame = checked_frame(row, run_id, auth_version)
+        resolve_clock_ttl_proof(market, payload, group, frame, previous, info, now)
         snapshot = resolve(market, group, frame, info, now)
-        state, result = step(payload, group, state, frame, snapshot)
+        state, result = step(payload, group, state, frame, snapshot, previous=previous)
         previous_result = result
         if (result.frame_hash, result.result_hash) != (row[5], row[6]):
             raise store.Conflict("group sequence replay mismatch")
@@ -808,6 +916,7 @@ def replay(
         pairs = {}
     invalidate = False
     discontinuity = False
+    clock_ttl_proof: ClockTTLProof | None = None
     if last_ready and pairs:
         discontinuity = any(
             new.baseline != last_ready.pairs[i].baseline
@@ -836,21 +945,34 @@ def replay(
             and clock_recent
             and generation is None
             and last_ready is not None
-            and previous == last_ready
             and not discontinuity
-            # Only the always-defined ordinary metric and member conditions
-            # qualify here; specialized or nullable metrics retain the fence.
-            and all(
-                not isinstance(n, GroupNode) or n.config.metric == "GROUP_AVG_RETURN"
-                for n in payload.graph.nodes
-            )
-            and boundary(payload.graph, state, now)[1]
-            and not clock.needed(payload.graph, state, now, invalidate=False)
-            and quiet_group_ttl_replacement(((last_ready.pairs, pairs, last_ready.policy),), now)
+            and supports_group_ttl_replacement(payload)
+            and boundary(payload.graph, state, now) == (False, True, False)
         ):
-            # The market lane owns this proven replacement. An idle clock
-            # records no frame and cannot clear or advance any condition.
-            return None
+            due = clock.needed(payload.graph, state, now, invalidate=False)
+            if previous == last_ready and quiet_group_ttl_replacement(
+                ((last_ready.pairs, pairs, last_ready.policy),), now
+            ):
+                if not due:
+                    # The market lane owns this proven replacement.
+                    return None
+                clock_ttl_proof = ClockTTLProof(
+                    schema_version=1,
+                    prior_ordinal=last_ready.ordinal,
+                    prior_frame_hash=canonical_sha256(last_ready.model_dump(mode="json")),
+                    pairs=pairs,
+                )
+                invalidate = False
+            elif (
+                not due
+                and previous is not None
+                and previous.clock_ttl_proof is not None
+                and previous.clock_ttl_proof.prior_ordinal == last_ready.ordinal
+                and previous.clock_ttl_proof.pairs == pairs
+            ):
+                # An already verified proof can wait for the market lane
+                # only while that exact still-fresh candidate remains current.
+                return None
         if not clock.needed(payload.graph, state, now, invalidate=invalidate):
             return None
         pairs = {}
@@ -892,6 +1014,7 @@ def replay(
         reason="clock" if clock_only else "ready" if pairs else "unknown",
         invalidate=True if clock_only and invalidate else None,
         discontinuity=True if not clock_only and pairs and discontinuity else None,
+        clock_ttl_proof=clock_ttl_proof,
         refresh_generation=generation.generation if automatic and generation else None,
         refresh_reason=(
             "deadline"
@@ -906,9 +1029,11 @@ def replay(
     )
     if speed_required(payload, group) and not discontinuity:
         frame = attach_speed(frame, previous)
+    # Admission already verified these refs against the latest/head and
+    # original payloads in this Market snapshot. Replay re-dereferences them.
     snapshot = resolve(market, group, frame, info, now)
     before = state
-    state, result = step(payload, group, state, frame, snapshot)
+    state, result = step(payload, group, state, frame, snapshot, previous=previous)
     mode.execute(
         """INSERT INTO workflow.committed_group_history
            (run_id,request_id,ordinal,auth_version,as_of,frame,frame_hash,result_hash)

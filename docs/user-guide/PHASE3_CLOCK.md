@@ -314,6 +314,7 @@ apps/backend/.venv/Scripts/python.exe -m pytest apps/backend/tests/test_workflow
 - 기존 0047 worker/API 버전 일치 필요. group-sequence 최초 평가 이후 `python -m autoaxe.entrypoints.workflow_group_clock_cli <run_id> --once` 또는 `--interval 5`로 명시 실행. 기존 APP_RUNTIME/DRY_RUN_RUNTIME/MARKET_READ DSN 및 configured owner 환경변수 사용. clocked/idle/stopped 결과.
 - Clock은 새 관측을 평가하지 않는다. 마지막 pair의 현재 유효성/identity 상실 시 group/member/latch continuity를 무효화하고, latch deadline 및 정규장 reset을 처리한다. history의 clock frame은 pairs={}이고 execution_allowed=false. 기존 GroupPolicy reference_at은 변경하지 않는다. source 권한/원본 검증 실패 시 중단; 수동 원장 변경 금지.
 - Session 100의 제한된 예외: 관리형 Clock이 최근에 정상 동작했고 마지막 원장이 ready이며, 같은 활성 세션에서 이전 그룹 원본의 TTL만 만료된 경우, 모든 만료 원본의 신선한 연속 교체(버전 +1, 새 원본 ID, 고정 기준가·권한·매핑·달력 불변, 이전 평가 때는 아직 조회 불가(가용·저장 시각 중 늦은 값 기준), 고정 TTL·skew 충족)가 증명되고 처리해야 할 시간 만료나 대기 Refresh가 없으면 Clock은 프레임을 만들지 않는다. 그룹에서는 평균 수익률과 구성원 조건으로 한정한다. 다음 일반 평가가 새 관측을 받아 상태 연속성을 판단하며 Clock이 조건을 갱신하거나 달성을 추가하지 않는다.
+- Session 101의 제한된 추가 동작: 단일 그룹(평균 수익률·구성원 조건)에서는 같은 활성 장의 실제 래치 만료와 검증된 연속 시세 교체가 겹쳐도, 만료된 래치만 정리한다. Clock은 교체 시세 자체를 평가하지 않고 증거 참조만 남긴다. 다음 일반 평가 전에 동일한 시세가 여전히 유효하고 추가 만료나 대기 Refresh가 없다면 새 Clock 요청은 idle이 될 수 있다. 근거가 달라지거나 약해지면 기존 차단을 유지한다. Mixed의 실제 만료, Action, 장 경계, LIVE 동작에는 적용되지 않는다.
 - 자동 기동/heartbeat/readiness 및 market evaluation worker/UI는 아직 미지원. 실제 provider 호출/주문 실행 없음.
 
 ## 관리형 그룹 자동 평가 (Session 25)
