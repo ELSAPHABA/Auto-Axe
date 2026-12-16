@@ -1,11 +1,14 @@
 import { expect, test } from "vitest";
 import type { Graph, GraphNode } from "./strategy-api";
 import {
+  alignSelection,
   captureSelection,
+  draftNodePosition,
   pasteSelection,
   removeSelection,
   replaceConfig,
 } from "./strategy-draft-edit";
+import { sameDefinition } from "./strategy-paths";
 
 const n = (node_id: string, node_type: GraphNode["node_type"], config = {}) =>
   ({ node_id, node_type, config, node_schema_version: 1 }) as GraphNode;
@@ -50,6 +53,93 @@ const graph: Graph = {
     c: { x: 50, y: 60 },
   },
 };
+
+test("alignment uses only selected minima and changes only the requested coordinate", () => {
+  const original: Graph = {
+    ...graph,
+    presentation: {
+      a: { x: 10, y: 70 },
+      b: { x: 30, y: 40 },
+      c: { x: -90, y: -80 },
+    },
+  };
+  const left = alignSelection(original, ["b", "missing", "a", "b"], "x");
+  const top = alignSelection(original, ["b", "a"], "y");
+  expect(left.presentation).toEqual({
+    a: { x: 10, y: 70 },
+    b: { x: 10, y: 40 },
+    c: { x: -90, y: -80 },
+  });
+  expect(top.presentation).toEqual({
+    a: { x: 10, y: 40 },
+    b: { x: 30, y: 40 },
+    c: { x: -90, y: -80 },
+  });
+  expect(left.presentation?.["a"]).toBe(original.presentation?.["a"]);
+  expect(left.presentation?.["c"]).toBe(original.presentation?.["c"]);
+  expect(left.nodes).toBe(original.nodes);
+  expect(left.edges).toBe(original.edges);
+  expect(sameDefinition(left, original)).toBe(true);
+  expect(sameDefinition(top, original)).toBe(true);
+  expect(original.presentation?.["b"]).toEqual({ x: 30, y: 40 });
+  expect(alignSelection(left, ["a", "b"], "x")).toBe(left);
+  expect(alignSelection(top, ["b", "a"], "y")).toBe(top);
+});
+
+test("canvas and clipboard fallbacks align without materializing unmoved coordinates", () => {
+  const original: Graph = { ...graph, presentation: { c: { x: -9, y: -8 } } };
+  expect(draftNodePosition(original.presentation, "b", 1)).toEqual({
+    x: 180,
+    y: 50,
+  });
+  expect(captureSelection(original, ["b"]).presentation).toEqual({
+    b: { x: 180, y: 50 },
+  });
+  expect(alignSelection(original, ["a", "b"], "y")).toBe(original);
+  expect(alignSelection(original, ["a", "b"], "x").presentation).toEqual({
+    b: { x: 0, y: 50 },
+    c: { x: -9, y: -8 },
+  });
+  expect(alignSelection(original, [], "x")).toBe(original);
+  expect(alignSelection(original, ["b", "b", "missing"], "x")).toBe(original);
+});
+
+test("alignment leaves the whole edit unchanged when a selected coordinate is not finite", () => {
+  const original: Graph = {
+    ...graph,
+    presentation: {
+      ...graph.presentation,
+      b: { x: 30, y: Number.POSITIVE_INFINITY },
+    },
+  };
+  expect(alignSelection(original, ["a", "b"], "x")).toBe(original);
+  expect(alignSelection(original, ["a", "b"], "y")).toBe(original);
+});
+
+test("alignment leaves ambiguous imported selections untouched", () => {
+  const ambiguous: Graph = {
+    ...graph,
+    nodes: [...graph.nodes, graph.nodes[0]!],
+  };
+  expect(alignSelection(ambiguous, ["a", "b"], "x")).toBe(ambiguous);
+});
+
+test("alignment materializes valid map keys as own coordinates", () => {
+  const original: Graph = {
+    ...graph,
+    nodes: [n("constructor", "indicator"), n("__proto__", "condition_result")],
+    edges: [],
+    presentation: {},
+  };
+  const aligned = alignSelection(original, ["constructor", "__proto__"], "x");
+  expect(draftNodePosition(original.presentation, "constructor", 0)).toEqual({
+    x: 0,
+    y: 50,
+  });
+  expect(Object.keys(aligned.presentation ?? {})).toEqual(["__proto__"]);
+  expect(aligned.presentation?.["__proto__"]).toEqual({ x: 0, y: 50 });
+  expect(Object.getPrototypeOf(aligned.presentation)).toBe(Object.prototype);
+});
 
 test("copy and paste remap only internal edges and preserve pins without editing the source", () => {
   const selected = captureSelection(graph, ["a", "b"]);

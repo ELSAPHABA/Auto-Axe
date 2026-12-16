@@ -56,7 +56,9 @@ import {
   assertAggregateResult,
 } from "./strategy-group-editor";
 import {
+  alignSelection,
   captureSelection,
+  draftNodePosition,
   pasteSelection,
   removeSelection,
   replaceConfig,
@@ -1179,6 +1181,11 @@ export function WorkflowsPage() {
     edit(removeSelection(draft, ids, edgeIds));
     pick(null);
   }
+  function alignNodes(axis: "x" | "y") {
+    if (busy || dragBefore.current) return;
+    const next = alignSelection(draft, selectedIds, axis);
+    if (next !== draft) edit(next);
+  }
   function copyNodes() {
     if (selectedIds.length) setClipboard(captureSelection(draft, selectedIds));
   }
@@ -1456,7 +1463,7 @@ export function WorkflowsPage() {
         type: "workflow",
         measured: measured.get(n.node_id),
         selected: selectedIds.includes(n.node_id),
-        position: draft.presentation?.[n.node_id] ?? { x: i * 180, y: 50 },
+        position: draftNodePosition(draft.presentation, n.node_id, i),
         data: {
           title: n.node_id.slice(0, 12),
           kind: n.node_type,
@@ -1700,6 +1707,18 @@ export function WorkflowsPage() {
             onClick={() => removeNodes(selectedIds)}
           >
             노드 삭제
+          </button>
+          <button
+            disabled={busy || selectedIds.length < 2}
+            onClick={() => alignNodes("x")}
+          >
+            왼쪽 정렬
+          </button>
+          <button
+            disabled={busy || selectedIds.length < 2}
+            onClick={() => alignNodes("y")}
+          >
+            위쪽 정렬
           </button>
           <button disabled={!selectedIds.length} onClick={copyNodes}>
             선택 복사

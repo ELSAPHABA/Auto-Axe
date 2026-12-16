@@ -652,3 +652,9 @@
 - Existing venue: local clone/import and the persisted server draft registry are separate. No starter picker existed; both routed and actual authenticated predecessor builds reached a prior draft, then could not find the picker within the existing assertion window. No OS-specific condition found.
 - Confirm only when replacing the editor. Cancel keeps dirty input and undo state. Accept binds a new synthetic version 1 and drops inherited saved/draft/run state; ordinary owner reads and session last-seen bookkeeping do not imply strategy writes. Actual database comparison found no workflow/draft/reference/mode/source/grant change.
 - Test-only fixes: scoped locators to actual registered-draft and start labels, and made the route fixture's mutable contents a const collection per lint. No timing/workaround or server/API change. See [Session 128](../../.ai-context/phases/phase-03/2026-12-17-128.md).
+
+## TS-03-129 — Explicit alignment vs. drag snapping
+
+- The predecessor could snap drags but did not expose either alignment control. Both routed and actual signed prior builds reached a selected saved graph before the existing button assertion failed. No Windows application fault was identified.
+- The geometry-only fix uses selected min x/y, including normal canvas fallback when no position is stored, not the grid or any unselected coordinate. While busy or dragging, for fewer than two, or for invalid or already aligned input, the request does not consume undo history. Alignment does not distribute spacing; two axes can cause overlapping nodes.
+- Actual signed owner and registered draft checks confirmed reopened original positions, unchanged canonical approval hash and no write/activation. See [Session 129](../../.ai-context/phases/phase-03/2026-12-17-129.md).

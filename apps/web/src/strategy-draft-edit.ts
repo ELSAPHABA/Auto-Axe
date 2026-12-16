@@ -2,6 +2,56 @@ import type { Graph, GraphNode, GraphEdge } from "./strategy-api";
 import { connectionIssue } from "./strategy-connections";
 
 type Position = { x: number; y: number };
+
+export function draftNodePosition(
+  presentation: Graph["presentation"],
+  id: string,
+  index: number,
+): Position {
+  const saved =
+    presentation && Object.hasOwn(presentation, id)
+      ? presentation[id]
+      : undefined;
+  return saved ?? { x: index * 180, y: 50 };
+}
+
+export function alignSelection(
+  graph: Graph,
+  ids: readonly string[],
+  axis: "x" | "y",
+): Graph {
+  const chosen = new Set(ids);
+  if (chosen.size < 2) return graph;
+
+  const selected = new Map<string, Position>();
+  let anchor = Infinity;
+  for (const [index, { node_id }] of graph.nodes.entries()) {
+    if (!chosen.has(node_id)) continue;
+    const position = draftNodePosition(graph.presentation, node_id, index);
+    if (
+      selected.has(node_id) ||
+      !Number.isFinite(position.x) ||
+      !Number.isFinite(position.y)
+    )
+      return graph;
+    selected.set(node_id, position);
+    anchor = Math.min(anchor, position[axis]);
+  }
+  if (selected.size < 2) return graph;
+
+  const moved: [string, Position][] = [];
+  for (const [id, position] of selected)
+    if (position[axis] !== anchor)
+      moved.push([id, { ...position, [axis]: anchor }]);
+
+  return moved.length
+    ? {
+        ...graph,
+        presentation: { ...graph.presentation, ...Object.fromEntries(moved) },
+      }
+    : graph;
+}
+
 export type DraftSelection = {
   nodes: GraphNode[];
   edges: GraphEdge[];
@@ -22,10 +72,11 @@ export function captureSelection(
     presentation: Object.fromEntries(
       nodes.map((n) => [
         n.node_id,
-        graph.presentation?.[n.node_id] ?? {
-          x: graph.nodes.indexOf(n) * 180,
-          y: 50,
-        },
+        draftNodePosition(
+          graph.presentation,
+          n.node_id,
+          graph.nodes.indexOf(n),
+        ),
       ]),
     ),
   });

@@ -16,6 +16,7 @@ const {
   archivedIngress,
   statefulEditor,
   templateAcceptance,
+  alignmentAcceptance,
 } = JSON.parse(readFileSync(0, "utf8"));
 if (!/^https:\/\/127\.0\.0\.1:\d+$/.test(origin))
   throw Error("fixture origin required");
@@ -44,7 +45,130 @@ try {
       ? route.continue()
       : route.abort(),
   );
-  if (templateAcceptance) {
+  if (alignmentAcceptance) {
+    const { registered, saved, runId } = alignmentAcceptance;
+    const apiWrites = [];
+    page.on("request", (request) => {
+      if (
+        request.url().startsWith(origin + "/api/") &&
+        !["GET", "HEAD"].includes(request.method())
+      )
+        apiWrites.push(request.method());
+    });
+    await page.setViewportSize({ width: 1440, height: 1100 });
+    await page.goto(origin + "/workflows");
+    const name = page.getByLabel("Workflow 이름", { exact: true });
+    const run = page.getByLabel("실행 ID", { exact: true });
+    const json = page.getByLabel("Workflow JSON 가져오기 / 내보내기");
+    const undo = page.getByRole("button", { name: "실행 취소", exact: true });
+    const redo = page.getByRole("button", { name: "다시 실행", exact: true });
+    const left = page.getByRole("button", { name: "왼쪽 정렬", exact: true });
+    const top = page.getByRole("button", { name: "위쪽 정렬", exact: true });
+    const node = (id) =>
+      page.locator('.react-flow__node[data-id="' + id + '"]');
+    const selection = page.getByText(/선택 2개$/);
+    const registeredMark = page.getByText(
+      "등록 초안 " + registered.draft_id + " · r1 · 실행 불허",
+      { exact: true },
+    );
+    async function exportGraph() {
+      await page
+        .getByRole("button", { name: "JSON 내보내기", exact: true })
+        .click();
+      return JSON.parse(await json.inputValue());
+    }
+    await page
+      .getByRole("button", { name: saved.name + " v1 · " + runId, exact: true })
+      .click();
+    await expect(run).toHaveValue(runId);
+    await expect(name).toHaveValue(saved.name);
+    expect(await exportGraph()).toEqual(saved);
+    const start = page.getByRole("button", {
+      name: "합성 실행 시작",
+      exact: true,
+    });
+    const stop = page.getByRole("button", { name: "Stop", exact: true });
+    const startWasDisabled = await start.isDisabled();
+    await expect(stop).toBeDisabled();
+    await expect(left).toBeVisible();
+    await expect(top).toBeVisible();
+    await expect(left).toBeDisabled();
+    await expect(top).toBeDisabled();
+    await page
+      .getByRole("checkbox", { name: "격자 스냅", exact: true })
+      .check();
+
+    async function align(axis, base, action) {
+      await expect(undo).toBeDisabled();
+      // Select in the opposite order to the anchored minimum; the unselected
+      // latch also has a smaller coordinate and must not be used as the anchor.
+      await node("out").click();
+      await expect(action).toBeDisabled();
+      await node("nested").click({ modifiers: ["Control"] });
+      await expect(selection).toBeVisible();
+      await expect(action).toBeEnabled();
+      const positions = {
+        ...base.presentation,
+        out: {
+          ...base.presentation.out,
+          [axis]: base.presentation.nested[axis],
+        },
+      };
+      const expected = { ...base, presentation: positions };
+      await action.click();
+      await expect(selection).toBeVisible();
+      expect(await exportGraph()).toEqual(expected);
+      if (await action.isEnabled()) {
+        await action.click();
+        expect(await exportGraph()).toEqual(expected);
+      }
+      await undo.click();
+      await expect(undo).toBeDisabled();
+      expect(await exportGraph()).toEqual(base);
+      await redo.click();
+      await expect(redo).toBeDisabled();
+      const result = await exportGraph();
+      expect(result).toEqual(expected);
+      return result;
+    }
+    const savedMove = await align("x", saved, left);
+    await expect(run).toHaveValue(runId);
+    await expect(stop).toBeDisabled();
+    expect(await start.isDisabled()).toBe(startWasDisabled);
+
+    const registry = page.getByRole("region", { name: "서버 초안 및 참조" });
+    await registry.getByRole("button", { name: "서버 초안 조회" }).click();
+    await registry
+      .getByRole("button", { name: "초안 열기", exact: true })
+      .click();
+    await expect(registeredMark).toBeVisible();
+    expect(await exportGraph()).toEqual(registered.definition);
+    const draftMove = await align("y", registered.definition, top);
+    await expect(registeredMark).toBeVisible();
+    await expect(run).toHaveValue("");
+
+    // Reopening the signed registry reads loses only the local presentation.
+    await registry.getByRole("button", { name: "서버 초안 조회" }).click();
+    await registry
+      .getByRole("button", { name: "초안 열기", exact: true })
+      .click();
+    await expect
+      .poll(async () => (await exportGraph()).presentation)
+      .toEqual(registered.definition.presentation);
+    expect(await exportGraph()).toEqual(registered.definition);
+    await page
+      .getByRole("button", { name: saved.name + " v1 · " + runId, exact: true })
+      .click();
+    await expect(run).toHaveValue(runId);
+    expect(await exportGraph()).toEqual(saved);
+    expect(apiWrites).toEqual([]);
+    console.log(
+      JSON.stringify({
+        result: "Real browser local workflow alignment passed",
+        graphs: [savedMove, draftMove],
+      }),
+    );
+  } else if (templateAcceptance) {
     const { registered, saved } = templateAcceptance;
     const writes = [];
     page.on("request", (r) => {

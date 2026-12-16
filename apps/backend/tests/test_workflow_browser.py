@@ -170,11 +170,7 @@ def assert_retained_history_browser(monkeypatch, tmp_path, *, app, dry, reader, 
             assert f"Real browser archived {lane} monitor passed" in result.stdout
 
 
-@pytest.mark.integration
-@pytest.mark.skipif(
-    os.getenv("AUTOAXE_PHASE3_BROWSER") != "1", reason="explicit local browser opt-in"
-)
-def test_real_workflow_templates_remain_local_over_https(monkeypatch, tmp_path):
+def run_local_workflow_browser(monkeypatch, tmp_path, *, alignment):
     root = Path(__file__).resolve().parents[3]
     web = root / "apps/web"
     monkeypatch.setenv("AUTOAXE_DISPOSABLE_DB", "true")
@@ -206,24 +202,29 @@ def test_real_workflow_templates_remain_local_over_https(monkeypatch, tmp_path):
                 (OWNER, SCOPES.replace("]", ',"indicators:read"]')),
             )
         child = child_graph()
-        graph = Graph.model_validate(
-            {
-                **child.model_dump(mode="json"),
-                "workflow_id": "existing-template-fixture",
-                "name": "Existing saved fixture",
-                "nodes": [
-                    node(
-                        "nested",
-                        "workflow_condition",
-                        workflow_id=child.workflow_id,
-                        workflow_version=child.workflow_version,
-                        approval_hash=child.approval_hash(),
-                    ),
-                    node("out", "condition_result"),
-                ],
-                "edges": [edge("nested", "out")],
-            }
+        nested = node(
+            "nested",
+            "workflow_condition",
+            workflow_id=child.workflow_id,
+            workflow_version=child.workflow_version,
+            approval_hash=child.approval_hash(),
         )
+        raw = {
+            **child.model_dump(mode="json"),
+            "workflow_id": "existing-template-fixture",
+            "name": "Existing saved fixture",
+            "nodes": [nested, node("out", "condition_result")],
+            "edges": [edge("nested", "out")],
+        }
+        if alignment:
+            raw["nodes"].append(node("unselected", "latch", hits=1, expires_seconds=60))
+            raw["edges"] = [edge("nested", "unselected"), edge("unselected", "out")]
+            raw["presentation"] = {
+                "nested": {"x": 249, "y": 217},
+                "out": {"x": 503, "y": 329},
+                "unselected": {"x": 42, "y": 73},
+            }
+        graph = Graph.model_validate(raw)
         registered = graph.model_copy(
             update={"workflow_version": 2, "name": "Existing registered fixture"}
         )
@@ -233,6 +234,21 @@ def test_real_workflow_templates_remain_local_over_https(monkeypatch, tmp_path):
             draft = drafts.save(c, OWNER, "existing-template-draft", 0, 1, registered)
             assert draft.revision == 1 and not draft.execution_allowed
             sid, csrf = create_session(c, OWNER, ISSUER, datetime.now(UTC) + timedelta(hours=1))
+
+        run_id = "existing-alignment-run" if alignment else None
+        if run_id:
+            # Import and durably stop the fixture; the browser only inspects this run.
+            with psycopg.connect(app) as c:
+                payload = store.reserve_run(
+                    c, OWNER, run_id, graph.workflow_id, 1, graph.approval_hash()
+                )
+            with psycopg.connect(dsn("autoaxe_dry_run")) as mode:
+                store.import_run(mode, OWNER, run_id, payload)
+            with psycopg.connect(app) as c:
+                store.acknowledge_run(c, OWNER, run_id, payload)
+                digest = store.check_import(c, OWNER, run_id)
+            with psycopg.connect(dsn("autoaxe_dry_run")) as mode:
+                assert store.stop_run(mode, OWNER, run_id, digest).stopped
 
         def state():
             tables = {
@@ -252,6 +268,7 @@ def test_real_workflow_templates_remain_local_over_https(monkeypatch, tmp_path):
                 ),
                 "autoaxe_dry_run": (
                     "workflow.runs",
+                    "workflow.stop_audit",
                     "workflow.evaluations",
                     "workflow.event_inbox",
                     "workflow.clock_schedules",
@@ -286,7 +303,8 @@ def test_real_workflow_templates_remain_local_over_https(monkeypatch, tmp_path):
         before = state()
         assert len(before["control.workflow_references"]) == 1
         assert len(before["control.workflow_draft_child_refs"]) == 1
-        assert not before["workflow.runs"] and not before["ops.jobs"]
+        assert len(before["workflow.runs"]) == len(before["workflow.stop_audit"]) == int(alignment)
+        assert not before["workflow.intents"] and not before["ops.jobs"]
         with fixture_https(monkeypatch, tmp_path, web / "dist") as (origin, spki):
             result = subprocess.run(
                 ["node", "tests/strategy-real.mjs"],
@@ -297,9 +315,10 @@ def test_real_workflow_templates_remain_local_over_https(monkeypatch, tmp_path):
                         "sid": sid,
                         "csrf": csrf,
                         "spki": spki,
-                        "templateAcceptance": {
+                        ("alignmentAcceptance" if alignment else "templateAcceptance"): {
                             "registered": draft.model_dump(mode="json"),
                             "saved": graph.model_dump(mode="json"),
+                            "runId": run_id,
                         },
                     }
                 ),
@@ -311,15 +330,41 @@ def test_real_workflow_templates_remain_local_over_https(monkeypatch, tmp_path):
             )
             assert result.returncode == 0, (result.stderr or "")[:3000]
             data = json.loads(result.stdout)
-        assert data["result"] == "Real browser local workflow templates passed"
-        graphs = [Graph.model_validate(item) for item in data["templates"]]
-        assert len(graphs) == len({g.workflow_id for g in graphs}) == 3
-        assert all(g.workflow_id not in {graph.workflow_id, child.workflow_id} for g in graphs)
-        assert all(
-            g.workflow_version == 1 and g.mode == "DRY_RUN" and g.fixture_only for g in graphs
-        )
-        assert all(not any(n.node_type == "intent" for n in g.nodes) for g in graphs)
         assert state() == before
+    return data, graph, registered, child
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(
+    os.getenv("AUTOAXE_PHASE3_BROWSER") != "1", reason="explicit local browser opt-in"
+)
+def test_real_workflow_templates_remain_local_over_https(monkeypatch, tmp_path):
+    data, graph, _, child = run_local_workflow_browser(monkeypatch, tmp_path, alignment=False)
+    assert data["result"] == "Real browser local workflow templates passed"
+    graphs = [Graph.model_validate(item) for item in data["templates"]]
+    assert len(graphs) == len({g.workflow_id for g in graphs}) == 3
+    assert all(g.workflow_id not in {graph.workflow_id, child.workflow_id} for g in graphs)
+    assert all(g.workflow_version == 1 and g.mode == "DRY_RUN" and g.fixture_only for g in graphs)
+    assert all(not any(n.node_type == "intent" for n in g.nodes) for g in graphs)
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(
+    os.getenv("AUTOAXE_PHASE3_BROWSER") != "1", reason="explicit local browser opt-in"
+)
+def test_real_workflow_alignment_remains_local_over_https(monkeypatch, tmp_path):
+    data, saved, registered, _ = run_local_workflow_browser(monkeypatch, tmp_path, alignment=True)
+    assert data["result"] == "Real browser local workflow alignment passed"
+    graphs = [Graph.model_validate(item) for item in data["graphs"]]
+    for graph, original, axis in zip(graphs, (saved, registered), ("x", "y"), strict=True):
+        assert graph.approval_hash() == original.approval_hash()
+        assert graph.model_dump(mode="json", exclude={"presentation"}) == original.model_dump(
+            mode="json", exclude={"presentation"}
+        )
+        expected = original.model_dump(mode="json")["presentation"]
+        expected["out"][axis] = expected["nested"][axis]
+        assert graph.presentation != original.presentation
+        assert graph.model_dump(mode="json")["presentation"] == expected
 
 
 @pytest.mark.integration

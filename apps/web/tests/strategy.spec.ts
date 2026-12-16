@@ -416,6 +416,194 @@ test("multi-selection copies internal wiring, deletes atomically and undoes move
   });
 });
 
+test("selected-node alignment edits only presentation and remains undoable", async ({
+  page,
+}) => {
+  const first = "first";
+  const second = "second";
+  const out = "unselected";
+  const graph: Graph = {
+    schema_version: 2,
+    workflow_id: "align-root",
+    workflow_version: 1,
+    name: "정렬 고정 정의",
+    mode: "DRY_RUN",
+    fixture_only: true,
+    priority: 50,
+    reset_policy: {
+      business_days: 1,
+      calendar_id: "XNYS",
+      calendar_version: "fixture-1",
+      timezone: "America/New_York",
+    },
+    nodes: [
+      {
+        node_type: "indicator",
+        node_id: first,
+        node_schema_version: 1,
+        config: {
+          series_id: "fixture-signal",
+          unit: "index",
+          freshness_seconds: 60,
+          threshold: "10",
+          operator: "GTE",
+          trigger: "level",
+        },
+      },
+      {
+        node_type: "latch",
+        node_id: second,
+        node_schema_version: 1,
+        config: { hits: 2, expires_seconds: 60 },
+      },
+      {
+        node_type: "condition_result",
+        node_id: out,
+        node_schema_version: 1,
+        config: {},
+      },
+    ],
+    edges: [
+      {
+        edge_id: "first-second",
+        source_node_id: first,
+        source_port: "result",
+        target_node_id: second,
+        target_port: "condition",
+      },
+      {
+        edge_id: "second-out",
+        source_node_id: second,
+        source_port: "result",
+        target_node_id: out,
+        target_port: "condition",
+      },
+    ],
+    presentation: {
+      [first]: { x: 31, y: 217 },
+      [second]: { x: 347, y: 101 },
+      [out]: { x: -103, y: -71 },
+    },
+  };
+  const approval = "a".repeat(64);
+  const mutations: string[] = [];
+  await page.setViewportSize({ width: 1440, height: 1100 });
+  await page.addInitScript(() => {
+    Object.defineProperty(window, "EventSource", { value: undefined });
+  });
+  await page.route("**/api/v1/auth/session", (route) =>
+    route.fulfill({ status: 401, json: {} }),
+  );
+  await page.route("**/api/v1/strategy/**", (route) => {
+    const request = route.request();
+    if (request.method() !== "GET") {
+      mutations.push(request.method() + " " + new URL(request.url()).pathname);
+      return route.fulfill({ status: 409, json: {} });
+    }
+    return route.fulfill({
+      json: {
+        data: new URL(request.url()).pathname.endsWith("/workflows")
+          ? [{ data: graph, approval_hash: approval }]
+          : [],
+        next_cursor: null,
+      },
+    });
+  });
+  await page.goto("/workflows");
+  await page
+    .getByRole("button", { name: graph.name + " v1", exact: true })
+    .click();
+  const pinned = page.getByText("고정 버전 v1 · " + approval, { exact: true });
+  await expect(pinned).toBeVisible();
+  const firstNode = page.locator('.react-flow__node[data-id="first"]');
+  const secondNode = page.locator('.react-flow__node[data-id="second"]');
+  async function selectPair() {
+    await firstNode.click();
+    await secondNode.click({ modifiers: ["Control"] });
+    await expect(page.getByText(/선택 2개/)).toBeVisible();
+  }
+  async function exported(): Promise<Graph> {
+    await page
+      .getByRole("button", { name: "JSON 내보내기", exact: true })
+      .click();
+    return JSON.parse(
+      await page.getByLabel("Workflow JSON 가져오기 / 내보내기").inputValue(),
+    ) as Graph;
+  }
+  const left = page.getByRole("button", { name: "왼쪽 정렬", exact: true });
+  const top = page.getByRole("button", { name: "위쪽 정렬", exact: true });
+  const undo = page.getByRole("button", { name: "실행 취소", exact: true });
+  const redo = page.getByRole("button", { name: "다시 실행", exact: true });
+  const before = await exported();
+  expect(before).toEqual(graph);
+  await selectPair();
+  await expect(left).toBeVisible();
+  await expect(top).toBeEnabled();
+
+  // Alignment uses the selected graph coordinates even with drag snapping on.
+  await page.getByLabel("격자 스냅", { exact: true }).check();
+  await left.click();
+  const alignedLeft = {
+    ...graph,
+    presentation: { ...graph.presentation, [second]: { x: 31, y: 101 } },
+  };
+  expect(await exported()).toEqual(alignedLeft);
+  await expect(page.getByText(/선택 2개/)).toBeVisible();
+  await expect
+    .poll(async () => {
+      const [a, b] = await Promise.all([
+        firstNode.boundingBox(),
+        secondNode.boundingBox(),
+      ]);
+      return a && b ? Math.abs(a.x - b.x) : Number.POSITIVE_INFINITY;
+    })
+    .toBeLessThan(1);
+  await left.click(); // Already aligned: must not push another history entry.
+  await undo.click();
+  expect(await exported()).toEqual(before);
+  await expect(undo).toBeDisabled();
+  await redo.click();
+  expect(await exported()).toEqual(alignedLeft);
+
+  // Undo an unrelated edit so a redo exists while the pair is aligned.
+  await page.getByLabel("Workflow 이름").fill("임시 이름");
+  await undo.click();
+  expect(await exported()).toEqual(alignedLeft);
+  await expect(redo).toBeEnabled();
+  await selectPair();
+  await left.click();
+  await expect(redo).toBeEnabled();
+  await undo.click();
+
+  await selectPair();
+  await top.click();
+  expect(await exported()).toEqual({
+    ...graph,
+    presentation: { ...graph.presentation, [first]: { x: 31, y: 101 } },
+  });
+  await expect
+    .poll(async () => {
+      const [a, b] = await Promise.all([
+        firstNode.boundingBox(),
+        secondNode.boundingBox(),
+      ]);
+      return a && b ? Math.abs(a.y - b.y) : Number.POSITIVE_INFINITY;
+    })
+    .toBeLessThan(1);
+  await expect(page.getByText(/선택 2개/)).toBeVisible();
+  await expect(pinned).toBeVisible();
+  await undo.click();
+  expect(await exported()).toEqual(before);
+  await expect(undo).toBeDisabled();
+  await expect(left).toBeDisabled();
+  await expect(top).toBeDisabled();
+  await firstNode.click();
+  await expect(page.getByText(/선택 1개/)).toBeVisible();
+  await expect(left).toBeDisabled();
+  await expect(top).toBeDisabled();
+  expect(mutations).toEqual([]);
+});
+
 test("group editing validates weights, reorders members and rejects stale aggregate responses", async ({
   page,
 }) => {
