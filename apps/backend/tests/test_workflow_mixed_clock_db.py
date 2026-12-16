@@ -249,12 +249,17 @@ def nested_deadline(graph: Graph) -> tuple[Graph, Graph]:
         "checkpoint_expiry",
         "checkpoint_due_clock",
         "checkpoint_mode_deadline",
+        "checkpoint_competing_deadlines",
     ],
 )
 def test_mixed_clock_order_preserves_checkpoint_and_fences_pending_refresh_pg17(
     monkeypatch, scenario
 ):
-    recross_checkpoint = scenario in {"checkpoint_due_clock", "checkpoint_mode_deadline"}
+    competing_cutoffs = scenario == "checkpoint_competing_deadlines"
+    recross_checkpoint = competing_cutoffs or scenario in {
+        "checkpoint_due_clock",
+        "checkpoint_mode_deadline",
+    }
     seals = scenario == "checkpoint_seal" or recross_checkpoint
     checkpointed = seals or scenario == "checkpoint_expiry"
     due, renewed = scenario != "quiet", scenario in {"renewed", "merge_expiry"} or checkpointed
@@ -1900,6 +1905,26 @@ def test_mixed_clock_order_preserves_checkpoint_and_fences_pending_refresh_pg17(
                     assert market_dispatch_state() == dispatch_final
                     assert witnesses() == originals and witnesses(queued) == recorded
                     assert witnesses(gen) == witnesses(queued4) == []
+
+                    # Only the active replay observes the persisted Mode time.
+                    # Worker admission timestamps and Market time stay separate.
+                    original_replay, original_now = sequence.replay, store.db_now
+                    exact_mode_reads = 0
+
+                    def replay_at_deadline(mode, *args, **kwargs):
+                        assert mode.info.dbname == "autoaxe_dry_run"
+
+                        def exact_mode_now(c):
+                            nonlocal exact_mode_reads
+                            if c is not mode:
+                                return original_now(c)
+                            exact_mode_reads += 1
+                            return queued4.deadline_at
+
+                        with monkeypatch.context() as exact_clock:
+                            exact_clock.setattr(store, "db_now", exact_mode_now)
+                            return original_replay(mode, *args, **kwargs)
+
                     if scenario == "checkpoint_mode_deadline":
                         # Refresh only the existing Clock poll while Market is
                         # still sealed at #20. An idle poll cannot consume G4.
@@ -1947,21 +1972,6 @@ def test_mixed_clock_order_preserves_checkpoint_and_fences_pending_refresh_pg17(
                             assert store.db_now(c) < queued4.deadline_at
                             assert mixed_readiness.clock_recent(c, clock_first, queued4.deadline_at)
                             assert set(outcomes(c)) == admitted_by_20
-
-                        # Scope the injected timestamp only to the real replay
-                        # on this Mode connection. CLI/poll admission, Market
-                        # time and App/Market roles all stay untouched.
-                        original_replay, original_now = sequence.replay, store.db_now
-
-                        def replay_at_deadline(mode, *args, **kwargs):
-                            assert mode.info.dbname == "autoaxe_dry_run"
-
-                            def exact_mode_now(c):
-                                return queued4.deadline_at if c is mode else original_now(c)
-
-                            with monkeypatch.context() as exact_clock:
-                                exact_clock.setattr(store, "db_now", exact_mode_now)
-                                return original_replay(mode, *args, **kwargs)
 
                         at_deadline_id = UUID("00000000-0000-0000-0000-000000000114")
                         with monkeypatch.context() as cutoff:
@@ -2053,9 +2063,34 @@ def test_mixed_clock_order_preserves_checkpoint_and_fences_pending_refresh_pg17(
                                 (queued4.generation, "rejected", "deadline", 21)
                             }
                     else:
-                        # The new pinned child's expiry is earlier than the
-                        # prior Group freshness bounds. No timer or Mode DB time
-                        # is manufactured, and pre-cut ordinary dispatch is not run.
+                        # Refresh real Clock recency at the same cut without
+                        # allowing an ordinary poll to consume the generation.
+                        if competing_cutoffs:
+                            assert task(clock_first) == "idle"
+                            assert rows(clock_first) == all_rows and witnesses(queued4) == []
+
+                        def cut_poll(worker, request_id=None):
+                            reads_before = exact_mode_reads
+                            with monkeypatch.context() as cutoff:
+                                if competing_cutoffs:
+                                    cutoff.setattr(sequence, "replay", replay_at_deadline)
+                                if request_id is not None:
+                                    cutoff.setattr(mixed_cli, "uuid4", lambda: request_id)
+                                status = worker(clock_first)
+                            if competing_cutoffs:
+                                assert exact_mode_reads > reads_before
+                            return status
+
+                        def real_poll(c, kind, status):
+                            checked_at, result = c.execute(
+                                "SELECT checked_at,result FROM workflow.committed_mixed_polls "
+                                "WHERE run_id=%s AND kind=%s",
+                                (clock_first, kind),
+                            ).fetchone()
+                            assert queued4.created_at <= checked_at < queued4.deadline_at
+                            assert result == status
+
+                        # The new pinned child expires before Group freshness.
                         expiry20 = latest_child.memory["short"].expires
                         assert expiry20 is not None and crossing.as_of < expiry20
                         assert expiry20 < min(
@@ -2084,13 +2119,32 @@ def test_mixed_clock_order_preserves_checkpoint_and_fences_pending_refresh_pg17(
                             assert advanced[sid][1] > old[sid][1]
                             assert advanced[sid][2] != old[sid][2]
                         assert sequence.ordinary_clock_ttl_predecessor(crossing)
-                        assert evaluate(clock_first) == "waiting_clock_poll"
+                        earlier_outcomes = terminal_outcomes | {
+                            (gen.generation, "applied", "one_followup_evaluation", 16)
+                        }
+                        if competing_cutoffs:
+                            assert exact_input.authority_hash == crossing.authority_hash
+                            assert {
+                                exact_input.as_of - p.current.source_event_at
+                                for g in exact_input.groups
+                                for p in g.pairs.values()
+                            } == {timedelta(milliseconds=100)}
+                            with psycopg.connect(dry) as c:
+                                assert mixed_readiness.clock_recent(
+                                    c, clock_first, queued4.deadline_at
+                                )
+                        assert cut_poll(evaluate) == "waiting_clock_poll"
                         assert rows(clock_first) == all_rows
+                        if competing_cutoffs:
+                            with psycopg.connect(dry) as c:
+                                real_poll(c, "event", "waiting_clock_poll")
+                                assert refresh.pending(c, clock_first) == queued4
+                                assert set(outcomes(c)) == earlier_outcomes
+                            assert market_dispatch_state() == dispatch_final
 
-                        clock_id21 = UUID("00000000-0000-0000-0000-000000000113")
-                        with monkeypatch.context() as exact_clock:
-                            exact_clock.setattr(mixed_cli, "uuid4", lambda: clock_id21)
-                            assert task(clock_first) == "clocked"
+                        suffix = "115" if competing_cutoffs else "113"
+                        clock_id21 = UUID(f"00000000-0000-0000-0000-000000000{suffix}")
+                        assert cut_poll(task, clock_id21) == "clocked"
                         clocked = rows(clock_first)
                         assert len(clocked) == 21 and clocked[:20] == all_rows
                         clock_req21, clock_raw21, clock_hash21, clock_result21 = clocked[-1]
@@ -2103,14 +2157,21 @@ def test_mixed_clock_order_preserves_checkpoint_and_fences_pending_refresh_pg17(
                         assert frame21.invalidate is None and frame21.clock_ttl_proof is None
                         assert frame21.pending_refresh is None
                         assert frame21.witness_hash is None and frame21.refresh_generation is None
-                        assert evaluate(clock_first) == "idle"
+                        assert cut_poll(evaluate) == "idle"
                         with psycopg.connect(dry) as c:
                             assert refresh.pending(c, clock_first) == queued4
                             assert store.db_now(c) < queued4.deadline_at
+                            if competing_cutoffs:
+                                real_poll(c, "clock", "clocked")
+                                real_poll(c, "event", "idle")
+                                assert set(outcomes(c)) == earlier_outcomes
                         assert witnesses(queued4) == []
+                        if competing_cutoffs:
+                            assert rows(clock_first) == clocked
+                            assert market_dispatch_state() == dispatch_final
 
-                        # A genuinely later ordinary cut sees a different parent
-                        # ordinal. Neither lane gets to schedule the old generation.
+                        # The later ordinary cut sees a nonready Clock parent.
+                        # Only the competing control now observes Mode expiry.
                         simulated += timedelta(milliseconds=10)
                         assert (
                             expiry20
@@ -2122,13 +2183,15 @@ def test_mixed_clock_order_preserves_checkpoint_and_fences_pending_refresh_pg17(
                                 for pair in g.pairs.values()
                             )
                         )
-                        end_id22 = UUID("00000000-0000-0000-0001-000000000113")
-                        with monkeypatch.context() as later_ordinary:
-                            later_ordinary.setattr(mixed_cli, "uuid4", lambda: end_id22)
-                            assert evaluate(clock_first) == "evaluated"
-                        earlier_outcomes = terminal_outcomes | {
-                            (gen.generation, "applied", "one_followup_evaluation", 16)
-                        }
+                        if competing_cutoffs:
+                            later_input, _, _ = ready_candidate(crossing, queued4)
+                            assert later_input.as_of == simulated
+                            assert sequence.original_vector(
+                                later_input
+                            ) == sequence.original_vector(exact_input)
+                            assert not sequence.continuity_gap(crossing, later_input, deps)
+                        end_id22 = UUID(f"00000000-0000-0000-0001-000000000{suffix}")
+                        assert cut_poll(evaluate, end_id22) == "evaluated"
                         with psycopg.connect(dry) as c:
                             assert store.db_now(c) < queued4.deadline_at
                             assert refresh.pending(c, clock_first) is None
@@ -2136,15 +2199,18 @@ def test_mixed_clock_order_preserves_checkpoint_and_fences_pending_refresh_pg17(
                             assert last_outcome == (
                                 queued4.generation,
                                 "rejected",
-                                "clock_or_input_discontinuity",
+                                "deadline" if competing_cutoffs else "clock_or_input_discontinuity",
                                 22,
                             )
+                            if competing_cutoffs:
+                                real_poll(c, "event", "evaluated")
 
                         resolved = rows(clock_first)
                         assert len(resolved) == 22 and resolved[:21] == clocked
                         req22, raw22, hash22, result22 = resolved[-1]
                         assert req22 == f"mixed-event-{end_id22}"
                         assert raw22["refresh_generation"] == queued4.generation
+                        assert sequence.Frame.model_validate(raw22).as_of == simulated
                         assert (
                             raw22["reason"] == "unknown"
                             and raw22["scalars"] == {}
@@ -2155,8 +2221,12 @@ def test_mixed_clock_order_preserves_checkpoint_and_fences_pending_refresh_pg17(
                                 "pending_refresh",
                                 "witness_hash",
                                 "witness_count",
+                                "witness_selection",
                                 "clock_ttl_proof",
+                                "invalidate",
                                 "collection_origins",
+                                "deferred_hits",
+                                "deferred_targets",
                             }
                             & raw22.keys()
                         )
@@ -2173,6 +2243,7 @@ def test_mixed_clock_order_preserves_checkpoint_and_fences_pending_refresh_pg17(
                         assert read21.nodes["parent-wait"].reason == "mixed_clock_wait_invalidated"
                         assert not read21.source_quality_ok and not read22.source_quality_ok
                         assert not read21.execution_allowed and not read22.execution_allowed
+                        assert not read21.action_decisions and not read22.action_decisions
                         assert all(
                             not item.input_refs and item.effective != "TRUE"
                             for row in (read21, read22)
@@ -2200,7 +2271,7 @@ def test_mixed_clock_order_preserves_checkpoint_and_fences_pending_refresh_pg17(
                         with monkeypatch.context() as duplicate:
                             duplicate.setattr(mixed_cli, "uuid4", lambda: end_id22)
                             assert evaluate(clock_first) == "evaluated"
-                        assert evaluate(clock_first) == "idle"
+                        assert cut_poll(evaluate) == "idle"
                         assert rows(clock_first) == resolved and anchor(clock_first, 22) == seal20
                         assert (
                             anchor(clock_first, 16) == sealed16
