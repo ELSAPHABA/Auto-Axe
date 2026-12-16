@@ -1,5 +1,10 @@
 import { expect, test, type Page } from "@playwright/test";
-import type { Graph, GroupRecord, StockGroup } from "../src/strategy-api";
+import type {
+  DraftRecord,
+  Graph,
+  GroupRecord,
+  StockGroup,
+} from "../src/strategy-api";
 
 test("Phase 3 group and graph editing fixture UI", async ({ page }) => {
   await page.route("**/api/v1/auth/session", (route) =>
@@ -91,6 +96,189 @@ test("filtered palette drag and typed draft settings survive export and undo", a
   expect(draft.nodes.find((n) => n.node_type === "switch")?.config).toEqual({
     case_count: 2,
   });
+});
+
+test("built-in workflow templates replace only the confirmed local draft", async ({
+  page,
+}) => {
+  const mutations: string[] = [];
+  const registered: DraftRecord[] = [];
+  await page.addInitScript(() => {
+    Object.defineProperty(window, "EventSource", { value: undefined });
+  });
+  await page.route("**/api/v1/auth/session", (route) =>
+    route.fulfill({ status: 401, json: {} }),
+  );
+  await page.route("**/api/v1/strategy/**", async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (route.request().method() !== "GET") {
+      mutations.push(route.request().method() + " " + path);
+      return route.fulfill({ status: 409, json: {} });
+    }
+    if (path.endsWith("/workflow-drafts/held-draft") && registered[0])
+      return route.fulfill({ json: registered[0] });
+    return route.fulfill({
+      json: {
+        data: path.endsWith("/workflow-drafts") ? registered : [],
+        next_cursor: null,
+      },
+    });
+  });
+  await page.goto("/workflows");
+  const exportButton = page.getByRole("button", {
+    name: "JSON 내보내기",
+    exact: true,
+  });
+  const graphJson = page.getByLabel("Workflow JSON 가져오기 / 내보내기");
+  async function exported(): Promise<Graph> {
+    await exportButton.click();
+    return JSON.parse(await graphJson.inputValue()) as Graph;
+  }
+  registered.push({
+    draft_id: "held-draft",
+    status: "draft",
+    revision: 7,
+    base_version: 0,
+    execution_allowed: false,
+    definition: { ...(await exported()), name: "서버에 등록된 초안" },
+    approval_hash: "c".repeat(64),
+    content_hash: "d".repeat(64),
+    created_at: "2026-11-25T16:00:00Z",
+  });
+  const name = page.getByLabel("Workflow 이름");
+  const saved = page.getByRole("region", { name: "서버 초안 및 참조" });
+  await saved.getByRole("button", { name: "서버 초안 조회" }).click();
+  await saved.getByRole("button", { name: "초안 열기", exact: true }).click();
+  await expect(saved.getByText(/등록 초안 held-draft · r7/)).toBeVisible();
+  await name.fill("저장하지 않은 이름");
+  const original = await exported();
+  const localJson = await graphJson.inputValue();
+  const risk = page.getByLabel("위험 정책 JSON");
+  const unappliedRisk = '{ "editor_only": "not applied" }';
+  await risk.fill(unappliedRisk);
+  const start = page.getByRole("button", {
+    name: "합성 실행 시작",
+    exact: true,
+  });
+  const undo = page.getByRole("button", { name: "실행 취소", exact: true });
+  const disclosure = page.getByText("Workflow 템플릿", { exact: true });
+  await expect(disclosure).toBeVisible();
+  await disclosure.click();
+  const pick = page.getByLabel("기본 템플릿");
+  const apply = page.getByRole("button", {
+    name: "템플릿으로 새 초안 열기",
+    exact: true,
+  });
+  await expect(apply).toBeDisabled();
+  await pick.selectOption("and");
+  await expect(name).toHaveValue(original.name);
+  await expect(undo).toBeEnabled();
+  async function answer(accept: boolean) {
+    const dialog = page.waitForEvent("dialog");
+    const click = apply.click();
+    const prompt = await dialog;
+    expect(prompt.type()).toBe("confirm");
+    expect(prompt.message()).toContain("미저장 변경은 사라지며");
+    if (accept) await prompt.accept();
+    else await prompt.dismiss();
+    await click;
+  }
+  await answer(false);
+  await expect(name).toHaveValue(original.name);
+  await expect(graphJson).toHaveValue(localJson);
+  await expect(risk).toHaveValue(unappliedRisk);
+  await expect(saved.getByText(/등록 초안 held-draft · r7/)).toBeVisible();
+  await expect(pick).toHaveValue("and");
+  expect(mutations).toEqual([]);
+
+  await answer(true);
+  await expect(name).toHaveValue("두 합성 조건 AND");
+  await expect(graphJson).toHaveValue("");
+  await expect(risk).toHaveValue("{}");
+  await expect(undo).toBeDisabled();
+  await expect(start).toBeDisabled();
+  await expect(
+    saved.getByRole("button", { name: "서버 초안 등록" }),
+  ).toBeVisible();
+  await expect(saved.getByText(/등록 초안 held-draft/)).toHaveCount(0);
+  const and = await exported();
+  expect(and).toMatchObject({
+    schema_version: 2,
+    workflow_version: 1,
+    fixture_only: true,
+    mode: "DRY_RUN",
+  });
+  expect(and.workflow_id).not.toBe(original.workflow_id);
+  expect(and.risk).toBeUndefined();
+  const [first, second, both, result] = and.nodes;
+  expect(and.nodes.map((n) => n.node_type)).toEqual([
+    "indicator",
+    "indicator",
+    "logic",
+    "condition_result",
+  ]);
+  expect(first?.config).toMatchObject({ series_id: "fixture-signal" });
+  expect(second?.config).toMatchObject({ series_id: "fixture-signal-b" });
+  expect(both?.config).toMatchObject({ operator: "AND" });
+  expect(
+    and.edges.map(({ source_node_id, target_node_id }) => [
+      source_node_id,
+      target_node_id,
+    ]),
+  ).toEqual([
+    [first?.node_id, both?.node_id],
+    [second?.node_id, both?.node_id],
+    [both?.node_id, result?.node_id],
+  ]);
+
+  await pick.selectOption("latch");
+  await answer(true);
+  await expect(name).toHaveValue("합성 조건 래치");
+  const latch = await exported();
+  expect(latch).toMatchObject({
+    schema_version: 2,
+    workflow_version: 1,
+    fixture_only: true,
+    mode: "DRY_RUN",
+  });
+  expect(latch.workflow_id).not.toBe(and.workflow_id);
+  expect(latch.nodes.map((n) => n.node_type)).toEqual([
+    "indicator",
+    "latch",
+    "condition_result",
+  ]);
+  expect(latch.nodes[1]?.config).toMatchObject({
+    hits: 2,
+    expires_seconds: 60,
+  });
+  expect(
+    latch.edges.map(({ source_node_id, target_node_id }) => [
+      source_node_id,
+      target_node_id,
+    ]),
+  ).toEqual([
+    [latch.nodes[0]?.node_id, latch.nodes[1]?.node_id],
+    [latch.nodes[1]?.node_id, latch.nodes[2]?.node_id],
+  ]);
+  for (const graph of [and, latch]) {
+    const positions = Object.keys(graph.presentation ?? {}).sort();
+    expect(positions).toEqual(graph.nodes.map((n) => n.node_id).sort());
+    expect(
+      graph.edges.every(
+        (e) => e.source_port === "result" && e.target_port === "condition",
+      ),
+    ).toBe(true);
+  }
+  const ids = [original, and, latch].flatMap((graph) => [
+    graph.workflow_id,
+    ...graph.nodes.map((n) => n.node_id),
+    ...graph.edges.map((e) => e.edge_id),
+  ]);
+  expect(new Set(ids).size).toBe(ids.length);
+  await expect(start).toBeDisabled();
+  await saved.getByRole("button", { name: "서버 초안 조회" }).click();
+  await expect(saved.getByText(/서버에 등록된 초안 · r7/)).toBeVisible();
+  expect(mutations).toEqual([]);
 });
 
 test("latch expiry settings are exclusive and survive export and undo", async ({

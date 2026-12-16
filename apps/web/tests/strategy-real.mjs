@@ -15,6 +15,7 @@ const {
   archivedGroup,
   archivedIngress,
   statefulEditor,
+  templateAcceptance,
 } = JSON.parse(readFileSync(0, "utf8"));
 if (!/^https:\/\/127\.0\.0\.1:\d+$/.test(origin))
   throw Error("fixture origin required");
@@ -43,7 +44,179 @@ try {
       ? route.continue()
       : route.abort(),
   );
-  if (statefulEditor) {
+  if (templateAcceptance) {
+    const { registered, saved } = templateAcceptance;
+    const writes = [];
+    page.on("request", (r) => {
+      if (
+        r.url().startsWith(origin + "/api/") &&
+        r.method() !== "GET" &&
+        r.method() !== "HEAD"
+      )
+        writes.push(r.method());
+    });
+    await page.setViewportSize({ width: 1440, height: 1100 });
+    await page.goto(origin + "/workflows");
+    const name = page.getByLabel("Workflow 이름", { exact: true });
+    const json = page.getByLabel("Workflow JSON 가져오기 / 내보내기");
+    const exportButton = page.getByRole("button", {
+      name: "JSON 내보내기",
+      exact: true,
+    });
+    const undo = page.getByRole("button", { name: "실행 취소", exact: true });
+    const redo = page.getByRole("button", { name: "다시 실행", exact: true });
+    const registeredMark = page.getByText(
+      "등록 초안 " + registered.draft_id + " · r1 · 실행 불허",
+      { exact: true },
+    );
+    async function exportGraph() {
+      await exportButton.click();
+      return JSON.parse(await json.inputValue());
+    }
+    await page
+      .getByLabel("Workflow 검색")
+      .locator("..")
+      .getByRole("button", { name: "검색", exact: true })
+      .click();
+    const savedButton = page.getByRole("button", {
+      name: saved.name + " v1",
+      exact: true,
+    });
+    await savedButton.click();
+    await expect(name).toHaveValue(saved.name);
+    expect(await exportGraph()).toEqual(saved);
+    const registry = page.getByRole("region", { name: "서버 초안 및 참조" });
+    await registry.getByRole("button", { name: "서버 초안 조회" }).click();
+    await registry
+      .getByRole("button", { name: "초안 열기", exact: true })
+      .click();
+    await expect(registeredMark).toBeVisible();
+    expect(await exportGraph()).toEqual(registered.definition);
+    const unsaved = "keep this unsaved edit on cancel";
+    const staleJson = '{"oldEditorInput":true}';
+    await name.fill(unsaved);
+    await json.fill(staleJson);
+    await expect(undo).toBeEnabled();
+
+    const templates = page.locator("summary").filter({
+      hasText: /^Workflow 템플릿$/,
+    });
+    await expect(templates).toBeVisible();
+    await templates.click();
+    const preset = page.getByLabel("기본 템플릿", { exact: true });
+    const apply = page.getByRole("button", {
+      name: "템플릿으로 새 초안 열기",
+      exact: true,
+    });
+    async function choose(kind, accepted) {
+      await preset.selectOption(kind);
+      const dialog = page.waitForEvent("dialog").then(async (d) => {
+        const type = d.type();
+        const message = d.message();
+        if (accepted) await d.accept();
+        else await d.dismiss();
+        expect(type).toBe("confirm");
+        expect(message).toContain("새 합성 초안을 열까요?");
+      });
+      await Promise.all([dialog, apply.click()]);
+    }
+    function expectLocal(g, kind) {
+      expect(g).toMatchObject({
+        schema_version: 2,
+        workflow_version: 1,
+        mode: "DRY_RUN",
+        fixture_only: true,
+      });
+      expect(g.workflow_id).not.toBe(saved.workflow_id);
+      expect(g.risk).toBeUndefined();
+      expect(Object.keys(g.presentation).sort()).toEqual(
+        g.nodes.map((node) => node.node_id).sort(),
+      );
+      const nodes = g.nodes.map((n) => n.node_type).sort();
+      expect(nodes).toEqual(
+        kind === "and"
+          ? ["condition_result", "indicator", "indicator", "logic"]
+          : ["condition_result", "indicator", "latch"],
+      );
+      const signals = g.nodes
+        .filter((n) => n.node_type === "indicator")
+        .map((n) => n.config.series_id)
+        .sort();
+      expect(signals).toEqual(
+        kind === "and"
+          ? ["fixture-signal", "fixture-signal-b"]
+          : ["fixture-signal"],
+      );
+      expect(g.edges).toHaveLength(kind === "and" ? 3 : 2);
+      if (kind === "and")
+        expect(
+          g.nodes.find((n) => n.node_type === "logic").config.operator,
+        ).toBe("AND");
+      else
+        expect(
+          g.nodes.find((n) => n.node_type === "latch").config,
+        ).toMatchObject({
+          hits: 2,
+          expires_seconds: 60,
+        });
+    }
+    async function expectCleared() {
+      await expect(registeredMark).toHaveCount(0);
+      await expect(json).toBeEmpty();
+      await expect(undo).toBeDisabled();
+      await expect(redo).toBeDisabled();
+      await expect(
+        page.getByRole("button", { name: "합성 실행 시작", exact: true }),
+      ).toBeDisabled();
+    }
+    await expect(apply).toBeDisabled();
+    await choose("and", false);
+    await expect(name).toHaveValue(unsaved);
+    await expect(json).toHaveValue(staleJson);
+    await expect(registeredMark).toBeVisible();
+    await expect(undo).toBeEnabled();
+
+    await choose("and", true);
+    await expectCleared();
+    const and = await exportGraph();
+    expectLocal(and, "and");
+    await name.fill("modified first template");
+    await choose("and", true);
+    await expectCleared();
+    const again = await exportGraph();
+    expectLocal(again, "and");
+    expect(again.name).toBe(and.name);
+    expect(again.workflow_id).not.toBe(and.workflow_id);
+    expect(
+      again.nodes.some((node) =>
+        and.nodes.some((p) => p.node_id === node.node_id),
+      ),
+    ).toBe(false);
+    await name.fill("modified second template");
+    await choose("latch", true);
+    await expectCleared();
+    const latch = await exportGraph();
+    expectLocal(latch, "latch");
+    expect(latch.workflow_id).not.toBe(and.workflow_id);
+    expect(latch.workflow_id).not.toBe(again.workflow_id);
+
+    await savedButton.click();
+    await expect(name).toHaveValue(saved.name);
+    expect(await exportGraph()).toEqual(saved);
+    await registry.getByRole("button", { name: "서버 초안 조회" }).click();
+    await registry
+      .getByRole("button", { name: "초안 열기", exact: true })
+      .click();
+    await expect(registeredMark).toBeVisible();
+    expect(await exportGraph()).toEqual(registered.definition);
+    expect(writes).toEqual([]);
+    console.log(
+      JSON.stringify({
+        result: "Real browser local workflow templates passed",
+        templates: [and, again, latch],
+      }),
+    );
+  } else if (statefulEditor) {
     // Exercise typed editor -> owner session/CSRF -> immutable save -> actual
     // PG-backed synthetic evaluation, including recovery through a new page.
     await page.setViewportSize({ width: 1440, height: 1100 });

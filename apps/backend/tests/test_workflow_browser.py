@@ -22,8 +22,10 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
+from psycopg import sql
 from starlette.responses import FileResponse
 from starlette.staticfiles import StaticFiles
+from test_workflow_core import child_graph, edge, node
 from test_workflow_db import IMAGE, ISSUER, OWNER, SCOPES
 from test_workflow_group_sequence import pinned_graph
 from test_workflow_intraday_market import NOW, REFERENCE, group
@@ -35,9 +37,11 @@ from testcontainers.postgres import PostgresContainer
 from autoaxe.domain.equity_price import SOURCE
 from autoaxe.domain.market import Candidate
 from autoaxe.domain.stock_groups import GroupPolicy
+from autoaxe.domain.workflow_core import Graph
 from autoaxe.entrypoints.api import create_app
 from autoaxe.entrypoints.workflow_market_ingress_cli import run_once
 from autoaxe.entrypoints.workflow_mixed_clock_cli import run_once as mixed_once
+from autoaxe.infrastructure import workflow_drafts as drafts
 from autoaxe.infrastructure import workflow_group_sequence as group_sequence
 from autoaxe.infrastructure import workflow_market_ingress as ingress
 from autoaxe.infrastructure import workflow_mixed_sequence as mixed_sequence
@@ -164,6 +168,158 @@ def assert_retained_history_browser(monkeypatch, tmp_path, *, app, dry, reader, 
             )
             assert result.returncode == 0, (result.stderr or "")[:3000]
             assert f"Real browser archived {lane} monitor passed" in result.stdout
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(
+    os.getenv("AUTOAXE_PHASE3_BROWSER") != "1", reason="explicit local browser opt-in"
+)
+def test_real_workflow_templates_remain_local_over_https(monkeypatch, tmp_path):
+    root = Path(__file__).resolve().parents[3]
+    web = root / "apps/web"
+    monkeypatch.setenv("AUTOAXE_DISPOSABLE_DB", "true")
+    monkeypatch.setenv("AUTOAXE_OWNER_SUBJECT_REF", OWNER)
+    monkeypatch.setenv("AUTOAXE_BFF_POOL_ENABLED", "false")
+    with PostgresContainer(
+        IMAGE, username="fixture_admin", password=secrets.token_urlsafe(32), dbname="postgres"
+    ) as pg:
+        opts = dict(host=pg.get_container_host_ip(), port=pg.get_exposed_port(5432))
+        admin = psycopg.conninfo.make_conninfo(
+            **opts, dbname="postgres", user="fixture_admin", password=pg.password
+        )
+        passwords = provision(admin, root / "apps/backend/alembic.ini")
+
+        def dsn(db, role="runtime"):
+            user = db + "_" + role
+            return psycopg.conninfo.make_conninfo(
+                **opts, dbname=db, user=user, password=passwords[user]
+            )
+
+        app = dsn("autoaxe_app")
+        monkeypatch.setenv("AUTOAXE_APP_RUNTIME_DSN", app)
+        monkeypatch.setenv("AUTOAXE_DRY_RUN_RUNTIME_DSN", dsn("autoaxe_dry_run"))
+        monkeypatch.setenv("AUTOAXE_MARKET_READ_DSN", dsn("autoaxe_market", "read"))
+        with psycopg.connect(admin, dbname="autoaxe_app") as c:
+            c.execute(
+                "INSERT INTO identity.user_grants(subject_ref,role,scopes) "
+                "VALUES (%s,'strategy_editor',%s::jsonb)",
+                (OWNER, SCOPES.replace("]", ',"indicators:read"]')),
+            )
+        child = child_graph()
+        graph = Graph.model_validate(
+            {
+                **child.model_dump(mode="json"),
+                "workflow_id": "existing-template-fixture",
+                "name": "Existing saved fixture",
+                "nodes": [
+                    node(
+                        "nested",
+                        "workflow_condition",
+                        workflow_id=child.workflow_id,
+                        workflow_version=child.workflow_version,
+                        approval_hash=child.approval_hash(),
+                    ),
+                    node("out", "condition_result"),
+                ],
+                "edges": [edge("nested", "out")],
+            }
+        )
+        registered = graph.model_copy(
+            update={"workflow_version": 2, "name": "Existing registered fixture"}
+        )
+        with psycopg.connect(app) as c:
+            store.save_definition(c, OWNER, child, 0)
+            store.save_definition(c, OWNER, graph, 0)
+            draft = drafts.save(c, OWNER, "existing-template-draft", 0, 1, registered)
+            assert draft.revision == 1 and not draft.execution_allowed
+            sid, csrf = create_session(c, OWNER, ISSUER, datetime.now(UTC) + timedelta(hours=1))
+
+        def state():
+            tables = {
+                "autoaxe_app": (
+                    "identity.user_grants",
+                    "control.workflows",
+                    "control.workflow_versions",
+                    "control.workflow_references",
+                    "control.group_references",
+                    "control.workflow_drafts",
+                    "control.workflow_draft_revisions",
+                    "control.workflow_draft_child_refs",
+                    "control.workflow_draft_group_refs",
+                    "control.workflow_version_archives",
+                    "control.run_imports",
+                    "control.run_reference_releases",
+                ),
+                "autoaxe_dry_run": (
+                    "workflow.runs",
+                    "workflow.evaluations",
+                    "workflow.event_inbox",
+                    "workflow.clock_schedules",
+                    "workflow.intents",
+                    "workflow.market_ingress_runs",
+                    "workflow.market_captures",
+                    "workflow.committed_group_history",
+                    "workflow.committed_mixed_history",
+                ),
+                "autoaxe_market": (
+                    "catalog.source_registry",
+                    "market.series_versions",
+                    "market.observations",
+                    "ops.jobs",
+                    "ops.outbox",
+                    "ops.workflow_refresh_admissions",
+                ),
+            }
+            # A signed GET can refresh its session timestamps. The protected
+            # grant and every inspected application record must remain unchanged.
+            snapshot = {}
+            for db, names in tables.items():
+                with psycopg.connect(admin, dbname=db) as c:
+                    for relation in names:
+                        snapshot[relation] = c.execute(
+                            sql.SQL(
+                                "SELECT to_jsonb(rec) FROM {} AS rec ORDER BY to_jsonb(rec)::text"
+                            ).format(sql.Identifier(*relation.split(".")))
+                        ).fetchall()
+            return snapshot
+
+        before = state()
+        assert len(before["control.workflow_references"]) == 1
+        assert len(before["control.workflow_draft_child_refs"]) == 1
+        assert not before["workflow.runs"] and not before["ops.jobs"]
+        with fixture_https(monkeypatch, tmp_path, web / "dist") as (origin, spki):
+            result = subprocess.run(
+                ["node", "tests/strategy-real.mjs"],
+                cwd=web,
+                input=json.dumps(
+                    {
+                        "origin": origin,
+                        "sid": sid,
+                        "csrf": csrf,
+                        "spki": spki,
+                        "templateAcceptance": {
+                            "registered": draft.model_dump(mode="json"),
+                            "saved": graph.model_dump(mode="json"),
+                        },
+                    }
+                ),
+                capture_output=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=45,
+                check=False,
+            )
+            assert result.returncode == 0, (result.stderr or "")[:3000]
+            data = json.loads(result.stdout)
+        assert data["result"] == "Real browser local workflow templates passed"
+        graphs = [Graph.model_validate(item) for item in data["templates"]]
+        assert len(graphs) == len({g.workflow_id for g in graphs}) == 3
+        assert all(g.workflow_id not in {graph.workflow_id, child.workflow_id} for g in graphs)
+        assert all(
+            g.workflow_version == 1 and g.mode == "DRY_RUN" and g.fixture_only for g in graphs
+        )
+        assert all(not any(n.node_type == "intent" for n in g.nodes) for g in graphs)
+        assert state() == before
 
 
 @pytest.mark.integration

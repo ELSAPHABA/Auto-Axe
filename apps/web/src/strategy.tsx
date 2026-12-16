@@ -939,14 +939,46 @@ function createNode(kind: Kind): GraphNode {
   };
   return { ...base, config: defaults[kind] } as GraphNode;
 }
-function initialGraph(): Graph {
-  const a = createNode("indicator"),
-    b = createNode("condition_result");
+const workflowTemplates = [
+  {
+    id: "and",
+    name: "두 합성 조건 AND",
+    description: "서로 다른 두 합성 지표가 모두 충족될 때 결과를 반환합니다.",
+  },
+  {
+    id: "latch",
+    name: "합성 조건 래치",
+    description: "합성 조건을 두 번 달성한 뒤 결과를 60초 유지합니다.",
+  },
+] as const;
+type WorkflowTemplate = (typeof workflowTemplates)[number];
+
+function initialGraph(template?: WorkflowTemplate): Graph {
+  const inputs = [createNode("indicator")];
+  if (template?.id === "and") {
+    const second = createNode("indicator");
+    if (second.node_type === "indicator")
+      second.config.series_id = "fixture-signal-b";
+    inputs.push(second);
+  }
+  const middle = template
+    ? createNode(template.id === "and" ? "logic" : "latch")
+    : null;
+  if (middle?.node_type === "latch") middle.config.hits = 2;
+  const result = createNode("condition_result");
+  const wire = (source: GraphNode, target: GraphNode): GraphEdge => ({
+    edge_id: newId("edge"),
+    source_node_id: source.node_id,
+    target_node_id: target.node_id,
+    source_port: "result",
+    target_port: "condition",
+  });
+  const y = inputs.length > 1 ? 125 : 70;
   return {
     schema_version: 2,
     workflow_id: newId("workflow"),
     workflow_version: 1,
-    name: "새 Workflow",
+    name: template?.name ?? "새 Workflow",
     mode: "DRY_RUN",
     fixture_only: true,
     priority: 50,
@@ -956,19 +988,20 @@ function initialGraph(): Graph {
       calendar_version: "xnys_regular_2024_2028_reviewed_20261129",
       timezone: "America/New_York",
     },
-    nodes: [a, b],
+    nodes: [...inputs, ...(middle ? [middle] : []), result],
     edges: [
-      {
-        edge_id: newId("edge"),
-        source_node_id: a.node_id,
-        target_node_id: b.node_id,
-        source_port: "result",
-        target_port: "condition",
-      },
+      ...inputs.map((input) => wire(input, middle ?? result)),
+      ...(middle ? [wire(middle, result)] : []),
     ],
     presentation: {
-      [a.node_id]: { x: 30, y: 70 },
-      [b.node_id]: { x: 310, y: 70 },
+      ...Object.fromEntries(
+        inputs.map((input, index) => [
+          input.node_id,
+          { x: 30, y: 70 + index * 110 },
+        ]),
+      ),
+      ...(middle ? { [middle.node_id]: { x: 310, y } } : {}),
+      [result.node_id]: { x: middle ? 590 : 310, y },
     },
   };
 }
@@ -976,6 +1009,8 @@ function initialGraph(): Graph {
 export function WorkflowsPage() {
   const [draft, setDraft] = useState<Graph>(initialGraph);
   const [saved, setSaved] = useState<GraphRecord | null>(null);
+  const [templateId, setTemplateId] = useState("");
+  const template = workflowTemplates.find((row) => row.id === templateId);
   const [registeredDraft, setRegisteredDraft] = useState<DraftRecord | null>(
     null,
   );
@@ -1118,6 +1153,22 @@ export function WorkflowsPage() {
     setRunId("");
     setHistory([]);
     setMigration(null);
+  }
+  function openTemplate() {
+    if (
+      !template ||
+      busy ||
+      !window.confirm(
+        "현재 편집 내용을 닫고 새 합성 초안을 열까요? 미저장 변경은 사라지며 서버에 저장된 버전과 초안은 그대로입니다.",
+      )
+    )
+      return;
+    load(initialGraph(template), null);
+    setTemplateId("");
+    setJson("");
+    setMapping("[]");
+    setEvaluation("");
+    setError("");
   }
   function pick(id: string | null) {
     setSelected(id);
@@ -1465,6 +1516,37 @@ export function WorkflowsPage() {
             </button>
           )}
         </div>
+        <details>
+          <summary>Workflow 템플릿</summary>
+          <div className="strategy-stack">
+            <p>
+              합성 DRY_RUN 전용 예시입니다. 열기만 해서는 저장하거나 실행하지
+              않습니다.
+            </p>
+            <div className="strategy-toolbar">
+              <label>
+                기본 템플릿
+                <select
+                  aria-label="기본 템플릿"
+                  value={templateId}
+                  disabled={busy}
+                  onChange={(e) => setTemplateId(e.target.value)}
+                >
+                  <option value="">템플릿 선택</option>
+                  {workflowTemplates.map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {item.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <button disabled={busy || !template} onClick={openTemplate}>
+                템플릿으로 새 초안 열기
+              </button>
+            </div>
+            {template && <small>{template.description}</small>}
+          </div>
+        </details>
         <label>
           Workflow 이름
           <input
