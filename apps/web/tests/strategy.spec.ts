@@ -409,3 +409,265 @@ test("group editing validates weights, reorders members and rejects stale aggreg
     page.getByText("합성 입력은 현재 저장된 그룹 버전과 일치해야 합니다."),
   ).toBeVisible();
 });
+
+test("released Mixed run keeps its pinned history and cannot start a new run", async ({
+  page,
+}) => {
+  const at = "2026-11-25T16:00:00Z";
+  const run = "stopped-mixed-run";
+  const approval = "a".repeat(64);
+  const childApproval = "b".repeat(64);
+  const call: Graph["nodes"][number] = {
+    node_id: "due-child",
+    node_type: "workflow_condition",
+    node_schema_version: 1,
+    config: {
+      workflow_id: "mixed-child",
+      workflow_version: 1,
+      approval_hash: childApproval,
+    },
+  };
+  const graph: Graph = {
+    schema_version: 2,
+    mode: "DRY_RUN",
+    fixture_only: true,
+    name: "혼합 조건",
+    workflow_id: "mixed-parent",
+    workflow_version: 1,
+    priority: 50,
+    reset_policy: {
+      business_days: 1,
+      calendar_id: "XNYS",
+      calendar_version: "fixture-1",
+      timezone: "America/New_York",
+    },
+    nodes: [call],
+    edges: [],
+  };
+  const v1 = { data: graph, approval_hash: approval };
+  const v2 = {
+    data: {
+      ...graph,
+      workflow_version: 2,
+      nodes: [
+        {
+          ...call,
+          config: {
+            ...call.config,
+            workflow_version: 2,
+            approval_hash: "f".repeat(64),
+          },
+        },
+      ],
+    },
+    approval_hash: "c".repeat(64),
+  };
+  const clock = { status: "manual", due_now: false };
+  const state = {
+    run_id: run,
+    stopped: true,
+    stop_reason: "operator",
+    evaluation_seq: 0,
+    reset_epoch: 0,
+    emitted: [],
+    pending: {},
+  };
+  const frame = {
+    status: "stopped",
+    ordinal: 6,
+    request_id: "original-6",
+    frame_hash: "d".repeat(64),
+    evaluated_at: at,
+    frame_kind: "ready",
+    checkpoint_ordinal: 4,
+    execution_allowed: false,
+    poll_recent_seconds: 120,
+    polls: [],
+  };
+  const outcome = {
+    raw: "FALSE",
+    effective: "FALSE",
+    reason: "fixture",
+    hits: 0,
+    value: null,
+    input_refs: [],
+  };
+  const nodes = { "due-child": outcome };
+  const historyPath = "/dry-runs/" + run + "/mixed-sequence/original-6";
+  const requests: { method: string; path: string }[] = [];
+  let includeLifecycle = true;
+  await page.addInitScript(() => {
+    Object.defineProperty(window, "EventSource", { value: undefined });
+  });
+  await page.route("**/api/v1/auth/session", (route) =>
+    route.fulfill({ status: 401, json: {} }),
+  );
+  await page.route("**/api/v1/strategy/**", async (route) => {
+    const method = route.request().method();
+    const path = new URL(route.request().url()).pathname.replace(
+      "/api/v1/strategy",
+      "",
+    );
+    requests.push({ method, path });
+    if (method !== "GET") {
+      return route.fulfill({ status: 409, json: {} });
+    }
+    const responses: Record<string, unknown> = {
+      "/workflows": { data: [v2], next_cursor: null },
+      "/dry-runs": {
+        mode: "DRY_RUN",
+        as_of: at,
+        active_definitions: 0,
+        active_runs: 0,
+        clock_pool_healthy: false,
+        inbox_pool_healthy: false,
+        data: [
+          {
+            run_id: run,
+            name: graph.name,
+            workflow_id: graph.workflow_id,
+            workflow_version: 1,
+            status: "STOPPED",
+            evaluation_seq: 0,
+            reset_epoch: 0,
+            pending_count: 0,
+            intent_count: 0,
+          },
+        ],
+        next_cursor: null,
+      },
+      ["/dry-runs/" + run + "/detail"]: {
+        definition: v1,
+        state,
+        clock,
+        latest: null,
+        committed_enrolled: true,
+        ...(includeLifecycle
+          ? { reservation_status: "released", definition_archived: true }
+          : {}),
+      },
+      ["/dry-runs/" + run + "/live-view"]: {
+        mode: "DRY_RUN",
+        as_of: at,
+        ...state,
+        workflow_id: graph.workflow_id,
+        workflow_version: 1,
+        approval_hash: approval,
+        nodes: [],
+        condition_summary: [],
+        clock,
+        committed_enrolled: true,
+        committed_mixed: frame,
+      },
+      [historyPath]: {
+        mode: "committed_mixed_condition_sequence",
+        run_id: run,
+        request_id: frame.request_id,
+        ordinal: frame.ordinal,
+        frame_hash: frame.frame_hash,
+        result_hash: "e".repeat(64),
+        as_of: at,
+        reason: "ready",
+        source_quality_ok: true,
+        execution_allowed: false,
+        nodes,
+        paths: [
+          {
+            path: [],
+            workflow_id: graph.workflow_id,
+            workflow_version: 1,
+            approval_hash: approval,
+            reset_epoch: 0,
+            nodes,
+            edges: [],
+          },
+          {
+            path: ["due-child"],
+            workflow_id: "mixed-child",
+            workflow_version: 1,
+            approval_hash: childApproval,
+            reset_epoch: 0,
+            nodes: { result: outcome },
+            edges: [],
+          },
+        ],
+      },
+    };
+    return route.fulfill(
+      path in responses ? { json: responses[path] } : { status: 404, json: {} },
+    );
+  });
+  await page.goto("/workflows");
+  const start = page.getByRole("button", {
+    name: "합성 실행 시작",
+    exact: true,
+  });
+  const latest = page.getByRole("button", {
+    name: "혼합 조건 v2",
+    exact: true,
+  });
+  await latest.click();
+  await expect(start).toBeEnabled();
+
+  const historical = page.getByRole("button", {
+    name: "혼합 조건 v1 · " + run,
+  });
+  await historical.click();
+  const monitor = page.getByRole("region", {
+    name: "확정 혼합 조건 모니터링",
+  });
+  await expect(
+    monitor.getByText(/등록 상태 stopped · 혼합 평가 #6/),
+  ).toBeVisible();
+  await expect(start).toBeDisabled();
+  await expect(
+    page.getByText("중단된 확정 실행 · 기록 조회 전용"),
+  ).toBeVisible();
+  await expect(page.getByText("예약 참조 해제", { exact: true })).toBeVisible();
+  await expect(
+    page.getByText("고정 정의 보관됨", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Stop", exact: true }),
+  ).toBeDisabled();
+  await expect(
+    page.getByRole("button", { name: "평가", exact: true }),
+  ).toHaveCount(0);
+  await expect(page.getByLabel("합성 평가 입력 JSON")).toHaveCount(0);
+  expect(requests.filter((r) => r.path === historyPath)).toEqual([]);
+
+  await monitor
+    .getByRole("button", { name: "원본 검증 및 상세 조건 조회" })
+    .click();
+  const audit = page.getByRole("region", { name: "과거 평가 경로 감사" });
+  await expect(
+    audit.getByText("최상위 Workflow · mixed-parent v1"),
+  ).toBeVisible();
+  await expect(audit.getByText("리셋 주기 0 · " + approval)).toBeVisible();
+  await audit.getByText("due-child · mixed-child v1", { exact: true }).click();
+  await expect(audit.getByText("리셋 주기 0 · " + childApproval)).toBeVisible();
+  await expect(audit.getByText(/ v2/)).toHaveCount(0);
+  expect(requests.filter((r) => r.path === historyPath)).toEqual([
+    { method: "GET", path: historyPath },
+  ]);
+
+  await latest.click();
+  await expect(start).toBeEnabled();
+  await expect(audit).toHaveCount(0);
+
+  // An older detail response can prove Stop, not release or archive.
+  includeLifecycle = false;
+  await historical.click();
+  await expect(
+    page.getByText("중단된 확정 실행 · 기록 조회 전용"),
+  ).toBeVisible();
+  await expect(start).toBeDisabled();
+  await expect(page.getByText("예약 참조 해제", { exact: true })).toHaveCount(
+    0,
+  );
+  await expect(page.getByText("고정 정의 보관됨", { exact: true })).toHaveCount(
+    0,
+  );
+  expect(requests.filter((r) => r.method !== "GET")).toEqual([]);
+  expect(requests.filter((r) => r.path.startsWith("/workflows/"))).toEqual([]);
+});

@@ -1,5 +1,6 @@
 """Real PostgreSQL proof of committed Mixed Clock/ordinary ordering and Refresh fencing."""
 
+import os
 import secrets
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -353,6 +354,19 @@ def assert_released_mixed_history(
         assert response.status_code == 409, response.json()
         assert response.json()["error"]["reason"] == reason
 
+    def detail(owner, *, reservation_status, archived, stopped):
+        response = owner.get(run_path + "/detail")
+        assert response.status_code == 200 and response.headers["Cache-Control"] == "no-store"
+        view = response.json()
+        assert view["state"]["run_id"] == run and view["state"]["stopped"] == stopped
+        assert view["definition"]["data"]["workflow_version"] == 1
+        assert view["definition"]["approval_hash"] == graph.approval_hash()
+        assert view["committed_enrolled"] is True
+        assert (view.get("reservation_status"), view.get("definition_archived")) == (
+            reservation_status,
+            archived,
+        )
+
     archive_refusal = "latest or referenced workflow version cannot be archived"
     with lifecycle_owner(monkeypatch, app=app, dry=dry, reader=reader) as owner:
         latest_child = owner.get(child_path)
@@ -373,6 +387,7 @@ def assert_released_mixed_history(
         parent_v1, child_v1 = parent_path + "/versions/1", child_path + "/versions/1"
         blocked(owner.delete(parent_v1), archive_refusal)
         blocked(owner.post(release_path), "run must be durably stopped")
+        detail(owner, reservation_status="imported", archived=False, stopped=False)
 
         stop_path = run_path + "/stop"
         assert owner.post(stop_path, headers={"X-CSRF-Token": "wrong"}).status_code == 403
@@ -380,6 +395,7 @@ def assert_released_mixed_history(
         assert stopped.status_code == 200
         assert stopped.json()["stopped"] is True and stopped.json()["stop_reason"] == "operator"
         assert worker() == "stopped"
+        detail(owner, reservation_status="imported", archived=False, stopped=True)
         blocked(owner.delete(parent_v1), archive_refusal)
 
         released = owner.post(release_path)
@@ -393,10 +409,12 @@ def assert_released_mixed_history(
         assert tombstone["status"] == "released" and tombstone["released_at"] is not None
         repeated = owner.post(release_path)
         assert repeated.status_code == 200 and repeated.json() == tombstone
+        detail(owner, reservation_status="released", archived=False, stopped=True)
         # Releasing the run does not lift its parent's saved definition edge.
         blocked(owner.delete(child_v1), archive_refusal)
         assert owner.delete(parent_v1).status_code == 204
         assert owner.delete(child_v1).status_code == 204
+        detail(owner, reservation_status="released", archived=True, stopped=True)
         refs = owner.get(child_path + "/references")
         assert refs.status_code == 200
         assert [(v["version"], v["latest"], v["archived"]) for v in refs.json()["versions"]] == [
@@ -507,7 +525,7 @@ def nested_deadline(graph: Graph) -> tuple[Graph, Graph]:
     ],
 )
 def test_mixed_clock_order_preserves_checkpoint_and_fences_pending_refresh_pg17(
-    monkeypatch, scenario
+    monkeypatch, scenario, tmp_path
 ):
     child_lifecycle = scenario == "pinned_child_revision"
     competing_cutoffs = scenario == "checkpoint_competing_deadlines"
@@ -854,6 +872,12 @@ def test_mixed_clock_order_preserves_checkpoint_and_fences_pending_refresh_pg17(
                 audit_results=(before, at_cutoff, current),
                 worker=lambda: evaluate(run),
             )
+            if os.getenv("AUTOAXE_PHASE3_BROWSER") == "1":
+                from test_workflow_browser import assert_retained_mixed_browser
+
+                assert_retained_mixed_browser(
+                    monkeypatch, tmp_path, app=app, dry=dry, reader=reader, expected=current
+                )
             assert rows(run) == committed and anchor(run, 6) == saved
             with psycopg.connect(dry) as c, psycopg.connect(reader) as market:
                 imported, stopped = store._run(c, OWNER, run, digests[run])

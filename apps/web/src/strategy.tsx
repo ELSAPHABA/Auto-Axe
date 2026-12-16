@@ -1010,6 +1010,10 @@ export function WorkflowsPage() {
   const [future, setFuture] = useState<Graph[]>([]);
   const [run, setRun] = useState<RunState | null>(null);
   const [committedEnrolled, setCommittedEnrolled] = useState(false);
+  const [runLifecycle, setRunLifecycle] = useState<Pick<
+    RunDetail,
+    "reservation_status" | "definition_archived"
+  > | null>(null);
   const [runId, setRunId] = useState("");
   const [clock, setClock] = useState<ClockStatus | null>(null);
   const [receipt, setReceipt] = useState<InboxReceipt | null>(null);
@@ -1020,6 +1024,10 @@ export function WorkflowsPage() {
   const [busy, setBusy] = useState(false);
   const receiptId = receipt?.event_id;
   const currentRunId = run?.run_id;
+  const released = runLifecycle?.reservation_status === "released";
+  const archived = runLifecycle?.definition_archived === true;
+  const runReadOnly =
+    released || archived || (run?.stopped === true && committedEnrolled);
   const receiptPending =
     receipt?.status === "queued" || receipt?.status === "leased";
   useEffect(() => {
@@ -1104,6 +1112,7 @@ export function WorkflowsPage() {
     setResult(null);
     setRun(null);
     setCommittedEnrolled(false);
+    setRunLifecycle(null);
     setClock(null);
     setReceipt(null);
     setRunId("");
@@ -1299,7 +1308,7 @@ export function WorkflowsPage() {
     generation?: string,
     status: "completed" | "failed" = "completed",
   ) {
-    if (!run) return;
+    if (!run || run.stopped || committedEnrolled || runReadOnly) return;
     const data = JSON.parse(evaluation) as Evaluation;
     const answer = await strategyRequest<EvaluationResult>(
       "/dry-runs/" +
@@ -1328,7 +1337,7 @@ export function WorkflowsPage() {
     generation?: string,
     status: "completed" | "failed" = "completed",
   ) {
-    if (!run) return;
+    if (!run || run.stopped || committedEnrolled || runReadOnly) return;
     const data = JSON.parse(evaluation) as Evaluation;
     setReceipt(
       await strategyRequest<InboxReceipt>(
@@ -1347,6 +1356,7 @@ export function WorkflowsPage() {
     const detail = await strategyRequest<RunDetail>(
       "/dry-runs/" + enc(id) + "/detail",
     );
+    if (detail.state.run_id !== id) throw Error("실행 ID 확인 불가");
     if (
       reloadDefinition ||
       saved?.approval_hash !== detail.definition.approval_hash
@@ -1357,6 +1367,10 @@ export function WorkflowsPage() {
     }
     setRun(detail.state);
     setCommittedEnrolled(detail.committed_enrolled === true);
+    setRunLifecycle({
+      reservation_status: detail.reservation_status,
+      definition_archived: detail.definition_archived,
+    });
     setClock(detail.clock);
     setResult(detail.state.stopped ? null : detail.latest);
     if (detail.latest) {
@@ -1954,10 +1968,10 @@ export function WorkflowsPage() {
         )}
         <div className="strategy-toolbar">
           <button
-            disabled={!saved || busy || registeredDraft !== null}
+            disabled={!saved || busy || registeredDraft !== null || runReadOnly}
             onClick={() =>
               void act(async () => {
-                if (!saved || registeredDraft) return;
+                if (!saved || registeredDraft || runReadOnly) return;
                 const id = newId("run");
                 setRunId(id);
                 const value = await strategyRequest<RunState>(
@@ -1972,6 +1986,7 @@ export function WorkflowsPage() {
                 );
                 setRun(value);
                 setCommittedEnrolled(false);
+                setRunLifecycle(null);
                 setClock(null);
                 setReceipt(null);
                 setResult(null);
@@ -1997,10 +2012,10 @@ export function WorkflowsPage() {
             실행 조회
           </button>
           <button
-            disabled={!run || busy || run.stopped}
+            disabled={!run || busy || run.stopped || runReadOnly}
             onClick={() =>
               void act(async () => {
-                if (run) {
+                if (run && !run.stopped && !runReadOnly) {
                   setRun(
                     await strategyRequest<RunState>(
                       "/dry-runs/" + enc(run.run_id) + "/stop",
@@ -2035,6 +2050,20 @@ export function WorkflowsPage() {
             의도 {run.emitted.length}개 · 주기 {run.reset_epoch}
           </p>
         )}
+        {run && runReadOnly && (
+          <div className="strategy-stack">
+            <strong>
+              {run.stopped && committedEnrolled
+                ? "중단된 확정 실행 · 기록 조회 전용"
+                : "실행 기록 조회 전용"}
+            </strong>
+            {released && <small>예약 참조 해제</small>}
+            {archived && <small>고정 정의 보관됨</small>}
+            <small>
+              새로 실행하려면 목록에서 실행 가능한 정의를 선택하세요.
+            </small>
+          </div>
+        )}
         {run?.cycle && (
           <p>
             주기 시작 {run.cycle.first_open} · 종료 {run.cycle.last_close} (UTC)
@@ -2044,6 +2073,7 @@ export function WorkflowsPage() {
           <RunLiveMonitor
             key={"live:" + run.run_id}
             runId={run.run_id}
+            pinned={saved ?? undefined}
             onCommitted={setCommittedEnrolled}
           />
         )}
@@ -2051,7 +2081,7 @@ export function WorkflowsPage() {
           <MarketCapture
             key={"capture:" + run.run_id}
             runId={run.run_id}
-            stopped={run.stopped}
+            stopped={run.stopped || runReadOnly}
             disabled={busy}
           />
         )}
@@ -2062,11 +2092,14 @@ export function WorkflowsPage() {
                 disabled={
                   busy ||
                   run.stopped ||
+                  runReadOnly ||
                   (clock !== null && clock.status !== "manual")
                 }
                 onClick={() =>
                   void act(async () => {
                     if (
+                      run.stopped ||
+                      runReadOnly ||
                       !window.confirm(
                         "이 합성 실행에 실제 UTC 시계 기반 리셋·갱신 만료만 활성화합니다. 과거 시각 재생은 허용되지 않으며, 해제하려면 Stop 후 새 실행을 시작해야 합니다. 계속하시겠습니까?",
                       )
@@ -2121,13 +2154,13 @@ export function WorkflowsPage() {
                   대기 중인 갱신 {req.node_id} · {req.deadline_at}
                 </small>
                 <button
-                  disabled={busy || !evaluation || run?.stopped}
+                  disabled={busy || !evaluation || run?.stopped || runReadOnly}
                   onClick={() => void act(() => evaluateEvent(req.generation))}
                 >
                   합성 갱신 완료
                 </button>
                 <button
-                  disabled={busy || !evaluation || run?.stopped}
+                  disabled={busy || !evaluation || run?.stopped || runReadOnly}
                   onClick={() =>
                     void act(() => evaluateEvent(req.generation, "failed"))
                   }
@@ -2139,6 +2172,7 @@ export function WorkflowsPage() {
                     busy ||
                     !evaluation ||
                     run?.stopped ||
+                    runReadOnly ||
                     clock?.status === "active" ||
                     receiptPending
                   }
@@ -2150,13 +2184,15 @@ export function WorkflowsPage() {
             ))}
             <div className="strategy-toolbar">
               <button
-                disabled={!run || !saved || run.stopped}
+                disabled={!run || !saved || run.stopped || runReadOnly}
                 onClick={exampleEvaluation}
               >
                 합성 이벤트 예제
               </button>
               <button
-                disabled={!run || run.stopped || !evaluation || busy}
+                disabled={
+                  !run || run.stopped || runReadOnly || !evaluation || busy
+                }
                 onClick={() => void act(() => evaluateEvent())}
               >
                 평가
@@ -2165,6 +2201,7 @@ export function WorkflowsPage() {
                 disabled={
                   !run ||
                   run.stopped ||
+                  runReadOnly ||
                   !evaluation ||
                   busy ||
                   clock?.status === "active" ||

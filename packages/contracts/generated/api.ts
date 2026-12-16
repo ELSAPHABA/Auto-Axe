@@ -4342,7 +4342,11 @@ export interface components {
              */
             committed_enrolled: boolean;
             definition: components["schemas"]["GraphRecord"];
+            /** Definition Archived */
+            definition_archived?: boolean | null;
             latest: components["schemas"]["EvaluationResult"] | null;
+            /** Reservation Status */
+            reservation_status?: ("imported" | "released") | null;
             state: components["schemas"]["RunState"];
         };
         /** RunLiveView */

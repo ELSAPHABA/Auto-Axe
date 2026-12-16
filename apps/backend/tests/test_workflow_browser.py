@@ -10,6 +10,7 @@ import subprocess
 import sys
 import threading
 import time
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from ipaddress import ip_address
 from pathlib import Path
@@ -45,6 +46,115 @@ from autoaxe.infrastructure.db_bootstrap import provision
 from autoaxe.infrastructure.market_store import ingest, set_permission
 from autoaxe.infrastructure.sessions import create_session
 from autoaxe.infrastructure.workflow_mixed_preview import MixedPreviewInput, PinnedPolicy
+
+
+@contextmanager
+def fixture_https(monkeypatch, tmp_path, dist):
+    assert (dist / "index.html").is_file(), "run pnpm build first"
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "disposable local fixture")])
+    now = datetime.now(UTC)
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - timedelta(minutes=5))
+        .not_valid_after(now + timedelta(hours=1))
+        .add_extension(
+            x509.SubjectAlternativeName([x509.IPAddress(ip_address("127.0.0.1"))]), False
+        )
+        .sign(key, hashes.SHA256())
+    )
+    certfile, keyfile = tmp_path / "cert.pem", tmp_path / "key.pem"
+    certfile.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    keyfile.write_bytes(
+        key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        )
+    )
+    spki = base64.b64encode(
+        hashlib.sha256(
+            key.public_key().public_bytes(
+                serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo
+            )
+        ).digest()
+    ).decode()
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+        origin = f"https://127.0.0.1:{port}"
+        monkeypatch.setenv("AUTOAXE_PUBLIC_ORIGIN", origin)
+        app = create_app()
+        app.mount("/assets", StaticFiles(directory=dist / "assets"), name="fixture-assets")
+
+        @app.get("/groups", include_in_schema=False)
+        @app.get("/workflows", include_in_schema=False)
+        def fixture_page():
+            return FileResponse(dist / "index.html")
+
+        server = uvicorn.Server(
+            uvicorn.Config(
+                app,
+                host="127.0.0.1",
+                port=port,
+                ssl_certfile=str(certfile),
+                ssl_keyfile=str(keyfile),
+                log_level="warning",
+                access_log=False,
+            )
+        )
+        thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
+        thread.start()
+        try:
+            for _ in range(100):
+                if server.started:
+                    break
+                time.sleep(0.1)
+            else:
+                pytest.fail("HTTPS fixture not ready")
+            yield origin, spki
+        finally:
+            server.should_exit = True
+            thread.join(timeout=10)
+
+
+def assert_retained_mixed_browser(monkeypatch, tmp_path, *, app, dry, reader, expected):
+    web = Path(__file__).resolve().parents[3] / "apps/web"
+    with psycopg.connect(app) as c:
+        sid, csrf = create_session(c, OWNER, ISSUER, store.db_now(c) + timedelta(hours=1))
+    with monkeypatch.context() as env:
+        for name, value in (
+            ("AUTOAXE_APP_RUNTIME_DSN", app),
+            ("AUTOAXE_DRY_RUN_RUNTIME_DSN", dry),
+            ("AUTOAXE_MARKET_READ_DSN", reader),
+            ("AUTOAXE_BFF_POOL_ENABLED", "false"),
+        ):
+            env.setenv(name, value)
+        with fixture_https(env, tmp_path, web / "dist") as (origin, spki):
+            result = subprocess.run(
+                ["node", "tests/strategy-real.mjs"],
+                cwd=web,
+                input=json.dumps(
+                    {
+                        "origin": origin,
+                        "sid": sid,
+                        "csrf": csrf,
+                        "spki": spki,
+                        "archivedMixed": expected.model_dump(mode="json"),
+                    }
+                ),
+                capture_output=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=45,
+                check=False,
+            )
+            assert result.returncode == 0, (result.stderr or "")[:3000]
+            assert "Real browser archived mixed monitor passed" in result.stdout
 
 
 @pytest.mark.integration
@@ -87,73 +197,10 @@ def test_real_browser_https_roundtrip(monkeypatch, tmp_path, stateful_only):
             )
         with psycopg.connect(app_dsn) as conn:
             sid, csrf = create_session(conn, OWNER, ISSUER, datetime.now(UTC) + timedelta(hours=1))
-        key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-        name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "disposable local fixture")])
-        now = datetime.now(UTC)
-        cert = (
-            x509.CertificateBuilder()
-            .subject_name(name)
-            .issuer_name(name)
-            .public_key(key.public_key())
-            .serial_number(x509.random_serial_number())
-            .not_valid_before(now - timedelta(minutes=5))
-            .not_valid_after(now + timedelta(hours=1))
-            .add_extension(
-                x509.SubjectAlternativeName([x509.IPAddress(ip_address("127.0.0.1"))]), False
-            )
-            .sign(key, hashes.SHA256())
-        )
-        certfile, keyfile = tmp_path / "cert.pem", tmp_path / "key.pem"
-        certfile.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
-        keyfile.write_bytes(
-            key.private_bytes(
-                serialization.Encoding.PEM,
-                serialization.PrivateFormat.PKCS8,
-                serialization.NoEncryption(),
-            )
-        )
-        spki = base64.b64encode(
-            hashlib.sha256(
-                key.public_key().public_bytes(
-                    serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo
-                )
-            ).digest()
-        ).decode()
-        with socket.socket() as sock:
-            sock.bind(("127.0.0.1", 0))
-            port = sock.getsockname()[1]
-            origin = f"https://127.0.0.1:{port}"
-            monkeypatch.setenv("AUTOAXE_PUBLIC_ORIGIN", origin)
-            app = create_app()
-            app.mount("/assets", StaticFiles(directory=dist / "assets"), name="fixture-assets")
-
-            @app.get("/groups", include_in_schema=False)
-            @app.get("/workflows", include_in_schema=False)
-            def fixture_page():
-                return FileResponse(dist / "index.html")
-
-            server = uvicorn.Server(
-                uvicorn.Config(
-                    app,
-                    host="127.0.0.1",
-                    port=port,
-                    ssl_certfile=str(certfile),
-                    ssl_keyfile=str(keyfile),
-                    log_level="warning",
-                    access_log=False,
-                )
-            )
-            thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
-            thread.start()
+        with fixture_https(monkeypatch, tmp_path, dist) as (origin, spki):
             worker = None
             capture_worker = None
             try:
-                for _ in range(100):
-                    if server.started:
-                        break
-                    time.sleep(0.1)
-                else:
-                    pytest.fail("HTTPS fixture not ready")
                 if stateful_only:
                     result = subprocess.run(
                         ["node", "tests/strategy-real.mjs"],
@@ -499,5 +546,3 @@ def test_real_browser_https_roundtrip(monkeypatch, tmp_path, stateful_only):
                     except subprocess.TimeoutExpired:
                         worker.kill()
                         worker.wait(timeout=5)
-                server.should_exit = True
-                thread.join(timeout=10)

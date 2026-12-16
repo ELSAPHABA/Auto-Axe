@@ -1,6 +1,6 @@
 """Explicit, owner-scoped reference lifecycle. Never delete immutable history."""
 
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 
 from psycopg import Connection
 
@@ -85,6 +85,34 @@ _COLUMNS = (
     "r.run_id,r.workflow_id,r.workflow_version,COALESCE(x.disposition,r.status),"
     "r.created_at,r.imported_at,x.released_at"
 )
+
+
+class DetailImport(NamedTuple):
+    digest: str
+    workflow_id: str
+    workflow_version: int
+    reservation_status: Literal["imported", "released"]
+    definition_archived: bool
+
+
+def read_detail_import(conn: Connection[Any], owner: str, run_id: str) -> DetailImport:
+    """Read one imported run's lifecycle facts without a registry or run lock."""
+    store._app(conn)
+    row = conn.execute(
+        """SELECT r.payload_hash,r.workflow_id,r.workflow_version,x.disposition,
+             EXISTS(SELECT 1 FROM control.workflow_version_archives a
+                    WHERE (a.workflow_id,a.workflow_version)=(r.workflow_id,r.workflow_version))
+           FROM control.run_imports r LEFT JOIN control.run_reference_releases x USING(run_id)
+           WHERE r.run_id=%s AND r.owner_ref=%s AND r.status='imported'""",
+        (run_id, owner),
+    ).fetchone()
+    if row is None:
+        raise KeyError("imported run not found")
+    if row[3] not in {None, "released"}:
+        raise store.Conflict("imported run disposition mismatch")
+    return DetailImport(
+        str(row[0]), row[1], row[2], "released" if row[3] == "released" else "imported", row[4]
+    )
 
 
 def get_reservation(conn: Connection[Any], owner: str, run_id: str) -> Reservation:

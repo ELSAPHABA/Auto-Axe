@@ -144,6 +144,8 @@ class RunDetail(Model):
     clock: store.ClockStatus
     latest: EvaluationResult | None
     committed_enrolled: bool = False
+    reservation_status: Literal["imported", "released"] | None = None
+    definition_archived: bool | None = None
 
 
 class NodeView(Model):
@@ -746,12 +748,17 @@ def get_clock(run_id: Id, sid: Sid = None) -> store.ClockStatus:
 @router.get("/dry-runs/{run_id}/detail", operation_id="getFixtureRunDetail")
 def run_detail(run_id: Id, sid: Sid = None) -> RunDetail:
     with authority(sid, "workflows:read", touch=False) as (app, grant):
-        digest = store.check_import(app, grant.subject_ref, run_id)
+        pin = lifecycle.read_detail_import(app, grant.subject_ref, run_id)
         with dry() as mode:
-            payload, state = store._run(mode, grant.subject_ref, run_id, digest)
-            status = store.clock_status(mode, grant.subject_ref, run_id, digest)
+            payload, state = store._run(mode, grant.subject_ref, run_id, pin.digest)
+            if (payload.graph.workflow_id, payload.graph.workflow_version) != (
+                pin.workflow_id,
+                pin.workflow_version,
+            ):
+                raise store.Conflict("run definition binding mismatch")
+            status = store.clock_status(mode, grant.subject_ref, run_id, pin.digest)
             results = store.evaluations(
-                mode, grant.subject_ref, run_id, digest, max(state.evaluation_seq - 1, 0), 1
+                mode, grant.subject_ref, run_id, pin.digest, max(state.evaluation_seq - 1, 0), 1
             )
             latest = results[0] if results else None
             if state.evaluation_seq and (
@@ -765,6 +772,8 @@ def run_detail(run_id: Id, sid: Sid = None) -> RunDetail:
                 state=state,
                 clock=status,
                 latest=latest,
+                reservation_status=pin.reservation_status,
+                definition_archived=pin.definition_archived,
                 committed_enrolled=mode.execute(
                     "SELECT 1 FROM workflow.market_ingress_runs WHERE run_id=%s "
                     "UNION ALL SELECT 1 FROM workflow.committed_group_history "

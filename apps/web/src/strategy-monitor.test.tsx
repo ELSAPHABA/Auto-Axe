@@ -7,7 +7,7 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
-import type { RunLiveView } from "./strategy-api";
+import type { GraphRecord, RunLiveView } from "./strategy-api";
 import {
   CommittedMonitor,
   ConditionOverview,
@@ -301,7 +301,40 @@ test("group metadata is separate from permission-checked historical replay", asy
   expect(screen.queryByRole("button")).not.toBeInTheDocument();
 });
 
-test("mixed monitor uses the mixed history endpoint and discards an unbound response", async () => {
+test("mixed monitor binds the frame, parent and recorded child to the imported definition", async () => {
+  const approval = "c".repeat(64);
+  const childApproval = "d".repeat(64);
+  const pinned: GraphRecord = {
+    approval_hash: approval,
+    data: {
+      schema_version: 2,
+      workflow_id: "parent",
+      workflow_version: 1,
+      name: "parent",
+      mode: "DRY_RUN",
+      fixture_only: true,
+      priority: 50,
+      reset_policy: {
+        business_days: 1,
+        calendar_id: "XNYS",
+        calendar_version: "fixture-1",
+        timezone: "America/New_York",
+      },
+      edges: [],
+      nodes: [
+        {
+          node_id: "invoke",
+          node_type: "workflow_condition",
+          node_schema_version: 1,
+          config: {
+            workflow_id: "child",
+            workflow_version: 1,
+            approval_hash: childApproval,
+          },
+        },
+      ],
+    },
+  };
   const view: NonNullable<RunLiveView["committed_mixed"]> = {
     status: "managed",
     ordinal: 42,
@@ -313,6 +346,30 @@ test("mixed monitor uses the mixed history endpoint and discards an unbound resp
     poll_recent_seconds: 120,
     polls: [],
   };
+  const outcome = {
+    raw: "UNKNOWN",
+    effective: "UNKNOWN",
+    reason: "clock_reset",
+    hits: 0,
+    value: null,
+  };
+  const nodes = { invoke: outcome };
+  const root = {
+    path: [],
+    workflow_id: "parent",
+    workflow_version: 1,
+    approval_hash: approval,
+    reset_epoch: 1,
+    nodes,
+    edges: [],
+  };
+  const child = {
+    ...root,
+    path: ["invoke"],
+    workflow_id: "child",
+    approval_hash: childApproval,
+    nodes: { result: outcome },
+  };
   const response = {
     run_id: "mixed-run",
     request_id: "mixed-r42",
@@ -320,44 +377,70 @@ test("mixed monitor uses the mixed history endpoint and discards an unbound resp
     frame_hash: view.frame_hash,
     execution_allowed: false,
     source_quality_ok: false,
-    nodes: {
-      scalar: {
-        raw: "UNKNOWN",
-        effective: "UNKNOWN",
-        reason: "clock_reset",
-        hits: 0,
-        value: null,
-      },
-    },
+    nodes,
+    paths: [root],
   };
-  const fetcher = vi
-    .fn()
-    .mockResolvedValueOnce({
-      ok: true,
-      json: async () => response,
-    })
-    .mockResolvedValueOnce({
-      ok: true,
-      json: async () => ({ ...response, frame_hash: "b".repeat(64) }),
-    });
+  const readyView: typeof view = {
+    ...view,
+    frame_kind: "ready",
+    ordinal: 43,
+    request_id: "mixed-r43",
+    frame_hash: "f".repeat(64),
+  };
+  const ready = {
+    ...response,
+    ordinal: readyView.ordinal,
+    request_id: readyView.request_id,
+    frame_hash: readyView.frame_hash,
+    source_quality_ok: true,
+    paths: [root, child],
+  };
+  const fetcher = vi.fn();
+  for (const answer of [
+    response, // A Clock record legitimately has only its root.
+    ready,
+    { ...ready, paths: [{ ...root, workflow_version: 2 }, child] },
+    { ...ready, paths: [root, { ...child, workflow_version: 2 }] },
+    { ...ready, paths: [root, { ...child, approval_hash: "e".repeat(64) }] },
+    { ...ready, frame_hash: "b".repeat(64) },
+  ]) {
+    fetcher.mockResolvedValueOnce({ ok: true, json: async () => answer });
+  }
   vi.stubGlobal("fetch", fetcher);
-  render(<GroupMonitor runId="mixed-run" view={view} lane="mixed" />);
+  const mixedMonitor = (next: typeof view) => (
+    <GroupMonitor runId="mixed-run" view={next} lane="mixed" pinned={pinned} />
+  );
+  const { rerender } = render(mixedMonitor(view));
   expect(
     screen.getByRole("region", { name: "확정 혼합 조건 모니터링" }),
   ).toBeInTheDocument();
   expect(screen.getByText(/혼합 평가 #42/)).toHaveTextContent("Checkpoint #32");
   expect(fetcher).not.toHaveBeenCalled();
-  const button = screen.getByRole("button", {
-    name: "원본 검증 및 상세 조건 조회",
-  });
-  fireEvent.click(button);
-  expect(await screen.findByText("UNKNOWN / UNKNOWN")).toBeInTheDocument();
+  const button = () =>
+    screen.getByRole("button", {
+      name: "원본 검증 및 상세 조건 조회",
+    });
+  fireEvent.click(button());
+  expect(
+    await screen.findByText(/최상위 Workflow · parent v1/),
+  ).toBeInTheDocument();
+  expect(screen.queryByText(/invoke · child/)).not.toBeInTheDocument();
   expect(fetcher.mock.calls[0]?.[0]).toBe(
     "/api/v1/strategy/dry-runs/mixed-run/mixed-sequence/mixed-r42",
   );
-  fireEvent.click(button);
-  expect(await screen.findByText(/상세 조회 불가/)).toBeInTheDocument();
-  expect(screen.queryByText("UNKNOWN / UNKNOWN")).not.toBeInTheDocument();
+  rerender(mixedMonitor(readyView));
+  expect(
+    screen.queryByText(/최상위 Workflow · parent v1/),
+  ).not.toBeInTheDocument();
+  fireEvent.click(button());
+  expect(await screen.findByText(/invoke · child v1/)).toBeInTheDocument();
+  for (let i = 0; i < 4; i++) {
+    fireEvent.click(button());
+    expect(await screen.findByText(/상세 조회 불가/)).toBeInTheDocument();
+    expect(
+      screen.queryByRole("region", { name: "과거 평가 경로 감사" }),
+    ).not.toBeInTheDocument();
+  }
 });
 
 test("group refresh audit distinguishes a rejected generation from an executable signal", async () => {

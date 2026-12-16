@@ -9714,6 +9714,17 @@
           "definition": {
             "$ref": "#/components/schemas/GraphRecord"
           },
+          "definition_archived": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Definition Archived"
+          },
           "latest": {
             "anyOf": [
               {
@@ -9723,6 +9734,21 @@
                 "type": "null"
               }
             ]
+          },
+          "reservation_status": {
+            "anyOf": [
+              {
+                "enum": [
+                  "imported",
+                  "released"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reservation Status"
           },
           "state": {
             "$ref": "#/components/schemas/RunState"

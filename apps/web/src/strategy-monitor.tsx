@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router";
 import {
+  type GraphRecord,
   type RunOverview,
   type RunSummary,
   type RunLiveView,
@@ -393,14 +394,38 @@ type GroupResult =
   | components["schemas"]["GroupSequenceResult"]
   | components["schemas"]["MixedSequenceResult"];
 
+function matchesPinnedPaths(
+  paths: NonNullable<GroupResult["paths"]>,
+  pinned: GraphRecord,
+) {
+  const root = paths[0];
+  return (
+    root?.workflow_id === pinned.data.workflow_id &&
+    root.workflow_version === pinned.data.workflow_version &&
+    root.approval_hash === pinned.approval_hash &&
+    paths.every((entry) => {
+      if (entry.path.length !== 1) return true;
+      const node = pinned.data.nodes.find((n) => n.node_id === entry.path[0]);
+      return (
+        node?.node_type === "workflow_condition" &&
+        node.config.workflow_id === entry.workflow_id &&
+        node.config.workflow_version === entry.workflow_version &&
+        node.config.approval_hash === entry.approval_hash
+      );
+    })
+  );
+}
+
 function GroupHistory({
   runId,
   view,
   lane,
+  pinned,
 }: {
   runId: string;
   view: NonNullable<RunLiveView["committed_group"]>;
   lane: "group" | "mixed";
+  pinned?: GraphRecord;
 }) {
   const [result, setResult] = useState<GroupResult | null>(null);
   const [status, setStatus] = useState<"idle" | "loading" | "error">("idle");
@@ -425,6 +450,10 @@ function GroupHistory({
         data.execution_allowed !== false ||
         Object.values(data.nodes).some((n) => n.value != null) ||
         !validPaths(data.paths, data.nodes) ||
+        (lane === "mixed" &&
+          pinned &&
+          data.paths !== undefined &&
+          !matchesPinnedPaths(data.paths, pinned)) ||
         ("refresh_generation" in data &&
           data.refresh_generation != null &&
           (lane !== "group" ||
@@ -535,10 +564,12 @@ export function GroupMonitor({
   runId,
   view,
   lane = "group",
+  pinned,
 }: {
   runId: string;
   view: NonNullable<RunLiveView["committed_group"]>;
   lane?: "group" | "mixed";
+  pinned?: GraphRecord;
 }) {
   const label = lane === "mixed" ? "혼합" : "그룹";
   return (
@@ -572,11 +603,20 @@ export function GroupMonitor({
       {view.request_id && view.status !== "authority_changed" && (
         <GroupHistory
           key={
-            lane + ":" + runId + ":" + view.request_id + ":" + view.frame_hash
+            lane +
+            ":" +
+            runId +
+            ":" +
+            view.request_id +
+            ":" +
+            view.frame_hash +
+            ":" +
+            (pinned?.approval_hash ?? "")
           }
           runId={runId}
           view={view}
           lane={lane}
+          pinned={pinned}
         />
       )}
     </section>
@@ -585,9 +625,11 @@ export function GroupMonitor({
 
 export function RunLiveMonitor({
   runId,
+  pinned,
   onCommitted,
 }: {
   runId: string;
+  pinned?: GraphRecord;
   onCommitted?: (committed: boolean) => void;
 }) {
   const path = "/dry-runs/" + encodeURIComponent(runId);
@@ -596,7 +638,14 @@ export function RunLiveMonitor({
     path + "/live-view",
     detail,
   );
-  const v = data?.run_id === runId ? data : null;
+  const v =
+    data?.run_id === runId &&
+    (!pinned ||
+      (data.workflow_id === pinned.data.workflow_id &&
+        data.workflow_version === pinned.data.workflow_version &&
+        data.approval_hash === pinned.approval_hash))
+      ? data
+      : null;
   useEffect(() => {
     if (v?.committed_enrolled) onCommitted?.(true);
   }, [v?.committed_enrolled, onCommitted]);
@@ -626,7 +675,12 @@ export function RunLiveMonitor({
             {v.next_reset_at ?? "—"} · {v.approval_hash}
           </small>
           {v.committed_mixed ? (
-            <GroupMonitor runId={runId} view={v.committed_mixed} lane="mixed" />
+            <GroupMonitor
+              runId={runId}
+              view={v.committed_mixed}
+              lane="mixed"
+              pinned={pinned}
+            />
           ) : v.committed_group ? (
             <GroupMonitor runId={runId} view={v.committed_group} />
           ) : v.committed ? (
