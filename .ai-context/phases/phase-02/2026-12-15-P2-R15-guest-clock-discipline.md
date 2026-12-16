@@ -1,7 +1,7 @@
 # Phase 02 — R15 guest clock discipline diagnosis (2026-12-15 KST)
 
 ## TASK / ENTRY
-- User continued Phase2, max2 subagents; reused both previous workers (no new agents), read-only source/clock evidence and environment inspection. Entry local main 33bd3ca25b0982a61b7192d5e4b1d8dbfece5304, origin/main and independently observed remote ce46be45486a8fd43ff678cb26b4de007a0ce1b7, ahead2, clean. [Previous inventory attempt](2026-12-15-P2-R15-inventory-clock.md). Existing requirements, thresholds, default Direct, R15 OPEN and Phase2 VALIDATION_PENDING remain. No permission to change host clock, services, AdGuard, network, WSL/Docker configuration, kernel or restart shared VM.
+- User continued Phase2; reused both previous workers (no new agents), read-only source/clock evidence and environment inspection. Entry local main 33bd3ca25b0982a61b7192d5e4b1d8dbfece5304, origin/main and independently observed remote ce46be45486a8fd43ff678cb26b4de007a0ce1b7, ahead2, clean. [Previous inventory attempt](2026-12-15-P2-R15-inventory-clock.md). Existing requirements, thresholds, default Direct, R15 OPEN and Phase2 VALIDATION_PENDING remain. No permission to change host clock, services, AdGuard, network, WSL/Docker configuration, kernel or restart shared VM.
 - GitHub CI #194 run49515569914 exact ce46be4 completed success, all four jobs (secret-scan, contracts-backend, fixture-compose, frontend). Does not verify later local commits or retroactively pass #192.
 
 ## EVIDENCE

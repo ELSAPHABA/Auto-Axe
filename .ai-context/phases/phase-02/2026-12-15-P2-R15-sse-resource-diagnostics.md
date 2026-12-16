@@ -1,7 +1,7 @@
 # Phase 02 — R15 SSE resource and native transport follow-up
 
 ## METADATA / TASK / USER SPECIFICATION
-- Entry main `3e4bcb43b5a3e06871c6742fbc0b1cb04937ca7e`, local/origin/remote matched, clean. User requested continue, maximum two subagents. Read latest [re-entry](2026-12-15-reentry-2326.md), [context](../../CONTEXT.md), [integrated runtime pass](2026-12-15-P2-R15-integrated-runtime-pass.md), existing requirements and deferred gates. Phase2 VALIDATION_PENDING, R15 OPEN. No new provider traffic, host/clock changes, Pool activation, Phase3 or LIVE.
+- Entry main `3e4bcb43b5a3e06871c6742fbc0b1cb04937ca7e`, local/origin/remote matched, clean. User requested continuation with subagents within that task's authorization. Read latest [re-entry](2026-12-15-reentry-2326.md), [context](../../CONTEXT.md), [integrated runtime pass](2026-12-15-P2-R15-integrated-runtime-pass.md), existing requirements and deferred gates. Phase2 VALIDATION_PENDING, R15 OPEN. No new provider traffic, host/clock changes, Pool activation, Phase3 or LIVE.
 - Prior sustained recovery had increasing Python traced allocations and a graceful-shutdown timeout despite returned DB resources and permits. Neither proven runtime leak nor leak-free. Investigate attribution and native transport lifecycle, only change demonstrated defects, preserve security/time/authority contracts and previous failed evidence.
 - Agent status found no accessible previous family. Spawned exactly two workers (run 86db1ead-5f74-49ba-8953-457878d0ee93): worker-1 memory/test diagnostics, worker-2 native transport diagnostics. No additional workers; Docker integration serialized by prime.
 

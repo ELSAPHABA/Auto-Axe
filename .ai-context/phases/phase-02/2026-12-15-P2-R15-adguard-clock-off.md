@@ -1,7 +1,7 @@
 # Phase 02 — R15 AdGuard service-off relative-clock comparison (2026-12-15 KST)
 
 ## Scope / authorization / entry
-- User reported manually disabling AdGuard, requested tests using at most two subagents. Test only this condition; do not modify AdGuard/driver/Windows Time/NTP/WSL/Docker/host policy or production. Two workers invited in run `ad82b6cb-f1e4-43b4-afcc-b058bfe9047c`: worker-2 completed independent historical evidence/interpretation review, worker-1 failed startup (timeout sending task), prime performed read-only state inspection instead, no replacement spawned. No overlapping heavy benchmark.
+- User reported manually disabling AdGuard, requested tests using authorized subagents. Test only this condition; do not modify AdGuard/driver/Windows Time/NTP/WSL/Docker/host policy or production. Two workers invited in run `ad82b6cb-f1e4-43b4-afcc-b058bfe9047c`: worker-2 completed independent historical evidence/interpretation review, worker-1 failed startup (timeout sending task), prime performed read-only state inspection instead, no replacement spawned. No overlapping heavy benchmark.
 - Entry local HEAD and origin/main `ed0f1ed0c9e2ccef35efa0ec86c41587b89683c0`, clean, independently confirmed remote main at end of probe. Prior push authentication blocker is historical for those two commits (now published); no claim about how credential issue was resolved. Existing original16 Docker containers, two running, no owned r15 network; no pulls/builds/deployments/provider access.
 
 ## Actual state and controlled method

@@ -3,7 +3,7 @@
 ## Scope, entry and authority
 
 - User explicitly requested another actual remaining-condition pass at b2d984c or later; preserve all accepted BoE/ECB/recheck/migration/Pool History/Treasury/TLS/FedWatch/source readiness/MFA/isolated browser/BLS archive/expiry cross-document evidence absent new defects. Re-read CONTEXT, PHASE_PLAN §5 P2.1–8, final review, FR and technical/security/operations/source contracts, deferred six gates and actual code/tests. Entry session3428 clean main b2d984c069d594c4ed64f1a31f4bac12cbd84471, origin/main and independent ls-remote same. Prior six pending commits have reached remote by an unobserved mechanism; do not infer local Git authentication fixed. Exact hosted baseline push run49550256607, three jobs successful and contracts-backend in progress at interim check; final status below.
-- No AUTOAXE env names or .env.phase2/env/.env.phase2 at entry. No approved operating DB/IdP/edge/new source grant or independent Linux target evidenced. Two existing workers reused, at most two concurrent. Worker1 P2.2 then P2.4 offline executable evidence, worker2 P2.6 dedicated reservation recovery; prime BLS actual and integration. No new agent. No production grant, LIVE, Pool default, host settings, credentials or trust-store change.
+- No AUTOAXE env names or .env.phase2/env/.env.phase2 at entry. No approved operating DB/IdP/edge/new source grant or independent Linux target evidenced. Two existing workers reused. Worker1 P2.2 then P2.4 offline executable evidence, worker2 P2.6 dedicated reservation recovery; prime BLS actual and integration. No new agent. No production grant, LIVE, Pool default, host settings, credentials or trust-store change.
 
 ## P2.3/P2.7/P2.8 — new actual BLS API-vs-archive and browser evidence
 
