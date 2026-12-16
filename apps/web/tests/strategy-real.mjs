@@ -12,6 +12,7 @@ const {
   groupRun,
   mixedRun,
   archivedMixed,
+  archivedGroup,
   statefulEditor,
 } = JSON.parse(readFileSync(0, "utf8"));
 if (!/^https:\/\/127\.0\.0\.1:\d+$/.test(origin))
@@ -181,21 +182,33 @@ try {
     await page.getByRole("button", { name: "Stop", exact: true }).click();
     await page.getByText(/STOPPED/).waitFor();
     console.log("Session95 stateful editor HTTPS/PG roundtrip passed");
-  } else if (archivedMixed) {
-    const [first, clock, latest] = archivedMixed;
-    expect(archivedMixed.map((r) => [r.ordinal, r.reason])).toEqual([
-      [4, "ready"],
-      [5, "clock"],
-      [6, "ready"],
-    ]);
-    expect(clock.paths).toHaveLength(1);
-    expect(first.paths.length).toBeGreaterThan(1);
-    expect(latest.paths.length).toBeGreaterThan(1);
+  } else if (archivedMixed || archivedGroup) {
+    const originals = archivedMixed ?? archivedGroup;
+    const latest = originals.at(-1);
+    const mixed = !!archivedMixed;
+    const lane = mixed ? "mixed" : "group";
+    const label = mixed ? "혼합" : "그룹";
+    expect(originals.map((r) => [r.ordinal, r.reason])).toEqual(
+      mixed
+        ? [
+            [4, "ready"],
+            [5, "clock"],
+            [6, "ready"],
+          ]
+        : [
+            [2, "clock"],
+            [4, "ready"],
+            [5, "unknown"],
+            [7, "ready"],
+          ],
+    );
+    const root = latest.paths[0];
     const runPath =
       origin + "/api/v1/strategy/dry-runs/" + encodeURIComponent(latest.run_id);
-    const history = runPath + "/mixed-sequence";
+    const history = runPath + "/" + lane + "-sequence";
     const mutations = [];
     const reads = [];
+    const otherLaneReads = [];
     page.on("request", (request) => {
       if (
         request.url().startsWith(origin + "/api/v1/strategy/") &&
@@ -203,6 +216,12 @@ try {
       )
         mutations.push(request.method());
       if (request.url().startsWith(history)) reads.push(request.url());
+      if (
+        request
+          .url()
+          .startsWith(runPath + (mixed ? "/group-sequence" : "/mixed-sequence"))
+      )
+        otherLaneReads.push(request.url());
     });
     await page.goto(origin + "/workflows");
     const detailWait = page.waitForResponse(
@@ -212,7 +231,10 @@ try {
     const detailResponse = await detailWait;
     expect(detailResponse.status()).toBe(200);
     expect(await detailResponse.json()).toMatchObject({
-      definition: { data: { workflow_version: 1 } },
+      definition: {
+        data: { workflow_id: root.workflow_id, workflow_version: 1 },
+        approval_hash: root.approval_hash,
+      },
       state: { stopped: true },
       reservation_status: "released",
       definition_archived: true,
@@ -236,8 +258,15 @@ try {
     ).toHaveCount(0);
     await expect(page.getByLabel("합성 평가 입력 JSON")).toHaveCount(0);
     const monitor = page.getByRole("region", {
-      name: "확정 혼합 조건 모니터링",
+      name: "확정 " + label + " 조건 모니터링",
     });
+    const head = monitor.getByText(
+      "등록 상태 stopped · " + label + " 평가 #" + latest.ordinal,
+    );
+    await expect(head).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "Stop", exact: true }),
+    ).toBeDisabled();
     expect(reads).toEqual([]);
     async function read(path, button) {
       const wait = page.waitForResponse((r) => r.url() === path);
@@ -249,8 +278,7 @@ try {
       return response.json();
     }
     const expected = [history + "?limit=10"];
-    const list = await read(expected[0], "혼합 평가 목록 조회");
-    const root = first.paths[0];
+    const list = await read(expected[0], label + " 평가 목록 조회");
     expect(list).toMatchObject({
       run_id: latest.run_id,
       workflow_id: root.workflow_id,
@@ -258,13 +286,20 @@ try {
       approval_hash: root.approval_hash,
       next_cursor: null,
     });
-    expect(list.data.map((r) => r.ordinal)).toEqual([6, 5, 4, 3, 2, 1]);
-    const select = monitor.getByLabel("과거 혼합 평가", { exact: true });
+    expect(list.data.map((r) => r.ordinal)).toEqual(
+      Array.from({ length: latest.ordinal }, (_, i) => latest.ordinal - i),
+    );
+    const select = monitor.getByLabel("과거 " + label + " 평가", {
+      exact: true,
+    });
     await expect(select).toHaveValue("");
     const paths = monitor.getByRole("region", { name: "과거 평가 경로 감사" });
-    for (const original of archivedMixed) {
+    for (const original of originals) {
       const { ordinal, request_id, frame_hash, reason, as_of } = original;
-      expect(list.data[6 - ordinal]).toEqual({
+      if (mixed && reason === "ready")
+        expect(original.paths.length).toBeGreaterThan(1);
+      else expect(original.paths).toHaveLength(1);
+      expect(list.data[latest.ordinal - ordinal]).toEqual({
         ordinal,
         request_id,
         frame_hash,
@@ -299,7 +334,7 @@ try {
           paths.getByText(invocation.approval_hash, { exact: false }),
         ).toBeVisible();
       }
-      if (original === clock) {
+      if (mixed && reason === "clock") {
         await expect(
           monitor.getByText(/mixed_clock_child_transition/).first(),
         ).toBeVisible();
@@ -307,14 +342,35 @@ try {
           monitor.getByText(/mixed_clock_wait_invalidated/).first(),
         ).toBeVisible();
       }
+      if (!mixed && reason === "unknown") {
+        expect(original.refresh_reason).toBe("unsupported_group_transport");
+        expect(original.refresh_generation).toMatch(/^[a-f0-9]{64}$/);
+        await expect(
+          monitor.getByText(
+            "갱신 차단 · " +
+              original.refresh_reason +
+              " · " +
+              original.refresh_generation,
+          ),
+        ).toBeVisible();
+        await expect(
+          monitor.getByText("UNKNOWN / UNKNOWN").first(),
+        ).toBeVisible();
+      } else {
+        await expect(
+          monitor.getByText(/갱신 차단 · unsupported_group_transport/),
+        ).toHaveCount(0);
+      }
+      await expect(head).toBeVisible();
       if (await start.count()) await expect(start).toBeDisabled();
       await expect(
         page.getByRole("button", { name: "평가", exact: true }),
       ).toHaveCount(0);
     }
     expect(reads).toEqual(expected);
+    expect(otherLaneReads).toEqual([]);
     expect(mutations).toEqual([]);
-    console.log("Real browser archived mixed monitor passed");
+    console.log("Real browser archived " + lane + " monitor passed");
   } else if (mixedRun) {
     await page.goto(origin + "/workflows");
     await page.getByRole("button", { name: new RegExp(mixedRun) }).click();

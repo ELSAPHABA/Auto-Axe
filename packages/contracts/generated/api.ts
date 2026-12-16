@@ -414,6 +414,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/strategy/dry-runs/{run_id}/group-sequence": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Group Sequence */
+        get: operations["listCommittedGroupSequence"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/strategy/dry-runs/{run_id}/group-sequence/{request_id}": {
         parameters: {
             query?: never;
@@ -2549,6 +2566,37 @@ export interface components {
             definition: components["schemas"]["StockGroup"];
             /** Expected Version */
             expected_version: number;
+        };
+        /** GroupSequencePage */
+        GroupSequencePage: {
+            /** Approval Hash */
+            approval_hash: string;
+            /** Data */
+            data: components["schemas"]["GroupSequenceRef"][];
+            /** Next Cursor */
+            next_cursor: number | null;
+            /** Run Id */
+            run_id: string;
+            /** Workflow Id */
+            workflow_id: string;
+            /** Workflow Version */
+            workflow_version: number;
+        };
+        /** GroupSequenceRef */
+        GroupSequenceRef: {
+            /** As Of */
+            as_of: string;
+            /** Frame Hash */
+            frame_hash: string;
+            /** Ordinal */
+            ordinal: number;
+            /**
+             * Reason
+             * @enum {string}
+             */
+            reason: "ready" | "clock" | "unknown";
+            /** Request Id */
+            request_id: string;
         };
         /** GroupSequenceResult */
         GroupSequenceResult: {
@@ -6029,6 +6077,42 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["EvaluationPage"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    listCommittedGroupSequence: {
+        parameters: {
+            query?: {
+                before?: number | null;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: {
+                "__Host-autoaxe-sid"?: string | null;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GroupSequencePage"];
                 };
             };
             /** @description Validation Error */

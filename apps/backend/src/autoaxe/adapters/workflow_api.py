@@ -1206,6 +1206,50 @@ def get_ingress_history(
             raise HTTPException(403, "ingress history source authority denied") from exc
 
 
+@contextmanager
+def _group_connections(
+    app: psycopg.Connection[Any],
+    grant: SessionGrant,
+    run_id: str,
+    *,
+    writable: bool,
+) -> Iterator[tuple[psycopg.Connection[Any], psycopg.Connection[Any], str]]:
+    if not is_configured_owner(grant.subject_ref) or not {
+        "indicators:read",
+        "groups:read",
+        "workflows:read",
+    } <= set(grant.scopes):
+        raise PermissionError("private committed group sequence denied")
+    digest = store.check_import(app, grant.subject_ref, run_id, writable=writable)
+    dsn = os.getenv("AUTOAXE_MARKET_READ_DSN")
+    if not dsn:
+        raise HTTPException(503, "market read not configured")
+    try:
+        with dry() as mode, psycopg.connect(dsn, connect_timeout=3) as market:
+            mode.execute("SET LOCAL transaction_timeout='15s'")
+            yield mode, market, digest
+    except PermissionDenied as exc:
+        raise HTTPException(403, "group source authority denied") from exc
+
+
+@router.get(
+    "/dry-runs/{run_id}/group-sequence",
+    operation_id="listCommittedGroupSequence",
+)
+def list_group_sequence(
+    run_id: Id,
+    sid: Sid = None,
+    before: int | None = Query(None, ge=1, le=group_sequence.MAX_FRAMES),
+    limit: int = Query(10, ge=1, le=group_monitor.MAX_PAGE),
+) -> group_monitor.GroupSequencePage:
+    with authority(sid, "workflows:read", touch=False) as (app, grant):
+        with _group_connections(app, grant, run_id, writable=False) as (mode, market, digest):
+            payload, _ = store._run(mode, grant.subject_ref, run_id, digest)
+            return group_monitor.history(
+                mode, market, payload, run_id, grant.auth_version, before, limit
+            )
+
+
 def _group_sequence_result(
     app: psycopg.Connection[Any],
     grant: SessionGrant,
@@ -1213,33 +1257,23 @@ def _group_sequence_result(
     request_id: str,
     policy: GroupPolicy | None,
 ) -> group_sequence.GroupSequenceResult:
-    if not is_configured_owner(grant.subject_ref) or not {
-        "indicators:read",
-        "groups:read",
-        "workflows:read",
-    } <= set(grant.scopes):
-        raise PermissionError("private committed group sequence denied")
-    digest = store.check_import(app, grant.subject_ref, run_id, writable=policy is not None)
-    dsn = os.getenv("AUTOAXE_MARKET_READ_DSN")
-    if not dsn:
-        raise HTTPException(503, "market read not configured")
-    try:
-        with dry() as mode, psycopg.connect(dsn, connect_timeout=3) as market:
-            mode.execute("SET LOCAL transaction_timeout='15s'")
-            result = group_sequence.replay(
-                mode,
-                market,
-                grant.subject_ref,
-                run_id,
-                digest,
-                grant.auth_version,
-                request_id,
-                policy=policy,
-            )
-            assert result is not None
-            return result
-    except PermissionDenied as exc:
-        raise HTTPException(403, "group source authority denied") from exc
+    with _group_connections(app, grant, run_id, writable=policy is not None) as (
+        mode,
+        market,
+        digest,
+    ):
+        result = group_sequence.replay(
+            mode,
+            market,
+            grant.subject_ref,
+            run_id,
+            digest,
+            grant.auth_version,
+            request_id,
+            policy=policy,
+        )
+        assert result is not None
+        return result
 
 
 @router.post(

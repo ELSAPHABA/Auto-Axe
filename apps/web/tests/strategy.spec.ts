@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import type { Graph, GroupRecord, StockGroup } from "../src/strategy-api";
 
 test("Phase 3 group and graph editing fixture UI", async ({ page }) => {
@@ -413,11 +413,27 @@ test("group editing validates weights, reorders members and rejects stale aggreg
 test("released Mixed run keeps its pinned history and cannot start a new run", async ({
   page,
 }) => {
+  await checkReleasedHistory(page, "mixed");
+});
+
+test("released Group run keeps its pinned history and cannot start a new run", async ({
+  page,
+}) => {
+  await checkReleasedHistory(page, "group");
+});
+
+async function checkReleasedHistory(page: Page, lane: "mixed" | "group") {
+  const mixed = lane === "mixed";
+  const label = mixed ? "혼합" : "그룹";
   const at = "2026-11-25T16:00:00Z";
-  const run = "stopped-mixed-run";
+  const parent = lane.toLowerCase() + "-parent";
+  const run = "stopped-" + lane.toLowerCase() + "-run";
   const approval = "a".repeat(64);
   const childApproval = "b".repeat(64);
-  const call: Graph["nodes"][number] = {
+  const call: Extract<
+    Graph["nodes"][number],
+    { node_type: "workflow_condition" }
+  > = {
     node_id: "due-child",
     node_type: "workflow_condition",
     node_schema_version: 1,
@@ -427,12 +443,28 @@ test("released Mixed run keeps its pinned history and cannot start a new run", a
       approval_hash: childApproval,
     },
   };
+  const signal: Graph["nodes"][number] = {
+    node_id: "group-signal",
+    node_type: "group_condition",
+    node_schema_version: 1,
+    config: {
+      group_id: "recorded-group",
+      group_version: 1,
+      group_checksum: "b".repeat(64),
+      policy_checksum: "f".repeat(64),
+      metric: "GROUP_AVG_RETURN",
+      freshness_seconds: 10,
+      operator: "GTE",
+      threshold: "0",
+      trigger: "level",
+    },
+  };
   const graph: Graph = {
     schema_version: 2,
     mode: "DRY_RUN",
     fixture_only: true,
-    name: "혼합 조건",
-    workflow_id: "mixed-parent",
+    name: label + " 조건",
+    workflow_id: parent,
     workflow_version: 1,
     priority: 50,
     reset_policy: {
@@ -441,7 +473,7 @@ test("released Mixed run keeps its pinned history and cannot start a new run", a
       calendar_version: "fixture-1",
       timezone: "America/New_York",
     },
-    nodes: [call],
+    nodes: [mixed ? call : signal],
     edges: [],
   };
   const v1 = { data: graph, approval_hash: approval };
@@ -449,16 +481,18 @@ test("released Mixed run keeps its pinned history and cannot start a new run", a
     data: {
       ...graph,
       workflow_version: 2,
-      nodes: [
-        {
-          ...call,
-          config: {
-            ...call.config,
-            workflow_version: 2,
-            approval_hash: "f".repeat(64),
-          },
-        },
-      ],
+      nodes: mixed
+        ? [
+            {
+              ...call,
+              config: {
+                ...call.config,
+                workflow_version: 2,
+                approval_hash: "f".repeat(64),
+              },
+            },
+          ]
+        : [signal],
     },
     approval_hash: "c".repeat(64),
   };
@@ -492,8 +526,7 @@ test("released Mixed run keeps its pinned history and cannot start a new run", a
     value: null,
     input_refs: [],
   };
-  const nodes = { "due-child": outcome };
-  const history = "/dry-runs/" + run + "/mixed-sequence";
+  const history = "/dry-runs/" + run + "/" + lane.toLowerCase() + "-sequence";
   const refs = [6, 5, 4, 3, 2, 1].map((ordinal) => ({
     ordinal,
     request_id: "original-" + ordinal,
@@ -502,10 +535,13 @@ test("released Mixed run keeps its pinned history and cannot start a new run", a
       ordinal === 6
         ? at
         : new Date(Date.parse(at) - (6 - ordinal) * 1000).toISOString(),
-    reason: ordinal === 5 ? "clock" : "ready",
+    reason: ordinal === 5 ? (mixed ? "clock" : "unknown") : "ready",
   }));
-  const reads = () => requests.filter((r) => r.path.startsWith(history));
-  const requests: { method: string; path: string }[] = [];
+  const reads = () =>
+    requests
+      .filter((r) => r.path.startsWith(history))
+      .map(({ method, path, search }) => ({ method, path: path + search }));
+  const requests: { method: string; path: string; search: string }[] = [];
   let includeLifecycle = true;
   await page.addInitScript(() => {
     Object.defineProperty(window, "EventSource", { value: undefined });
@@ -515,11 +551,9 @@ test("released Mixed run keeps its pinned history and cannot start a new run", a
   );
   await page.route("**/api/v1/strategy/**", async (route) => {
     const method = route.request().method();
-    const path = new URL(route.request().url()).pathname.replace(
-      "/api/v1/strategy",
-      "",
-    );
-    requests.push({ method, path });
+    const url = new URL(route.request().url());
+    const path = url.pathname.replace("/api/v1/strategy", "");
+    requests.push({ method, path, search: url.search });
     if (method !== "GET") {
       return route.fulfill({ status: 409, json: {} });
     }
@@ -568,7 +602,7 @@ test("released Mixed run keeps its pinned history and cannot start a new run", a
         condition_summary: [],
         clock,
         committed_enrolled: true,
-        committed_mixed: frame,
+        [mixed ? "committed_mixed" : "committed_group"]: frame,
       },
       [history]: {
         run_id: run,
@@ -580,13 +614,30 @@ test("released Mixed run keeps its pinned history and cannot start a new run", a
       },
     };
     for (const ref of refs) {
+      const rejected = !mixed && ref.reason === "unknown";
+      const nodes = {
+        [mixed ? "due-child" : "group-signal"]: rejected
+          ? {
+              ...outcome,
+              raw: "UNKNOWN",
+              effective: "UNKNOWN",
+              reason: "refresh_rejected",
+            }
+          : outcome,
+      };
       responses[history + "/" + ref.request_id] = {
         ...ref,
-        mode: "committed_mixed_condition_sequence",
+        mode: "committed_" + lane.toLowerCase() + "_condition_sequence",
         run_id: run,
         result_hash: "e".repeat(64),
         source_quality_ok: ref.reason === "ready",
         execution_allowed: false,
+        ...(rejected
+          ? {
+              refresh_generation: "f".repeat(64),
+              refresh_reason: "unsupported_group_transport",
+            }
+          : {}),
         nodes,
         paths: [
           {
@@ -607,7 +658,7 @@ test("released Mixed run keeps its pinned history and cannot start a new run", a
             nodes: { result: outcome },
             edges: [],
           },
-        ].slice(0, ref.reason === "clock" ? 1 : 2),
+        ].slice(0, mixed && ref.reason === "ready" ? 2 : 1),
       };
     }
     return route.fulfill(
@@ -620,22 +671,21 @@ test("released Mixed run keeps its pinned history and cannot start a new run", a
     exact: true,
   });
   const latest = page.getByRole("button", {
-    name: "혼합 조건 v2",
+    name: graph.name + " v2",
     exact: true,
   });
   await latest.click();
   await expect(start).toBeEnabled();
 
   const historical = page.getByRole("button", {
-    name: "혼합 조건 v1 · " + run,
+    name: graph.name + " v1 · " + run,
   });
   await historical.click();
   const monitor = page.getByRole("region", {
-    name: "확정 혼합 조건 모니터링",
+    name: "확정 " + label + " 조건 모니터링",
   });
-  await expect(
-    monitor.getByText(/등록 상태 stopped · 혼합 평가 #6/),
-  ).toBeVisible();
+  const live = monitor.getByText("등록 상태 stopped · " + label + " 평가 #6");
+  await expect(live).toBeVisible();
   await expect(start).toBeDisabled();
   await expect(
     page.getByText("중단된 확정 실행 · 기록 조회 전용"),
@@ -652,35 +702,41 @@ test("released Mixed run keeps its pinned history and cannot start a new run", a
   ).toHaveCount(0);
   await expect(page.getByLabel("합성 평가 입력 JSON")).toHaveCount(0);
   expect(reads()).toEqual([]);
-  const list = monitor.getByRole("button", { name: "혼합 평가 목록 조회" });
+  const list = monitor.getByRole("button", {
+    name: label + " 평가 목록 조회",
+  });
   await expect(list).toBeVisible();
   await list.click();
-  const select = monitor.getByLabel("과거 혼합 평가", { exact: true });
+  const select = monitor.getByLabel("과거 " + label + " 평가", {
+    exact: true,
+  });
   const replay = monitor.getByRole("button", {
     name: "원본 검증 및 상세 조건 조회",
   });
-  const audit = monitor.getByRole("region", { name: "과거 평가 경로 감사" });
+  const audit = monitor.getByRole("region", {
+    name: "과거 평가 경로 감사",
+  });
   await expect(select).toHaveValue("");
-  const expected = [{ method: "GET", path: history }];
+  const expected = [{ method: "GET", path: history + "?limit=10" }];
   for (const ordinal of [4, 5, 6]) {
     await select.selectOption(String(ordinal));
     await expect(audit).toHaveCount(0);
     expect(reads()).toEqual(expected);
     await replay.click();
-    const kind = ordinal === 5 ? "clock" : "ready";
+    const kind = ordinal === 5 ? (mixed ? "clock" : "unknown") : "ready";
     await expect(
       monitor.getByText("선택한 평가 #" + ordinal + " · " + kind, {
         exact: false,
       }),
     ).toBeVisible();
     await expect(
-      audit.getByText("최상위 Workflow · mixed-parent v1"),
+      audit.getByText("최상위 Workflow · " + parent + " v1"),
     ).toBeVisible();
     await expect(audit.getByText("리셋 주기 0 · " + approval)).toBeVisible();
     const child = audit.getByText("due-child · mixed-child v1", {
       exact: true,
     });
-    if (ordinal === 5) {
+    if (!mixed || ordinal === 5) {
       await expect(child).toHaveCount(0);
     } else {
       await child.click();
@@ -689,8 +745,17 @@ test("released Mixed run keeps its pinned history and cannot start a new run", a
       ).toBeVisible();
     }
     await expect(audit.getByText(/ v2/)).toHaveCount(0);
+    const blocked = monitor.getByText(
+      /갱신 차단 · unsupported_group_transport/,
+    );
+    if (kind === "unknown") await expect(blocked).toBeVisible();
+    else await expect(blocked).toHaveCount(0);
+    await expect(live).toBeVisible();
     await expect(start).toBeDisabled();
-    expected.push({ method: "GET", path: history + "/original-" + ordinal });
+    expected.push({
+      method: "GET",
+      path: history + "/original-" + ordinal,
+    });
     expect(reads()).toEqual(expected);
   }
 
@@ -714,4 +779,9 @@ test("released Mixed run keeps its pinned history and cannot start a new run", a
   );
   expect(requests.filter((r) => r.method !== "GET")).toEqual([]);
   expect(requests.filter((r) => r.path.startsWith("/workflows/"))).toEqual([]);
-});
+  expect(
+    requests.filter((r) =>
+      r.path.includes(mixed ? "/group-sequence" : "/mixed-sequence"),
+    ),
+  ).toEqual([]);
+}

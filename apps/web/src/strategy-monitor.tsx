@@ -416,12 +416,19 @@ function matchesPinnedPaths(
   );
 }
 
-type MixedPage = components["schemas"]["MixedSequencePage"];
+type Lane = "group" | "mixed";
+type HistoryPage =
+  | components["schemas"]["GroupSequencePage"]
+  | components["schemas"]["MixedSequencePage"];
 type GroupView = NonNullable<RunLiveView["committed_group"]>;
 const pageSize = 10;
 
-function validMixedPage(
-  page: MixedPage,
+function laneLabel(lane: Lane) {
+  return lane === "mixed" ? "혼합" : "그룹";
+}
+
+function validHistoryPage(
+  page: HistoryPage,
   runId: string,
   pinned: GraphRecord,
   view: GroupView,
@@ -482,17 +489,21 @@ function GroupHistory({
 }: {
   runId: string;
   view: NonNullable<RunLiveView["committed_group"]>;
-  lane: "group" | "mixed";
+  lane: Lane;
   pinned?: GraphRecord;
 }) {
   const [result, setResult] = useState<GroupResult | null>(null);
   const [status, setStatus] = useState<"idle" | "loading" | "error">("idle");
-  const [page, setPage] = useState<MixedPage | null>(null);
+  const [page, setPage] = useState<HistoryPage | null>(null);
   const [choice, setChoice] = useState("");
   const [browsing, setBrowsing] = useState(false);
   const selected = page?.data.find((r) => String(r.ordinal) === choice);
   const target = browsing ? selected : view;
   const busy = status === "loading";
+  const path =
+    "/dry-runs/" + encodeURIComponent(runId) + "/" + lane + "-sequence";
+  const label = laneLabel(lane);
+  const choiceLabel = "과거 " + label + " 평가";
   function reset(open: boolean) {
     setBrowsing(open);
     setPage(null);
@@ -501,19 +512,15 @@ function GroupHistory({
     setStatus("idle");
   }
   async function list(before?: number) {
-    if (!pinned || lane !== "mixed") return;
+    if (!pinned) return;
     reset(true);
     setStatus("loading");
     try {
-      const data = await strategyRequest<MixedPage>(
-        "/dry-runs/" +
-          encodeURIComponent(runId) +
-          "/mixed-sequence?limit=" +
-          pageSize +
-          (before ? "&before=" + before : ""),
+      const data = await strategyRequest<HistoryPage>(
+        path + "?limit=" + pageSize + (before ? "&before=" + before : ""),
       );
-      if (!validMixedPage(data, runId, pinned, view, before))
-        throw Error("invalid mixed history page");
+      if (!validHistoryPage(data, runId, pinned, view, before))
+        throw Error("invalid history page");
       setPage(data);
       setStatus("idle");
     } catch {
@@ -526,12 +533,7 @@ function GroupHistory({
     setStatus("loading");
     try {
       const data = await strategyRequest<GroupResult>(
-        "/dry-runs/" +
-          encodeURIComponent(runId) +
-          "/" +
-          lane +
-          "-sequence/" +
-          encodeURIComponent(target.request_id),
+        path + "/" + encodeURIComponent(target.request_id),
       );
       if (
         data.run_id !== runId ||
@@ -539,21 +541,22 @@ function GroupHistory({
         data.ordinal !== target.ordinal ||
         data.frame_hash !== target.frame_hash ||
         (selected &&
-          (data.mode !== "committed_mixed_condition_sequence" ||
+          (data.mode !== `committed_${lane}_condition_sequence` ||
             data.as_of !== selected.as_of ||
             data.reason !== selected.reason ||
-            !Array.isArray(data.paths))) ||
+            !Array.isArray(data.paths) ||
+            (lane === "group" && data.paths.length !== 1))) ||
         data.execution_allowed !== false ||
         Object.values(data.nodes).some((n) => n.value != null) ||
         !validPaths(data.paths, data.nodes) ||
-        (lane === "mixed" &&
-          pinned &&
+        (pinned &&
           data.paths !== undefined &&
           !matchesPinnedPaths(data.paths, pinned)) ||
-        ("refresh_generation" in data &&
-          data.refresh_generation != null &&
+        (("refresh_generation" in data || "refresh_reason" in data) &&
+          (data.refresh_generation != null || data.refresh_reason != null) &&
           (lane !== "group" ||
-            !/^[a-f0-9]{64}$/.test(data.refresh_generation) ||
+            data.reason !== "unknown" ||
+            !/^[a-f0-9]{64}$/.test(data.refresh_generation ?? "") ||
             ![
               "unsupported_group_transport",
               "deadline",
@@ -561,7 +564,10 @@ function GroupHistory({
             ].includes(data.refresh_reason ?? "") ||
             data.source_quality_ok !== false ||
             Object.values(data.nodes).some(
-              (n) => n.effective !== "UNKNOWN" || n.input_refs?.length,
+              (n) =>
+                n.raw !== "UNKNOWN" ||
+                n.effective !== "UNKNOWN" ||
+                n.input_refs?.length,
             ))) ||
         ("action_decisions" in data &&
           (lane !== "mixed" ||
@@ -593,16 +599,16 @@ function GroupHistory({
   }
   return (
     <>
-      {lane === "mixed" && pinned && view.ordinal > 1 && (
+      {pinned && view.ordinal > 1 && (
         <div className="strategy-toolbar">
           <button disabled={busy} onClick={() => void list()}>
-            혼합 평가 목록 조회
+            {label} 평가 목록 조회
           </button>
           {page && (
             <label>
-              과거 혼합 평가
+              {choiceLabel}
               <select
-                aria-label="과거 혼합 평가"
+                aria-label={choiceLabel}
                 value={choice}
                 disabled={busy}
                 onChange={(e) => {
@@ -714,10 +720,10 @@ export function GroupMonitor({
 }: {
   runId: string;
   view: NonNullable<RunLiveView["committed_group"]>;
-  lane?: "group" | "mixed";
+  lane?: Lane;
   pinned?: GraphRecord;
 }) {
-  const label = lane === "mixed" ? "혼합" : "그룹";
+  const label = laneLabel(lane);
   return (
     <section
       aria-label={"확정 " + label + " 조건 모니터링"}
@@ -829,7 +835,11 @@ export function RunLiveMonitor({
               pinned={pinned}
             />
           ) : v.committed_group ? (
-            <GroupMonitor runId={runId} view={v.committed_group} />
+            <GroupMonitor
+              runId={runId}
+              view={v.committed_group}
+              pinned={pinned}
+            />
           ) : v.committed ? (
             <CommittedMonitor runId={runId} view={v.committed} />
           ) : v.committed_enrolled ? (

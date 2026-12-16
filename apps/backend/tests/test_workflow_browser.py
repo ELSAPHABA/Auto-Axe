@@ -123,6 +123,12 @@ def fixture_https(monkeypatch, tmp_path, dist):
 
 
 def assert_retained_mixed_browser(monkeypatch, tmp_path, *, app, dry, reader, expected):
+    assert_retained_history_browser(
+        monkeypatch, tmp_path, app=app, dry=dry, reader=reader, expected=expected, lane="mixed"
+    )
+
+
+def assert_retained_history_browser(monkeypatch, tmp_path, *, app, dry, reader, expected, lane):
     web = Path(__file__).resolve().parents[3] / "apps/web"
     with psycopg.connect(app) as c:
         sid, csrf = create_session(c, OWNER, ISSUER, store.db_now(c) + timedelta(hours=1))
@@ -144,7 +150,9 @@ def assert_retained_mixed_browser(monkeypatch, tmp_path, *, app, dry, reader, ex
                         "sid": sid,
                         "csrf": csrf,
                         "spki": spki,
-                        "archivedMixed": [row.model_dump(mode="json") for row in expected],
+                        f"archived{lane.title()}": [
+                            row.model_dump(mode="json") for row in expected
+                        ],
                     }
                 ),
                 capture_output=True,
@@ -154,7 +162,7 @@ def assert_retained_mixed_browser(monkeypatch, tmp_path, *, app, dry, reader, ex
                 check=False,
             )
             assert result.returncode == 0, (result.stderr or "")[:3000]
-            assert "Real browser archived mixed monitor passed" in result.stdout
+            assert f"Real browser archived {lane} monitor passed" in result.stdout
 
 
 @pytest.mark.integration

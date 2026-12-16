@@ -258,6 +258,7 @@ test("group metadata is separate from permission-checked historical replay", asy
     .mockResolvedValueOnce({ ok: false, status: 403 });
   vi.stubGlobal("fetch", fetcher);
   const { rerender } = render(<GroupMonitor runId="run" view={view} />);
+  expect(screen.queryByText("그룹 평가 목록 조회")).not.toBeInTheDocument();
   expect(screen.getByText(/그룹 평가 #34/)).toHaveTextContent("Checkpoint #32");
   expect(
     screen.getByText(/event Worker · 최근 정상 poll 미확인/),
@@ -450,21 +451,52 @@ test("mixed monitor binds the frame, parent and recorded child to the imported d
   }
 });
 
-function mixedBrowser() {
-  const { pinned, readyView, ready } = mixedFixture();
+function historyBrowser(lane: "mixed" | "group" = "mixed") {
+  const { pinned, readyView, ready, root } = mixedFixture();
+  const group = lane === "group";
+  const label = group ? "그룹" : "혼합";
+  const run = group ? "group-run" : ready.run_id;
+  const definition: GraphRecord = group
+    ? {
+        approval_hash: "b".repeat(64),
+        data: {
+          ...pinned.data,
+          workflow_id: "group-parent",
+          nodes: [
+            {
+              node_id: "condition",
+              node_type: "group_condition",
+              node_schema_version: 1,
+              config: {
+                group_id: "recorded-group",
+                group_version: 1,
+                group_checksum: "c".repeat(64),
+                policy_checksum: "d".repeat(64),
+                metric: "GROUP_AVG_RETURN",
+                freshness_seconds: 10,
+                operator: "GTE",
+                threshold: "0",
+                trigger: "level",
+              },
+            },
+          ],
+        },
+      }
+    : pinned;
   const ref = (ordinal: number) => ({
     ordinal,
     request_id: "request-" + ordinal,
     frame_hash: ordinal.toString(16).repeat(64),
-    reason: "ready" as const,
+    reason: (group && ordinal === 4 ? "unknown" : "ready") as
+      "unknown" | "ready",
     as_of: new Date(Date.UTC(2026, 10, 25, 16, 0, ordinal)).toISOString(),
   });
   const head = ref(12);
   const page = {
-    run_id: ready.run_id,
-    workflow_id: pinned.data.workflow_id,
+    run_id: run,
+    workflow_id: definition.data.workflow_id,
     workflow_version: 1,
-    approval_hash: pinned.approval_hash,
+    approval_hash: definition.approval_hash,
     data: Array.from({ length: 10 }, (_, i) => ref(12 - i)),
     next_cursor: 3,
   };
@@ -473,27 +505,53 @@ function mixedBrowser() {
     ...head,
     evaluated_at: head.as_of,
   };
+  const nodes = {
+    condition: {
+      raw: "UNKNOWN",
+      effective: "UNKNOWN",
+      reason: "refresh_rejected",
+      hits: 0,
+      input_refs: [],
+      value: null,
+    },
+  };
   const result = {
     ...ready,
     ...ref(4),
-    mode: "committed_mixed_condition_sequence",
+    run_id: run,
+    result_hash: "a".repeat(64),
+    mode: group
+      ? "committed_group_condition_sequence"
+      : "committed_mixed_condition_sequence",
+    ...(group
+      ? {
+          source_quality_ok: false,
+          refresh_generation: "f".repeat(64),
+          refresh_reason: "unsupported_group_transport",
+          nodes,
+          paths: [
+            {
+              ...root,
+              workflow_id: definition.data.workflow_id,
+              approval_hash: definition.approval_hash,
+              nodes,
+            },
+          ],
+        }
+      : {}),
   };
   const fetcher = vi.fn();
   vi.stubGlobal("fetch", fetcher);
   const respond = (data: unknown) =>
     fetcher.mockResolvedValueOnce({ ok: true, json: async () => data });
   const monitor = (next: typeof view) => (
-    <GroupMonitor
-      runId={ready.run_id}
-      view={next}
-      lane="mixed"
-      pinned={pinned}
-    />
+    <GroupMonitor runId={run} view={next} lane={lane} pinned={definition} />
   );
   const { rerender } = render(monitor(view));
-  const list = () => fireEvent.click(screen.getByText("혼합 평가 목록 조회"));
+  const list = () =>
+    fireEvent.click(screen.getByText(label + " 평가 목록 조회"));
   const select = async (ordinal: number) => {
-    const control = await screen.findByLabelText("과거 혼합 평가");
+    const control = await screen.findByLabelText("과거 " + label + " 평가");
     fireEvent.change(control, { target: { value: String(ordinal) } });
   };
   const read = () => screen.getByText("원본 검증 및 상세 조건 조회");
@@ -514,7 +572,7 @@ function mixedBrowser() {
 
 test("mixed list pages backward without replay until the selected row is verified", async () => {
   const { respond, page, ref, fetcher, list, select, read, result } =
-    mixedBrowser();
+    historyBrowser();
   respond(page);
   respond({ ...page, data: [ref(2), ref(1)], next_cursor: null });
   respond({ ...result, ...ref(2) });
@@ -550,7 +608,7 @@ test("mixed list pages backward without replay until the selected row is verifie
 });
 
 test("invalid mixed pages never expose a selection or silently fall back to the live head", async () => {
-  const { respond, page, ref, list, read } = mixedBrowser();
+  const { respond, page, ref, list, read } = historyBrowser();
   for (const mismatch of [
     { run_id: "another" },
     { workflow_id: "another" },
@@ -572,7 +630,8 @@ test("invalid mixed pages never expose a selection or silently fall back to the 
 });
 
 test("mixed selection rejects mismatched replay or denial and clears prior detail and metadata", async () => {
-  const { respond, page, fetcher, list, select, read, result } = mixedBrowser();
+  const { respond, page, fetcher, list, select, read, result } =
+    historyBrowser();
   for (const mismatch of [
     { run_id: "another" },
     { ordinal: 3 },
@@ -616,7 +675,7 @@ test.each(["new frame", "authority change"])(
       result,
       advance,
       revoke,
-    } = mixedBrowser();
+    } = historyBrowser();
     respond(page);
     list();
     await select(4);
@@ -640,6 +699,78 @@ test.each(["new frame", "authority change"])(
       expect(screen.queryByRole("button")).not.toBeInTheDocument();
   },
 );
+
+test("Group history pages explicitly and renders only a bound Group root and rejection", async () => {
+  const { respond, page, ref, fetcher, list, select, read, result, revoke } =
+    historyBrowser("group");
+  respond(page);
+  respond({ ...page, data: [ref(2), ref(1)], next_cursor: null });
+  respond(page);
+  respond(result);
+  expect(fetcher).not.toHaveBeenCalled();
+  list();
+  await select(4);
+  expect(read()).toBeEnabled();
+  fireEvent.click(screen.getByText("더 이전 평가"));
+  const picker = await screen.findByLabelText("과거 그룹 평가");
+  expect(picker).toHaveValue("");
+  expect(screen.queryByText("더 이전 평가")).not.toBeInTheDocument();
+  expect(read()).toBeDisabled();
+  list();
+  await select(4);
+  expect(fetcher).toHaveBeenCalledTimes(3);
+  expect(screen.queryByText(/최상위 Workflow/)).not.toBeInTheDocument();
+  fireEvent.click(read());
+  expect(
+    await screen.findByText(/갱신 차단 · unsupported_group_transport/),
+  ).toBeInTheDocument();
+  expect(screen.getByText(/선택한 평가 #4 · unknown/)).toBeInTheDocument();
+  expect(
+    screen.getByText(/최상위 Workflow · group-parent v1/),
+  ).toBeInTheDocument();
+  expect(screen.getByText(/그룹 평가 #12 · ready/)).toBeInTheDocument();
+  expect(screen.getByText("UNKNOWN / UNKNOWN")).toBeInTheDocument();
+  expect(screen.queryByText("혼합 평가 목록 조회")).not.toBeInTheDocument();
+  const base = "/api/v1/strategy/dry-runs/group-run/group-sequence";
+  expect(fetcher.mock.calls.map(([url]) => url)).toEqual([
+    base + "?limit=10",
+    base + "?limit=10&before=3",
+    base + "?limit=10",
+    base + "/request-4",
+  ]);
+  revoke();
+  expect(screen.queryByLabelText("과거 그룹 평가")).not.toBeInTheDocument();
+  expect(screen.queryByText(/갱신 차단/)).not.toBeInTheDocument();
+  expect(fetcher).toHaveBeenCalledTimes(4);
+});
+
+test("Group exact selection fails closed on foreign mode, child path, pins or unverified refresh", async () => {
+  const { respond, page, list, select, read, result } = historyBrowser("group");
+  const root = result.paths[0]!;
+  for (const mismatch of [
+    { mode: "committed_mixed_condition_sequence" },
+    { paths: undefined },
+    { paths: [{ ...root, workflow_id: "other" }] },
+    { paths: [{ ...root, workflow_version: 2 }] },
+    { paths: [{ ...root, approval_hash: "1".repeat(64) }] },
+    { paths: [root, { ...root, path: ["condition"] }] },
+    { action_decisions: [] },
+    { refresh_generation: undefined },
+    { refresh_reason: "unknown_transport" },
+    { source_quality_ok: true },
+  ]) {
+    respond(page);
+    respond({ ...result, ...mismatch });
+    list();
+    await select(4);
+    fireEvent.click(read());
+    expect(await screen.findByText(/상세 조회 불가/)).toBeInTheDocument();
+    expect(screen.queryByText(/갱신 차단/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/최상위 Workflow/)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("과거 그룹 평가")).not.toBeInTheDocument();
+    expect(read()).toBeDisabled();
+  }
+});
 
 test("group refresh audit distinguishes a rejected generation from an executable signal", async () => {
   const view: NonNullable<RunLiveView["committed_group"]> = {
@@ -670,6 +801,7 @@ test("group refresh audit distinguishes a rejected generation from an executable
     request_id: "rejected",
     ordinal: 5,
     frame_hash: view.frame_hash,
+    reason: "unknown",
     execution_allowed: false,
     source_quality_ok: false,
     refresh_generation: view.refresh!.generation,

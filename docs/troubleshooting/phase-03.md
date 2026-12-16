@@ -635,3 +635,8 @@
 - 동기 평가와 queue를 섞으면 FIFO 및 snapshot 순서를 우회할 수 있어 run lock/예약 ID guard, lease 검증 및 Stop 취소를 추가했다. 실패한 평가의 중간 observation reference write도 savepoint rollback한다. 기존 0028→최신 DB upgrade fixture에서 새 default 상태를 소급 기록하지 않는다.
 - 활성 수는 단순 저장/예약/수동 실행 및 하위 호출을 포함하지 않는다. clock 등록만으로 worker 생존을 보장하지 않으므로 daemon poll TTL 및 초기 tick을 요구한다. 모니터는 owner/import/해시 확인 후 count와 page를 같은 mode snapshot에서 조회하며 REST polling은 세션 idle TTL을 연장하지 않는다.
 - 제한: 합성 입력 전용, wall clock과 historical inbox 혼합 금지. 실제 market RefreshCoordinator, source single-flight 및 실제 운영 daemon/egress/soak는 별도 수용 기준이다.
+
+## TS-03-126 — Group history and native routed startup timing
+
+- Baseline lacked earlier Group metadata (real owner 404, list button absent). Added bounded owner metadata while leaving exact replay and writes unchanged. First combined PG run's later Clock test failed because the new fixture variable shadowed its existing callback; renamed test local, exact isolated HTTPS/PG rerun passed. No production change for that test error.
+- First native all-spec run 9/11: existing dashboard and latch/export hit unchanged 30s test deadlines after slow local navigation/assets. New Group and Mixed cases already passed. Trace suggests local latency, not a proven OS-only root cause. No browser/settings/timeouts/skips changed; exact same-build idle rerun 11/11 in 43.1s. If recurring, collect the same timing and separate asset delay from assertion behavior; don't defer unrelated regressions as Windows-only. See [Session 126](../../.ai-context/phases/phase-03/2026-12-17-126.md).

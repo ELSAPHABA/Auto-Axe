@@ -39,7 +39,7 @@ from autoaxe.infrastructure import workflow_group_refresh as refresh
 from autoaxe.infrastructure import workflow_intraday_market as price
 from autoaxe.infrastructure import workflow_store as store
 from autoaxe.infrastructure.market_store import PermissionDenied, gate
-from autoaxe.infrastructure.workflow_market_ingress import market_snapshot
+from autoaxe.infrastructure.workflow_market_ingress import market_snapshot as market_snapshot
 
 MAX_FRAMES = 65536
 CHECKPOINT_INTERVAL = 32
@@ -335,6 +335,24 @@ def attach_speed(frame: Frame, previous: Frame | None) -> Frame:
     return frame
 
 
+def check_frame_shape(
+    group: StockGroup,
+    frame: Frame,
+    info: dict[str, dict[str, Any]],
+    now: datetime,
+) -> None:
+    check_clock_ttl_shape(frame)
+    if frame.permissions != {i: v["permission_version"] for i, v in info.items()}:
+        raise PermissionDenied("group source permission version changed")
+    if frame.policy.as_of > now or frame.group_checksum != group.checksum():
+        raise store.Conflict("group frame binding mismatch")
+    if frame.reason in {"unknown", "clock"}:
+        if frame.pairs or frame.speed_prior is not None:
+            raise store.Conflict("unknown group frame contains references")
+    elif frame.invalidate is not None or frame.pairs.keys() != info.keys():
+        raise store.Conflict("incomplete group frame")
+
+
 def resolve(
     market: Connection[Any],
     group: StockGroup,
@@ -342,18 +360,10 @@ def resolve(
     info: dict[str, dict[str, Any]],
     now: datetime,
 ) -> CommittedGroupSnapshot | None:
-    check_clock_ttl_shape(frame)
-    if frame.permissions != {i: v["permission_version"] for i, v in info.items()}:
-        raise PermissionDenied("group source permission version changed")
-    at = frame.policy.as_of
-    if at > now or frame.group_checksum != group.checksum():
-        raise store.Conflict("group frame binding mismatch")
+    check_frame_shape(group, frame, info, now)
     if frame.reason in {"unknown", "clock"}:
-        if frame.pairs or frame.speed_prior is not None:
-            raise store.Conflict("unknown group frame contains references")
         return None
-    if frame.invalidate is not None or frame.pairs.keys() != info.keys():
-        raise store.Conflict("incomplete group frame")
+    at = frame.policy.as_of
     calendar = load_calendar(as_of=at.astimezone(NEW_YORK).date())
     returns = {}
     refs = {}
@@ -754,6 +764,33 @@ def insert_anchor(mode: Connection[Any], anchor: Anchor) -> None:
     )
 
 
+def require_group_lane(mode: Connection[Any], run_id: str) -> None:
+    if mode.execute(
+        "SELECT 1 FROM workflow.market_ingress_runs WHERE run_id=%s "
+        "UNION ALL SELECT 1 FROM workflow.event_inbox WHERE run_id=%s "
+        "UNION ALL SELECT 1 FROM workflow.clock_schedules WHERE run_id=%s "
+        "UNION ALL SELECT 1 FROM workflow.market_captures WHERE run_id=%s "
+        "UNION ALL SELECT 1 FROM workflow.committed_mixed_history WHERE run_id=%s LIMIT 1",
+        (run_id, run_id, run_id, run_id, run_id),
+    ).fetchone():
+        raise store.Conflict("mixed group evaluation lane")
+
+
+def history_size(mode: Connection[Any], run_id: str, auth_version: int) -> int:
+    totals = mode.execute(
+        "SELECT count(*),COALESCE(max(ordinal),0),min(auth_version),max(auth_version) "
+        "FROM workflow.committed_group_history WHERE run_id=%s",
+        (run_id,),
+    ).fetchone()
+    assert totals is not None
+    count, maximum, first_auth, last_auth = totals
+    if count != maximum or maximum > MAX_FRAMES:
+        raise store.Conflict("group ledger ordinal gap")
+    if count and (first_auth, last_auth) != (auth_version, auth_version):
+        raise PermissionDenied("group sequence authority changed")
+    return int(maximum)
+
+
 def replay(
     mode: Connection[Any],
     market: Connection[Any],
@@ -775,15 +812,7 @@ def replay(
     append = policy is not None or clock_only or automatic
     if append and (fixture.stopped or fixture.evaluation_seq):
         raise store.Conflict("group sequence requires fresh active run")
-    if mode.execute(
-        "SELECT 1 FROM workflow.market_ingress_runs WHERE run_id=%s "
-        "UNION ALL SELECT 1 FROM workflow.event_inbox WHERE run_id=%s "
-        "UNION ALL SELECT 1 FROM workflow.clock_schedules WHERE run_id=%s "
-        "UNION ALL SELECT 1 FROM workflow.market_captures WHERE run_id=%s "
-        "UNION ALL SELECT 1 FROM workflow.committed_mixed_history WHERE run_id=%s LIMIT 1",
-        (run_id, run_id, run_id, run_id, run_id),
-    ).fetchone():
-        raise store.Conflict("mixed group evaluation lane")
+    require_group_lane(mode, run_id)
     if policy is not None:
         check_policy(payload, group, policy)
     managed = mode.execute(
@@ -802,17 +831,7 @@ def replay(
             raise store.Conflict("managed group requires worker evaluation")
     now = market_snapshot(market)
     info = bindings(market, group)
-    totals = mode.execute(
-        "SELECT count(*),COALESCE(max(ordinal),0),min(auth_version),max(auth_version) "
-        "FROM workflow.committed_group_history WHERE run_id=%s",
-        (run_id,),
-    ).fetchone()
-    assert totals is not None
-    count, maximum, first_auth, last_auth = totals
-    if count != maximum or maximum > MAX_FRAMES:
-        raise store.Conflict("group ledger ordinal gap")
-    if count and (first_auth, last_auth) != (auth_version, auth_version):
-        raise PermissionDenied("group sequence authority changed")
+    maximum = history_size(mode, run_id, auth_version)
     target = mode.execute(
         "SELECT ordinal FROM workflow.committed_group_history WHERE run_id=%s AND request_id=%s",
         (run_id, request_id),

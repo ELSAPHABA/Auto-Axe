@@ -1,5 +1,6 @@
 """Group refresh audit fails closed under the actual price source policy."""
 
+import os
 import secrets
 from datetime import timedelta
 from pathlib import Path
@@ -7,15 +8,17 @@ from pathlib import Path
 import psycopg
 import pytest
 from psycopg.errors import InsufficientPrivilege
-from test_workflow_db import IMAGE, OWNER, SCOPES
+from test_workflow_db import IMAGE, ISSUER, OTHER, OWNER, ROOT, SCOPES
 from test_workflow_group_sequence import pinned_graph
 from test_workflow_group_speed import frame as group_frame
 from test_workflow_intraday_market import NOW, REFERENCE, group, price
+from test_workflow_mixed_clock_db import lifecycle_owner
 from testcontainers.postgres import PostgresContainer
 
 from autoaxe.domain.equity_price import SOURCE
 from autoaxe.domain.stock_groups import GroupPolicy
 from autoaxe.domain.workflow_core import CommittedGroupSnapshot, Graph, RunState
+from autoaxe.entrypoints.auth import SESSION_COOKIE
 from autoaxe.entrypoints.workflow_group_clock_cli import run_once
 from autoaxe.infrastructure import workflow_group_refresh as refresh
 from autoaxe.infrastructure import workflow_group_sequence as sequence
@@ -23,6 +26,7 @@ from autoaxe.infrastructure import workflow_refresh_monitor
 from autoaxe.infrastructure import workflow_store as store
 from autoaxe.infrastructure.db_bootstrap import provision
 from autoaxe.infrastructure.market_store import PermissionDenied, gate, ingest, set_permission
+from autoaxe.infrastructure.sessions import create_session
 
 
 @pytest.mark.parametrize(("age", "admitted"), [(10, True), (11, False)])
@@ -75,8 +79,146 @@ def test_group_refresh_requires_prior_original_freshness(age, admitted):
     assert bool(keys) is admitted and bool(targets) is admitted
 
 
+def assert_retained_group_history(
+    monkeypatch, *, admin, app, dry, reader, graph, run, policy, expected, worker
+):
+    run_uri = ROOT + f"/dry-runs/{run}"
+    history = run_uri + "/group-sequence"
+    workflow_uri = ROOT + f"/workflows/{graph.workflow_id}"
+    root = {
+        "run_id": run,
+        "workflow_id": graph.workflow_id,
+        "workflow_version": graph.workflow_version,
+        "approval_hash": graph.approval_hash(),
+    }
+
+    def ledger():
+        with psycopg.connect(dry) as c:
+            return [
+                c.execute(query, (run,)).fetchall()
+                for query in (
+                    "SELECT * FROM workflow.committed_group_history "
+                    "WHERE run_id=%s ORDER BY ordinal",
+                    "SELECT * FROM workflow.committed_group_anchors "
+                    "WHERE run_id=%s ORDER BY ordinal",
+                    "SELECT * FROM workflow.committed_group_polls WHERE run_id=%s ORDER BY kind",
+                    "SELECT * FROM workflow.committed_group_refresh_outcomes "
+                    "WHERE run_id=%s ORDER BY ordinal NULLS LAST",
+                    "SELECT * FROM workflow.runs WHERE run_id=%s",
+                )
+            ]
+
+    with lifecycle_owner(monkeypatch, app=app, dry=dry, reader=reader) as owner:
+        newer = graph.model_copy(update={"workflow_version": 2})
+        saved = owner.put(
+            workflow_uri, json={"expected_version": 1, "definition": newer.model_dump(mode="json")}
+        )
+        assert saved.status_code == 200 and saved.json()["approval_hash"] == newer.approval_hash()
+        assert owner.delete(workflow_uri + "/versions/1").status_code == 409
+        stopped = owner.post(run_uri + "/stop")
+        assert stopped.status_code == 200 and stopped.json()["stopped"] is True
+        assert worker() == "stopped"
+        released = owner.post(ROOT + f"/run-reservations/{run}/release")
+        assert released.status_code == 200 and released.json()["status"] == "released"
+        assert owner.delete(workflow_uri + "/versions/1").status_code == 204
+        assert owner.get(workflow_uri + "?version=1").status_code == 404
+        assert owner.get(workflow_uri).json() == saved.json()
+        tracked = owner.get(run_uri + "/detail")
+        assert tracked.status_code == 200
+        detail = tracked.json()
+        assert detail["state"]["stopped"] is True
+        assert detail["reservation_status"] == "released" and detail["definition_archived"] is True
+        assert detail["definition"]["approval_hash"] == root["approval_hash"]
+        denied = owner.post(history + "/extra", json=policy.model_dump(mode="json"))
+        assert (
+            denied.status_code == 409
+            and denied.json()["error"]["reason"] == "run reference released"
+        )
+        assert owner.post(ROOT + "/dry-runs", json=root).status_code == 409
+        assert (
+            owner.post(ROOT + "/dry-runs", json={**root, "run_id": run + "-fresh"}).status_code
+            == 404
+        )
+
+        old_ledger = ledger()
+
+        def page(query):
+            response = owner.get(history + query)
+            assert response.status_code == 200, response.json()
+            assert response.headers["Cache-Control"] == "no-store"
+            return response.json()
+
+        fields = {"ordinal", "request_id", "frame_hash", "reason", "as_of"}
+        with monkeypatch.context() as metadata:
+            metadata.setattr(sequence, "replay", lambda *a, **kw: pytest.fail("implicit replay"))
+            metadata.setattr(
+                sequence, "resolve", lambda *a, **kw: pytest.fail("implicit resolution")
+            )
+            complete = page("")
+            assert complete == {**root, "data": complete["data"], "next_cursor": None}
+            assert [row["ordinal"] for row in complete["data"]] == [7, 6, 5, 4, 3, 2, 1]
+            assert all(row.keys() == fields for row in complete["data"])
+            for result in expected:
+                obj = result.model_dump(mode="json")
+                assert complete["data"][7 - result.ordinal] == {name: obj[name] for name in fields}
+            first = page("?limit=2")
+            assert first == {**root, "data": complete["data"][:2], "next_cursor": 6}
+            older = page("?before=6&limit=2")
+            assert older == {**root, "data": complete["data"][2:4], "next_cursor": 4}
+            assert page("?before=4") == {**root, "data": complete["data"][4:], "next_cursor": None}
+            assert page("?before=1") == {**root, "data": [], "next_cursor": None}
+            for query in ("limit=0", "limit=21", "before=0", "before=65537", "before=bad"):
+                assert owner.get(history + "?" + query).status_code == 422
+            assert owner.get(history + "?before=8").status_code == 404
+
+        for result in expected:
+            actual = owner.get(history + "/" + result.request_id)
+            assert actual.status_code == 200 and actual.headers["Cache-Control"] == "no-store"
+            assert actual.json() == result.model_dump(mode="json")
+        # A stale outcome must deny even when #5 is the excluded cursor, not a returned row.
+        rejected = expected[2]
+        assert rejected.ordinal == 5 and rejected.refresh_reason == "unsupported_group_transport"
+
+        def change_outcome(reason):
+            with psycopg.connect(admin, dbname="autoaxe_dry_run") as c:
+                assert (
+                    c.execute(
+                        "UPDATE workflow.committed_group_refresh_outcomes SET reason=%s "
+                        "WHERE run_id=%s AND ordinal=5",
+                        (reason, run),
+                    ).rowcount
+                    == 1
+                )
+
+        change_outcome("deadline")
+        try:
+            for suffix in ("?before=6&limit=1", "?before=5", "/" + rejected.request_id):
+                denied = owner.get(history + suffix)
+                assert denied.status_code == 422 and denied.headers["Cache-Control"] == "no-store"
+                assert "data" not in denied.json()
+        finally:
+            change_outcome(rejected.refresh_reason)
+        assert page("") == complete and ledger() == old_ledger
+
+        with psycopg.connect(admin, dbname="autoaxe_app") as c:
+            c.execute(
+                "INSERT INTO identity.user_grants(subject_ref,role,scopes) "
+                "VALUES (%s,'strategy_editor',%s::jsonb)",
+                (OTHER, SCOPES.replace("]", ',"indicators:read"]')),
+            )
+        with psycopg.connect(app) as c:
+            other_sid, _ = create_session(c, OTHER, ISSUER, store.db_now(c) + timedelta(hours=1))
+        del owner.cookies[SESSION_COOKIE]
+        for sid in (None, other_sid):
+            if sid:
+                owner.cookies.set(SESSION_COOKIE, sid)
+            denied = owner.get(history + "?before=6")
+            assert denied.status_code == 401 and denied.headers["Cache-Control"] == "no-store"
+            assert "data" not in denied.json()
+
+
 @pytest.mark.integration
-def test_group_refresh_rejects_unapproved_transport(monkeypatch):
+def test_group_refresh_rejects_unapproved_transport(monkeypatch, tmp_path):
     monkeypatch.setenv("AUTOAXE_DISPOSABLE_DB", "true")
     monkeypatch.setenv("AUTOAXE_OWNER_SUBJECT_REF", OWNER)
     simulated = NOW
@@ -253,7 +395,44 @@ def test_group_refresh_rejects_unapproved_transport(monkeypatch):
         assert tick() == "evaluated"
         assert pending() is not None
         with psycopg.connect(dry) as c:
-            store.stop_run(c, OWNER, run, digest)
+            requests = c.execute(
+                "SELECT request_id FROM workflow.committed_group_history "
+                "WHERE run_id=%s AND ordinal IN (2,4,5,7) ORDER BY ordinal",
+                (run,),
+            ).fetchall()
+        historical = tuple(audit(request_id) for (request_id,) in requests)
+        assert [(r.ordinal, r.reason) for r in historical] == [
+            (2, "clock"),
+            (4, "ready"),
+            (5, "unknown"),
+            (7, "ready"),
+        ]
+        assert historical[2] == result
+        assert_retained_group_history(
+            monkeypatch,
+            admin=admin,
+            app=app,
+            dry=dry,
+            reader=reader,
+            graph=graph,
+            run=run,
+            policy=policy,
+            expected=historical,
+            worker=tick,
+        )
+        if os.getenv("AUTOAXE_PHASE3_BROWSER") == "1":
+            from test_workflow_browser import assert_retained_history_browser
+
+            assert_retained_history_browser(
+                monkeypatch,
+                tmp_path,
+                app=app,
+                dry=dry,
+                reader=reader,
+                expected=historical,
+                lane="group",
+            )
+        with psycopg.connect(dry) as c:
             assert refresh.pending(c, run) is None
             view = workflow_refresh_monitor.read(c, "group", run, 7, store.db_now(c))
             assert view and view.status == "canceled" and view.reason == "operator_stop"
@@ -267,7 +446,8 @@ def test_group_refresh_rejects_unapproved_transport(monkeypatch):
             ]
             with pytest.raises(InsufficientPrivilege), c.transaction():
                 c.execute("UPDATE workflow.committed_group_refresh SET epoch=epoch WHERE false")
-        assert tick() == "stopped"
+        with pytest.raises(store.Conflict, match="^run reference released$"):
+            tick()
 
         # Fresh contiguous input after old member expiry: test both orderings
         # with independent actual runs against the same committed price originals.
@@ -305,7 +485,8 @@ def test_group_refresh_rejects_unapproved_transport(monkeypatch):
             with psycopg.connect(dry) as c:
                 return c.execute(
                     "SELECT request_id,frame,frame_hash,result_hash FROM "
-                    "workflow.committed_group_history WHERE run_id=%s ORDER BY ordinal",
+                    "workflow.committed_group_history "
+                    "WHERE run_id=%s ORDER BY ordinal",
                     (trial,),
                 ).fetchall()
 
@@ -507,5 +688,57 @@ def test_group_refresh_rejects_unapproved_transport(monkeypatch):
         simulated += timedelta(milliseconds=10)
         assert run_once(*due_first, evaluate=True) == "idle"  # restore segment containing proof
         assert lookup(due_first[-1], due_import, request) == recorded
+        final_due = rows(due_first[-1])
+        released_ledger = rows(run)
+        with lifecycle_owner(monkeypatch, app=app, dry=dry, reader=reader) as owner:
+            due_uri = ROOT + f"/dry-runs/{due_first[-1]}/group-sequence"
+            released_uri = ROOT + f"/dry-runs/{run}/group-sequence"
+            listed = owner.get(due_uri + "?before=6&limit=1")
+            assert listed.status_code == 200 and listed.headers["Cache-Control"] == "no-store"
+            data = listed.json()
+            assert data["approval_hash"] == scoped_graph.approval_hash()
+            assert data["next_cursor"] == 5
+            expected_due = recorded.model_dump(mode="json")
+            assert data["data"] == [
+                {
+                    name: expected_due[name]
+                    for name in ("ordinal", "request_id", "reason", "as_of", "frame_hash")
+                }
+            ]
+            assert owner.get(due_uri + "/" + request).json() == expected_due
+            for allowed in (True, False):
+                # Even unchanged grants rotate the stored permission version.
+                with psycopg.connect(admin, dbname="autoaxe_market") as c:
+                    set_permission(
+                        c,
+                        SOURCE,
+                        approved=allowed,
+                        evidence="disposable-group-history-source-change",
+                        fetch=allowed,
+                        storage=allowed,
+                    )
+                for path in (
+                    due_uri + "?before=6&limit=1",
+                    due_uri + "/" + request,
+                    released_uri + "?before=3&limit=1",
+                    released_uri + "/" + historical[0].request_id,
+                ):
+                    denied = owner.get(path)
+                    assert (
+                        denied.status_code == 403 and denied.headers["Cache-Control"] == "no-store"
+                    )
+                    assert "data" not in denied.json()
+        with psycopg.connect(admin, dbname="autoaxe_app") as c:
+            assert (
+                c.execute(
+                    "UPDATE identity.user_grants SET scopes=%s::jsonb,auth_version=auth_version+1 "
+                    "WHERE subject_ref=%s",
+                    (SCOPES, OWNER),
+                ).rowcount
+                == 1
+            )
+        with lifecycle_owner(monkeypatch, app=app, dry=dry, reader=reader) as owner:
+            assert owner.get(released_uri + "?before=6").status_code == 401
+        assert rows(due_first[-1]) == final_due and rows(run) == released_ledger
         with psycopg.connect(writer) as c:
             assert c.execute("SELECT count(*) FROM ops.jobs").fetchone() == (0,)
