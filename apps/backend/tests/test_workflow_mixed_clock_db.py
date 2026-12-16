@@ -1,14 +1,17 @@
 """Real PostgreSQL proof of committed Mixed Clock/ordinary ordering and Refresh fencing."""
 
 import secrets
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from pathlib import Path
+from threading import Event
 from uuid import UUID
 
 import psycopg
 import pytest
 from _mixed_market_phase_probe import measure_market_poll
 from fastapi.testclient import TestClient
+from psycopg.pq import TransactionStatus
 from test_workflow_core import edge, node
 from test_workflow_db import IMAGE, ISSUER, ORIGIN, OTHER, OWNER, ROOT, SCOPES
 from test_workflow_intraday_market import NOW, REFERENCE, price
@@ -23,7 +26,7 @@ from autoaxe.domain.market import Candidate
 from autoaxe.domain.workflow_core import Graph
 from autoaxe.entrypoints import workflow_mixed_clock_cli as mixed_cli
 from autoaxe.entrypoints.api import create_app
-from autoaxe.entrypoints.auth import SESSION_COOKIE
+from autoaxe.entrypoints.auth import CSRF_COOKIE, SESSION_COOKIE
 from autoaxe.entrypoints.market_poll_cli import SCOPES as POLL_SCOPES
 from autoaxe.infrastructure import workflow_group_sequence as group_sequence
 from autoaxe.infrastructure import workflow_market_ingress as ingress
@@ -207,6 +210,105 @@ def assert_closed_mixed_http(
             assert limited["committed_mixed"] is None
 
 
+def revise_child_during_exact_replay(
+    monkeypatch, *, app, dry, reader, graph, child, run, prefix, audit, before
+):
+    raw = child.model_dump(mode="json")
+    raw["workflow_version"] = 2
+    latch = next(n for n in raw["nodes"] if n["node_id"] == "short")
+    latch["config"].update(hits=2, expires_seconds=30)
+    revised = Graph.model_validate(raw)
+    assert revised.approval_hash() != child.approval_hash()
+
+    history_rows = sequence.history_rows
+    history_loaded, registry_finished = Event(), Event()
+
+    def held_history(mode, run_id, start, end, *, market=None):
+        historical = history_rows(mode, run_id, start, end, market=market)
+        assert (run_id, start, end) == (run, 0, 4)
+        assert [(r[1], r[4], r[5], r[6]) for r in historical] == prefix
+        assert market is not None
+        assert (
+            mode.info.transaction_status
+            == market.info.transaction_status
+            == (TransactionStatus.INTRANS)
+        )
+        assert not history_loaded.is_set()
+        history_loaded.set()
+        assert registry_finished.wait(timeout=8)
+        return historical
+
+    with psycopg.connect(app) as c:
+        sid, csrf_token = create_session(c, OWNER, ISSUER, store.db_now(c) + timedelta(hours=1))
+    path = ROOT + "/workflows/" + child.workflow_id
+    with monkeypatch.context() as env:
+        for name, value in (
+            ("AUTOAXE_APP_RUNTIME_DSN", app),
+            ("AUTOAXE_DRY_RUN_RUNTIME_DSN", dry),
+            ("AUTOAXE_MARKET_READ_DSN", reader),
+            ("AUTOAXE_PUBLIC_ORIGIN", ORIGIN),
+            ("AUTOAXE_BFF_POOL_ENABLED", "false"),
+        ):
+            env.setenv(name, value)
+        with TestClient(create_app(), base_url=ORIGIN) as owner:
+            owner.cookies.set(SESSION_COOKIE, sid)
+            owner.cookies.set(CSRF_COOKIE, csrf_token)
+            owner.headers.update({"Origin": ORIGIN, "X-CSRF-Token": csrf_token})
+            # Exact #4 holds the real Mode run lock and original Market snapshot.
+            # A separate App transaction can commit v2 while replay is suspended.
+            with monkeypatch.context() as pause, ThreadPoolExecutor(max_workers=1) as pool:
+                pause.setattr(sequence, "history_rows", held_history)
+                in_flight = pool.submit(audit, run, before.request_id)
+                try:
+                    assert history_loaded.wait(timeout=8)
+                    response = owner.put(path, json={"expected_version": 1, "definition": raw})
+                    assert response.status_code == 200, response.json()
+                    assert response.json() == {
+                        "data": revised.model_dump(mode="json"),
+                        "approval_hash": revised.approval_hash(),
+                    }
+                    archive = owner.delete(path + "/versions/1")
+                    assert archive.status_code == 409
+                    assert archive.json()["error"]["reason"] == (
+                        "latest or referenced workflow version cannot be archived"
+                    )
+                    retire = owner.delete(path + "?expected_version=2")
+                    assert retire.status_code == 409
+                    assert retire.json()["error"]["reason"] == "definition has pinned references"
+                finally:
+                    registry_finished.set()
+                assert in_flight.result(timeout=10) == before
+            latest = owner.get(path)
+            original = owner.get(path + "?version=1")
+            assert latest.status_code == original.status_code == 200
+            assert latest.json() == response.json()
+            assert original.json() == {
+                "data": child.model_dump(mode="json"),
+                "approval_hash": child.approval_hash(),
+            }
+            refs = owner.get(path + "/references")
+            assert refs.status_code == 200 and refs.json()["truncated"] is False
+            assert [
+                (v["version"], v["latest"], v["archived"], v["blocked"])
+                for v in refs.json()["versions"]
+            ] == [(2, True, False, False), (1, False, False, True)]
+            assert refs.json()["incoming"] == [
+                {
+                    "workflow_id": graph.workflow_id,
+                    "workflow_version": 1,
+                    "workflow_name": graph.name,
+                    "kind": "workflow",
+                    "node_id": "due-child",
+                    "target_id": child.workflow_id,
+                    "target_version": 1,
+                    "active_pin": True,
+                }
+            ]
+            exact = owner.get(ROOT + f"/dry-runs/{run}/mixed-sequence/{before.request_id}")
+            assert exact.status_code == 200
+            assert exact.json() == before.model_dump(mode="json")
+
+
 def nested_deadline(graph: Graph) -> tuple[Graph, Graph]:
     raw = graph.model_dump(mode="json")
     relative = next(n for n in raw["nodes"] if n["node_id"] == "relative")
@@ -244,6 +346,7 @@ def nested_deadline(graph: Graph) -> tuple[Graph, Graph]:
     [
         "quiet",
         "due",
+        "pinned_child_revision",
         "renewed",
         "merge_expiry",
         "checkpoint_seal",
@@ -257,6 +360,7 @@ def nested_deadline(graph: Graph) -> tuple[Graph, Graph]:
 def test_mixed_clock_order_preserves_checkpoint_and_fences_pending_refresh_pg17(
     monkeypatch, scenario
 ):
+    child_lifecycle = scenario == "pinned_child_revision"
     competing_cutoffs = scenario == "checkpoint_competing_deadlines"
     recross_checkpoint = competing_cutoffs or scenario in {
         "checkpoint_due_clock",
@@ -299,7 +403,7 @@ def test_mixed_clock_order_preserves_checkpoint_and_fences_pending_refresh_pg17(
     )
     observers = (clock_first,) if due else (clock_first, market_first)
     expired = "mixed-expired"
-    pending_runs = () if renewed else (pending, expired) if due else (pending,)
+    pending_runs = () if renewed or child_lifecycle else (pending, expired) if due else (pending,)
     runs = (*observers, *pending_runs)
     scoped = {clock_first} if renewed else set(pending_runs)
     scope = "yahoo-treasury"
@@ -453,7 +557,7 @@ def test_mixed_clock_order_preserves_checkpoint_and_fences_pending_refresh_pg17(
             # including the scalar, which must then stay unchanged through the Clock proof.
             at = simulated - timedelta(milliseconds=100)
             write(Candidate("UST_10Y", "pre-clock-scalar-v2", "4.2", at, at, at))
-        if due:
+        if due and not child_lifecycle:
             # At the crossing both the previous low quote and the current high quote
             # are still fresh. The current high will age past 10s by its child deadline.
             simulated += timedelta(seconds=8)
@@ -474,7 +578,7 @@ def test_mixed_clock_order_preserves_checkpoint_and_fences_pending_refresh_pg17(
                 assert control.memory["parent-wait"].since == simulated
                 assert simulated + timedelta(seconds=30) > short.expires
         with psycopg.connect(dry) as c:
-            if renewed:
+            if renewed or child_lifecycle:
                 assert refresh.pending(c, clock_first) is None
             else:
                 generation = refresh.pending(c, pending)
@@ -485,6 +589,143 @@ def test_mixed_clock_order_preserves_checkpoint_and_fences_pending_refresh_pg17(
                 at_deadline = refresh.pending(c, expired)
                 assert at_deadline and at_deadline.parent_ordinal == 4
                 assert at_deadline.targets == generation.targets
+
+        if child_lifecycle:
+            assert child is not None
+            run = clock_first
+            saved = sealed[run]
+            assert saved is not None
+            before = audit(run, prefix[run][-1][0])
+            assert before and before.ordinal == 4 and before.source_quality_ok
+            invocation = next(p for p in before.paths if p.path == ("due-child",))
+            assert (
+                invocation.workflow_id,
+                invocation.workflow_version,
+                invocation.approval_hash,
+            ) == (
+                child.workflow_id,
+                1,
+                child.approval_hash(),
+            )
+            assert (
+                invocation.nodes["short"].effective == invocation.nodes["out"].effective == "TRUE"
+            )
+            assert before.nodes["due-child"].effective == "TRUE"
+            revise_child_during_exact_replay(
+                monkeypatch,
+                app=app,
+                dry=dry,
+                reader=reader,
+                graph=graph,
+                child=child,
+                run=run,
+                prefix=prefix[run],
+                audit=audit,
+                before=before,
+            )
+            with psycopg.connect(app) as c:
+                assert store.check_import(c, OWNER, run, writable=True) == digests[run]
+            assert rows(run) == prefix[run] and anchor(run) == saved
+
+            # No new Market inputs at the old child's deadline, and the exact
+            # original Group prices are still valid. This is not a stale-price reset.
+            initial = saved[0].state.control
+            expiration = initial.children["due-child"].memory["short"].expires
+            crossing = sequence.Frame.model_validate(prefix[run][-1][1])
+            assert expiration == crossing.as_of + timedelta(seconds=3)
+            assert expiration < min(
+                p.current.source_event_at
+                + timedelta(seconds=min(g.policy.max_age_seconds, PRICE_TTL))
+                for g in crossing.groups
+                for p in g.pairs.values()
+            )
+            simulated = expiration
+            assert evaluate(run) == "waiting_clock_poll"
+            assert rows(run) == prefix[run]
+            assert task(run) == "clocked"
+            clock_rows = rows(run)
+            assert len(clock_rows) == 5 and clock_rows[:4] == prefix[run]
+            frame5 = sequence.Frame.model_validate(clock_rows[-1][1])
+            assert frame5.as_of == expiration and frame5.reason == "clock"
+            assert not frame5.groups and not frame5.scalars
+            assert frame5.invalidate is None and frame5.clock_ttl_proof is None
+            at_cutoff = audit(run, frame5.request_id)
+            assert at_cutoff and not at_cutoff.source_quality_ok
+            assert at_cutoff.nodes["due-child"].reason == "mixed_clock_child_transition"
+            assert at_cutoff.nodes["parent-wait"].reason == "mixed_clock_wait_invalidated"
+
+            # Same high levels with new contiguous original quotes are not a recross.
+            quotes("103", "50.5", advance=timedelta(milliseconds=300))
+            event_id = UUID("00000000-0000-0000-0000-000000000122")
+            with monkeypatch.context() as same_request:
+                same_request.setattr(mixed_cli, "uuid4", lambda: event_id)
+                assert evaluate(run) == "evaluated"
+                committed = rows(run)
+                assert len(committed) == 6 and committed[:5] == clock_rows
+                assert committed[-1][0] == f"mixed-event-{event_id}"
+                assert evaluate(run) == "evaluated"
+            assert evaluate(run) == "idle" and task(run) == "idle"
+            assert rows(run) == committed and anchor(run, 6) == saved
+
+            frame6 = sequence.Frame.model_validate(committed[-1][1])
+            assert frame6.reason == "ready" and not frame6.discontinuity
+            assert frame6.scalars == crossing.scalars
+            for old, new in zip(crossing.groups, frame6.groups, strict=True):
+                assert new.pairs.keys() == old.pairs.keys()
+                for member, pair in new.pairs.items():
+                    prior = old.pairs[member]
+                    assert pair.baseline == prior.baseline
+                    assert pair.current.series_version == prior.current.series_version + 1
+                    assert pair.current.observation_id != prior.current.observation_id
+            current = audit(run, frame6.request_id)
+            assert current and current.source_quality_ok and not current.execution_allowed
+            nested = next(p for p in current.paths if p.path == invocation.path)
+            assert (nested.workflow_id, nested.workflow_version, nested.approval_hash) == (
+                invocation.workflow_id,
+                invocation.workflow_version,
+                invocation.approval_hash,
+            )
+            assert current.nodes["due-child"].effective != "TRUE"
+            assert current.nodes["parent-wait"].effective != "TRUE"
+            assert nested.nodes["short"].hits == 0 and nested.nodes["out"].effective != "TRUE"
+            assert (
+                audit(run, before.request_id) == before
+                and audit(run, frame5.request_id) == at_cutoff
+            )
+
+            with psycopg.connect(dry) as c, psycopg.connect(reader) as market:
+                imported, _ = store._run(c, OWNER, run, digests[run])
+                assert imported.graph == graph and imported.children == (child,)
+                now = ingress.market_snapshot(market)
+                restored, _, previous, _ = sequence.restore_anchor(
+                    c, market, imported, saved[0], auth, now
+                )
+                after_clock, clock_result = sequence.step(
+                    market, imported, restored, frame5, now, previous=previous
+                )
+                after_event, event_result = sequence.step(
+                    market, imported, after_clock, frame6, now, previous=frame5
+                )
+                assert (clock_result.frame_hash, clock_result.result_hash) == clock_rows[-1][2:]
+                assert (event_result.frame_hash, event_result.result_hash) == committed[-1][2:]
+                for state in (after_clock, after_event):
+                    assert state.reset_epoch == restored.reset_epoch
+                    sub = state.children["due-child"]
+                    assert sub.run_id == restored.children["due-child"].run_id
+                    assert sub.memory["short"].hits == 0 and sub.memory["short"].expires is None
+                    assert state.memory["parent-wait"].since is None and not state.emitted
+                assert refresh.pending(c, run) is None
+                assert c.execute(
+                    "SELECT (SELECT count(*) FROM workflow.intents), "
+                    "(SELECT count(*) FROM workflow.committed_mixed_action_attempts), "
+                    "(SELECT count(*) FROM workflow.committed_mixed_refresh)"
+                ).fetchone() == (0, 0, 0)
+            with psycopg.connect(reader) as c:
+                assert c.execute(
+                    "SELECT (SELECT count(*) FROM ops.workflow_refresh_admissions),"
+                    "(SELECT count(*) FROM ops.jobs)"
+                ).fetchone() == (0, 0)
+            return
 
         # Old prices expire, but both originals advance exactly once with new source times.
         # The scalar observation and every pinned Group baseline stay the same.
