@@ -62,11 +62,15 @@ def nested_deadline(graph: Graph) -> tuple[Graph, Graph]:
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize("scenario", ["quiet", "due", "renewed", "merge_expiry"])
+@pytest.mark.parametrize(
+    "scenario", ["quiet", "due", "renewed", "merge_expiry", "checkpoint_seal", "checkpoint_expiry"]
+)
 def test_mixed_clock_order_preserves_checkpoint_and_fences_pending_refresh_pg17(
     monkeypatch, scenario
 ):
-    due, renewed = scenario != "quiet", scenario in {"renewed", "merge_expiry"}
+    checkpointed = scenario in {"checkpoint_seal", "checkpoint_expiry"}
+    due, renewed = scenario != "quiet", scenario in {"renewed", "merge_expiry"} or checkpointed
+    pace = timedelta(milliseconds=300 if checkpointed else 1000)
     monkeypatch.setenv("AUTOAXE_DISPOSABLE_DB", "true")
     monkeypatch.setenv("AUTOAXE_OWNER_SUBJECT_REF", OWNER)
     monkeypatch.setattr(sequence, "CHECKPOINT_INTERVAL", 4)
@@ -181,9 +185,9 @@ def test_mixed_clock_order_preserves_checkpoint_and_fences_pending_refresh_pg17(
                             == 1
                         )
 
-        def quotes(nvda, qld):
+        def quotes(nvda, qld, *, advance=timedelta(seconds=1)):
             nonlocal simulated
-            simulated += timedelta(seconds=1)
+            simulated += advance
             at = simulated - timedelta(milliseconds=100)
             write(price("NVDA", nvda, at), price("QLD", qld, at))
 
@@ -564,37 +568,47 @@ def test_mixed_clock_order_preserves_checkpoint_and_fences_pending_refresh_pg17(
                     "AND input_ref->>'series_id'='UST_10Y'"
                 ).fetchall() == [(job_id, "queued")]
 
-            quotes("100", "50.5")  # Independent fresh price originals, not a Clock proof or target.
-            assert task(clock_first) == "idle"
-            originals = witnesses()
-            assert len(originals) == 1 and originals[0][0] == 1
-            _, original, witness_hash = originals[0]
-            assert original["reason"] == "ready" and original["groups"]
-            assert "clock_ttl_proof" not in original
-            assert original["scalars"] == parent[-1][1]["scalars"]
+            # Each candidate is captured by the condition-only Clock lane, never by
+            # promoting a proof. In the checkpoint case these are independent +1
+            # Market originals with opposite threshold directions while Refresh waits.
+            for i, nvda in enumerate(("100", "105", "100") if checkpointed else ("100",), 1):
+                quotes(nvda, "50.5", advance=pace)
+                assert task(clock_first) == "idle"
+                originals = witnesses()
+                assert len(originals) == i and originals[-1][0] == i
+                _, original, witness_hash = originals[-1]
+                assert original["reason"] == "ready" and original["groups"]
+                assert "clock_ttl_proof" not in original
+                assert original["scalars"] == parent[-1][1]["scalars"]
             simulated += timedelta(milliseconds=10)
             assert task(clock_first) == "idle"
             assert witnesses() == originals and rows(clock_first) == parent
 
             # No provider/collection runner is launched. Legacy fixture job completion supplies
             # the local barrier status only; this is not original-event provenance.
+            finished_at = simulated
             with psycopg.connect(admin, dbname="autoaxe_market") as c:
                 assert (
                     c.execute(
                         "UPDATE ops.jobs SET status='succeeded',finished_at=%s "
                         "WHERE id=%s AND status='queued'",
-                        (simulated, job_id),
+                        (finished_at, job_id),
                     ).rowcount
                     == 1
                 )
             simulated += timedelta(milliseconds=10)
 
-        if scenario == "merge_expiry":
-            # A second contiguous advance recrosses the threshold during the follow-up.
-            # Each step is valid; directly comparing the parent to the tail would see a gap.
-            quotes("105", "50.5")
+        if scenario == "merge_expiry" or checkpointed:
+            # Per-frame source advances remain contiguous, although jumping from #8
+            # straight to the fresh tail would fail the strict parent continuity test.
+            quotes("105", "50.5", advance=pace)
+            if checkpointed:
+                assert (
+                    simulated < later[0].state.control.children["due-child"].memory["short"].expires
+                )
             original_db_now = store.db_now
             provisional_request = None
+            expected_ordinal = 12 if checkpointed else 10
 
             def hits(c):
                 return c.execute(
@@ -603,9 +617,87 @@ def test_mixed_clock_order_preserves_checkpoint_and_fences_pending_refresh_pg17(
                     (clock_first,),
                 ).fetchall()
 
+            def outcomes(c):
+                return c.execute(
+                    "SELECT generation,status,reason,ordinal "
+                    "FROM workflow.committed_mixed_refresh_outcomes WHERE run_id=%s",
+                    (clock_first,),
+                ).fetchall()
+
+            def inspect_merge(c, queued):
+                assert queued.parent_ordinal == expected_ordinal and queued.targets == ("UST_10Y",)
+                assert outcomes(c) == [
+                    (fresh.generation, "applied", "one_followup_evaluation", expected_ordinal)
+                ]
+                span = c.execute(
+                    "SELECT frame,frame_hash,result_hash FROM workflow.committed_mixed_history "
+                    "WHERE run_id=%s AND ordinal>8 ORDER BY ordinal",
+                    (clock_first,),
+                ).fetchall()
+                assert len(span) == expected_ordinal - 8
+                frames = [sequence.Frame.model_validate(r[0]) for r in span]
+                tail = frames[-1]
+                assert tail.refresh_generation == fresh.generation
+                assert tail.witness_count == len(originals)
+                for mid, (i, raw, digest) in zip(frames[:-1], originals, strict=True):
+                    assert mid.pending_refresh == fresh.generation and mid.witness_hash == digest
+                    assert sequence.witness_shape(mid, i).model_dump(mode="json") == raw
+
+                first = sequence.Frame.model_validate(parent[-1][1])
+                prices = sequence.versions(first).keys() - first.scalars.keys()
+                assert len(prices) == 2
+                seen = {sid: {item[2]} for sid, item in sequence.versions(first).items()}
+                chain = sequence.chain_start(later[1])
+                union = set()
+                relative_at = []
+                previous = first
+                for i, (frame, (_, digest, result)) in enumerate(zip(frames, span, strict=True), 9):
+                    assert frame.ordinal == i and frame.reason == "ready"
+                    assert not frame.discontinuity and frame.clock_ttl_proof is None
+                    assert frame.scalars == first.scalars
+                    start, end = map(sequence.versions, (previous, frame))
+                    assert start.keys() == end.keys()
+                    for sid in prices:
+                        assert start[sid][0] + 1 == end[sid][0] and start[sid][1] < end[sid][1]
+                        assert end[sid][2] not in seen[sid]
+                        seen[sid].add(end[sid][2])
+                    for g, next_g in zip(previous.groups, frame.groups, strict=True):
+                        assert {k: p.baseline for k, p in g.pairs.items()} == {
+                            k: p.baseline for k, p in next_g.pairs.items()
+                        }
+                    selection = frame.witness_selection
+                    assert selection is not None
+                    keys = {hit.key for hit in selection.hits}
+                    assert not union & keys
+                    union.update(keys)
+                    if any(hit.path == ("relative",) for hit in selection.hits):
+                        relative_at.append(i)
+                        assert selection.targets == ("UST_10Y",)
+                    chain = group_sequence.chain_next(chain, i, digest, result)
+                    previous = frame
+                assert relative_at == ([10, 12] if checkpointed else [10])
+                assert tail.deferred_hits == tuple(sorted(union))
+                assert tail.deferred_targets == queued.targets
+                assert {key for gen, key in hits(c) if gen == queued.generation} == union
+                assert queued.frame_hash == span[-1][1]
+                if checkpointed:
+                    sealed12 = sequence.read_anchor(c, clock_first, 12)
+                    assert sealed12 is not None
+                    saved, _ = sealed12
+                    assert (saved.ordinal, saved.previous_ordinal, saved.previous_hash) == (
+                        12,
+                        8,
+                        later[1],
+                    )
+                    assert (saved.frame_hash, saved.result_hash) == span[-1][1:]
+                    assert saved.segment_hash == chain and saved.last_ready_ordinal == 12
+                    assert saved.last_ready_hash == saved.frame_hash
+                return tail
+
             with psycopg.connect(dry) as c:
                 initial_hits = hits(c)
                 assert initial_hits and all(g == fresh.generation for g, _ in initial_hits)
+                assert sequence.read_anchor(c, clock_first, expected_ordinal) == later
 
             def expire_after_merge(c):
                 nonlocal provisional_request
@@ -613,64 +705,110 @@ def test_mixed_clock_order_preserves_checkpoint_and_fences_pending_refresh_pg17(
                     return original_db_now(c)
                 if provisional_request is not None:
                     return fresh.deadline_at
-                # Observe the real savepoint writes in this transaction. Do not inject
-                # a synthetic exception, row, result, dispatch response or market time.
+                # Only the Mode clock is controlled, and only after a real provisional
+                # merge (including the checkpoint in the longer case) is visible.
                 queued = refresh.pending(c, clock_first)
                 if queued is None or queued == fresh:
                     return original_db_now(c)
-                assert queued.parent_ordinal == 10 and queued.targets == ("UST_10Y",)
-                assert c.execute(
-                    "SELECT generation,status,reason,ordinal "
-                    "FROM workflow.committed_mixed_refresh_outcomes"
-                ).fetchall() == [(fresh.generation, "applied", "one_followup_evaluation", 10)]
-                mid, tail = (
-                    sequence.Frame.model_validate(r[0])
-                    for r in c.execute(
-                        "SELECT frame FROM workflow.committed_mixed_history "
-                        "WHERE run_id=%s AND ordinal>8 ORDER BY ordinal",
-                        (clock_first,),
-                    ).fetchall()
-                )
-                assert mid.reason == tail.reason == "ready"
-                assert mid.ordinal == 9 and mid.pending_refresh == fresh.generation
-                assert mid.witness_hash == witness_hash and tail.witness_count == 1
-                assert tail.ordinal == 10 and tail.refresh_generation == fresh.generation
-                assert tail.deferred_hits and {
-                    key for generation, key in hits(c) if generation == queued.generation
-                } == set(tail.deferred_hits)
-                first = sequence.Frame.model_validate(parent[-1][1])
-                start, middle, end = map(sequence.versions, (first, mid, tail))
-                assert start.keys() == middle.keys() == end.keys()
-                assert len(start) == 3 and first.scalars == mid.scalars == tail.scalars
-                for sid in start.keys() - first.scalars.keys():
-                    assert start[sid][0] + 1 == middle[sid][0] == end[sid][0] - 1
-                    assert start[sid][1] < middle[sid][1] < end[sid][1]
-                    assert len({start[sid][2], middle[sid][2], end[sid][2]}) == 3
-                provisional_request = tail.request_id
+                provisional_request = inspect_merge(c, queued).request_id
                 return fresh.deadline_at
 
-            with monkeypatch.context() as deadline_clock:
-                deadline_clock.setattr(store, "db_now", expire_after_merge)
+            event_id = UUID("00000000-0000-0000-0000-000000000105")
+            request = f"mixed-event-{event_id}"
+            with monkeypatch.context() as merge:
+                merge.setattr(mixed_cli, "uuid4", lambda: event_id)
+                if scenario != "checkpoint_seal":
+                    merge.setattr(store, "db_now", expire_after_merge)
                 assert evaluate(clock_first) == "evaluated"
+
             committed = rows(clock_first)
-            assert len(committed) == 9 and committed[:8] == parent
-            request, rejected, frame_hash, result_hash = committed[-1]
-            assert request == provisional_request and request.startswith("mixed-event-")
-            assert rejected["refresh_generation"] == fresh.generation
-            assert rejected["groups"] == [] and rejected["scalars"] == {}
-            assert not {"pending_refresh", "witness_hash", "witness_count"} & rejected.keys()
-            final = audit(clock_first, request)
-            assert final and final.reason == "unknown" and final.ordinal == 9
-            assert not final.source_quality_ok and not final.execution_allowed
-            assert (final.frame_hash, final.result_hash) == (frame_hash, result_hash)
+            assert (
+                committed[:8] == parent
+                and witnesses() == originals
+                and anchor(clock_first, 8) == later
+            )
+            if scenario == "checkpoint_seal":
+                assert len(committed) == 12 and committed[-1][0] == request
+                with psycopg.connect(dry) as c:
+                    queued = refresh.pending(c, clock_first)
+                    assert queued is not None and queued != fresh
+                    tail = inspect_merge(c, queued)
+                verified = [audit(clock_first, row[0]) for row in committed[8:]]
+                for i, (result, (_, _, frame_hash, result_hash)) in enumerate(
+                    zip(verified, committed[8:], strict=True), 9
+                ):
+                    assert result and result.source_quality_ok and not result.execution_allowed
+                    assert result.ordinal == i
+                    assert result.nodes["relative"].effective == ("TRUE" if i % 2 == 0 else "FALSE")
+                    assert (result.frame_hash, result.result_hash) == (frame_hash, result_hash)
+                # GET #12 verifies via the prior #8 checkpoint. Explicitly restore #12
+                # as a starting checkpoint too, not just as the re-computed endpoint.
+                later12 = anchor(clock_first, 12)
+                assert later12 is not None
+                with psycopg.connect(dry) as c, psycopg.connect(reader) as market:
+                    pinned, _ = store._run(c, OWNER, clock_first, digests[clock_first])
+                    now = ingress.market_snapshot(market)
+                    state, evidence, frame, ready = sequence.restore_anchor(
+                        c, market, pinned, later12[0], auth, now
+                    )
+                    nodes, trace = sequence.recover_anchor_projection(
+                        c, market, pinned, later12[0], state, auth, now
+                    )
+                assert ready == frame == tail and 5 not in evidence
+                assert nodes == verified[-1].nodes
+                assert trace[("due-child",)].state == state.children["due-child"]
+                assert (
+                    path_audit.build(
+                        graph,
+                        {(child.workflow_id, child.workflow_version): child},
+                        nodes,
+                        trace,
+                        state.reset_epoch,
+                    )
+                    == verified[-1].paths
+                )
+                assert anchor(clock_first, 12) == later12
+            else:
+                assert len(committed) == 9 and committed[-1][0] == provisional_request == request
+                _, rejected, frame_hash, result_hash = committed[-1]
+                assert rejected["refresh_generation"] == fresh.generation
+                assert rejected["groups"] == [] and rejected["scalars"] == {}
+                assert (
+                    not {
+                        "pending_refresh",
+                        "witness_hash",
+                        "witness_count",
+                        "witness_selection",
+                        "deferred_hits",
+                        "deferred_targets",
+                    }
+                    & rejected.keys()
+                )
+                final = audit(clock_first, request)
+                assert final and final.reason == "unknown" and final.ordinal == 9
+                assert not final.source_quality_ok and not final.execution_allowed
+                assert (final.frame_hash, final.result_hash) == (frame_hash, result_hash)
+                assert anchor(clock_first, expected_ordinal) == later
+                with psycopg.connect(dry) as c:
+                    assert refresh.pending(c, clock_first) is None and hits(c) == initial_hits
+                    assert outcomes(c) == [(fresh.generation, "rejected", "deadline", 9)]
+            # The same event ID is exact readback, and a fresh request at the same
+            # market cut is idle. Neither creates another job or Refresh generation.
+            with monkeypatch.context() as duplicate:
+                duplicate.setattr(mixed_cli, "uuid4", lambda: event_id)
+                assert evaluate(clock_first) == "evaluated"
             assert evaluate(clock_first) == "idle" and rows(clock_first) == committed
-            assert witnesses() == originals and anchor(clock_first, 10) == later
-            with psycopg.connect(dry) as c:
-                assert refresh.pending(c, clock_first) is None and hits(c) == initial_hits
-                assert c.execute(
-                    "SELECT generation,status,reason,ordinal "
-                    "FROM workflow.committed_mixed_refresh_outcomes"
-                ).fetchall() == [(fresh.generation, "rejected", "deadline", 9)]
+            assert witnesses() == originals and audit(clock_first, clock_req) == due_result
+            with psycopg.connect(writer) as c:
+                assert (
+                    c.execute(
+                        "SELECT request_hash,receipt FROM ops.workflow_refresh_admissions"
+                    ).fetchall()
+                    == admissions
+                )
+                assert c.execute("SELECT id::text,status,finished_at FROM ops.jobs").fetchall() == [
+                    (job_id, "succeeded", finished_at)
+                ]
         elif renewed:
             retry = UUID("00000000-0000-0000-0000-000000000103")
             req = f"mixed-event-{retry}"
@@ -741,7 +879,7 @@ def test_mixed_clock_order_preserves_checkpoint_and_fences_pending_refresh_pg17(
             ).fetchone() == (0,)
             assert c.execute(
                 "SELECT count(*) FROM workflow.committed_mixed_refresh"
-            ).fetchone() == (1 + int(scenario == "due"),)
+            ).fetchone() == (1 + int(scenario in {"due", "checkpoint_seal"}),)
         with psycopg.connect(writer) as c:
             assert c.execute("SELECT count(*) FROM ops.workflow_refresh_admissions").fetchone() == (
                 int(renewed),

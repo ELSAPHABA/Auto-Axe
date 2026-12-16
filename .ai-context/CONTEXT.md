@@ -5,6 +5,12 @@
 - 사용자의 최신 지시: 별도 지정이 없으면 Dot 내장 서브에이전트 4개로 진행한다(전담 오케스트레이터 1개와 일반 3개). 기본값일 때 매번 묻지 않고, 새 요청에 별도 지정한 값이 우선한다. 과거의 실제 투입 수와 일회성 지정은 기본값이 아니다. 모델·역할·실패 대응·독립 검증 규칙은 [AGENTS.md](../AGENTS.md#dot-에이전트-작업-절차-사용자-승인-2026-12-16)에 따른다.
 - [이전 문서 변경 및 검증 기록](AGENT-WORKFLOW-2026-12-16.md)의 “기본값 없음/매번 확인”은 Session 103부터 대체되었다. 이전 기술적 범위와 실제 결과는 그대로다.
 
+## LATEST DEVELOPMENT - Phase 3 Session 105 (2026-12-16 KST)
+
+- User authorized Session 105 and reiterated that only confirmed Windows-specific issues can be deferred to pre-operation testing. Four built-in Dot subagents with one Astra 6.3 Persistent orchestrator and three Astra 6.3 Max workers; no ChatGPT Work or Codex. [Session 105 re-entry and evidence](phases/phase-03/2026-12-16-105.md).
+- Clean entry local/origin/GitHub main 5f5c4ac8fb3c17eeff8989fd6724b2317da07d21. Session 104 exact Ubuntu CI #232 is separate; see Session 105 for actual job evidence. Preserve verified Windows-Proactor diagnostic deferral without excluding unclassified problems.
+- Native PG17 coverage contrasts a real provisional #12 rollback (one deadline at #9) against a durable #12 seal with exact #9-12 replay and independent anchor starting-state restore. Retain one existing fixture Market job/admission; two distinct recross hit sets form the exact undelivered successor. Test-only backend change. No source/provider/order activation, authority expansion, deployment or API/DDL change. Phase 3 IN_PROGRESS; DRY_RUN intent-only, LIVE OFF; Phase 2 VALIDATION_PENDING/R15 OPEN, Direct default and Pool NO-GO.
+
 ## LATEST DEVELOPMENT - Phase 3 Session 104 (2026-12-16 KST)
 
 - Owner authorized the next session using the standing four built-in Dot agents (one Astra 6.3 Persistent orchestrator plus three Astra 6.3 Max workers); no Work or Codex. Defer confirmed Windows-only faults to pre-operation final testing; do not defer hosted Ubuntu failures or classify unknown causes as Windows-only. [Session 104 re-entry](phases/phase-03/2026-12-16-104.md).
