@@ -1,5 +1,6 @@
 import "@testing-library/jest-dom/vitest";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -301,7 +302,7 @@ test("group metadata is separate from permission-checked historical replay", asy
   expect(screen.queryByRole("button")).not.toBeInTheDocument();
 });
 
-test("mixed monitor binds the frame, parent and recorded child to the imported definition", async () => {
+function mixedFixture() {
   const approval = "c".repeat(64);
   const childApproval = "d".repeat(64);
   const pinned: GraphRecord = {
@@ -395,6 +396,12 @@ test("mixed monitor binds the frame, parent and recorded child to the imported d
     source_quality_ok: true,
     paths: [root, child],
   };
+  return { pinned, view, response, readyView, ready, root, child };
+}
+
+test("mixed monitor binds the frame, parent and recorded child to the imported definition", async () => {
+  const { pinned, view, response, readyView, ready, root, child } =
+    mixedFixture();
   const fetcher = vi.fn();
   for (const answer of [
     response, // A Clock record legitimately has only its root.
@@ -442,6 +449,197 @@ test("mixed monitor binds the frame, parent and recorded child to the imported d
     ).not.toBeInTheDocument();
   }
 });
+
+function mixedBrowser() {
+  const { pinned, readyView, ready } = mixedFixture();
+  const ref = (ordinal: number) => ({
+    ordinal,
+    request_id: "request-" + ordinal,
+    frame_hash: ordinal.toString(16).repeat(64),
+    reason: "ready" as const,
+    as_of: new Date(Date.UTC(2026, 10, 25, 16, 0, ordinal)).toISOString(),
+  });
+  const head = ref(12);
+  const page = {
+    run_id: ready.run_id,
+    workflow_id: pinned.data.workflow_id,
+    workflow_version: 1,
+    approval_hash: pinned.approval_hash,
+    data: Array.from({ length: 10 }, (_, i) => ref(12 - i)),
+    next_cursor: 3,
+  };
+  const view = {
+    ...readyView,
+    ...head,
+    evaluated_at: head.as_of,
+  };
+  const result = {
+    ...ready,
+    ...ref(4),
+    mode: "committed_mixed_condition_sequence",
+  };
+  const fetcher = vi.fn();
+  vi.stubGlobal("fetch", fetcher);
+  const respond = (data: unknown) =>
+    fetcher.mockResolvedValueOnce({ ok: true, json: async () => data });
+  const monitor = (next: typeof view) => (
+    <GroupMonitor
+      runId={ready.run_id}
+      view={next}
+      lane="mixed"
+      pinned={pinned}
+    />
+  );
+  const { rerender } = render(monitor(view));
+  const list = () => fireEvent.click(screen.getByText("혼합 평가 목록 조회"));
+  const select = async (ordinal: number) => {
+    const control = await screen.findByLabelText("과거 혼합 평가");
+    fireEvent.change(control, { target: { value: String(ordinal) } });
+  };
+  const read = () => screen.getByText("원본 검증 및 상세 조건 조회");
+  return {
+    respond,
+    page,
+    ref,
+    fetcher,
+    list,
+    select,
+    read,
+    result,
+    advance: () =>
+      rerender(monitor({ ...view, ...ref(13), evaluated_at: ref(13).as_of })),
+    revoke: () => rerender(monitor({ ...view, status: "authority_changed" })),
+  };
+}
+
+test("mixed list pages backward without replay until the selected row is verified", async () => {
+  const { respond, page, ref, fetcher, list, select, read, result } =
+    mixedBrowser();
+  respond(page);
+  respond({ ...page, data: [ref(2), ref(1)], next_cursor: null });
+  respond({ ...result, ...ref(2) });
+  expect(fetcher).not.toHaveBeenCalled();
+  list();
+  await select(4);
+  fireEvent.click(screen.getByText("더 이전 평가"));
+  expect(await screen.findByLabelText("과거 혼합 평가")).toHaveValue("");
+  expect(screen.queryByText("더 이전 평가")).not.toBeInTheDocument();
+  expect(read()).toBeDisabled();
+  await select(2);
+  expect(fetcher).toHaveBeenCalledTimes(2);
+  fireEvent.click(read());
+  expect(await screen.findByText(/선택한 평가 #2 · ready/)).toBeInTheDocument();
+  expect(screen.getByText(/invoke · child v1/)).toBeInTheDocument();
+  await select(1);
+  expect(screen.queryByText(/invoke · child/)).not.toBeInTheDocument();
+  fireEvent.click(screen.getByText("최신 평가로 돌아가기"));
+  expect(screen.queryByLabelText("과거 혼합 평가")).not.toBeInTheDocument();
+  expect(read()).toBeEnabled();
+  const base = "/api/v1/strategy/dry-runs/mixed-run/mixed-sequence";
+  expect(fetcher.mock.calls.map(([url]) => url)).toEqual([
+    base + "?limit=10",
+    base + "?limit=10&before=3",
+    base + "/request-2",
+  ]);
+  for (const [, options] of fetcher.mock.calls)
+    expect(options).toMatchObject({
+      method: "GET",
+      cache: "no-store",
+      credentials: "same-origin",
+    });
+});
+
+test("invalid mixed pages never expose a selection or silently fall back to the live head", async () => {
+  const { respond, page, ref, list, read } = mixedBrowser();
+  for (const mismatch of [
+    { run_id: "another" },
+    { workflow_id: "another" },
+    { workflow_version: 2 },
+    { approval_hash: "f".repeat(64) },
+    { next_cursor: 4 },
+    { data: [ref(13), ...page.data.slice(1)] },
+    { data: [{ ...ref(12), request_id: "another" }, ...page.data.slice(1)] },
+    { data: [ref(12), ref(12), ...page.data.slice(2)] },
+    { data: [...page.data, ref(2)] },
+    { data: [...page.data.slice(0, 9), { ...ref(3), request_id: ".." }] },
+  ]) {
+    respond({ ...page, ...mismatch });
+    list();
+    expect(await screen.findByText(/상세 조회 불가/)).toBeInTheDocument();
+    expect(screen.queryByLabelText("과거 혼합 평가")).not.toBeInTheDocument();
+    expect(read()).toBeDisabled();
+  }
+});
+
+test("mixed selection rejects mismatched replay or denial and clears prior detail and metadata", async () => {
+  const { respond, page, fetcher, list, select, read, result } = mixedBrowser();
+  for (const mismatch of [
+    { run_id: "another" },
+    { ordinal: 3 },
+    { request_id: "another" },
+    { frame_hash: "e".repeat(64) },
+    { reason: "clock" },
+    { as_of: "2026-11-25T16:00:05Z" },
+    { mode: "wrong" },
+    { paths: undefined },
+    { execution_allowed: true },
+    null,
+  ]) {
+    respond(page);
+    list();
+    await select(4);
+    if (mismatch) respond({ ...result, ...mismatch });
+    else {
+      respond(result);
+      fireEvent.click(read());
+      await screen.findByText(/invoke · child v1/);
+      fetcher.mockResolvedValueOnce({ ok: false, status: 403 });
+    }
+    fireEvent.click(read());
+    expect(await screen.findByText(/상세 조회 불가/)).toBeInTheDocument();
+    expect(screen.queryByText(/invoke · child/)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("과거 혼합 평가")).not.toBeInTheDocument();
+    expect(read()).toBeDisabled();
+  }
+});
+
+test.each(["new frame", "authority change"])(
+  "late mixed replay cannot restore old metadata after %s",
+  async (change) => {
+    const {
+      respond,
+      page,
+      fetcher,
+      list,
+      select,
+      read,
+      result,
+      advance,
+      revoke,
+    } = mixedBrowser();
+    respond(page);
+    list();
+    await select(4);
+    let finish!: (data: unknown) => void;
+    const late = new Promise((resolve) => {
+      finish = resolve;
+    });
+    fetcher.mockResolvedValueOnce({ ok: true, json: () => late });
+    fireEvent.click(read());
+    expect(read()).toBeDisabled();
+    expect(screen.getByLabelText("과거 혼합 평가")).toBeDisabled();
+    if (change === "new frame") advance();
+    else revoke();
+    await act(async () => {
+      finish(result);
+      await late;
+    });
+    expect(screen.queryByText(/invoke · child/)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("과거 혼합 평가")).not.toBeInTheDocument();
+    if (change === "authority change")
+      expect(screen.queryByRole("button")).not.toBeInTheDocument();
+  },
+);
 
 test("group refresh audit distinguishes a rejected generation from an executable signal", async () => {
   const view: NonNullable<RunLiveView["committed_group"]> = {

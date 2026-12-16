@@ -493,7 +493,18 @@ test("released Mixed run keeps its pinned history and cannot start a new run", a
     input_refs: [],
   };
   const nodes = { "due-child": outcome };
-  const historyPath = "/dry-runs/" + run + "/mixed-sequence/original-6";
+  const history = "/dry-runs/" + run + "/mixed-sequence";
+  const refs = [6, 5, 4, 3, 2, 1].map((ordinal) => ({
+    ordinal,
+    request_id: "original-" + ordinal,
+    frame_hash: ordinal === 6 ? frame.frame_hash : String(ordinal).repeat(64),
+    as_of:
+      ordinal === 6
+        ? at
+        : new Date(Date.parse(at) - (6 - ordinal) * 1000).toISOString(),
+    reason: ordinal === 5 ? "clock" : "ready",
+  }));
+  const reads = () => requests.filter((r) => r.path.startsWith(history));
   const requests: { method: string; path: string }[] = [];
   let includeLifecycle = true;
   await page.addInitScript(() => {
@@ -559,16 +570,22 @@ test("released Mixed run keeps its pinned history and cannot start a new run", a
         committed_enrolled: true,
         committed_mixed: frame,
       },
-      [historyPath]: {
+      [history]: {
+        run_id: run,
+        workflow_id: graph.workflow_id,
+        workflow_version: 1,
+        approval_hash: approval,
+        data: refs,
+        next_cursor: null,
+      },
+    };
+    for (const ref of refs) {
+      responses[history + "/" + ref.request_id] = {
+        ...ref,
         mode: "committed_mixed_condition_sequence",
         run_id: run,
-        request_id: frame.request_id,
-        ordinal: frame.ordinal,
-        frame_hash: frame.frame_hash,
         result_hash: "e".repeat(64),
-        as_of: at,
-        reason: "ready",
-        source_quality_ok: true,
+        source_quality_ok: ref.reason === "ready",
         execution_allowed: false,
         nodes,
         paths: [
@@ -590,9 +607,9 @@ test("released Mixed run keeps its pinned history and cannot start a new run", a
             nodes: { result: outcome },
             edges: [],
           },
-        ],
-      },
-    };
+        ].slice(0, ref.reason === "clock" ? 1 : 2),
+      };
+    }
     return route.fulfill(
       path in responses ? { json: responses[path] } : { status: 404, json: {} },
     );
@@ -634,26 +651,53 @@ test("released Mixed run keeps its pinned history and cannot start a new run", a
     page.getByRole("button", { name: "평가", exact: true }),
   ).toHaveCount(0);
   await expect(page.getByLabel("합성 평가 입력 JSON")).toHaveCount(0);
-  expect(requests.filter((r) => r.path === historyPath)).toEqual([]);
-
-  await monitor
-    .getByRole("button", { name: "원본 검증 및 상세 조건 조회" })
-    .click();
-  const audit = page.getByRole("region", { name: "과거 평가 경로 감사" });
-  await expect(
-    audit.getByText("최상위 Workflow · mixed-parent v1"),
-  ).toBeVisible();
-  await expect(audit.getByText("리셋 주기 0 · " + approval)).toBeVisible();
-  await audit.getByText("due-child · mixed-child v1", { exact: true }).click();
-  await expect(audit.getByText("리셋 주기 0 · " + childApproval)).toBeVisible();
-  await expect(audit.getByText(/ v2/)).toHaveCount(0);
-  expect(requests.filter((r) => r.path === historyPath)).toEqual([
-    { method: "GET", path: historyPath },
-  ]);
+  expect(reads()).toEqual([]);
+  const list = monitor.getByRole("button", { name: "혼합 평가 목록 조회" });
+  await expect(list).toBeVisible();
+  await list.click();
+  const select = monitor.getByLabel("과거 혼합 평가", { exact: true });
+  const replay = monitor.getByRole("button", {
+    name: "원본 검증 및 상세 조건 조회",
+  });
+  const audit = monitor.getByRole("region", { name: "과거 평가 경로 감사" });
+  await expect(select).toHaveValue("");
+  const expected = [{ method: "GET", path: history }];
+  for (const ordinal of [4, 5, 6]) {
+    await select.selectOption(String(ordinal));
+    await expect(audit).toHaveCount(0);
+    expect(reads()).toEqual(expected);
+    await replay.click();
+    const kind = ordinal === 5 ? "clock" : "ready";
+    await expect(
+      monitor.getByText("선택한 평가 #" + ordinal + " · " + kind, {
+        exact: false,
+      }),
+    ).toBeVisible();
+    await expect(
+      audit.getByText("최상위 Workflow · mixed-parent v1"),
+    ).toBeVisible();
+    await expect(audit.getByText("리셋 주기 0 · " + approval)).toBeVisible();
+    const child = audit.getByText("due-child · mixed-child v1", {
+      exact: true,
+    });
+    if (ordinal === 5) {
+      await expect(child).toHaveCount(0);
+    } else {
+      await child.click();
+      await expect(
+        audit.getByText("리셋 주기 0 · " + childApproval),
+      ).toBeVisible();
+    }
+    await expect(audit.getByText(/ v2/)).toHaveCount(0);
+    await expect(start).toBeDisabled();
+    expected.push({ method: "GET", path: history + "/original-" + ordinal });
+    expect(reads()).toEqual(expected);
+  }
 
   await latest.click();
   await expect(start).toBeEnabled();
   await expect(audit).toHaveCount(0);
+  await expect(select).toHaveCount(0);
 
   // An older detail response can prove Stop, not release or archive.
   includeLifecycle = false;

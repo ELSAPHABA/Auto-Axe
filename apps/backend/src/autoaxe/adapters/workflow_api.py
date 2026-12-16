@@ -943,13 +943,14 @@ def preview_mixed_conditions(
             raise HTTPException(403, "mixed market authority denied") from exc
 
 
-def _mixed_sequence_result(
+@contextmanager
+def _mixed_connections(
     app: psycopg.Connection[Any],
     grant: SessionGrant,
     run_id: str,
-    request_id: str,
-    body: mixed_preview.MixedPreviewInput | None,
-) -> mixed_sequence.MixedSequenceResult:
+    *,
+    writable: bool,
+) -> Iterator[tuple[psycopg.Connection[Any], psycopg.Connection[Any], str]]:
     if (
         not is_configured_owner(grant.subject_ref)
         or not {
@@ -960,27 +961,60 @@ def _mixed_sequence_result(
         <= grant.scopes
     ):
         raise PermissionError("private mixed sequence denied")
-    digest = store.check_import(app, grant.subject_ref, run_id, writable=body is not None)
+    digest = store.check_import(app, grant.subject_ref, run_id, writable=writable)
     dsn = os.getenv("AUTOAXE_MARKET_READ_DSN")
     if not dsn:
         raise HTTPException(503, "market read not configured")
     try:
         with dry() as mode, psycopg.connect(dsn, connect_timeout=3) as market:
             mode.execute("SET LOCAL transaction_timeout='15s'")
-            result = mixed_sequence.replay(
-                mode,
-                market,
-                grant.subject_ref,
-                run_id,
-                digest,
-                grant.auth_version,
-                request_id,
-                body=body,
-            )
-            assert result is not None
-            return result
+            yield mode, market, digest
     except PermissionDenied as exc:
         raise HTTPException(403, "mixed source authority denied") from exc
+
+
+@router.get(
+    "/dry-runs/{run_id}/mixed-sequence",
+    operation_id="listCommittedMixedSequence",
+)
+def list_mixed_sequence(
+    run_id: Id,
+    sid: Sid = None,
+    before: int | None = Query(None, ge=1, le=mixed_sequence.MAX_FRAMES),
+    limit: int = Query(10, ge=1, le=mixed_monitor.MAX_PAGE),
+) -> mixed_monitor.MixedSequencePage:
+    with authority(sid, "workflows:read", touch=False) as (app, grant):
+        with _mixed_connections(app, grant, run_id, writable=False) as (mode, market, digest):
+            payload, _ = store._run(mode, grant.subject_ref, run_id, digest)
+            return mixed_monitor.history(
+                mode, market, payload, run_id, grant.auth_version, before, limit
+            )
+
+
+def _mixed_sequence_result(
+    app: psycopg.Connection[Any],
+    grant: SessionGrant,
+    run_id: str,
+    request_id: str,
+    body: mixed_preview.MixedPreviewInput | None,
+) -> mixed_sequence.MixedSequenceResult:
+    with _mixed_connections(app, grant, run_id, writable=body is not None) as (
+        mode,
+        market,
+        digest,
+    ):
+        result = mixed_sequence.replay(
+            mode,
+            market,
+            grant.subject_ref,
+            run_id,
+            digest,
+            grant.auth_version,
+            request_id,
+            body=body,
+        )
+        assert result is not None
+        return result
 
 
 @router.post(

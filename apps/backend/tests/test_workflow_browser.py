@@ -144,7 +144,7 @@ def assert_retained_mixed_browser(monkeypatch, tmp_path, *, app, dry, reader, ex
                         "sid": sid,
                         "csrf": csrf,
                         "spki": spki,
-                        "archivedMixed": expected.model_dump(mode="json"),
+                        "archivedMixed": [row.model_dump(mode="json") for row in expected],
                     }
                 ),
                 capture_output=True,

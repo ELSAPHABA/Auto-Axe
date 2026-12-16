@@ -2086,6 +2086,21 @@ def replay(
     return result
 
 
+def history_size(mode: Connection[Any], run_id: str, auth_version: int) -> int:
+    totals = mode.execute(
+        "SELECT count(*),COALESCE(max(ordinal),0),min(auth_version),max(auth_version) "
+        "FROM workflow.committed_mixed_history WHERE run_id=%s",
+        (run_id,),
+    ).fetchone()
+    assert totals is not None
+    count, maximum, first_auth, last_auth = totals
+    if count != maximum or maximum > MAX_FRAMES:
+        raise store.Conflict("mixed ledger ordinal gap")
+    if count and (first_auth, last_auth) != (auth_version, auth_version):
+        raise PermissionDenied("mixed sequence authority changed")
+    return int(maximum)
+
+
 def replay_ordinary(
     mode: Connection[Any],
     market: Connection[Any],
@@ -2111,17 +2126,7 @@ def replay_ordinary(
     refresh_series: frozenset[str],
     initial_enrollment_scope: str | None,
 ) -> MixedSequenceResult | None:
-    totals = mode.execute(
-        "SELECT count(*),COALESCE(max(ordinal),0),min(auth_version),max(auth_version) "
-        "FROM workflow.committed_mixed_history WHERE run_id=%s",
-        (run_id,),
-    ).fetchone()
-    assert totals is not None
-    count, maximum, first_auth, last_auth = totals
-    if count != maximum or maximum > MAX_FRAMES:
-        raise store.Conflict("mixed ledger ordinal gap")
-    if count and (first_auth, last_auth) != (auth_version, auth_version):
-        raise PermissionDenied("mixed sequence authority changed")
+    maximum = history_size(mode, run_id, auth_version)
     if body is not None:
         mixed.contracts(payload, body)
     if target is None and not append:

@@ -416,6 +416,64 @@ function matchesPinnedPaths(
   );
 }
 
+type MixedPage = components["schemas"]["MixedSequencePage"];
+type GroupView = NonNullable<RunLiveView["committed_group"]>;
+const pageSize = 10;
+
+function validMixedPage(
+  page: MixedPage,
+  runId: string,
+  pinned: GraphRecord,
+  view: GroupView,
+  before?: number,
+) {
+  const top = before ? before - 1 : view.ordinal;
+  if (
+    page.run_id !== runId ||
+    page.workflow_id !== pinned.data.workflow_id ||
+    page.workflow_version !== pinned.data.workflow_version ||
+    page.approval_hash !== pinned.approval_hash ||
+    !Array.isArray(page.data) ||
+    !Number.isSafeInteger(top) ||
+    top < 1 ||
+    top > 65536 ||
+    page.data.length !== Math.min(top, pageSize)
+  )
+    return false;
+
+  // Reject a moving head rather than mixing two snapshots. The monitor
+  // remounts history on a new live frame, including late responses.
+  const first = page.data[0];
+  if (
+    !before &&
+    (!first ||
+      first.request_id !== view.request_id ||
+      first.frame_hash !== view.frame_hash ||
+      first.reason !== view.frame_kind ||
+      first.as_of !== view.evaluated_at)
+  )
+    return false;
+  const last = top - page.data.length + 1;
+  return (
+    page.next_cursor === (last > 1 ? last : null) &&
+    new Set(page.data.map((r) => r.request_id)).size === page.data.length &&
+    new Set(page.data.map((r) => r.frame_hash)).size === page.data.length &&
+    page.data.every(
+      (r, i) =>
+        r.ordinal === top - i &&
+        typeof r.request_id === "string" &&
+        /^[A-Za-z0-9_.:-]{1,128}$/.test(r.request_id) &&
+        r.request_id !== "." &&
+        r.request_id !== ".." &&
+        typeof r.frame_hash === "string" &&
+        /^[a-f0-9]{64}$/.test(r.frame_hash) &&
+        ["ready", "clock", "unknown"].includes(r.reason) &&
+        typeof r.as_of === "string" &&
+        Number.isFinite(Date.parse(r.as_of)),
+    )
+  );
+}
+
 function GroupHistory({
   runId,
   view,
@@ -429,8 +487,41 @@ function GroupHistory({
 }) {
   const [result, setResult] = useState<GroupResult | null>(null);
   const [status, setStatus] = useState<"idle" | "loading" | "error">("idle");
+  const [page, setPage] = useState<MixedPage | null>(null);
+  const [choice, setChoice] = useState("");
+  const [browsing, setBrowsing] = useState(false);
+  const selected = page?.data.find((r) => String(r.ordinal) === choice);
+  const target = browsing ? selected : view;
+  const busy = status === "loading";
+  function reset(open: boolean) {
+    setBrowsing(open);
+    setPage(null);
+    setChoice("");
+    setResult(null);
+    setStatus("idle");
+  }
+  async function list(before?: number) {
+    if (!pinned || lane !== "mixed") return;
+    reset(true);
+    setStatus("loading");
+    try {
+      const data = await strategyRequest<MixedPage>(
+        "/dry-runs/" +
+          encodeURIComponent(runId) +
+          "/mixed-sequence?limit=" +
+          pageSize +
+          (before ? "&before=" + before : ""),
+      );
+      if (!validMixedPage(data, runId, pinned, view, before))
+        throw Error("invalid mixed history page");
+      setPage(data);
+      setStatus("idle");
+    } catch {
+      setStatus("error");
+    }
+  }
   async function load() {
-    if (!view.request_id) return;
+    if (!target?.request_id) return;
     setResult(null);
     setStatus("loading");
     try {
@@ -440,13 +531,18 @@ function GroupHistory({
           "/" +
           lane +
           "-sequence/" +
-          encodeURIComponent(view.request_id),
+          encodeURIComponent(target.request_id),
       );
       if (
         data.run_id !== runId ||
-        data.request_id !== view.request_id ||
-        data.ordinal !== view.ordinal ||
-        data.frame_hash !== view.frame_hash ||
+        data.request_id !== target.request_id ||
+        data.ordinal !== target.ordinal ||
+        data.frame_hash !== target.frame_hash ||
+        (selected &&
+          (data.mode !== "committed_mixed_condition_sequence" ||
+            data.as_of !== selected.as_of ||
+            data.reason !== selected.reason ||
+            !Array.isArray(data.paths))) ||
         data.execution_allowed !== false ||
         Object.values(data.nodes).some((n) => n.value != null) ||
         !validPaths(data.paths, data.nodes) ||
@@ -489,13 +585,57 @@ function GroupHistory({
       setResult(data);
       setStatus("idle");
     } catch {
+      // Never leave a stale list/selection visible after access is lost.
+      setPage(null);
+      setChoice("");
       setStatus("error");
     }
   }
   return (
     <>
+      {lane === "mixed" && pinned && view.ordinal > 1 && (
+        <div className="strategy-toolbar">
+          <button disabled={busy} onClick={() => void list()}>
+            혼합 평가 목록 조회
+          </button>
+          {page && (
+            <label>
+              과거 혼합 평가
+              <select
+                aria-label="과거 혼합 평가"
+                value={choice}
+                disabled={busy}
+                onChange={(e) => {
+                  setChoice(e.target.value);
+                  setResult(null);
+                }}
+              >
+                <option value="">조회할 평가 선택</option>
+                {page.data.map((r) => (
+                  <option key={r.ordinal} value={r.ordinal}>
+                    #{r.ordinal} · {r.reason} · {r.as_of}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          {page?.next_cursor && (
+            <button
+              disabled={busy}
+              onClick={() => void list(page.next_cursor!)}
+            >
+              더 이전 평가
+            </button>
+          )}
+          {browsing && (
+            <button disabled={busy} onClick={() => reset(false)}>
+              최신 평가로 돌아가기
+            </button>
+          )}
+        </div>
+      )}
       <button
-        disabled={status === "loading" || !view.request_id}
+        disabled={busy || !target?.request_id}
         onClick={() => void load()}
       >
         원본 검증 및 상세 조건 조회
@@ -505,6 +645,12 @@ function GroupHistory({
       )}
       {result && (
         <div className="strategy-stack">
+          {selected && (
+            <small>
+              선택한 평가 #{selected.ordinal} · {selected.reason} ·{" "}
+              {selected.as_of} · 요청 {selected.request_id}
+            </small>
+          )}
           <small>
             과거 평가 원본 재생 · 당시 입력 품질{" "}
             {result.source_quality_ok ? "확인" : "불완전"}
@@ -602,17 +748,18 @@ export function GroupMonitor({
       )}
       {view.request_id && view.status !== "authority_changed" && (
         <GroupHistory
-          key={
-            lane +
-            ":" +
-            runId +
-            ":" +
-            view.request_id +
-            ":" +
-            view.frame_hash +
-            ":" +
-            (pinned?.approval_hash ?? "")
-          }
+          key={JSON.stringify([
+            lane,
+            runId,
+            view.ordinal,
+            view.request_id,
+            view.frame_hash,
+            view.frame_kind,
+            view.evaluated_at,
+            pinned?.data.workflow_id,
+            pinned?.data.workflow_version,
+            pinned?.approval_hash,
+          ])}
           runId={runId}
           view={view}
           lane={lane}

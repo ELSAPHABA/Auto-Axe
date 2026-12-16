@@ -50,7 +50,8 @@ def assert_closed_mixed_http(
 ):
     """Exercise the actual authenticated, fixture-only HTTP surface in process."""
     run_uri = ROOT + f"/dry-runs/{run}"
-    audit_uri = run_uri + "/mixed-sequence/"
+    history_uri = run_uri + "/mixed-sequence"
+    audit_uri = history_uri + "/"
     live_uri = run_uri + "/live-view"
     latest = audits[-1]
 
@@ -107,10 +108,18 @@ def assert_closed_mixed_http(
             env.setenv(name, value)
         with TestClient(create_app(), base_url=ORIGIN) as client:
             get(client, audit_uri + latest.request_id, 401)
+            get(client, history_uri, 401)
             client.cookies.set(SESSION_COOKIE, other_sid)
             get(client, audit_uri + latest.request_id, 401)
+            get(client, history_uri, 401)
             get(client, live_uri, 404)
             client.cookies.set(SESSION_COOKIE, owner_sid)
+            first = get(client, history_uri)
+            assert first["next_cursor"] == 7
+            assert [r["ordinal"] for r in first["data"]] == list(range(16, 6, -1))
+            older = get(client, history_uri + "?before=7")
+            assert older["next_cursor"] is None
+            assert [r["ordinal"] for r in older["data"]] == [6, 5, 4, 3, 2, 1]
             for expected in audits:
                 body = get(client, audit_uri + expected.request_id)
                 assert body == expected.model_dump(mode="json")
@@ -207,6 +216,7 @@ def assert_closed_mixed_http(
                 narrowed_sid, _ = create_session(c, OWNER, ISSUER, expires)
             client.cookies.set(SESSION_COOKIE, narrowed_sid)
             get(client, audit_uri + latest.request_id, 401)
+            get(client, history_uri, 401)
             limited = get(client, live_uri)
             assert limited["run_id"] == run and limited["committed_enrolled"] is True
             assert limited["committed_mixed"] is None
@@ -452,6 +462,37 @@ def assert_released_mixed_history(
         )
         with pytest.raises(store.Conflict, match="^run reference released$"):
             worker()
+
+        history = run_path + "/mixed-sequence"
+
+        def page(query):
+            reply = owner.get(history + query)
+            assert reply.status_code == 200 and reply.headers["Cache-Control"] == "no-store"
+            return reply.json()
+
+        with monkeypatch.context() as metadata:
+            metadata.setattr(sequence, "replay", lambda *a, **kw: pytest.fail("implicit replay"))
+            fields = {"ordinal", "request_id", "frame_hash", "reason", "as_of"}
+            expected_refs = [
+                {key: row.model_dump(mode="json")[key] for key in fields}
+                for row in reversed(audit_results)
+            ]
+            first = page("?limit=2")
+            assert first == {**start, "data": expected_refs[:2], "next_cursor": 5}
+            second = page("?before=5&limit=2")
+            assert second["next_cursor"] == 3 and second["data"][0] == expected_refs[2]
+            last = page("?before=3&limit=2")
+            assert last["next_cursor"] is None
+            complete = page("")
+            assert complete["data"] == first["data"] + second["data"] + last["data"]
+            assert [row["ordinal"] for row in complete["data"]] == [6, 5, 4, 3, 2, 1]
+            assert all(row.keys() == fields for row in complete["data"])
+            assert complete["next_cursor"] is None
+            assert page("?before=1") == {**start, "data": [], "next_cursor": None}
+            for invalid in ("limit=0", "limit=21", "before=0", "before=65537", "before=abc"):
+                assert owner.get(history + "?" + invalid).status_code == 422
+            assert owner.get(history + "?before=7").status_code == 404
+            assert owner.get(ROOT + "/dry-runs/no-such-run/mixed-sequence").status_code == 404
 
         for expected in audit_results:
             exact = owner.get(run_path + f"/mixed-sequence/{expected.request_id}")
@@ -876,7 +917,12 @@ def test_mixed_clock_order_preserves_checkpoint_and_fences_pending_refresh_pg17(
                 from test_workflow_browser import assert_retained_mixed_browser
 
                 assert_retained_mixed_browser(
-                    monkeypatch, tmp_path, app=app, dry=dry, reader=reader, expected=current
+                    monkeypatch,
+                    tmp_path,
+                    app=app,
+                    dry=dry,
+                    reader=reader,
+                    expected=(before, at_cutoff, current),
                 )
             assert rows(run) == committed and anchor(run, 6) == saved
             with psycopg.connect(dry) as c, psycopg.connect(reader) as market:
@@ -912,6 +958,24 @@ def test_mixed_clock_order_preserves_checkpoint_and_fences_pending_refresh_pg17(
                     "SELECT (SELECT count(*) FROM ops.workflow_refresh_admissions),"
                     "(SELECT count(*) FROM ops.jobs)"
                 ).fetchone() == (0, 0)
+            # Even a page of old pointers needs the current source grant, including Clock.
+            with psycopg.connect(admin, dbname="autoaxe_market") as c:
+                set_permission(
+                    c,
+                    SOURCE,
+                    approved=False,
+                    evidence="disposable-mixed-revoked",
+                    fetch=False,
+                    storage=False,
+                )
+            with lifecycle_owner(monkeypatch, app=app, dry=dry, reader=reader) as owner:
+                history = ROOT + f"/dry-runs/{run}/mixed-sequence"
+                for suffix in ("?before=6&limit=1", "/" + frame5.request_id):
+                    denied = owner.get(history + suffix)
+                    assert denied.status_code == 403
+                    assert denied.headers["Cache-Control"] == "no-store"
+                    assert "data" not in denied.json()
+            assert rows(run) == committed and anchor(run, 6) == saved
             return
 
         # Old prices expire, but both originals advance exactly once with new source times.

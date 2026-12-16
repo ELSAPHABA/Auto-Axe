@@ -605,6 +605,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/strategy/dry-runs/{run_id}/mixed-sequence": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Mixed Sequence */
+        get: operations["listCommittedMixedSequence"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/strategy/dry-runs/{run_id}/mixed-sequence/{request_id}": {
         parameters: {
             query?: never;
@@ -3568,6 +3585,37 @@ export interface components {
             /** Policies */
             policies: components["schemas"]["PinnedPolicy"][];
         };
+        /** MixedSequencePage */
+        MixedSequencePage: {
+            /** Approval Hash */
+            approval_hash: string;
+            /** Data */
+            data: components["schemas"]["MixedSequenceRef"][];
+            /** Next Cursor */
+            next_cursor: number | null;
+            /** Run Id */
+            run_id: string;
+            /** Workflow Id */
+            workflow_id: string;
+            /** Workflow Version */
+            workflow_version: number;
+        };
+        /** MixedSequenceRef */
+        MixedSequenceRef: {
+            /** As Of */
+            as_of: string;
+            /** Frame Hash */
+            frame_hash: string;
+            /** Ordinal */
+            ordinal: number;
+            /**
+             * Reason
+             * @enum {string}
+             */
+            reason: "ready" | "clock" | "unknown";
+            /** Request Id */
+            request_id: string;
+        };
         /** MixedSequenceResult */
         MixedSequenceResult: {
             /**
@@ -6527,6 +6575,42 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["MixedPreview"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    listCommittedMixedSequence: {
+        parameters: {
+            query?: {
+                before?: number | null;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: {
+                "__Host-autoaxe-sid"?: string | null;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MixedSequencePage"];
                 };
             };
             /** @description Validation Error */

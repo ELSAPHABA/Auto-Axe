@@ -182,31 +182,33 @@ try {
     await page.getByText(/STOPPED/).waitFor();
     console.log("Session95 stateful editor HTTPS/PG roundtrip passed");
   } else if (archivedMixed) {
+    const [first, clock, latest] = archivedMixed;
+    expect(archivedMixed.map((r) => [r.ordinal, r.reason])).toEqual([
+      [4, "ready"],
+      [5, "clock"],
+      [6, "ready"],
+    ]);
+    expect(clock.paths).toHaveLength(1);
+    expect(first.paths.length).toBeGreaterThan(1);
+    expect(latest.paths.length).toBeGreaterThan(1);
     const runPath =
-      origin +
-      "/api/v1/strategy/dry-runs/" +
-      encodeURIComponent(archivedMixed.run_id);
-    const auditPath =
-      runPath +
-      "/mixed-sequence/" +
-      encodeURIComponent(archivedMixed.request_id);
+      origin + "/api/v1/strategy/dry-runs/" + encodeURIComponent(latest.run_id);
+    const history = runPath + "/mixed-sequence";
     const mutations = [];
-    const replayReads = [];
+    const reads = [];
     page.on("request", (request) => {
       if (
         request.url().startsWith(origin + "/api/v1/strategy/") &&
         request.method() !== "GET"
       )
         mutations.push(request.method());
-      if (request.url() === auditPath) replayReads.push(request.method());
+      if (request.url().startsWith(history)) reads.push(request.url());
     });
     await page.goto(origin + "/workflows");
     const detailWait = page.waitForResponse(
       (r) => r.url() === runPath + "/detail",
     );
-    await page
-      .getByRole("button", { name: new RegExp(archivedMixed.run_id) })
-      .click();
+    await page.getByRole("button", { name: new RegExp(latest.run_id) }).click();
     const detailResponse = await detailWait;
     expect(detailResponse.status()).toBe(200);
     expect(await detailResponse.json()).toMatchObject({
@@ -236,33 +238,81 @@ try {
     const monitor = page.getByRole("region", {
       name: "확정 혼합 조건 모니터링",
     });
-    expect(replayReads).toEqual([]);
-    const resultWait = page.waitForResponse((r) => r.url() === auditPath);
-    await monitor
-      .getByRole("button", { name: "원본 검증 및 상세 조건 조회" })
-      .click();
-    const result = await resultWait;
-    expect(result.status()).toBe(200);
-    expect(result.headers()["cache-control"]).toBe("no-store");
-    expect(await result.json()).toEqual(archivedMixed);
-    const paths = monitor.getByRole("region", { name: "과거 평가 경로 감사" });
-    for (const invocation of archivedMixed.paths) {
-      const title =
-        (invocation.path.length
-          ? invocation.path.join(" / ")
-          : "최상위 Workflow") +
-        " · " +
-        invocation.workflow_id +
-        " v" +
-        invocation.workflow_version;
-      const summary = paths.getByText(title, { exact: true });
-      await expect(summary).toBeVisible();
-      if (invocation.path.length) await summary.click();
-      await expect(
-        paths.getByText(invocation.approval_hash, { exact: false }),
-      ).toBeVisible();
+    expect(reads).toEqual([]);
+    async function read(path, button) {
+      const wait = page.waitForResponse((r) => r.url() === path);
+      await monitor.getByRole("button", { name: button }).click();
+      const response = await wait;
+      expect(response.request().method()).toBe("GET");
+      expect(response.status()).toBe(200);
+      expect(response.headers()["cache-control"]).toBe("no-store");
+      return response.json();
     }
-    expect(replayReads).toEqual(["GET"]);
+    const expected = [history + "?limit=10"];
+    const list = await read(expected[0], "혼합 평가 목록 조회");
+    const root = first.paths[0];
+    expect(list).toMatchObject({
+      run_id: latest.run_id,
+      workflow_id: root.workflow_id,
+      workflow_version: root.workflow_version,
+      approval_hash: root.approval_hash,
+      next_cursor: null,
+    });
+    expect(list.data.map((r) => r.ordinal)).toEqual([6, 5, 4, 3, 2, 1]);
+    const select = monitor.getByLabel("과거 혼합 평가", { exact: true });
+    await expect(select).toHaveValue("");
+    const paths = monitor.getByRole("region", { name: "과거 평가 경로 감사" });
+    for (const original of archivedMixed) {
+      const { ordinal, request_id, frame_hash, reason, as_of } = original;
+      expect(list.data[6 - ordinal]).toEqual({
+        ordinal,
+        request_id,
+        frame_hash,
+        reason,
+        as_of,
+      });
+      await select.selectOption(String(ordinal));
+      await expect(paths).toHaveCount(0);
+      expect(reads).toEqual(expected);
+      const auditPath = history + "/" + encodeURIComponent(request_id);
+      expect(await read(auditPath, "원본 검증 및 상세 조건 조회")).toEqual(
+        original,
+      );
+      expected.push(auditPath);
+      await expect(
+        monitor.getByText("선택한 평가 #" + ordinal + " · " + reason),
+      ).toBeVisible();
+      await expect(paths.locator("summary")).toHaveCount(original.paths.length);
+      for (const invocation of original.paths) {
+        const title =
+          (invocation.path.length
+            ? invocation.path.join(" / ")
+            : "최상위 Workflow") +
+          " · " +
+          invocation.workflow_id +
+          " v" +
+          invocation.workflow_version;
+        const summary = paths.getByText(title, { exact: true });
+        await expect(summary).toBeVisible();
+        if (invocation.path.length) await summary.click();
+        await expect(
+          paths.getByText(invocation.approval_hash, { exact: false }),
+        ).toBeVisible();
+      }
+      if (original === clock) {
+        await expect(
+          monitor.getByText(/mixed_clock_child_transition/).first(),
+        ).toBeVisible();
+        await expect(
+          monitor.getByText(/mixed_clock_wait_invalidated/).first(),
+        ).toBeVisible();
+      }
+      if (await start.count()) await expect(start).toBeDisabled();
+      await expect(
+        page.getByRole("button", { name: "평가", exact: true }),
+      ).toHaveCount(0);
+    }
+    expect(reads).toEqual(expected);
     expect(mutations).toEqual([]);
     console.log("Real browser archived mixed monitor passed");
   } else if (mixedRun) {
