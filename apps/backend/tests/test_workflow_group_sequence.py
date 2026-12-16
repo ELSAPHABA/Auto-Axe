@@ -2,12 +2,15 @@
 
 import secrets
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from uuid import UUID
 
 import psycopg
 import pytest
 from fastapi.testclient import TestClient
+from psycopg import sql
 from psycopg.errors import DivisionByZero, InsufficientPrivilege
 from psycopg.types.json import Jsonb
 from test_workflow_core import edge, graph_data, node
@@ -25,6 +28,7 @@ from autoaxe.domain.market import Candidate
 from autoaxe.domain.stock_groups import GroupPolicy
 from autoaxe.domain.workflow_calendar import XNYS_VERSION, new_cycle
 from autoaxe.domain.workflow_core import Graph, Memory, RunState, supports_committed_group
+from autoaxe.entrypoints import workflow_mixed_clock_cli as mixed_cli
 from autoaxe.entrypoints.api import create_app
 from autoaxe.infrastructure import workflow_group_sequence as sequence
 from autoaxe.infrastructure import workflow_market_ingress as ingress
@@ -762,7 +766,7 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
             assert owner.get(sequence_path + "r32").status_code == 200
             # Clock reads the live snapshot but writes only a reference-free
             # time transition, preserving the existing checkpoint and frames.
-            from autoaxe.entrypoints.workflow_mixed_clock_cli import run_once as mixed_clock_once
+            mixed_clock_once = mixed_cli.run_once
 
             args = (app, dry, reader, OWNER, "mixed-run")
             saved_time = simulated
@@ -1281,6 +1285,112 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
                 == "active"
             )
             action_opts = {**opts, "intent_enabled": True}
+            missing_db = "autoaxe_missing_dispatch_database"
+            unavailable = {
+                **action_opts,
+                "dispatch_dsn": psycopg.conninfo.make_conninfo(writer, dbname=missing_db),
+            }
+
+            def unavailable_poll(run_args, *, stops=False):
+                observed = []
+                real_dispatch = mixed_cli.dispatch_connection
+                real_ordinary = mixed_sequence.replay_ordinary
+
+                @contextmanager
+                def open_writer(dsn):
+                    configured_db = psycopg.conninfo.conninfo_to_dict(dsn)["dbname"]
+                    assert configured_db == missing_db
+                    observed.append("writer_requested")
+                    with real_dispatch(dsn) as connection:
+                        observed.append("writer_opened")
+                        yield connection
+
+                def ordinary(*args, **kwargs):
+                    observed.append("ordinary_entered")
+                    return real_ordinary(*args, **kwargs)
+
+                with monkeypatch.context() as failure:
+                    failure.setattr(mixed_cli, "dispatch_connection", open_writer)
+                    failure.setattr(mixed_sequence, "replay_ordinary", ordinary)
+                    if stops:
+                        assert mixed_clock_once(*run_args, **unavailable) == "stopped"
+                    else:
+                        with pytest.raises(psycopg.OperationalError, match=missing_db):
+                            mixed_clock_once(*run_args, **unavailable)
+                assert observed == ([] if stops else ["writer_requested"])
+                run = run_args[-1]
+                with psycopg.connect(dry) as c:
+                    durable_stop = c.execute(
+                        "SELECT r.stopped,"
+                        "(SELECT count(*) FROM workflow.stop_audit WHERE run_id=r.run_id),"
+                        "(SELECT count(*) FROM workflow.committed_mixed_interrupts "
+                        "WHERE run_id=r.run_id) FROM workflow.runs r WHERE r.run_id=%s",
+                        (run,),
+                    ).fetchone()
+                assert durable_stop == (stops, int(stops), int(stops))
+
+            def ordinary_state(run):
+                # Independent Stop evidence and worker poll metadata are separate.
+                tables = (
+                    "committed_mixed_history",
+                    "committed_mixed_anchors",
+                    "committed_mixed_refresh",
+                    "committed_mixed_refresh_hits",
+                    "committed_mixed_refresh_outcomes",
+                    "committed_mixed_action_attempts",
+                    "committed_mixed_action_outcomes",
+                    "committed_mixed_action_rearms",
+                    "intents",
+                )
+                with psycopg.connect(dry) as c:
+                    return [
+                        c.execute(
+                            sql.SQL(
+                                "SELECT to_jsonb(t) FROM workflow.{} t "
+                                "WHERE run_id=%s ORDER BY to_jsonb(t)"
+                            ).format(sql.Identifier(table)),
+                            (run,),
+                        ).fetchall()
+                        for table in tables
+                    ]
+
+            def poll_state(run):
+                with psycopg.connect(dry) as c:
+                    return c.execute(
+                        "SELECT kind,checked_at,result,continuity_since "
+                        "FROM workflow.committed_mixed_polls WHERE run_id=%s ORDER BY kind",
+                        (run,),
+                    ).fetchall()
+
+            def dispatch_state():
+                with psycopg.connect(reader) as c:
+                    return (
+                        c.execute(
+                            "SELECT request_hash,receipt,created_at "
+                            "FROM ops.workflow_refresh_admissions ORDER BY request_hash"
+                        ).fetchall(),
+                        c.execute(
+                            "SELECT id::text,owner_ref,kind,input_ref->>'series_id',"
+                            "status,finished_at FROM ops.jobs ORDER BY id"
+                        ).fetchall(),
+                        c.execute(
+                            "SELECT series_id,last_slot,last_enqueued_at "
+                            "FROM ops.poll_slots ORDER BY series_id"
+                        ).fetchall(),
+                        c.execute(
+                            "SELECT count(*) FROM market.workflow_collection_results"
+                        ).fetchone(),
+                    )
+
+            def interrupt_observations(run):
+                with psycopg.connect(dry) as c:
+                    return c.execute(
+                        "SELECT stop_id,ordinal,frame,frame_hash,result_hash "
+                        "FROM workflow.committed_scalar_interrupt_history "
+                        "WHERE run_id=%s ORDER BY stop_id,ordinal",
+                        (run,),
+                    ).fetchall()
+
             from autoaxe.infrastructure import workflow_scalar_interrupt
 
             interrupt_interval = workflow_scalar_interrupt.CHECKPOINT_INTERVAL
@@ -1296,9 +1406,67 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
                     "SELECT node_id,action_ordinal FROM workflow.committed_mixed_action_attempts "
                     "WHERE run_id='mixed-action-run'"
                 ).fetchall() == [("order", 0)]
-                assert mixed_refresh.pending(c, "mixed-action-run").targets == ("UST_3M",)
-            simulated += timedelta(milliseconds=10)
-            assert mixed_clock_once(*action_args, **action_opts) == "waiting_refresh"
+                action_generation = mixed_refresh.pending(c, "mixed-action-run")
+                assert action_generation and action_generation.targets == ("UST_3M",)
+                assert store.db_now(c) < action_generation.deadline_at
+            action_run = action_args[-1]
+            stop_before_admission = interrupt_observations(action_run)
+            # A fresh safe Stop original may be retained even when the
+            # separate configured writer cannot connect for this pending barrier.
+            next_scalar("action-writer-safe", "4.61")
+            action_before_waiting = ordinary_state(action_run)
+            action_polls_before = poll_state(action_run)
+            market_before_waiting = dispatch_state()
+            waiting_id = UUID("00000000-0000-0000-0000-000000000118")
+            with monkeypatch.context() as same_request:
+                same_request.setattr(mixed_cli, "uuid4", lambda: waiting_id)
+                unavailable_poll(action_args)
+                assert ordinary_state(action_run) == action_before_waiting
+                assert poll_state(action_run) == action_polls_before
+                assert dispatch_state() == market_before_waiting
+                observed_without_writer = interrupt_observations(action_run)
+                assert observed_without_writer[:-1] == stop_before_admission
+                stop_id, _, clear_frame, clear_hash, _ = observed_without_writer[-1]
+                assert stop_id == "interrupt" and canonical_sha256(clear_frame) == clear_hash
+                assert clear_frame["reason"] == "ready" and clear_frame["coverage"] == "observed"
+                before_ref = stop_before_admission[-1][2]["refs"]["UST_10Y"]
+                after_ref = clear_frame["refs"]["UST_10Y"]
+                assert after_ref["series_version"] == before_ref["series_version"] + 1
+                assert after_ref["observation_id"] != before_ref["observation_id"]
+
+                # Waiting keeps the actual scheduled admission, but no
+                # ordinary frame, outcome, or Action is consumed.
+                assert mixed_clock_once(*action_args, **action_opts) == "waiting_refresh"
+                waiting_state = dispatch_state()
+                request_hash = canonical_sha256(
+                    ["mixed-refresh-admission-v1", action_generation.generation, "UST_3M"]
+                )
+                (scheduled,) = [r[1] for r in waiting_state[0] if r[0] == request_hash]
+                assert scheduled["decision"] == "scheduled" and scheduled["series_id"] == "UST_3M"
+                scheduled_job = scheduled["job_id"]
+                assert scheduled_job is not None
+                assert [
+                    r for r in waiting_state[0] if r[0] != request_hash
+                ] == market_before_waiting[0]
+                assert [
+                    r for r in waiting_state[1] if r[0] != scheduled_job
+                ] == market_before_waiting[1]
+                assert [r for r in waiting_state[1] if r[0] == scheduled_job] == [
+                    (scheduled_job, "poll:yfinance", "collect", "UST_3M", "queued", None)
+                ]
+                assert [r for r in waiting_state[2] if r[0] != "UST_3M"] == [
+                    r for r in market_before_waiting[2] if r[0] != "UST_3M"
+                ]
+                (target_slot,) = [r for r in waiting_state[2] if r[0] == "UST_3M"]
+                assert target_slot not in market_before_waiting[2]
+                assert waiting_state[3] == market_before_waiting[3]
+                assert ("event", "waiting_refresh") in [
+                    (k, state) for k, _, state, _ in poll_state(action_run)
+                ]
+                assert mixed_clock_once(*action_args, **action_opts) == "waiting_refresh"
+            assert dispatch_state() == waiting_state
+            assert ordinary_state(action_run) == action_before_waiting
+            assert interrupt_observations(action_run) == observed_without_writer
             with psycopg.connect(admin, dbname="autoaxe_market") as c:
                 assert (
                     c.execute(
@@ -1857,13 +2025,7 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
             )
 
             def isolated_history():
-                with psycopg.connect(dry) as c:
-                    return c.execute(
-                        "SELECT stop_id,ordinal,frame,frame_hash,result_hash "
-                        "FROM workflow.committed_scalar_interrupt_history "
-                        "WHERE run_id=%s ORDER BY stop_id,ordinal",
-                        (isolated_run,),
-                    ).fetchall()
+                return interrupt_observations(isolated_run)
 
             with monkeypatch.context() as interval:
                 interval.setattr(workflow_scalar_interrupt, "CHECKPOINT_INTERVAL", 2)
@@ -1947,14 +2109,17 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
                         (isolated_run,),
                     ).fetchall()
                 failed_jobs = []
-                unavailable = {
-                    **action_opts,
-                    "dispatch_dsn": psycopg.conninfo.make_conninfo(
-                        writer, dbname="autoaxe_missing_dispatch_database"
-                    ),
-                }
-                with pytest.raises(psycopg.OperationalError):
-                    mixed_clock_once(*isolated_args, **unavailable)
+                no_admit_before = ordinary_state(isolated_run)
+                no_admit_market = dispatch_state()
+                with psycopg.connect(dry) as c:
+                    assert mixed_refresh.pending(c, isolated_run) is None
+                no_admit_id = UUID("00000000-0000-0000-0001-000000000118")
+                with monkeypatch.context() as same_request:
+                    same_request.setattr(mixed_cli, "uuid4", lambda: no_admit_id)
+                    unavailable_poll(isolated_args)
+                assert ordinary_state(isolated_run) == no_admit_before
+                assert poll_state(isolated_run) == poll_before
+                assert dispatch_state() == no_admit_market
                 retained_without_writer = isolated_history()
                 assert [(r[0], r[1]) for r in retained_without_writer] == [
                     ("interrupt", 1),
@@ -2030,8 +2195,11 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
                         "WHERE run_id=%s",
                         (isolated_run,),
                     ).fetchone() == (0,)
-                assert mixed_clock_once(*isolated_args, **action_opts) == "evaluated"
+                with monkeypatch.context() as same_request:
+                    same_request.setattr(mixed_cli, "uuid4", lambda: no_admit_id)
+                    assert mixed_clock_once(*isolated_args, **action_opts) == "evaluated"
                 assert isolated_history() == after_failure
+                assert dispatch_state() == no_admit_market
                 with psycopg.connect(dry) as c:
                     pending = mixed_refresh.pending(c, isolated_run)
                     assert pending and pending.targets == ()
@@ -2039,6 +2207,7 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
                         "SELECT count(*) FROM workflow.committed_mixed_history WHERE run_id=%s",
                         (isolated_run,),
                     ).fetchone()
+                    assert count == (len(normal_before) + 1,)
                 # Actual privileged corruption in the first path's journal,
                 # not a mocked classification of the terminal result.
                 with psycopg.connect(admin, dbname="autoaxe_dry_run") as c:
@@ -2068,7 +2237,11 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
                         (isolated_run,),
                     )
                 next_scalar("isolated-terminal", "5.1")
-                assert mixed_clock_once(*isolated_args, **unavailable) == "stopped"
+                market_before_stop = dispatch_state()
+                polls_before_stop = poll_state(isolated_run)
+                unavailable_poll(isolated_args, stops=True)
+                assert dispatch_state() == market_before_stop
+                assert poll_state(isolated_run) == polls_before_stop
                 history = isolated_history()
                 assert history[:-1] == corrupted
                 assert history[-1][:2] == ("interrupt-backup", 4)
@@ -2111,8 +2284,12 @@ def test_reference_only_group_sequence_pg17(monkeypatch):
                         "SELECT reason FROM workflow.stop_audit WHERE run_id=%s",
                         (isolated_run,),
                     ).fetchall() == [("interrupt",)]
+                stopped_state = ordinary_state(isolated_run)
+                unavailable_poll(isolated_args, stops=True)
                 assert mixed_clock_once(*isolated_args, **action_opts) == "stopped"
                 assert isolated_history() == history
+                assert ordinary_state(isolated_run) == stopped_state
+                assert dispatch_state() == market_before_stop
             # Level-only Stop can also have transiently fired between polls.
             # Its latest FALSE is insufficient after a skipped source version.
             level_raw = single_graph.model_dump(mode="json")
