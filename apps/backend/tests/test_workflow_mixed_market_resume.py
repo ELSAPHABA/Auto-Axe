@@ -42,6 +42,32 @@ from autoaxe.infrastructure.workflow_store import Imported
         pytest.param(11, 3, 1, False, True, True, "missing", id="clock-first-incomplete"),
         pytest.param(11, 3, 1, False, True, True, "metric", id="clock-first-undefined-metric"),
         pytest.param(10, 3, 1, False, False, False, "boundary", id="clock-first-exact-ttl"),
+        pytest.param(
+            11,
+            3,
+            1,
+            False,
+            False,
+            True,
+            "refresh-before-deadline",
+            id="refresh-before-deadline-input-gap",
+        ),
+        pytest.param(
+            11, 3, 1, False, False, True, "refresh-deadline", id="refresh-exact-deadline-input-gap"
+        ),
+        pytest.param(
+            11, 3, 1, False, False, True, "refresh-deadline-rewind", id="refresh-sticky-deadline"
+        ),
+        pytest.param(
+            11,
+            3,
+            1,
+            False,
+            False,
+            True,
+            "refresh-stop-uncertain",
+            id="refresh-deadline-stop-uncertain",
+        ),
     ],
 )
 def test_automatic_market_reentry(
@@ -219,6 +245,78 @@ def test_automatic_market_reentry(
     monkeypatch.setattr(seq.refresh, "queue", lambda *_args, **_kw: queued.append(True))
     monkeypatch.setattr(seq.actions, "observe", lambda *_args, **_kw: observed.append(True))
     monkeypatch.setattr(seq.actions, "decisions_at", lambda *_: ())
+    if clock_case and clock_case.startswith("refresh-"):
+        before_deadline = clock_case == "refresh-before-deadline"
+        stop_clear = clock_case != "refresh-stop-uncertain"
+        pending = seq.refresh.Generation(
+            generation="c" * 64,
+            parent_ordinal=first.ordinal,
+            frame_hash=first_result.frame_hash,
+            epoch=first_state.reset_epoch,
+            targets=("UST_10Y",),
+            created_at=first.as_of,
+            deadline_at=current.as_of + timedelta(microseconds=int(before_deadline)),
+        )
+        deps = seq.mixed.contracts(payload, first.policies)[2]
+        assert seq.continuity_gap(first, current, deps)
+        assert not seq.continuity_gap(first, current, deps, include_group_ttl=False)
+        outcomes = []
+        original_progress = seq.refresh.progress
+        progress_calls = []
+
+        def progress(*args):
+            progress_calls.append(True)
+            status = "ready" if before_deadline else original_progress(*args)
+            if clock_case == "refresh-deadline-rewind":
+                assert status == "deadline"
+                monkeypatch.setattr(
+                    seq.store, "db_now", lambda *_: current.as_of - timedelta(microseconds=1)
+                )
+            return status
+
+        monkeypatch.setattr(seq.refresh, "pending", lambda *_: pending)
+        monkeypatch.setattr(seq.refresh, "progress", progress)
+        monkeypatch.setattr(seq, "read_witnesses", lambda *_: [])
+        monkeypatch.setattr(seq.refresh, "finish", lambda *args: outcomes.append(args[2:]))
+        monkeypatch.setattr(seq.actions, "complete", lambda *_args, **_kwargs: None)
+        result = seq.replay_ordinary(
+            SimpleNamespace(execute=execute),
+            None,
+            "owner",
+            run,
+            "digest",
+            1,
+            current.request_id,
+            payload=payload,
+            fixture=state,
+            append=True,
+            managed=(1, seq.readiness.policy_hash(first.policies)),
+            action_mode=not stop_clear,
+            now=current.as_of,
+            target=None,
+            independent=(stop_clear, False, None, pin),
+            body=None,
+            clock_only=False,
+            automatic=True,
+            dispatch_writer=None,
+            poll_scope="fixture",
+            refresh_series=frozenset({"UST_10Y"}),
+            initial_enrollment_scope=None,
+        )
+        assert result and result.reason == "unknown" and not result.source_quality_ok
+        assert not result.execution_allowed and not queued and not observed
+        assert (
+            len(writes) == 1 and not writes[0][5].obj["groups"] and not writes[0][5].obj["scalars"]
+        )
+        assert bool(progress_calls) is stop_clear
+        expected = {
+            "refresh-before-deadline": "input_discontinuity",
+            "refresh-deadline": "deadline",
+            "refresh-deadline-rewind": "deadline",
+            "refresh-stop-uncertain": "stop_uncertain",
+        }[clock_case]
+        assert outcomes == [(pending, "rejected", expected, 2)]
+        return
     if clock_case:
         if clock_case and (clock_case.startswith("expiry") or clock_case == "timer"):
             assert seq.clock.needed(graph, first_state, current.as_of, invalidate=False)

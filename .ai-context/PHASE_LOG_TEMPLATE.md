@@ -46,7 +46,7 @@
 - local checkout remote branch HEAD/staging/untracked/uncommitted; remote branch SHA; installed exact versions/lock hash; ports/processes/services/deploy status; verified scope. Unknown explicitly. Final commit SHA may be referenced by Git history if self-reference.
 
 ## AGENT STATE (에이전트 상태)
-- 이 작업에서 사용자에게 확인한 에이전트 총 한도(전담 오케스트레이터 포함)와 승인 범위를 적는다. 값이 없으면 위임 전에 질문한다. 과거 작업의 값을 다음 작업으로 승계하지 않는다. 실제 역할·위임 및 에이전트 ID·상태·재할당·결과·독립 검증·미완료를 적고, 투입하지 않은 에이전트를 기록하지 않는다.
+- 이 작업에 적용한 에이전트 수/한도(전담 오케스트레이터 포함)와 근거(지속 기본 4개 또는 이번 작업에 대한 별도 지정)를 적는다. 과거의 일회성 지정을 다음 작업의 기본값으로 승계하지 않는다. 실제 역할·위임 및 에이전트 ID·상태·재할당·결과·독립 검증·미완료를 적고, 투입하지 않은 에이전트를 기록하지 않는다.
 
 ## NEXT (후속 작업)
 - ordered executable next actions, exact command/path and preconditions, rollback if needed. No reasking already-known user data.

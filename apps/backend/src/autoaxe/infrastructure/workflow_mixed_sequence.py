@@ -2528,6 +2528,8 @@ def replay_ordinary(
     if (
         generation is not None
         and stop_clear
+        # A proven expiry stays terminal even when the input also has a gap.
+        and refresh_status != "deadline"
         and ready
         and last_ready
         and continuity_gap(last_ready, frame, deps)

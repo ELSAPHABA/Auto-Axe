@@ -3,6 +3,7 @@
 import secrets
 from datetime import timedelta
 from pathlib import Path
+from uuid import UUID
 
 import psycopg
 import pytest
@@ -13,10 +14,12 @@ from test_workflow_mixed_preview import definitions, mixed_graph, policy
 from testcontainers.postgres import PostgresContainer
 
 from autoaxe.domain import workflow_path_audit as path_audit
+from autoaxe.domain.canonical import canonical_sha256
 from autoaxe.domain.equity_price import SOURCE
 from autoaxe.domain.market import Candidate
 from autoaxe.domain.workflow_core import Graph
-from autoaxe.entrypoints.workflow_mixed_clock_cli import run_once
+from autoaxe.entrypoints import workflow_mixed_clock_cli as mixed_cli
+from autoaxe.entrypoints.market_poll_cli import SCOPES as POLL_SCOPES
 from autoaxe.infrastructure import workflow_group_sequence as group_sequence
 from autoaxe.infrastructure import workflow_market_ingress as ingress
 from autoaxe.infrastructure import workflow_mixed_refresh as refresh
@@ -59,8 +62,11 @@ def nested_deadline(graph: Graph) -> tuple[Graph, Graph]:
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize("due", [pytest.param(False, id="quiet"), pytest.param(True, id="due")])
-def test_mixed_clock_order_preserves_checkpoint_and_fences_pending_refresh_pg17(monkeypatch, due):
+@pytest.mark.parametrize("scenario", ["quiet", "due", "renewed"])
+def test_mixed_clock_order_preserves_checkpoint_and_fences_pending_refresh_pg17(
+    monkeypatch, scenario
+):
+    due, renewed = scenario != "quiet", scenario == "renewed"
     monkeypatch.setenv("AUTOAXE_DISPOSABLE_DB", "true")
     monkeypatch.setenv("AUTOAXE_OWNER_SUBJECT_REF", OWNER)
     monkeypatch.setattr(sequence, "CHECKPOINT_INTERVAL", 4)
@@ -92,7 +98,10 @@ def test_mixed_clock_order_preserves_checkpoint_and_fences_pending_refresh_pg17(
         "mixed-pending",
     )
     observers = (clock_first,) if due else (clock_first, market_first)
-    runs = (*observers, pending)
+    expired = "mixed-expired"
+    pending_runs = () if renewed else (pending, expired) if due else (pending,)
+    runs = (*observers, *pending_runs)
+    scoped = {clock_first} if renewed else set(pending_runs)
     scope = "yahoo-treasury"
 
     with PostgresContainer(
@@ -181,10 +190,10 @@ def test_mixed_clock_order_preserves_checkpoint_and_fences_pending_refresh_pg17(
         digests = {}
 
         def task(run, **kwargs):
-            return run_once(app, dry, reader, OWNER, run, **kwargs)
+            return mixed_cli.run_once(app, dry, reader, OWNER, run, **kwargs)
 
         def evaluate(run):
-            if run == pending:
+            if run in scoped:
                 return task(run, evaluate=True, poll_scope=scope, dispatch_dsn=writer)
             return task(run, evaluate=True)
 
@@ -225,7 +234,7 @@ def test_mixed_clock_order_preserves_checkpoint_and_fences_pending_refresh_pg17(
             with psycopg.connect(dry) as c, psycopg.connect(reader) as market:
                 seed = sequence.replay(c, market, OWNER, run, digests[run], auth, "seed", body=body)
                 assert seed and seed.source_quality_ok and seed.ordinal == 1
-            assert task(run, enroll=True, poll_scope=scope if run == pending else None) == "active"
+            assert task(run, enroll=True, poll_scope=scope if run in scoped else None) == "active"
 
         simulated += timedelta(milliseconds=10)
         for run in runs:
@@ -236,6 +245,11 @@ def test_mixed_clock_order_preserves_checkpoint_and_fences_pending_refresh_pg17(
         for run in runs:
             assert evaluate(run) == "evaluated"
         quotes("103", "50.5")
+        if renewed:
+            # No pending target at the first crossing: every connected original advanced,
+            # including the scalar, which must then stay unchanged through the Clock proof.
+            at = simulated - timedelta(milliseconds=100)
+            write(Candidate("UST_10Y", "pre-clock-scalar-v2", "4.2", at, at, at))
         if due:
             # At the crossing both the previous low quote and the current high quote
             # are still fresh. The current high will age past 10s by its child deadline.
@@ -257,10 +271,17 @@ def test_mixed_clock_order_preserves_checkpoint_and_fences_pending_refresh_pg17(
                 assert control.memory["parent-wait"].since == simulated
                 assert simulated + timedelta(seconds=30) > short.expires
         with psycopg.connect(dry) as c:
-            generation = refresh.pending(c, pending)
-            assert generation and generation.parent_ordinal == 4
-            assert generation.targets == ("UST_10Y",)
-            assert generation.frame_hash == sealed[pending][0].frame_hash
+            if renewed:
+                assert refresh.pending(c, clock_first) is None
+            else:
+                generation = refresh.pending(c, pending)
+                assert generation and generation.parent_ordinal == 4
+                assert generation.targets == ("UST_10Y",)
+                assert generation.frame_hash == sealed[pending][0].frame_hash
+            if scenario == "due":
+                at_deadline = refresh.pending(c, expired)
+                assert at_deadline and at_deadline.parent_ordinal == 4
+                assert at_deadline.targets == generation.targets
 
         # Old prices expire, but both originals advance exactly once with new source times.
         # The scalar observation and every pinned Group baseline stay the same.
@@ -331,44 +352,81 @@ def test_mixed_clock_order_preserves_checkpoint_and_fences_pending_refresh_pg17(
                 (clock_req, raw_due, frame_hash, result_hash),
             ]
 
-        assert task(pending) == "clocked"
-        clock_request, clock_frame, _, clock_hash = rows(pending)[-1]
-        assert clock_frame["ordinal"] == 5 and clock_frame["invalidate"] is True
-        assert clock_frame["groups"] == [] and clock_frame["scalars"] == {}
-        assert "clock_ttl_proof" not in clock_frame
-        hard = audit(pending, clock_request)
-        assert hard and hard.reason == "clock" and hard.result_hash == clock_hash
-        assert not hard.source_quality_ok and not hard.execution_allowed
-        assert all(n.effective == "UNKNOWN" and not n.input_refs for n in hard.nodes.values())
-        with psycopg.connect(dry) as c:
-            assert refresh.pending(c, pending) == generation
+        if not renewed:
+            assert task(pending) == "clocked"
+            clock_request, clock_frame, _, clock_hash = rows(pending)[-1]
+            assert clock_frame["ordinal"] == 5 and clock_frame["invalidate"] is True
+            assert clock_frame["groups"] == [] and clock_frame["scalars"] == {}
+            assert "clock_ttl_proof" not in clock_frame
+            hard = audit(pending, clock_request)
+            assert hard and hard.reason == "clock" and hard.result_hash == clock_hash
+            assert not hard.source_quality_ok and not hard.execution_allowed
+            assert all(n.effective == "UNKNOWN" and not n.input_refs for n in hard.nodes.values())
+            with psycopg.connect(dry) as c:
+                assert refresh.pending(c, pending) == generation
+        if scenario == "due":
+            assert task(expired) == "clocked"
+            expired_clock = rows(expired)[-1][1]
+            assert expired_clock["invalidate"] is True and expired_clock["ordinal"] == 5
+            with psycopg.connect(dry) as c:
+                assert refresh.pending(c, expired) == at_deadline
 
         simulated += timedelta(milliseconds=10)
         assert evaluate(clock_first) == "evaluated"
         if not due:
             assert task(market_first) == "idle"
-        assert evaluate(pending) == "evaluated"
-        assert evaluate(pending) == "idle"
+        if not renewed:
+            assert evaluate(pending) == "evaluated"
+            assert evaluate(pending) == "idle"
+        if scenario == "due":
+            # This run sees the same complete +1 Market replacement and TTL lapse
+            # as the pre-deadline pending run, but reaches the exact Mode deadline.
+            # Freeze the Mode clock alone; no sleeps, permission changes or ledger edits.
+            original_db_now = store.db_now
+
+            def expire_mode_only(c):
+                if c.info.dbname == "autoaxe_dry_run":
+                    return at_deadline.deadline_at
+                return original_db_now(c)
+
+            with monkeypatch.context() as deadline_clock:
+                deadline_clock.setattr(store, "db_now", expire_mode_only)
+                assert evaluate(expired) == "evaluated"
+                assert evaluate(expired) == "idle"
+            with psycopg.connect(dry) as c:
+                assert refresh.pending(c, expired) is None
+                assert c.execute(
+                    "SELECT generation,status,reason,ordinal "
+                    "FROM workflow.committed_mixed_refresh_outcomes WHERE run_id=%s",
+                    (expired,),
+                ).fetchall() == [(at_deadline.generation, "rejected", "deadline", 6)]
+            expired_rows = rows(expired)
+            assert len(expired_rows) == 6 and expired_rows[-1][1]["reason"] == "unknown"
+            assert expired_rows[-1][1]["refresh_generation"] == at_deadline.generation
         after = {run: rows(run) for run in runs}
         for run in runs:
             assert after[run][:4] == prefix[run] and anchor(run) == sealed[run]
-        assert len(after[pending]) == 6
-        rejected = after[pending][-1][1]
-        assert rejected["reason"] == "unknown" and rejected["refresh_generation"] == (
-            generation.generation
-        )
-        assert audit(pending, clock_request) == hard
-        with psycopg.connect(dry) as c:
-            assert refresh.pending(c, pending) is None
-            # Strict old-original age takes precedence over the changed parent ordinal.
-            assert c.execute(
-                "SELECT generation,status,reason,ordinal "
-                "FROM workflow.committed_mixed_refresh_outcomes WHERE run_id=%s",
-                (pending,),
-            ).fetchall() == [(generation.generation, "rejected", "input_discontinuity", 6)]
-            assert c.execute(
-                "SELECT count(*) FROM workflow.committed_mixed_refresh_witnesses"
-            ).fetchone() == (0,)
+        if renewed:
+            with psycopg.connect(dry) as c:
+                assert refresh.pending(c, clock_first) is None
+        else:
+            assert len(after[pending]) == 6
+            rejected = after[pending][-1][1]
+            assert rejected["reason"] == "unknown" and rejected["refresh_generation"] == (
+                generation.generation
+            )
+            assert audit(pending, clock_request) == hard
+            with psycopg.connect(dry) as c:
+                assert refresh.pending(c, pending) is None
+                # Strict old-original age takes precedence over the changed parent ordinal.
+                assert c.execute(
+                    "SELECT generation,status,reason,ordinal "
+                    "FROM workflow.committed_mixed_refresh_outcomes WHERE run_id=%s",
+                    (pending,),
+                ).fetchall() == [(generation.generation, "rejected", "input_discontinuity", 6)]
+                assert c.execute(
+                    "SELECT count(*) FROM workflow.committed_mixed_refresh_witnesses"
+                ).fetchone() == (0,)
 
         replacement_pairs = []
         for run in observers:
@@ -411,16 +469,20 @@ def test_mixed_clock_order_preserves_checkpoint_and_fences_pending_refresh_pg17(
             assert evaluate(run) == "evaluated"
             result = audit(run, rows(run)[-1][0])
             assert result and result.nodes["relative"].effective == "FALSE"
+        if renewed:
+            with psycopg.connect(dry) as c:
+                assert refresh.pending(c, clock_first) is None
         quotes("104", "50.5")
         for run in observers:
             assert evaluate(run) == "evaluated"
             result = audit(run, rows(run)[-1][0])
             assert result and result.nodes["latch"].hits == 2
             assert result.nodes["out"].effective == "TRUE" and not result.execution_allowed
-        simulated += timedelta(milliseconds=10)
-        for run in observers:
-            assert evaluate(run) == "idle"
-            assert len(rows(run)) == (8 if due else 7)
+        if not renewed:
+            simulated += timedelta(milliseconds=10)
+            for run in observers:
+                assert evaluate(run) == "idle"
+                assert len(rows(run)) == (8 if due else 7)
         if due:
             later = anchor(clock_first, 8)
             prior = sealed[clock_first]
@@ -461,6 +523,133 @@ def test_mixed_clock_order_preserves_checkpoint_and_fences_pending_refresh_pg17(
                 == latest.paths
             )
 
+        if renewed:
+            parent = rows(clock_first)
+            assert len(parent) == 8 and later is not None
+            with psycopg.connect(dry) as c:
+                fresh = refresh.pending(c, clock_first)
+                assert fresh and fresh.parent_ordinal == 8 and fresh.targets == ("UST_10Y",)
+                assert fresh.frame_hash == parent[-1][2] == later[0].frame_hash
+                assert not parent[-1][1].get("clock_ttl_proof")
+
+            def witnesses():
+                with psycopg.connect(dry) as c:
+                    return c.execute(
+                        "SELECT ordinal,frame,frame_hash "
+                        "FROM workflow.committed_mixed_refresh_witnesses "
+                        "WHERE run_id=%s AND generation=%s ORDER BY ordinal",
+                        (clock_first, fresh.generation),
+                    ).fetchall()
+
+            assert (
+                evaluate(clock_first) == "idle"
+            )  # Same market time, even with the new generation.
+            simulated += timedelta(milliseconds=10)
+            assert evaluate(clock_first) == "waiting_refresh"
+            assert evaluate(clock_first) == "waiting_refresh"
+            assert rows(clock_first) == parent and witnesses() == []
+            admission = canonical_sha256(
+                ["mixed-refresh-admission-v1", fresh.generation, "UST_10Y"]
+            )
+            with psycopg.connect(writer) as c:
+                admissions = c.execute(
+                    "SELECT request_hash,receipt FROM ops.workflow_refresh_admissions"
+                ).fetchall()
+                assert len(admissions) == 1 and admissions[0][0] == admission
+                receipt = admissions[0][1]
+                assert receipt["decision"] == "scheduled" and receipt["series_id"] == "UST_10Y"
+                job_id = receipt["job_id"]
+                assert c.execute(
+                    "SELECT id::text,status FROM ops.jobs WHERE kind='collect' "
+                    "AND input_ref->>'series_id'='UST_10Y'"
+                ).fetchall() == [(job_id, "queued")]
+
+            quotes("100", "50.5")  # Independent fresh price originals, not a Clock proof or target.
+            assert task(clock_first) == "idle"
+            originals = witnesses()
+            assert len(originals) == 1 and originals[0][0] == 1
+            _, original, witness_hash = originals[0]
+            assert original["reason"] == "ready" and original["groups"]
+            assert "clock_ttl_proof" not in original
+            assert original["scalars"] == parent[-1][1]["scalars"]
+            simulated += timedelta(milliseconds=10)
+            assert task(clock_first) == "idle"
+            assert witnesses() == originals and rows(clock_first) == parent
+
+            # No provider/collection runner is launched. Legacy fixture job completion supplies
+            # the local barrier status only; this is not original-event provenance.
+            with psycopg.connect(admin, dbname="autoaxe_market") as c:
+                assert (
+                    c.execute(
+                        "UPDATE ops.jobs SET status='succeeded',finished_at=%s "
+                        "WHERE id=%s AND status='queued'",
+                        (simulated, job_id),
+                    ).rowcount
+                    == 1
+                )
+            simulated += timedelta(milliseconds=10)
+            retry = UUID("00000000-0000-0000-0000-000000000103")
+            req = f"mixed-event-{retry}"
+            with psycopg.connect(dry) as c, psycopg.connect(reader) as market:
+                c.execute("SET LOCAL statement_timeout='5s'")
+                c.execute("SET LOCAL transaction_timeout='15s'")
+                trial = sequence.replay(
+                    c,
+                    market,
+                    OWNER,
+                    clock_first,
+                    digests[clock_first],
+                    auth,
+                    req,
+                    automatic=True,
+                    dispatch_context=lambda: mixed_cli.dispatch_connection(writer),
+                    poll_scope=scope,
+                    refresh_series=frozenset(POLL_SCOPES[scope]),
+                )
+                assert trial and trial.ordinal == 10 and trial.source_quality_ok
+                assert refresh.pending(c, clock_first) is None
+                c.rollback()
+            with psycopg.connect(dry) as c:
+                assert refresh.pending(c, clock_first) == fresh
+                assert c.execute(
+                    "SELECT count(*) FROM workflow.committed_mixed_refresh_outcomes"
+                ).fetchone() == (0,)
+            assert rows(clock_first) == parent and witnesses() == originals
+            assert anchor(clock_first, 8) == later
+
+            # Replay the identical request/snapshot through the actual CLI after rollback.
+            with monkeypatch.context() as duplicate:
+                duplicate.setattr(mixed_cli, "uuid4", lambda: retry)
+                assert evaluate(clock_first) == "evaluated"
+            committed = rows(clock_first)
+            assert len(committed) == 10 and committed[:8] == parent
+            _, mid, _, middle_hash = committed[8]
+            assert mid["ordinal"] == 9 and mid["pending_refresh"] == fresh.generation
+            assert mid["witness_hash"] == witness_hash and "clock_ttl_proof" not in mid
+            assert [g["pairs"] for g in mid["groups"]] == [g["pairs"] for g in original["groups"]]
+            assert committed[9][0] == req
+            tail = committed[9][1]
+            assert tail["ordinal"] == 10 and tail["witness_count"] == 1
+            assert tail["refresh_generation"] == fresh.generation
+            assert "clock_ttl_proof" not in tail and not tail.get("deferred_hits")
+            # This exact read naturally recovers the old proof-bearing projection from anchor8
+            # before validating the new witness and its ordinary follow-up.
+            consumed = audit(clock_first, committed[8][0])
+            final = audit(clock_first, req)
+            assert consumed and consumed.result_hash == middle_hash
+            assert consumed.nodes["relative"].effective == "FALSE"
+            assert final == trial and (final.frame_hash, final.result_hash) == committed[9][2:]
+            assert final.nodes["latch"].hits == 2 and not final.execution_allowed
+            assert witnesses() == originals and anchor(clock_first, 8) == later
+            simulated += timedelta(milliseconds=10)
+            assert evaluate(clock_first) == "idle" and rows(clock_first) == committed
+            with psycopg.connect(dry) as c:
+                assert refresh.pending(c, clock_first) is None
+                assert c.execute(
+                    "SELECT generation,status,reason,ordinal "
+                    "FROM workflow.committed_mixed_refresh_outcomes"
+                ).fetchall() == [(fresh.generation, "applied", "one_followup_evaluation", 10)]
+
         with psycopg.connect(dry) as c:
             assert c.execute("SELECT count(*) FROM workflow.intents").fetchone() == (0,)
             assert c.execute(
@@ -468,9 +657,9 @@ def test_mixed_clock_order_preserves_checkpoint_and_fences_pending_refresh_pg17(
             ).fetchone() == (0,)
             assert c.execute(
                 "SELECT count(*) FROM workflow.committed_mixed_refresh"
-            ).fetchone() == (1,)
+            ).fetchone() == (1 + int(scenario == "due"),)
         with psycopg.connect(writer) as c:
             assert c.execute("SELECT count(*) FROM ops.workflow_refresh_admissions").fetchone() == (
-                0,
+                int(renewed),
             )
-            assert c.execute("SELECT count(*) FROM ops.jobs").fetchone() == (0,)
+            assert c.execute("SELECT count(*) FROM ops.jobs").fetchone() == (int(renewed),)

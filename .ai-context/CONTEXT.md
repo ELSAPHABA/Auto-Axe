@@ -1,9 +1,15 @@
 # Auto-Axe operational context — authoritative re-entry handoff
 
-## 현재 적용: 작업별 Dot 에이전트 한도 (2026-12-16)
+## 현재 적용: Dot 서브에이전트 기본 4개 (Session 103, 2026-12-16)
 
-- 저장소에 기본 한도를 두지 않는다. 새 작업에 명시된 한도가 없으면 사용자에게 숫자를 확인한 뒤 위임한다. 전담 오케스트레이터도 총 한도에 포함하며, 과거 기록의 인원은 자동 승계하지 않는다. 모델·역할·실패 대응·독립 검증 규칙은 [AGENTS.md](../AGENTS.md#dot-에이전트-작업-절차-사용자-승인-2026-12-16)에 따른다.
-- 최신 [문서 변경 및 검증 기록](AGENT-WORKFLOW-2026-12-16.md)은 이전 세션의 인원 관련 지시보다 우선한다. 이전 기술적 범위와 실제 결과는 그대로다.
+- 사용자의 최신 지시: 별도 지정이 없으면 Dot 내장 서브에이전트 4개로 진행한다(전담 오케스트레이터 1개와 일반 3개). 기본값일 때 매번 묻지 않고, 새 요청에 별도 지정한 값이 우선한다. 과거의 실제 투입 수와 일회성 지정은 기본값이 아니다. 모델·역할·실패 대응·독립 검증 규칙은 [AGENTS.md](../AGENTS.md#dot-에이전트-작업-절차-사용자-승인-2026-12-16)에 따른다.
+- [이전 문서 변경 및 검증 기록](AGENT-WORKFLOW-2026-12-16.md)의 “기본값 없음/매번 확인”은 Session 103부터 대체되었다. 이전 기술적 범위와 실제 결과는 그대로다.
+
+## LATEST DEVELOPMENT — Phase 3 Session 103 (2026-12-16 KST)
+
+- Owner authorized Session 103 and established a standing total of four built-in Dot subagents including the Astra 6.3 Persistent orchestrator (ordinary three Astra 6.3 Max) unless explicitly overridden. Four used, no Work/Codex. [Session 103 runnable evidence and re-entry](phases/phase-03/2026-12-16-103.md).
+- Clean baseline local and remote 2e5c4473427792554dc2b547dfac20ef3d18d1fc. Exact #230 separate from this candidate. Follow the operational log for terminal outcomes and next authorized scope. Deadline at DRY_RUN DB cutoff remains deadline even for simultaneous market continuity loss; exact before-deadline and uncertain-Stop paths retain prior behavior.
+- A proof-bearing Clock segment does not authorize a Refresh or count as a witness. Separate new ordinary eligibility must be satisfied; prior Clock frames/hashes, authority, Action and activation recovery gates remain. No operating/provider/migration/API change or Phase 4/LIVE approval. Phase 3 IN_PROGRESS, Phase 2 VALIDATION_PENDING/R15 OPEN, Direct default and Pool NO-GO.
 
 ## LATEST DEVELOPMENT — Phase 3 Session 102 (2026-12-16 KST)
 

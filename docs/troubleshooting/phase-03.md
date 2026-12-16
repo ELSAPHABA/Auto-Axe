@@ -1,5 +1,17 @@
 # Phase 3 트러블슈팅
 
+## TS-03-102 — Session 103 native loopback regression stall
+
+- The first selected native Windows wide suite stopped making progress after 1,032 test completions; collection order points to the unchanged `test_r15_sse_backpressure.py::test_loopback_socket_backpressure_and_abrupt_disconnect`. The test file, SSE runtime and Windows socket configuration were not changed. No assertion, stack traceback, or exact failed stage emitted during that first run; stop only the identified diagnostic process, not an application service.
+- Isolated unchanged test with existing TCP diagnostics, `-vv -s --tb=short -o faulthandler_timeout=20`, passed 1/1 in 1.65s: actual drain batch 2, max buffer 1169, connections/tasks dropped to zero and all 8 permits returned, asyncio active count [0] through teardown. This does not establish the first stall's cause. Earlier native [TS-02-134 and TS-02-137](phase-02.md) are relevant history, not a proven same cause, and the earlier PostgreSQL timing issues are unrelated evidence.
+- Re-run the same selected native tests with stack-only diagnostics, no changed test deadlines or newly skipped items. [Session 103 results](../../.ai-context/phases/phase-03/2026-12-16-103.md) distinguishes the incomplete first run, isolated reproduction and retry outcome.
+
+## TS-03-101 — Session 103 Mixed Refresh cutoff reason
+
+- At the exact DRY_RUN database deadline with a simultaneously complete-but-discontinuous market vector, the Mixed runtime first decided deadline and then overwrote it with input_discontinuity. Focused baseline: 1 failed (2.94s suite), while the before-deadline gap and uncertain Stop controls already passed. Market snapshot time and database deadline are distinct.
+- Keep an existing deadline reason sticky after the normal deadline check or the witness merge's rollback. Do not authorize the candidate, write partial witness/evaluation rows, or change the before-deadline input-gap and Stop rules. Historical flags/results stay unchanged.
+- [Session 103 evidence, private PG scope, and remaining limits](../../.ai-context/phases/phase-03/2026-12-16-103.md). Separate from historical reader/writer timeout investigations and not a provider, deployment or LIVE approval.
+
 ## TS-03-100 — Session 102 due Mixed Clock and pinned child continuity
 
 - Before fix, at a real child-latch deadline and fresh contiguous replacement after the old Group TTL, automatic ordinary evaluation correctly waited for Clock, but the ensuing hard Clock invalidated unrelated state too. Reproduced on the real committed entry with a disposable PG17 and a sealed ordinal-4 checkpoint (1 fail/18.01s); unit reproduction 1 fail/2.05s.
