@@ -959,9 +959,13 @@ def test_mixed_clock_order_preserves_checkpoint_and_fences_pending_refresh_pg17(
                             c.execute(
                                 "SELECT id::text,status,finished_at FROM ops.jobs"
                             ).fetchall(),
+                            c.execute(
+                                "SELECT count(*) FROM market.workflow_collection_results"
+                            ).fetchone(),
                         )
 
                 dispatch_before = market_dispatch_state()
+                assert dispatch_before[-1] == (0,)
                 assert all(
                     item.nodes["relative"].effective == "FALSE" for item in final_audits[-1].paths
                 )
@@ -1050,6 +1054,125 @@ def test_mixed_clock_order_preserves_checkpoint_and_fences_pending_refresh_pg17(
                 assert [
                     audit(clock_first, row[0]) for row in finished[8:]
                 ] == verified + final_audits
+
+                # No new Market original is needed to complete the already pending
+                # generation. A later valid cut is distinct from the same-cut retries.
+                simulated += timedelta(milliseconds=10)
+                assert newest.as_of < simulated < child_deadline.expires
+                terminal_id = UUID("00000000-0000-0000-0000-000000000108")
+                terminal_req = f"mixed-event-{terminal_id}"
+                with monkeypatch.context() as followup:
+                    followup.setattr(mixed_cli, "uuid4", lambda: terminal_id)
+                    assert evaluate(clock_first) == "evaluated"
+                closed = rows(clock_first)
+                assert len(closed) == 16 and closed[:15] == recross_rows
+                req, raw, frame_hash, result_hash = closed[-1]
+                assert req == terminal_req and raw["refresh_generation"] == gen.generation
+                assert (
+                    not {
+                        "clock_ttl_proof",
+                        "pending_refresh",
+                        "witness_hash",
+                        "witness_count",
+                        "witness_selection",
+                        "collection_origins",
+                        "deferred_hits",
+                        "deferred_targets",
+                    }
+                    & raw.keys()
+                )
+                final = sequence.Frame.model_validate(raw)
+                assert final.ordinal == 16 and final.as_of == simulated
+                assert final.reason == "ready" and not final.discontinuity
+                assert final.scalars == newest.scalars
+                assert tuple(g.pairs for g in final.groups) == tuple(g.pairs for g in newest.groups)
+                terminal = audit(clock_first, terminal_req)
+                assert terminal and terminal.ordinal == 16 and terminal.source_quality_ok
+                assert not terminal.execution_allowed and not terminal.action_decisions
+                assert (terminal.frame_hash, terminal.result_hash) == (frame_hash, result_hash)
+                assert terminal.nodes["scalar"].input_refs == (
+                    final.scalars[scalar].observation_id,
+                )
+                terminal_paths = {item.path: item for item in terminal.paths}
+                assert terminal_paths.keys() == invocations.keys()
+                for path, item in terminal_paths.items():
+                    relative = item.nodes["relative"]
+                    assert relative.raw == relative.effective == "FALSE"
+                    assert relative.reason == "same_observation"
+                    assert relative.input_refs == invocations[path].nodes["relative"].input_refs
+
+                # Exact audit #16 replays from anchor12. Also load #16 as an
+                # independent starting checkpoint through new role connections.
+                sealed16 = anchor(clock_first, 16)
+                assert sealed16 is not None
+                saved, _ = sealed16
+                assert (saved.ordinal, saved.previous_ordinal, saved.previous_hash) == (
+                    16,
+                    12,
+                    later12[1],
+                )
+                assert (saved.frame_hash, saved.result_hash) == (frame_hash, result_hash)
+                assert (saved.last_ready_ordinal, saved.last_ready_hash) == (16, frame_hash)
+                chain = sequence.chain_start(later12[1])
+                for ordinal, (_, _, part_hash, projection_hash) in enumerate(closed[12:], 13):
+                    chain = group_sequence.chain_next(chain, ordinal, part_hash, projection_hash)
+                assert saved.segment_hash == chain
+                with psycopg.connect(dry) as c, psycopg.connect(reader) as market:
+                    pinned, _ = store._run(c, OWNER, clock_first, digests[clock_first])
+                    now = ingress.market_snapshot(market)
+                    state, evidence, restored, ready = sequence.restore_anchor(
+                        c, market, pinned, saved, auth, now
+                    )
+                    nodes, trace = sequence.recover_anchor_projection(
+                        c, market, pinned, saved, state, auth, now
+                    )
+                assert restored == ready == final and 5 not in evidence
+                assert (state.evaluation_seq, state.evaluation_at, state.reset_epoch) == (
+                    16,
+                    final.as_of,
+                    gen.epoch,
+                )
+                assert trace[("due-child",)].state == state.children["due-child"]
+                assert (
+                    nodes == terminal.nodes
+                    and path_audit.build(
+                        graph,
+                        {(child.workflow_id, child.workflow_version): child},
+                        nodes,
+                        trace,
+                        state.reset_epoch,
+                    )
+                    == terminal.paths
+                )
+
+                dispatch_final = market_dispatch_state()
+                gen_admission = canonical_sha256(
+                    ["mixed-refresh-admission-v1", gen.generation, scalar]
+                )
+                assert len(dispatch_final[0]) == 3 and dispatch_final[1:] == dispatch_before[1:]
+                assert [r for r in dispatch_final[0] if r[0] != gen_admission] == dispatch_before[0]
+                (admitted,) = [r[1] for r in dispatch_final[0] if r[0] == gen_admission]
+                assert admitted == {**receipt, "decision": "cadence", "job_id": None}
+                with monkeypatch.context() as duplicate:
+                    duplicate.setattr(mixed_cli, "uuid4", lambda: terminal_id)
+                    assert evaluate(clock_first) == "evaluated"
+                assert evaluate(clock_first) == "idle"
+                assert rows(clock_first) == closed and market_dispatch_state() == dispatch_final
+                assert (anchor(clock_first, 12), anchor(clock_first, 16)) == (later12, sealed16)
+                assert (
+                    witnesses() == originals
+                    and witnesses(queued) == recorded
+                    and witnesses(gen) == []
+                )
+                assert [audit(clock_first, row[0]) for row in closed[8:]] == (
+                    verified + final_audits + [result, terminal]
+                )
+                with psycopg.connect(dry) as c:
+                    assert refresh.pending(c, clock_first) is None
+                    assert set(hits(c)) == set(saved_hits) | {(gen.generation, key) for key in keys}
+                    assert set(outcomes(c)) == terminal_outcomes | {
+                        (gen.generation, "applied", "one_followup_evaluation", 16)
+                    }
         elif renewed:
             retry = UUID("00000000-0000-0000-0000-000000000103")
             req = f"mixed-event-{retry}"
@@ -1123,6 +1246,6 @@ def test_mixed_clock_order_preserves_checkpoint_and_fences_pending_refresh_pg17(
             ).fetchone() == (1 + int(scenario == "due") + 2 * int(scenario == "checkpoint_seal"),)
         with psycopg.connect(writer) as c:
             assert c.execute("SELECT count(*) FROM ops.workflow_refresh_admissions").fetchone() == (
-                int(renewed) + int(scenario == "checkpoint_seal"),
+                int(renewed) + 2 * int(scenario == "checkpoint_seal"),
             )
             assert c.execute("SELECT count(*) FROM ops.jobs").fetchone() == (int(renewed),)
