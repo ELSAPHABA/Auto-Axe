@@ -248,12 +248,14 @@ def nested_deadline(graph: Graph) -> tuple[Graph, Graph]:
         "checkpoint_seal",
         "checkpoint_expiry",
         "checkpoint_due_clock",
+        "checkpoint_mode_deadline",
     ],
 )
 def test_mixed_clock_order_preserves_checkpoint_and_fences_pending_refresh_pg17(
     monkeypatch, scenario
 ):
-    seals = scenario in {"checkpoint_seal", "checkpoint_due_clock"}
+    recross_checkpoint = scenario in {"checkpoint_due_clock", "checkpoint_mode_deadline"}
+    seals = scenario == "checkpoint_seal" or recross_checkpoint
     checkpointed = seals or scenario == "checkpoint_expiry"
     due, renewed = scenario != "quiet", scenario in {"renewed", "merge_expiry"} or checkpointed
     pace = timedelta(milliseconds=300 if checkpointed else 1000)
@@ -1360,7 +1362,7 @@ def test_mixed_clock_order_preserves_checkpoint_and_fences_pending_refresh_pg17(
                         (gen.generation, "applied", "one_followup_evaluation", 16)
                     }
 
-                if scenario == "checkpoint_due_clock":
+                if recross_checkpoint:
                     # Derive two distinct cuts from the actual #16 state and
                     # persisted originals. The nested latch is due before either
                     # old quote has aged out, so this is not a simultaneous expiry.
@@ -1898,177 +1900,336 @@ def test_mixed_clock_order_preserves_checkpoint_and_fences_pending_refresh_pg17(
                     assert market_dispatch_state() == dispatch_final
                     assert witnesses() == originals and witnesses(queued) == recorded
                     assert witnesses(gen) == witnesses(queued4) == []
-                    # The new pinned child's expiry is earlier than the
-                    # prior Group freshness bounds. No timer or Mode DB time
-                    # is manufactured, and pre-cut ordinary dispatch is not run.
-                    expiry20 = latest_child.memory["short"].expires
-                    assert expiry20 is not None and crossing.as_of < expiry20
-                    assert expiry20 < min(
-                        pair.current.source_event_at
-                        + timedelta(seconds=min(g.policy.max_age_seconds, PRICE_TTL))
-                        for g in crossing.groups
-                        for pair in g.pairs.values()
-                    )
-                    assert not mixed_clock.needed(
-                        graph,
-                        end_state,
-                        expiry20 - timedelta(milliseconds=1),
-                        invalidate=False,
-                        workflows=pinned_workflows,
-                    )
-                    assert mixed_clock.proven_latch_deadline(
-                        graph, end_state, expiry20, pinned_workflows
-                    )
-                    quotes("107", "50.5", advance=expiry20 - simulated)
-                    exact_input, _, deps = ready_candidate(crossing, queued4)
-                    assert exact_input.as_of == simulated == expiry20
-                    assert not sequence.continuity_gap(crossing, exact_input, deps)
-                    old, advanced = map(sequence.versions, (crossing, exact_input))
-                    for sid in old.keys() - crossing.scalars.keys():
-                        assert advanced[sid][0] == old[sid][0] + 1
-                        assert advanced[sid][1] > old[sid][1]
-                        assert advanced[sid][2] != old[sid][2]
-                    assert sequence.ordinary_clock_ttl_predecessor(crossing)
-                    assert evaluate(clock_first) == "waiting_clock_poll"
-                    assert rows(clock_first) == all_rows
+                    if scenario == "checkpoint_mode_deadline":
+                        # Refresh only the existing Clock poll while Market is
+                        # still sealed at #20. An idle poll cannot consume G4.
+                        assert task(clock_first) == "idle"
+                        assert rows(clock_first) == all_rows and witnesses(queued4) == []
+                        quotes("107", "50.5", advance=pace)
+                        complete, _, deps = ready_candidate(crossing, queued4)
+                        expiry20 = latest_child.memory["short"].expires
+                        assert expiry20 and crossing.as_of < complete.as_of < expiry20
+                        assert not mixed_clock.needed(
+                            graph,
+                            end_state,
+                            complete.as_of,
+                            invalidate=False,
+                            workflows=pinned_workflows,
+                        )
+                        assert not sequence.continuity_gap(crossing, complete, deps)
+                        assert complete.scalars == crossing.scalars
+                        before_refs, next_refs = map(sequence.versions, (crossing, complete))
+                        for sid in before_refs.keys() - crossing.scalars.keys():
+                            assert next_refs[sid][0] == before_refs[sid][0] + 1
+                            assert next_refs[sid][1] > before_refs[sid][1]
+                            assert next_refs[sid][2] != before_refs[sid][2]
+                        assert {
+                            complete.as_of - p.current.source_event_at
+                            for g in crossing.groups
+                            for p in g.pairs.values()
+                        } == {timedelta(milliseconds=400)}
+                        assert {
+                            complete.as_of - p.current.source_event_at
+                            for g in complete.groups
+                            for p in g.pairs.values()
+                        } == {timedelta(milliseconds=100)}
+                        for prev_group, ready_group in zip(
+                            crossing.groups, complete.groups, strict=True
+                        ):
+                            assert {key: p.baseline for key, p in prev_group.pairs.items()} == {
+                                key: p.baseline for key, p in ready_group.pairs.items()
+                            }
+                        admitted_by_20 = terminal_outcomes | {
+                            (gen.generation, "applied", "one_followup_evaluation", 16)
+                        }
+                        with psycopg.connect(dry) as c:
+                            assert refresh.pending(c, clock_first) == queued4
+                            assert store.db_now(c) < queued4.deadline_at
+                            assert mixed_readiness.clock_recent(c, clock_first, queued4.deadline_at)
+                            assert set(outcomes(c)) == admitted_by_20
 
-                    clock_id21 = UUID("00000000-0000-0000-0000-000000000113")
-                    with monkeypatch.context() as exact_clock:
-                        exact_clock.setattr(mixed_cli, "uuid4", lambda: clock_id21)
-                        assert task(clock_first) == "clocked"
-                    clocked = rows(clock_first)
-                    assert len(clocked) == 21 and clocked[:20] == all_rows
-                    clock_req21, clock_raw21, clock_hash21, clock_result21 = clocked[-1]
-                    assert clock_req21 == f"mixed-clock-{clock_id21}"
-                    frame21 = sequence.Frame.model_validate(clock_raw21)
-                    assert frame21.ordinal == 21 and frame21.as_of == expiry20
-                    assert frame21.reason == "clock" and not frame21.scalars and not frame21.groups
-                    assert frame21.invalidate is None and frame21.clock_ttl_proof is None
-                    assert frame21.pending_refresh is None
-                    assert frame21.witness_hash is None and frame21.refresh_generation is None
-                    assert evaluate(clock_first) == "idle"
-                    with psycopg.connect(dry) as c:
-                        assert refresh.pending(c, clock_first) == queued4
-                        assert store.db_now(c) < queued4.deadline_at
-                    assert witnesses(queued4) == []
+                        # Scope the injected timestamp only to the real replay
+                        # on this Mode connection. CLI/poll admission, Market
+                        # time and App/Market roles all stay untouched.
+                        original_replay, original_now = sequence.replay, store.db_now
 
-                    # A genuinely later ordinary cut sees a different parent
-                    # ordinal. Neither lane gets to schedule the old generation.
-                    simulated += timedelta(milliseconds=10)
-                    assert (
-                        expiry20
-                        < simulated
-                        < min(
+                        def replay_at_deadline(mode, *args, **kwargs):
+                            assert mode.info.dbname == "autoaxe_dry_run"
+
+                            def exact_mode_now(c):
+                                return queued4.deadline_at if c is mode else original_now(c)
+
+                            with monkeypatch.context() as exact_clock:
+                                exact_clock.setattr(store, "db_now", exact_mode_now)
+                                return original_replay(mode, *args, **kwargs)
+
+                        at_deadline_id = UUID("00000000-0000-0000-0000-000000000114")
+                        with monkeypatch.context() as cutoff:
+                            cutoff.setattr(mixed_cli, "uuid4", lambda: at_deadline_id)
+                            cutoff.setattr(sequence, "replay", replay_at_deadline)
+                            assert evaluate(clock_first) == "evaluated"
+
+                        after_deadline = rows(clock_first)
+                        assert len(after_deadline) == 21 and after_deadline[:20] == all_rows
+                        req, raw, digest, result_digest = after_deadline[-1]
+                        assert req == f"mixed-event-{at_deadline_id}"
+                        final21 = sequence.Frame.model_validate(raw)
+                        assert final21.ordinal == 21 and final21.as_of == complete.as_of
+                        assert final21.reason == "unknown"
+                        assert final21.refresh_generation == queued4.generation
+                        assert not final21.discontinuity
+                        assert final21.scalars == {} and final21.groups == ()
+                        assert (
+                            not {
+                                "invalidate",
+                                "clock_ttl_proof",
+                                "pending_refresh",
+                                "witness_hash",
+                                "witness_count",
+                                "witness_selection",
+                                "collection_origins",
+                                "deferred_hits",
+                                "deferred_targets",
+                            }
+                            & raw.keys()
+                        )
+                        deadline_read = audit(clock_first, req)
+                        assert deadline_read and not deadline_read.source_quality_ok
+                        assert (
+                            not deadline_read.execution_allowed
+                            and not deadline_read.action_decisions
+                        )
+                        assert (deadline_read.frame_hash, deadline_read.result_hash) == (
+                            digest,
+                            result_digest,
+                        )
+                        for n in ("relative", "scalar"):
+                            assert deadline_read.nodes[n].effective == "UNKNOWN"
+                            assert not deadline_read.nodes[n].input_refs
+
+                        with psycopg.connect(dry) as c:
+                            actual_admission, state = c.execute(
+                                "SELECT checked_at,result FROM workflow.committed_mixed_polls "
+                                "WHERE run_id=%s AND kind='event'",
+                                (clock_first,),
+                            ).fetchone()
+                            assert queued4.created_at <= actual_admission < queued4.deadline_at
+                            assert state == "evaluated"
+                        with monkeypatch.context() as duplicate:
+                            duplicate.setattr(mixed_cli, "uuid4", lambda: at_deadline_id)
+                            assert evaluate(clock_first) == "evaluated"
+                        assert evaluate(clock_first) == "idle"
+                        assert (
+                            rows(clock_first) == after_deadline
+                            and anchor(clock_first, 21) == seal20
+                        )
+                        assert (
+                            anchor(clock_first, 16) == sealed16
+                            and anchor(clock_first, 12) == later12
+                        )
+                        assert [audit(clock_first, row[0]) for row in after_deadline[8:]] == (
+                            verified
+                            + final_audits
+                            + [
+                                result,
+                                terminal,
+                                audited_clock,
+                                observed,
+                                low_read,
+                                high_read,
+                                deadline_read,
+                            ]
+                        )
+                        assert audit(clock_first, clock_req) == due_result
+                        assert witnesses() == originals and witnesses(queued) == recorded
+                        assert witnesses(gen) == witnesses(queued4) == []
+                        assert market_dispatch_state() == dispatch_final
+                        with psycopg.connect(dry) as c:
+                            assert refresh.pending(c, clock_first) is None
+                            assert set(hits(c)) == sealed_keys | {
+                                (queued4.generation, key) for key in fresh_keys
+                            }
+                            assert set(outcomes(c)) == admitted_by_20 | {
+                                (queued4.generation, "rejected", "deadline", 21)
+                            }
+                    else:
+                        # The new pinned child's expiry is earlier than the
+                        # prior Group freshness bounds. No timer or Mode DB time
+                        # is manufactured, and pre-cut ordinary dispatch is not run.
+                        expiry20 = latest_child.memory["short"].expires
+                        assert expiry20 is not None and crossing.as_of < expiry20
+                        assert expiry20 < min(
                             pair.current.source_event_at
                             + timedelta(seconds=min(g.policy.max_age_seconds, PRICE_TTL))
                             for g in crossing.groups
                             for pair in g.pairs.values()
                         )
-                    )
-                    end_id22 = UUID("00000000-0000-0000-0001-000000000113")
-                    with monkeypatch.context() as later_ordinary:
-                        later_ordinary.setattr(mixed_cli, "uuid4", lambda: end_id22)
-                        assert evaluate(clock_first) == "evaluated"
-                    earlier_outcomes = terminal_outcomes | {
-                        (gen.generation, "applied", "one_followup_evaluation", 16)
-                    }
-                    with psycopg.connect(dry) as c:
-                        assert store.db_now(c) < queued4.deadline_at
-                        assert refresh.pending(c, clock_first) is None
-                        (last_outcome,) = set(outcomes(c)) - earlier_outcomes
-                        assert last_outcome == (
-                            queued4.generation,
-                            "rejected",
-                            "clock_or_input_discontinuity",
-                            22,
+                        assert not mixed_clock.needed(
+                            graph,
+                            end_state,
+                            expiry20 - timedelta(milliseconds=1),
+                            invalidate=False,
+                            workflows=pinned_workflows,
                         )
+                        assert mixed_clock.proven_latch_deadline(
+                            graph, end_state, expiry20, pinned_workflows
+                        )
+                        quotes("107", "50.5", advance=expiry20 - simulated)
+                        exact_input, _, deps = ready_candidate(crossing, queued4)
+                        assert exact_input.as_of == simulated == expiry20
+                        assert not sequence.continuity_gap(crossing, exact_input, deps)
+                        old, advanced = map(sequence.versions, (crossing, exact_input))
+                        for sid in old.keys() - crossing.scalars.keys():
+                            assert advanced[sid][0] == old[sid][0] + 1
+                            assert advanced[sid][1] > old[sid][1]
+                            assert advanced[sid][2] != old[sid][2]
+                        assert sequence.ordinary_clock_ttl_predecessor(crossing)
+                        assert evaluate(clock_first) == "waiting_clock_poll"
+                        assert rows(clock_first) == all_rows
 
-                    resolved = rows(clock_first)
-                    assert len(resolved) == 22 and resolved[:21] == clocked
-                    req22, raw22, hash22, result22 = resolved[-1]
-                    assert req22 == f"mixed-event-{end_id22}"
-                    assert raw22["refresh_generation"] == queued4.generation
-                    assert (
-                        raw22["reason"] == "unknown"
-                        and raw22["scalars"] == {}
-                        and raw22["groups"] == []
-                    )
-                    assert (
-                        not {
-                            "pending_refresh",
-                            "witness_hash",
-                            "witness_count",
-                            "clock_ttl_proof",
-                            "collection_origins",
-                        }
-                        & raw22.keys()
-                    )
-                    read21 = audit(clock_first, clock_req21)
-                    read22 = audit(clock_first, req22)
-                    assert read21 and read22
-                    assert (read21.frame_hash, read21.result_hash) == (clock_hash21, clock_result21)
-                    assert (read22.frame_hash, read22.result_hash) == (hash22, result22)
-                    assert read21.ordinal == 21 and read22.ordinal == 22
-                    assert read21.nodes["due-child"].reason == "mixed_clock_child_transition"
-                    assert read21.nodes["parent-wait"].reason == "mixed_clock_wait_invalidated"
-                    assert not read21.source_quality_ok and not read22.source_quality_ok
-                    assert not read21.execution_allowed and not read22.execution_allowed
-                    assert all(
-                        not item.input_refs and item.effective != "TRUE"
-                        for row in (read21, read22)
-                        for item in row.nodes.values()
-                    )
-                    with psycopg.connect(dry) as c, psycopg.connect(reader) as market:
-                        pinned, _ = store._run(c, OWNER, clock_first, digests[clock_first])
-                        now = ingress.market_snapshot(market)
-                        pre_cut, _, ready20, _ = sequence.restore_anchor(
-                            c, market, pinned, saved20, auth, now
+                        clock_id21 = UUID("00000000-0000-0000-0000-000000000113")
+                        with monkeypatch.context() as exact_clock:
+                            exact_clock.setattr(mixed_cli, "uuid4", lambda: clock_id21)
+                            assert task(clock_first) == "clocked"
+                        clocked = rows(clock_first)
+                        assert len(clocked) == 21 and clocked[:20] == all_rows
+                        clock_req21, clock_raw21, clock_hash21, clock_result21 = clocked[-1]
+                        assert clock_req21 == f"mixed-clock-{clock_id21}"
+                        frame21 = sequence.Frame.model_validate(clock_raw21)
+                        assert frame21.ordinal == 21 and frame21.as_of == expiry20
+                        assert (
+                            frame21.reason == "clock" and not frame21.scalars and not frame21.groups
                         )
-                        clock_state, clock_result = sequence.step(
-                            market, pinned, pre_cut, frame21, now, previous=ready20
-                        )
-                    assert (clock_result.frame_hash, clock_result.result_hash) == (
-                        clock_hash21,
-                        clock_result21,
-                    )
-                    assert clock_state.reset_epoch == pre_cut.reset_epoch == queued4.epoch
-                    assert clock_state.memory["latch"].hits == 1
-                    cleared = clock_state.children["due-child"].memory["short"]
-                    assert cleared.hits == 0 and cleared.expires is None
-                    assert clock_state.memory["parent-wait"].since is None
+                        assert frame21.invalidate is None and frame21.clock_ttl_proof is None
+                        assert frame21.pending_refresh is None
+                        assert frame21.witness_hash is None and frame21.refresh_generation is None
+                        assert evaluate(clock_first) == "idle"
+                        with psycopg.connect(dry) as c:
+                            assert refresh.pending(c, clock_first) == queued4
+                            assert store.db_now(c) < queued4.deadline_at
+                        assert witnesses(queued4) == []
 
-                    with monkeypatch.context() as duplicate:
-                        duplicate.setattr(mixed_cli, "uuid4", lambda: end_id22)
-                        assert evaluate(clock_first) == "evaluated"
-                    assert evaluate(clock_first) == "idle"
-                    assert rows(clock_first) == resolved and anchor(clock_first, 22) == seal20
-                    assert (
-                        anchor(clock_first, 16) == sealed16 and anchor(clock_first, 12) == later12
-                    )
-                    assert [audit(clock_first, row[0]) for row in resolved[8:]] == (
-                        verified
-                        + final_audits
-                        + [
-                            result,
-                            terminal,
-                            audited_clock,
-                            observed,
-                            low_read,
-                            high_read,
-                            read21,
-                            read22,
-                        ]
-                    )
-                    assert audit(clock_first, clock_req) == due_result
-                    assert witnesses() == originals and witnesses(queued) == recorded
-                    assert witnesses(gen) == witnesses(queued4) == []
-                    assert market_dispatch_state() == dispatch_final
-                    with psycopg.connect(dry) as c:
-                        assert refresh.pending(c, clock_first) is None
-                        assert set(hits(c)) == sealed_keys | {
-                            (queued4.generation, key) for key in fresh_keys
+                        # A genuinely later ordinary cut sees a different parent
+                        # ordinal. Neither lane gets to schedule the old generation.
+                        simulated += timedelta(milliseconds=10)
+                        assert (
+                            expiry20
+                            < simulated
+                            < min(
+                                pair.current.source_event_at
+                                + timedelta(seconds=min(g.policy.max_age_seconds, PRICE_TTL))
+                                for g in crossing.groups
+                                for pair in g.pairs.values()
+                            )
+                        )
+                        end_id22 = UUID("00000000-0000-0000-0001-000000000113")
+                        with monkeypatch.context() as later_ordinary:
+                            later_ordinary.setattr(mixed_cli, "uuid4", lambda: end_id22)
+                            assert evaluate(clock_first) == "evaluated"
+                        earlier_outcomes = terminal_outcomes | {
+                            (gen.generation, "applied", "one_followup_evaluation", 16)
                         }
-                        assert set(outcomes(c)) == earlier_outcomes | {last_outcome}
+                        with psycopg.connect(dry) as c:
+                            assert store.db_now(c) < queued4.deadline_at
+                            assert refresh.pending(c, clock_first) is None
+                            (last_outcome,) = set(outcomes(c)) - earlier_outcomes
+                            assert last_outcome == (
+                                queued4.generation,
+                                "rejected",
+                                "clock_or_input_discontinuity",
+                                22,
+                            )
+
+                        resolved = rows(clock_first)
+                        assert len(resolved) == 22 and resolved[:21] == clocked
+                        req22, raw22, hash22, result22 = resolved[-1]
+                        assert req22 == f"mixed-event-{end_id22}"
+                        assert raw22["refresh_generation"] == queued4.generation
+                        assert (
+                            raw22["reason"] == "unknown"
+                            and raw22["scalars"] == {}
+                            and raw22["groups"] == []
+                        )
+                        assert (
+                            not {
+                                "pending_refresh",
+                                "witness_hash",
+                                "witness_count",
+                                "clock_ttl_proof",
+                                "collection_origins",
+                            }
+                            & raw22.keys()
+                        )
+                        read21 = audit(clock_first, clock_req21)
+                        read22 = audit(clock_first, req22)
+                        assert read21 and read22
+                        assert (read21.frame_hash, read21.result_hash) == (
+                            clock_hash21,
+                            clock_result21,
+                        )
+                        assert (read22.frame_hash, read22.result_hash) == (hash22, result22)
+                        assert read21.ordinal == 21 and read22.ordinal == 22
+                        assert read21.nodes["due-child"].reason == "mixed_clock_child_transition"
+                        assert read21.nodes["parent-wait"].reason == "mixed_clock_wait_invalidated"
+                        assert not read21.source_quality_ok and not read22.source_quality_ok
+                        assert not read21.execution_allowed and not read22.execution_allowed
+                        assert all(
+                            not item.input_refs and item.effective != "TRUE"
+                            for row in (read21, read22)
+                            for item in row.nodes.values()
+                        )
+                        with psycopg.connect(dry) as c, psycopg.connect(reader) as market:
+                            pinned, _ = store._run(c, OWNER, clock_first, digests[clock_first])
+                            now = ingress.market_snapshot(market)
+                            pre_cut, _, ready20, _ = sequence.restore_anchor(
+                                c, market, pinned, saved20, auth, now
+                            )
+                            clock_state, clock_result = sequence.step(
+                                market, pinned, pre_cut, frame21, now, previous=ready20
+                            )
+                        assert (clock_result.frame_hash, clock_result.result_hash) == (
+                            clock_hash21,
+                            clock_result21,
+                        )
+                        assert clock_state.reset_epoch == pre_cut.reset_epoch == queued4.epoch
+                        assert clock_state.memory["latch"].hits == 1
+                        cleared = clock_state.children["due-child"].memory["short"]
+                        assert cleared.hits == 0 and cleared.expires is None
+                        assert clock_state.memory["parent-wait"].since is None
+
+                        with monkeypatch.context() as duplicate:
+                            duplicate.setattr(mixed_cli, "uuid4", lambda: end_id22)
+                            assert evaluate(clock_first) == "evaluated"
+                        assert evaluate(clock_first) == "idle"
+                        assert rows(clock_first) == resolved and anchor(clock_first, 22) == seal20
+                        assert (
+                            anchor(clock_first, 16) == sealed16
+                            and anchor(clock_first, 12) == later12
+                        )
+                        assert [audit(clock_first, row[0]) for row in resolved[8:]] == (
+                            verified
+                            + final_audits
+                            + [
+                                result,
+                                terminal,
+                                audited_clock,
+                                observed,
+                                low_read,
+                                high_read,
+                                read21,
+                                read22,
+                            ]
+                        )
+                        assert audit(clock_first, clock_req) == due_result
+                        assert witnesses() == originals and witnesses(queued) == recorded
+                        assert witnesses(gen) == witnesses(queued4) == []
+                        assert market_dispatch_state() == dispatch_final
+                        with psycopg.connect(dry) as c:
+                            assert refresh.pending(c, clock_first) is None
+                            assert set(hits(c)) == sealed_keys | {
+                                (queued4.generation, key) for key in fresh_keys
+                            }
+                            assert set(outcomes(c)) == earlier_outcomes | {last_outcome}
                 else:  # checkpoint_seal: independent authorized HTTP checks at #16.
 
                     def poll_rows():
@@ -2177,12 +2338,7 @@ def test_mixed_clock_order_preserves_checkpoint_and_fences_pending_refresh_pg17(
             ).fetchone() == (0,)
             assert c.execute(
                 "SELECT count(*) FROM workflow.committed_mixed_refresh"
-            ).fetchone() == (
-                1
-                + int(scenario == "due")
-                + 2 * int(seals)
-                + int(scenario == "checkpoint_due_clock"),
-            )
+            ).fetchone() == (1 + int(scenario == "due") + 2 * int(seals) + int(recross_checkpoint),)
         with psycopg.connect(writer) as c:
             assert c.execute("SELECT count(*) FROM ops.workflow_refresh_admissions").fetchone() == (
                 int(renewed) + 2 * int(seals),
