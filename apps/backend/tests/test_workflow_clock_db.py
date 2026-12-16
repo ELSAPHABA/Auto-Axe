@@ -11,8 +11,9 @@ from pathlib import Path
 import psycopg
 import pytest
 from fastapi.testclient import TestClient
-from test_workflow_core import NOW, event, graph_data, nested_wait_graph
+from test_workflow_core import NOW, edge, event, graph_data, nested_wait_graph, node
 from test_workflow_db import IMAGE, ISSUER, ORIGIN, OWNER, ROOT, SCOPES
+from test_workflow_loop import loop_graph
 from testcontainers.postgres import PostgresContainer
 
 from autoaxe.domain.workflow_calendar import NY, XNYS_VERSION, bounds
@@ -300,6 +301,77 @@ def test_clock_worker_lease_recovery_and_stop(monkeypatch):
             assert persisted["memory"]["wait"]["since"] is None
             assert not persisted["emitted"] and not persisted["pending"]
             assert client.post(nested_url + "/stop").json()["stopped"]
+            # An unfinished controlled loop must schedule its pinned body's
+            # earlier latch expiry, then catch up the loop timeout after an
+            # outage without a new market observation or duplicate iteration.
+            body_data = child.model_dump(mode="json")
+            body_data["workflow_id"] = "loop-clock-body"
+            body_data["nodes"].append(node("body-wait", "wait", seconds=20))
+            body_data["edges"] = [edge("c", "l"), edge("l", "body-wait"), edge("body-wait", "out")]
+            body = Graph.model_validate(body_data)
+            loop = Graph.model_validate(
+                {
+                    **loop_graph(body, timeout=30).model_dump(mode="json"),
+                    "workflow_id": "loop-clock-parent",
+                    "reset_policy": policy,
+                }
+            )
+            for definition in (body, loop):
+                saved_definition = client.put(
+                    ROOT + "/workflows/" + definition.workflow_id,
+                    json={"expected_version": 0, "definition": definition.model_dump(mode="json")},
+                )
+                assert saved_definition.status_code == 200, saved_definition.json()
+            loop_id = "loop-clock-worker"
+            loop_url = ROOT + "/dry-runs/" + loop_id
+            started = client.post(
+                ROOT + "/dry-runs",
+                json={
+                    "run_id": loop_id,
+                    "workflow_id": loop.workflow_id,
+                    "workflow_version": 1,
+                    "approval_hash": loop.approval_hash(),
+                },
+            )
+            assert started.status_code == 200, started.json()
+            evaluated = client.post(
+                loop_url + "/evaluate", json=event(offset - 60).model_dump(mode="json")
+            )
+            assert evaluated.status_code == 200, evaluated.json()
+            original = evaluated.json()["state"]
+            assert original["memory"]["loop"]["stage"] == 0
+            assert original["children"]["loop"]["memory"]["l"]["hits"] == 1
+            with psycopg.connect(app) as c:
+                digest = store.check_import(c, OWNER, loop_id)
+            with psycopg.connect(dry) as c:
+                payload, state = store._run(c, OWNER, loop_id, digest)
+                c.execute(
+                    "INSERT INTO workflow.clock_schedules(run_id,auth_version,status,next_due) "
+                    "VALUES (%s,%s,'active',%s)",
+                    (loop_id, old.auth_version, state.cycle.last_close),
+                )
+                store._reschedule_clock(c, state, payload)
+                assert c.execute(
+                    "SELECT next_due FROM workflow.clock_schedules WHERE run_id=%s", (loop_id,)
+                ).fetchone()[0] == prior - timedelta(seconds=50)
+            assert run_once(app, dry, "loop-timeout-recovery") == "active"
+            recovered_loop = client.get(loop_url).json()
+            assert recovered_loop["evaluation_seq"] == 2
+            assert recovered_loop["reset_epoch"] == original["reset_epoch"]
+            assert recovered_loop["memory"]["loop"] == original["memory"]["loop"]
+            assert not recovered_loop["children"] and not recovered_loop["emitted"]
+            with psycopg.connect(dry) as c:
+                assert c.execute(
+                    "SELECT result->'nodes'->'loop'->>'reason' FROM workflow.evaluations "
+                    "WHERE run_id=%s AND evaluation_seq=2",
+                    (loop_id,),
+                ).fetchone() == ("clock_loop_timeout",)
+                assert c.execute(
+                    "SELECT next_due>clock_timestamp() FROM workflow.clock_schedules "
+                    "WHERE run_id=%s",
+                    (loop_id,),
+                ).fetchone() == (True,)
+            assert client.post(loop_url + "/stop").json()["stopped"]
             rev = start("revoked-worker")
             assert client.post(rev + "/clock").status_code == 200
             with psycopg.connect(admin, dbname="autoaxe_app") as c:

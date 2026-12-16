@@ -8,7 +8,8 @@ const baseURL = `http://127.0.0.1:${port}`;
 
 export default defineConfig({
   testDir: "./tests",
-  use: { baseURL, ...devices["Desktop Chrome"] },
+  reporter: [["list", { printSteps: true }]],
+  use: { baseURL, ...devices["Desktop Chrome"], trace: "retain-on-failure" },
   webServer: {
     command: `pnpm preview --port ${port} --strictPort`,
     url: baseURL,

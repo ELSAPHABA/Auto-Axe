@@ -122,7 +122,7 @@ function instant(v: unknown): string | null {
   if (!Number.isFinite(millis)) return null;
   return String(millis) + ":" + (m[2] ?? "").padEnd(6, "0");
 }
-const policyDefaults = {
+export const policyDefaults = {
   adjustment: "unadjusted",
   max_age_seconds: 60,
   max_skew_seconds: 5,

@@ -1,6 +1,6 @@
 """Clock-only transitions: no input observations, no condition hits or intents."""
 
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from autoaxe.domain.workflow_calendar import NY, advance, bounds, in_regular_session
 from autoaxe.domain.workflow_core import (
@@ -8,6 +8,8 @@ from autoaxe.domain.workflow_core import (
     Graph,
     IndicatorNode,
     LatchNode,
+    LoopNode,
+    Memory,
     NodeResult,
     RunState,
     TimerNode,
@@ -15,6 +17,12 @@ from autoaxe.domain.workflow_core import (
     WorkflowConditionNode,
     validate_dependencies,
 )
+
+
+def _loop_deadline(node: LoopNode, memory: Memory | None) -> datetime | None:
+    if memory is None or memory.since is None or memory.stage >= node.config.iterations:
+        return None
+    return memory.since + timedelta(seconds=node.config.timeout_seconds)
 
 
 def next_due(
@@ -26,7 +34,8 @@ def next_due(
         return state.evaluation_at
     definitions = workflows or {}
     if workflows is not None or any(
-        isinstance(n, WorkflowConditionNode) and n.node_id in state.children for n in graph.nodes
+        isinstance(n, (WorkflowConditionNode, LoopNode)) and n.node_id in state.children
+        for n in graph.nodes
     ):
         validate_dependencies(graph, definitions)
     deadlines = [state.cycle.last_close, *(r.deadline_at for r in state.pending.values())]
@@ -35,6 +44,21 @@ def next_due(
             memory = state.memory.get(node.node_id)
             if memory is not None and memory.expires is not None:
                 deadlines.append(memory.expires)
+        elif isinstance(node, LoopNode):
+            deadline = _loop_deadline(node, state.memory.get(node.node_id))
+            if deadline is not None and (
+                state.evaluation_at is None
+                or deadline > state.evaluation_at
+                or node.node_id in state.children
+            ):
+                deadlines.append(deadline)
+                # A completed loop retains its final body for non-mutating
+                # verification; only an unfinished active invocation is ticked.
+                if node.node_id in state.children:
+                    child = definitions[(node.config.workflow_id, node.config.workflow_version)]
+                    due = next_due(state.children[node.node_id], child, workflows=definitions)
+                    if due is not None:
+                        deadlines.append(due)
         elif isinstance(node, WorkflowConditionNode) and node.node_id in state.children:
             child = definitions[(node.config.workflow_id, node.config.workflow_version)]
             due = next_due(state.children[node.node_id], child, workflows=definitions)
@@ -94,7 +118,8 @@ def clock_transition(
         invocations = dict(state.children)
         child_defs = workflows or {}
         if workflows is not None or any(
-            isinstance(n, WorkflowConditionNode) and n.node_id in invocations for n in graph.nodes
+            isinstance(n, (WorkflowConditionNode, LoopNode)) and n.node_id in invocations
+            for n in graph.nodes
         ):
             validate_dependencies(graph, child_defs)
         definitions = {n.node_id: n for n in graph.nodes}
@@ -116,7 +141,21 @@ def clock_transition(
                 for edge in graph.edges
             ):
                 discontinuous.add(i)
-            if isinstance(node, WorkflowConditionNode) and i in invocations:
+            loop_due = _loop_deadline(node, old) if isinstance(node, LoopNode) else None
+            if loop_due is not None and loop_due <= at:
+                if (
+                    i in invocations
+                    or state.evaluation_at is None
+                    or state.evaluation_at < loop_due
+                ):
+                    invocations.pop(i, None)
+                    discontinuous.add(i)
+                    reasons[i] = "clock_loop_timeout"
+            elif (
+                isinstance(node, WorkflowConditionNode)
+                or isinstance(node, LoopNode)
+                and loop_due is not None
+            ) and i in invocations:
                 child = child_defs[(node.config.workflow_id, node.config.workflow_version)]
                 child_state = invocations[i]
                 due = next_due(child_state, child, workflows=child_defs)

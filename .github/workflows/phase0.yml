@@ -64,6 +64,12 @@ jobs:
       - run: pnpm typecheck && pnpm lint && pnpm format:check && pnpm test && pnpm build
       - run: pnpm --filter @autoaxe/web exec playwright install --with-deps chromium
       - run: pnpm test:e2e
+      - name: Report failed synthetic browser page context
+        if: failure()
+        run: |
+          if [ -d apps/web/test-results ]; then
+            find apps/web/test-results -name error-context.md -print -exec cat {} \;
+          fi
   fixture-compose:
     runs-on: ubuntu-latest
     timeout-minutes: 20

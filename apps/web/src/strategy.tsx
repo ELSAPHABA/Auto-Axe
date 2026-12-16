@@ -48,6 +48,7 @@ import {
 import { ServerDrafts } from "./strategy-drafts";
 import { edgeStatus, sameDefinition } from "./strategy-paths";
 import { NodeSettings } from "./strategy-node-settings";
+import { GroupPolicyEditor, policyIssue } from "./strategy-group-policy";
 import {
   groupIssue,
   moveGroupMember,
@@ -113,6 +114,12 @@ export function GroupsPage() {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const draftIssue = groupIssue(draft);
+
+  function updateSample(text: string) {
+    previewRevision.current.value++;
+    setMetrics(null);
+    setSample(text);
+  }
 
   async function list(after = "") {
     const revision = ++listRevision.current.value;
@@ -633,6 +640,8 @@ export function GroupsPage() {
                 setMetrics(null);
                 try {
                   const input = aggregateInput(saved, sample);
+                  const issue = policyIssue(input.policy);
+                  if (issue) throw Error(issue);
                   const result = await strategyRequest<GroupSnapshot>(
                     "/groups/" + enc(saved.data.group_id) + "/aggregate",
                     "POST",
@@ -650,15 +659,12 @@ export function GroupsPage() {
             계산
           </button>
         </div>
+        <GroupPolicyEditor text={sample} onChange={updateSample} />
         <textarea
           aria-label="합성 그룹 입력 JSON"
           rows={6}
           value={sample}
-          onChange={(e) => {
-            previewRevision.current.value++;
-            setMetrics(null);
-            setSample(e.target.value);
-          }}
+          onChange={(e) => updateSample(e.target.value)}
         />
         {metrics && (
           <>

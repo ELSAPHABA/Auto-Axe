@@ -1,7 +1,13 @@
 # Phase 3 트러블슈팅
 
+## TS-03-95 — Session97 fixture loop clock deadline / group policy editor
+
+- 미완료 controlled loop의 timeout과 활성 고정 body의 latch 만료를 next_due가 누락하여 cycle close까지 지연. 신규 red34412 2 fail/4 pass, green43637 loop/clock15 pass. Fixture clock에서 미완료 deadline 및 활성 pinned body만 재귀, timeout에서 child 제거 및 하위 Wait 연속성 차단, stage/dedupe/invocation/history 유지. 완료 loop frozen body 및 committed wrapper 계약 보존. 실제 PG17 47990 1 pass36.10s: body 만료 정확한 스케줄, 지연 worker timeout catch-up, 동일 epoch, no intent, future next_due. 운영 clock 또는 전체 timer/committed group 수용 증거는 아님.
+- 그룹 정책 입력의 raw JSON 의존을 구조화된 current-frame controls로 보완. 정수/정확 decimal 경계, 원본/비교 프레임 불변, stale 응답 무효화, 잘못된 root policy POST 전 거부. 초기 missing module red33246, Chai matcher fail44048, corrected63406 5 pass; final16185 web120/20 files and full browser8, static/build/format pass. PG integration import/SQL 줄 길이 오류32265 corrected47990. 신규 Windows-specific 이관 없음. [Session97](../../.ai-context/phases/phase-03/2026-12-16-97.md).
+
 ## TS-03-94 — Session96 hosted multi-selection browser timeout (OPEN, re-entry)
 
+- Session97 후속: #221 backend success 확인, context-only 49633759834 all4 success. Full local Playwright 95538 8 pass24.2s, 34735 8 pass14.0s, 16185 8 pass17.6s; target2.6/2.1/2.8s. 동일 warning에도 통과하여 localhost8000 원인 미입증. Named test.step, list printSteps, retain-on-failure trace, CI failure-only synthetic error-context 출력 추가. 원래 UI 동작/단언/30s timeout 불변. Linux 원 실패 재현/원인 규명은 아직 OPEN, Windows-specific 아님. 새 hosted CI 별도 검증. [Session97](../../.ai-context/phases/phase-03/2026-12-16-97.md).
 - [Actions #221](https://github.com/ELSAPHABA/Auto-Axe/actions/runs/49632159835), job152855907988 Ubuntu: Vitest118 pass, Playwright7 pass/1 fail, test strategy.spec.ts:96:1 30000ms timeout, error-context path printed but no uploaded artifacts at inspection. Read actual test and config: Control selection, clipboard/internal edge remap, atomic delete/undo, drag/presentation undo; exact blocked interaction unknown. ECONNREFUSED monitor proxy warnings are not proven causal. Local same case3.0s, #220 and context-only d299219 frontend success; inconsistent outcomes do not establish fix or root cause. No Windows-specific deferral, no retry/timeout weakening or code change. Reproduce full hosted-like suite and isolate exact step on next authorized Session97. [Re-entry evidence](../../.ai-context/phases/phase-03/2026-12-16-reentry-0459.md).
 
 ## TS-03-93 — Session96 중첩 만료/참조 예약 및 그룹 편집

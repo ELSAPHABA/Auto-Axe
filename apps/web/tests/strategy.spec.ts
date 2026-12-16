@@ -112,40 +112,48 @@ test("multi-selection copies internal wiring, deletes atomically and undoes move
     await exportButton.click();
     return JSON.parse(await json.inputValue()) as Graph;
   }
-  const original = await readDraft();
-  await nodes.nth(0).click();
-  await nodes.nth(1).click({ modifiers: ["Control"] });
-  await expect(page.getByText(/선택 2개/)).toBeVisible();
-  await page.getByRole("button", { name: "선택 복사", exact: true }).click();
-  await page.getByRole("button", { name: "붙여넣기", exact: true }).click();
-  await expect(nodes).toHaveCount(4);
-  const pasted = await readDraft();
-  expect(pasted.edges).toHaveLength(2);
-  const copied = pasted.nodes.slice(2).map((n) => n.node_id);
-  expect(pasted.edges.at(-1)?.source_node_id).toBe(copied[0]);
-  expect(pasted.edges.at(-1)?.target_node_id).toBe(copied[1]);
-  await page.getByRole("button", { name: "노드 삭제", exact: true }).click();
-  await expect(nodes).toHaveCount(2);
-  expect((await readDraft()).edges).toEqual(original.edges);
-  await page.getByRole("button", { name: "실행 취소", exact: true }).click();
-  await expect(nodes).toHaveCount(4);
-  await page.getByRole("button", { name: "실행 취소", exact: true }).click();
-  await expect(nodes).toHaveCount(2);
-  const first = nodes.nth(0);
-  const box = await first.boundingBox();
-  if (!box) throw Error("node bounding box missing");
-  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-  await page.mouse.down();
-  await page.mouse.move(
-    box.x + box.width / 2 + 35,
-    box.y + box.height / 2 + 70,
-    { steps: 8 },
-  );
-  await page.mouse.up();
-  const moved = await readDraft();
-  expect(moved.presentation).not.toEqual(original.presentation);
-  await page.getByRole("button", { name: "실행 취소", exact: true }).click();
-  expect((await readDraft()).presentation).toEqual(original.presentation);
+  const original = await test.step("export original graph", readDraft);
+  await test.step("select both nodes using Control", async () => {
+    await nodes.nth(0).click();
+    await nodes.nth(1).click({ modifiers: ["Control"] });
+    await expect(page.getByText(/선택 2개/)).toBeVisible();
+  });
+  await test.step("copy and paste internal wiring", async () => {
+    await page.getByRole("button", { name: "선택 복사", exact: true }).click();
+    await page.getByRole("button", { name: "붙여넣기", exact: true }).click();
+    await expect(nodes).toHaveCount(4);
+    const pasted = await readDraft();
+    expect(pasted.edges).toHaveLength(2);
+    const copied = pasted.nodes.slice(2).map((n) => n.node_id);
+    expect(pasted.edges.at(-1)?.source_node_id).toBe(copied[0]);
+    expect(pasted.edges.at(-1)?.target_node_id).toBe(copied[1]);
+  });
+  await test.step("delete and undo both atomic edits", async () => {
+    await page.getByRole("button", { name: "노드 삭제", exact: true }).click();
+    await expect(nodes).toHaveCount(2);
+    expect((await readDraft()).edges).toEqual(original.edges);
+    await page.getByRole("button", { name: "실행 취소", exact: true }).click();
+    await expect(nodes).toHaveCount(4);
+    await page.getByRole("button", { name: "실행 취소", exact: true }).click();
+    await expect(nodes).toHaveCount(2);
+  });
+  await test.step("drag node and undo its presentation change", async () => {
+    const first = nodes.nth(0);
+    const box = await first.boundingBox();
+    if (!box) throw Error("node bounding box missing");
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(
+      box.x + box.width / 2 + 35,
+      box.y + box.height / 2 + 70,
+      { steps: 8 },
+    );
+    await page.mouse.up();
+    const moved = await readDraft();
+    expect(moved.presentation).not.toEqual(original.presentation);
+    await page.getByRole("button", { name: "실행 취소", exact: true }).click();
+    expect((await readDraft()).presentation).toEqual(original.presentation);
+  });
 });
 
 test("group editing validates weights, reorders members and rejects stale aggregate responses", async ({
@@ -285,15 +293,25 @@ test("group editing validates weights, reorders members and rejects stale aggreg
   const calculate = page.getByRole("button", { name: "계산", exact: true });
   await calculate.click();
   await started;
-  await sample.fill(
-    JSON.stringify({
-      ...body,
-      policy: { ...body.policy, max_age_seconds: 120 },
-    }),
-  );
+  await page.getByLabel("최대 관측 나이 (초)").fill("120");
+  const edited = JSON.parse(await sample.inputValue());
+  expect(edited.policy.max_age_seconds).toBe(120);
+  expect(edited.previous).toEqual(body.previous);
+  expect(edited.samples).toEqual(body.samples);
   release();
   await expect(calculate).toBeEnabled();
   await expect(page.getByText(/품질: fixture/)).toHaveCount(0);
+  await page.getByLabel("최소 종목 coverage (%)").fill("100.00000000000001");
+  const invalidRequests: string[] = [];
+  const captureInvalid = (request: import("@playwright/test").Request) => {
+    if (request.url().endsWith("/aggregate") && request.method() === "POST")
+      invalidRequests.push(request.url());
+  };
+  page.on("request", captureInvalid);
+  await calculate.click();
+  await expect(page.locator(".strategy-error")).toContainText("min_coverage");
+  expect(invalidRequests).toEqual([]);
+  page.off("request", captureInvalid);
   await sample.fill(JSON.stringify(body));
   await page.route(
     "**/api/v1/strategy/groups/fixture-group/aggregate",
