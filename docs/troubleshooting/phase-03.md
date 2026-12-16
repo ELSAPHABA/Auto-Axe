@@ -1,5 +1,11 @@
 # Phase 3 트러블슈팅
 
+## TS-03-100 — Session 102 due Mixed Clock and pinned child continuity
+
+- Before fix, at a real child-latch deadline and fresh contiguous replacement after the old Group TTL, automatic ordinary evaluation correctly waited for Clock, but the ensuing hard Clock invalidated unrelated state too. Reproduced on the real committed entry with a disposable PG17 and a sealed ordinal-4 checkpoint (1 fail/18.01s); unit reproduction 1 fail/2.05s.
+- A blanket non-hard Clock would also retain unsafe pre-gap time for bare Wait and activation-gated child paths. New v1 proof is restricted to a genuine latch deadline in the current invocation tree and guards each active Wait; activation paths, hard gaps, pending Refresh and Action remain fail closed. The proof never adopts market values, preserves old serialized history, and is independently checked against immutable originals on exact replay and bounded checkpoint restore.
+- [Session 102 runnable reproduction, verification and limits](../../.ai-context/phases/phase-03/2026-12-16-102.md). Old 10s reader/5s writer timing incidents remain separate; no operating rollout, provider, or LIVE approval.
+
 ## TS-03-99 — Session 101 due Group Clock and unrelated latch state
 
 - Reproduced in disposable PG17: when a short latch became due at exactly 11 seconds and fresh contiguous Group originals were available, the old Group Clock issued a hard input invalidation and also erased an unrelated latch's retained hit. The Session 100 quiet rule correctly could not skip a real deadline, but the fallback conflated the deadline with input invalidation.

@@ -4,6 +4,7 @@ from datetime import timedelta
 from types import SimpleNamespace
 
 import pytest
+from test_workflow_core import edge, node
 from test_workflow_group_speed import frame as group_frame
 from test_workflow_intraday_market import NOW
 from test_workflow_mixed_preview import definitions, event, mixed_graph, policy
@@ -27,6 +28,14 @@ from autoaxe.infrastructure.workflow_store import Imported
         pytest.param(11, 3, 2, False, True, True, "baseline", id="clock-first-correction"),
         pytest.param(11, 3, 1, False, True, True, "pending", id="clock-first-pending"),
         pytest.param(11, 3, 1, False, True, True, "expiry", id="clock-first-expiry-due"),
+        pytest.param(11, 3, 1, False, True, True, "timer", id="clock-first-only-wait-due"),
+        pytest.param(11, 3, 1, False, True, True, "expiry-pending", id="clock-due-with-pending"),
+        pytest.param(11, 3, 1, False, True, True, "expiry-action", id="clock-due-action-lane"),
+        pytest.param(11, 3, 1, False, True, True, "expiry-stale", id="clock-due-stale-worker"),
+        pytest.param(11, 4, 1, False, True, True, "expiry-version", id="clock-due-series-jump"),
+        pytest.param(
+            11, 3, 2, False, True, True, "expiry-baseline", id="clock-due-baseline-correction"
+        ),
         pytest.param(11, 3, 1, False, True, True, "stale", id="clock-first-stale-poll"),
         pytest.param(11, 3, 1, False, True, True, "action", id="clock-first-action-mode"),
         pytest.param(11, 3, 1, False, True, True, "skew", id="clock-first-cross-group-skew"),
@@ -51,10 +60,15 @@ def test_automatic_market_reentry(
         rel["config"].pop("benchmark")
         rel["config"]["metric"] = "GROUP_AVG_UP_RETURN"
         graph = Graph.model_validate(raw)
-    if clock_case == "expiry":
+    if clock_case and clock_case.startswith("expiry"):
         raw = graph.model_dump(mode="json")
         cfg = next(n for n in raw["nodes"] if n["node_id"] == "latch")["config"]
         cfg.update(hits=1, expires_seconds=2)
+        graph = Graph.model_validate(raw)
+    if clock_case == "timer":
+        raw = graph.model_dump(mode="json")
+        raw["nodes"].append(node("wait", "wait", seconds=2))
+        raw["edges"].append(edge("scalar", "wait"))
         graph = Graph.model_validate(raw)
     payload = Imported(graph=graph, groups=groups)
     body = MixedPreviewInput(
@@ -197,14 +211,16 @@ def test_automatic_market_reentry(
             pool[frame.ordinal] if frame.reason == "ready" else ((), ())
         ),
     )
-    monkeypatch.setattr(seq.readiness, "clock_recent", lambda *_: clock_case != "stale")
+    monkeypatch.setattr(
+        seq.readiness, "clock_recent", lambda *_: clock_case not in {"stale", "expiry-stale"}
+    )
     monkeypatch.setattr(seq.store, "db_now", lambda *_: current.as_of)
     monkeypatch.setattr(seq.refresh, "pending", lambda *_: None)
     monkeypatch.setattr(seq.refresh, "queue", lambda *_args, **_kw: queued.append(True))
     monkeypatch.setattr(seq.actions, "observe", lambda *_args, **_kw: observed.append(True))
     monkeypatch.setattr(seq.actions, "decisions_at", lambda *_: ())
     if clock_case:
-        if clock_case == "expiry":
+        if clock_case and (clock_case.startswith("expiry") or clock_case == "timer"):
             assert seq.clock.needed(graph, first_state, current.as_of, invalidate=False)
         candidate = seq.mixed.Capture(
             evidence=[],
@@ -213,7 +229,7 @@ def test_automatic_market_reentry(
             scalar_status={},
             group_status=[],
         )
-        if clock_case == "pending":
+        if clock_case in {"pending", "expiry-pending"}:
             pending = SimpleNamespace(
                 parent_ordinal=first.ordinal,
                 epoch=first_state.reset_epoch,
@@ -234,7 +250,7 @@ def test_automatic_market_reentry(
             fixture=state,
             append=True,
             managed=(1, seq.readiness.policy_hash(first.policies)),
-            action_mode=clock_case == "action",
+            action_mode=clock_case in {"action", "expiry-action"},
             now=current.as_of,
             target=None,
             independent=(True, False, candidate, pin),
@@ -249,9 +265,57 @@ def test_automatic_market_reentry(
         assert not queued and not observed
         if clock_case in {"quiet", "boundary"}:
             assert tick is None and not writes
+        elif clock_case == "expiry":
+            assert tick is not None and tick.reason == "clock"
+            assert tick.nodes["latch"].reason == "mixed_clock_latch_expired"
+            assert tick.nodes["relative"].reason == "clock_only"
+            assert len(writes) == 1 and "invalidate" not in writes[0][5].obj
+            saved = writes[0][5].obj
+            assert saved["scalars"] == {} and saved["groups"] == []
+            assert saved["clock_ttl_proof"] == {
+                "schema_version": 1,
+                "prior_ordinal": 1,
+                "prior_frame_hash": first_result.frame_hash,
+                "pairs": [g.model_dump(mode="json")["pairs"] for g in current.groups],
+            }
+            assert not tick.source_quality_ok and not tick.execution_allowed
+            assert all(not n.input_refs and n.effective != "TRUE" for n in tick.nodes.values())
+            stored = seq.Frame.model_validate(saved)
+            replayed_state, replayed = seq.step(
+                None, payload, first_state, stored, current.as_of, evidence=((), ()), previous=first
+            )
+            assert replayed.result_hash == tick.result_hash == writes[0][7]
+            assert replayed_state.memory["latch"].hits == 0
+            assert replayed_state.watermarks == first_state.watermarks
+            assert replayed_state.memory.get("relative") == first_state.memory.get("relative")
+            proof = stored.clock_ttl_proof
+            assert proof is not None
+            wrong_hash = proof.model_copy(update={"prior_frame_hash": "0" * 64})
+            with pytest.raises(seq.store.Conflict, match="mixed clock TTL proof binding"):
+                seq.clock_ttl_candidate(
+                    payload, stored.model_copy(update={"clock_ttl_proof": wrong_hash}), first
+                )
+            refresh_parent = first.model_copy(update={"refresh_generation": "b" * 64})
+            refresh_proof = proof.model_copy(
+                update={
+                    "prior_frame_hash": seq.canonical_sha256(refresh_parent.model_dump(mode="json"))
+                }
+            )
+            with pytest.raises(seq.store.Conflict, match="mixed clock TTL proof binding"):
+                seq.clock_ttl_candidate(
+                    payload,
+                    stored.model_copy(update={"clock_ttl_proof": refresh_proof}),
+                    refresh_parent,
+                )
+            with pytest.raises(seq.store.Conflict, match="invalid mixed clock TTL proof shape"):
+                seq.clock_ttl_candidate(
+                    payload, stored.model_copy(update={"invalidate": True}), first
+                )
+            return
         else:
             assert tick is not None and tick.reason == "clock"
             assert len(writes) == 1 and writes[0][5].obj["invalidate"] is True
+            assert "clock_ttl_proof" not in writes[0][5].obj
             assert not tick.source_quality_ok and not tick.execution_allowed
             write = writes[0]
             saved_clock = seq.checked_frame(

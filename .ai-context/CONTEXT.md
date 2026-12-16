@@ -5,6 +5,12 @@
 - 저장소에 기본 한도를 두지 않는다. 새 작업에 명시된 한도가 없으면 사용자에게 숫자를 확인한 뒤 위임한다. 전담 오케스트레이터도 총 한도에 포함하며, 과거 기록의 인원은 자동 승계하지 않는다. 모델·역할·실패 대응·독립 검증 규칙은 [AGENTS.md](../AGENTS.md#dot-에이전트-작업-절차-사용자-승인-2026-12-16)에 따른다.
 - 최신 [문서 변경 및 검증 기록](AGENT-WORKFLOW-2026-12-16.md)은 이전 세션의 인원 관련 지시보다 우선한다. 이전 기술적 범위와 실제 결과는 그대로다.
 
+## LATEST DEVELOPMENT — Phase 3 Session 102 (2026-12-16 KST)
+
+- User authorized Session 102 and selected maximum five built-in Dot agents including one Astra 6.3 Persistent orchestrator, for this task only. Astra 6.3 Max ordinary workers; four actually used. No Work/Codex or inherited cap. [Session 102 commands, decisions and re-entry](phases/phase-03/2026-12-16-102.md).
+- Clean local and remote baseline b9ca8406e7787d4c34940685ecfa765e7912cfa1, exact Actions #229 distinct from this candidate. Session101 covered actual Group due plus Mixed quiet/pending. Session102 targets actual condition-only Mixed same-session latch expiry, including pinned child, with unchanged fresh scalar and exact +1 Group proof. Old hard hashes stay; empty Clock evaluation inputs, proof-only Group references verified at the saved time. No API/DB change; older strict readers cannot read new proof rows.
+- Automatic ordinary evaluation still waits at actual deadlines. No proof for activation gates or uncovered active Wait, isolated timers, pending Refresh, Action, stale/failed proof or structural input gaps. No provider, deployment or LIVE changes. Phase 3 remains IN_PROGRESS; Phase 2 VALIDATION_PENDING/R15 OPEN, Direct default and Pool NO-GO. Read exact local/CI results and remaining scope in the session log.
+
 ## LATEST DEVELOPMENT — Phase 3 Session 101 (2026-12-16 KST)
 
 - The owner authorized the next session and selected a maximum of five Dot subagents, including one Astra 6.3 Persistent orchestrator, for this task only. Astra 6.3 Max ordinary workers; four actually used. Dot built-ins only, no Work/Codex; do not inherit this cap. [Session 101 commands, decisions, results and resumable next steps](phases/phase-03/2026-12-16-101.md).

@@ -1,6 +1,6 @@
 """Bounded mixed history: immutable original references, no persisted numeric state."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from contextlib import AbstractContextManager, nullcontext
 from datetime import datetime, timedelta
 from typing import Annotated, Any, Literal
@@ -77,6 +77,18 @@ class WitnessSelection(Model):
     targets: Annotated[tuple[Id, ...], Field(max_length=96)] = ()
 
 
+class ClockTTLProof(Model):
+    """Detached candidate pairs in the prior ready frame's pinned Group order."""
+
+    schema_version: Literal[1]
+    prior_ordinal: Annotated[int, Field(strict=True, ge=1, lt=MAX_FRAMES)]
+    prior_frame_hash: Hash
+    pairs: Annotated[
+        tuple[Annotated[dict[Id, groups.PairRef], Field(min_length=1, max_length=100)], ...],
+        Field(min_length=1, max_length=8),
+    ]
+
+
 class Frame(Model):
     run_id: Id
     request_id: Id
@@ -90,6 +102,7 @@ class Frame(Model):
     reason: Literal["ready", "unknown", "clock"]
     discontinuity: bool = False
     invalidate: Literal[True] | None = Field(default=None, exclude_if=lambda v: v is None)
+    clock_ttl_proof: ClockTTLProof | None = Field(default=None, exclude_if=lambda v: v is None)
     refresh_generation: Hash | None = Field(default=None, exclude_if=lambda v: v is None)
     pending_refresh: Hash | None = Field(default=None, exclude_if=lambda v: v is None)
     witness_hash: Hash | None = Field(default=None, exclude_if=lambda v: v is None)
@@ -203,12 +216,32 @@ def scalar_value(
     return observation
 
 
+def check_clock_ttl_shape(frame: Frame) -> None:
+    if frame.clock_ttl_proof is not None and (
+        frame.reason != "clock"
+        or frame.scalars
+        or frame.groups
+        or frame.discontinuity
+        or frame.invalidate is not None
+        or frame.refresh_generation is not None
+        or frame.pending_refresh is not None
+        or frame.witness_hash is not None
+        or frame.witness_count is not None
+        or frame.deferred_hits
+        or frame.deferred_targets
+        or frame.witness_selection is not None
+        or frame.collection_origins is not None
+    ):
+        raise store.Conflict("invalid mixed clock TTL proof shape")
+
+
 def resolve(
     market: Connection[Any],
     payload: store.Imported,
     frame: Frame,
     now: datetime,
 ) -> tuple[tuple[CommittedObservation, ...], tuple[CommittedGroupSnapshot, ...]]:
+    check_clock_ttl_shape(frame)
     policies, definitions, deps = mixed.contracts(payload, frame.policies)
     if (
         frame.as_of > now
@@ -331,7 +364,7 @@ def quiet_mixed_group_replacement(
     previous: Frame,
     frame: Frame,
     deps: dict[str, tuple[str, int]],
-    captured: mixed.Capture,
+    snapshots: Iterable[CommittedGroupSnapshot],
     graph: Graph,
     workflows: dict[tuple[str, int], Graph],
 ) -> bool:
@@ -348,23 +381,99 @@ def quiet_mixed_group_replacement(
         )
     ):
         return False
-    snapshots = {(s.group_id, s.version): s for s in captured.snapshots}
+    by_key = {(s.group_id, s.version): s for s in snapshots}
     for workflow in (graph, *workflows.values()):
         for node in workflow.nodes:
             if not isinstance(node, (GroupNode, GroupCompareNode)):
                 continue
             cfg = node.config
-            primary = snapshots.get((cfg.group_id, cfg.group_version))
+            primary = by_key.get((cfg.group_id, cfg.group_version))
             if primary is None or cfg.metric == "GROUP_RETURN_SPEED":
                 return False
             if isinstance(node, GroupCompareNode):
                 benchmark = node.config.benchmark
-                other = snapshots.get((benchmark.group_id, benchmark.group_version))
+                other = by_key.get((benchmark.group_id, benchmark.group_version))
                 if other is None or committed_relative(primary, other, cfg.metric) is None:
                     return False
             elif primary.metrics.get(cfg.metric) is None:
                 return False
     return True
+
+
+def ordinary_clock_ttl_predecessor(frame: Frame) -> bool:
+    return (
+        frame.reason == "ready"
+        and not frame.discontinuity
+        and frame.refresh_generation is None
+        and frame.pending_refresh is None
+    )
+
+
+def clock_ttl_candidate(
+    payload: store.Imported, frame: Frame, previous: Frame | None
+) -> Frame | None:
+    check_clock_ttl_shape(frame)
+    proof = frame.clock_ttl_proof
+    if proof is None:
+        return None
+    if (
+        previous is None
+        or not ordinary_clock_ttl_predecessor(previous)
+        or previous.ordinal != proof.prior_ordinal
+        or previous.ordinal != frame.ordinal - 1
+        or proof.prior_frame_hash != canonical_sha256(previous.model_dump(mode="json"))
+        or previous.run_id != frame.run_id
+        or previous.approval_hash != frame.approval_hash
+        or frame.approval_hash != payload.graph.approval_hash()
+        or previous.authority_hash != frame.authority_hash
+        or previous.as_of >= frame.as_of
+        or normalized(previous.policies, frame.as_of) != frame.policies
+        or has_actions(payload.graph)
+        or len(previous.groups) != len(proof.pairs)
+    ):
+        raise store.Conflict("mixed clock TTL proof binding")
+    candidate = frame.model_copy(
+        update={
+            "reason": "ready",
+            "scalars": previous.scalars,
+            "groups": tuple(
+                old.model_copy(
+                    update={
+                        "policy": old.policy.model_copy(update={"as_of": frame.as_of}),
+                        "pairs": pairs,
+                        "speed_prior": None,
+                    }
+                )
+                for old, pairs in zip(previous.groups, proof.pairs, strict=True)
+            ),
+            "clock_ttl_proof": None,
+        }
+    )
+    return candidate
+
+
+def resolve_clock_ttl_proof(
+    market: Connection[Any],
+    payload: store.Imported,
+    frame: Frame,
+    previous: Frame | None,
+    now: datetime,
+) -> None:
+    candidate = clock_ttl_candidate(payload, frame, previous)
+    if candidate is None:
+        return
+    assert previous is not None
+    workflows = mixed.workflows(payload)
+    if not clock.supports_ttl_replacement_proof(payload.graph, workflows):
+        raise store.Conflict("unsupported workflow for mixed clock TTL proof")
+    # Historical authority and immutable originals at Clock as_of; never
+    # seek today's head or add the candidate to the evaluation evidence pool.
+    _, snapshots = resolve(market, payload, candidate, now)
+    _, _, deps = mixed.contracts(payload, frame.policies)
+    if not quiet_mixed_group_replacement(
+        previous, candidate, deps, snapshots, payload.graph, workflows
+    ):
+        raise store.Conflict("mixed clock TTL proof original continuity mismatch")
 
 
 def capture_frame(
@@ -420,6 +529,8 @@ def original_vector(frame: Frame) -> tuple[Any, ...]:
 
 
 def witness_shape(frame: Frame, ordinal: int) -> Frame:
+    if frame.clock_ttl_proof is not None:
+        raise store.Conflict("mixed clock TTL proof cannot be a refresh witness")
     return frame.model_copy(
         update={
             "ordinal": ordinal,
@@ -551,7 +662,9 @@ def step(
     *,
     evidence: checkpoint.Evidence | None = None,
     trace: Trace | None = None,
+    previous: Frame | None = None,
 ) -> tuple[RunState, MixedSequenceResult]:
+    check_clock_ttl_shape(frame)
     if (
         bool(frame.pending_refresh) != bool(frame.witness_hash)
         or (
@@ -580,6 +693,13 @@ def step(
         state = state.model_copy(update={"memory": {}, "children": {}})
     workflows = mixed.workflows(payload)
     graph = condition_graph(payload.graph)
+    if frame.clock_ttl_proof is not None and (
+        clock_ttl_candidate(payload, frame, previous) is None
+        or previous is None
+        or (state.evaluation_seq, state.evaluation_at) != (previous.ordinal, previous.as_of)
+        or not clock.proven_latch_deadline(graph, state, frame.as_of, workflows)
+    ):
+        raise store.Conflict("mixed clock TTL proof requires a same-session latch deadline")
     digest = canonical_sha256(frame.model_dump(mode="json"))
     if frame.reason == "clock":
         if observations or snapshots:
@@ -817,6 +937,7 @@ def chain_start(previous_hash: str | None) -> str:
 
 def checked_frame(row: tuple[Any, ...], run_id: str, auth_version: int) -> Frame:
     frame = Frame.model_validate(row[4])
+    check_clock_ttl_shape(frame)
     if row[2] != auth_version:
         raise PermissionDenied("mixed sequence authority changed")
     if (
@@ -834,6 +955,7 @@ def verify_witness_merge(
 ) -> None:
     if not (frame.pending_refresh or frame.witness_count):
         return
+    check_clock_ttl_shape(frame)
     generation_id = frame.pending_refresh or frame.refresh_generation
     row = mode.execute(
         """SELECT g.parent_ordinal,g.frame_hash,g.epoch,g.targets,g.created_at,g.deadline_at,
@@ -865,7 +987,11 @@ def verify_witness_merge(
         deadline_at=row[5],
     )
     parent = Frame.model_validate(row[6])
-    if parent.run_id != frame.run_id or parent.ordinal != gen.parent_ordinal:
+    if (
+        parent.run_id != frame.run_id
+        or parent.ordinal != gen.parent_ordinal
+        or parent.clock_ttl_proof is not None
+    ):
         raise store.Conflict("mixed witness parent binding")
     saved = read_witnesses(mode, frame.run_id, gen, parent)
     if (
@@ -905,6 +1031,7 @@ def verify_witness_merge(
             or part.reason != "ready"
             or part.discontinuity
             or part.invalidate
+            or part.clock_ttl_proof is not None
             or canonical_sha256(raw) != digest
             or (part.ordinal == frame.ordinal and part != frame)
         ):
@@ -1071,14 +1198,31 @@ def restore_anchor(
     last_hash = previous[0].last_ready_hash if previous else None
     rows = history_rows(mode, anchor.run_id, anchor.previous_ordinal, anchor.ordinal, market=market)
     prior_time = None
+    preceding: Frame | None = None
+    proof_priors: set[int] = set()
     for row in rows:
         frame = checked_frame(row, anchor.run_id, auth_version)
         if prior_time is not None and frame.as_of <= prior_time:
             raise store.Conflict("mixed checkpoint time regression")
         prior_time = frame.as_of
+        if frame.clock_ttl_proof is not None:
+            if preceding is None and previous is not None:
+                prior_row = history_rows(
+                    mode,
+                    anchor.run_id,
+                    anchor.previous_ordinal - 1,
+                    anchor.previous_ordinal,
+                    market=market,
+                )[0]
+                if prior_row[5:7] != (previous[0].frame_hash, previous[0].result_hash):
+                    raise store.Conflict("mixed clock TTL proof previous checkpoint binding")
+                preceding = checked_frame(prior_row, anchor.run_id, auth_version)
+            resolve_clock_ttl_proof(market, payload, frame, preceding, now)
+            proof_priors.add(frame.clock_ttl_proof.prior_ordinal)
         if frame.reason == "ready":
             last_ready, last_hash = frame.ordinal, row[5]
         chain = groups.chain_next(chain, row[0], row[5], row[6])
+        preceding = frame
     if (
         chain != anchor.segment_hash
         or (rows[-1][5], rows[-1][6]) != (anchor.frame_hash, anchor.result_hash)
@@ -1091,7 +1235,9 @@ def restore_anchor(
         raise store.Conflict("mixed checkpoint reference capacity")
     pool: checkpoint.Pool = {}
     ready_frame = None
-    for ordinal in sorted(ordinals | {anchor.ordinal} | ({last_ready} if last_ready else set())):
+    for ordinal in sorted(
+        ordinals | proof_priors | {anchor.ordinal} | ({last_ready} if last_ready else set())
+    ):
         row = history_rows(mode, anchor.run_id, ordinal - 1, ordinal, market=market)[0]
         origin = checked_frame(row, anchor.run_id, auth_version)
         if origin.as_of > frame.as_of or origin.authority_hash != frame.authority_hash:
@@ -1139,8 +1285,11 @@ def recover_anchor_projection(
         (previous[0].ordinal, previous[1]) if previous else (0, None)
     ):
         raise store.Conflict("mixed witness projection anchor binding")
+    preceding: Frame | None = None
     if previous:
-        state, _, _, _ = restore_anchor(mode, market, payload, previous[0], auth_version, now)
+        state, _, preceding, _ = restore_anchor(
+            mode, market, payload, previous[0], auth_version, now
+        )
     nodes: dict[str, NodeResult] = {}
     trace: Trace = {}
     for row in history_rows(
@@ -1148,10 +1297,12 @@ def recover_anchor_projection(
     ):
         frame = checked_frame(row, anchor.run_id, auth_version)
         trace = {}
-        state, result = step(market, payload, state, frame, now, trace=trace)
+        resolve_clock_ttl_proof(market, payload, frame, preceding, now)
+        state, result = step(market, payload, state, frame, now, trace=trace, previous=preceding)
         if result.result_hash != row[6]:
             raise store.Conflict("mixed witness projection replay mismatch")
         nodes = result.nodes
+        preceding = frame
     if state != expected or not nodes:
         raise store.Conflict("mixed witness projection checkpoint mismatch")
     return nodes, trace
@@ -2039,11 +2190,19 @@ def replay_ordinary(
                 )
             ):
                 raise store.Conflict("mixed witness replay continuity")
+        resolve_clock_ttl_proof(market, payload, frame, previous, now)
         evidence = resolve(market, payload, frame, now)
         prior_state, prior_trace = state, previous_trace
         previous_trace = {}
         state, result = step(
-            market, payload, state, frame, now, evidence=evidence, trace=previous_trace
+            market,
+            payload,
+            state,
+            frame,
+            now,
+            evidence=evidence,
+            trace=previous_trace,
+            previous=previous,
         )
         if frame.witness_selection is not None:
             assert previous is not None
@@ -2404,11 +2563,56 @@ def replay_ordinary(
             and captured is not None
             and last_ready is not None
             and previous == last_ready
-            and quiet_mixed_group_replacement(last_ready, frame, deps, captured, graph, workflows)
+            and quiet_mixed_group_replacement(
+                last_ready, frame, deps, captured.snapshots, graph, workflows
+            )
         ):
             # No history row, witness or intent is created. The next ordinary
             # evaluation owns this replacement and still gates admission.
             return None
+        proof: ClockTTLProof | None = None
+        if (
+            invalidate
+            and managed
+            and recent
+            and not action_mode
+            and stop_clear
+            and not has_actions(payload.graph)
+            and ready
+            and captured is not None
+            and last_ready is not None
+            and previous is not None
+        ):
+            candidate_pairs = tuple(g.pairs for g in frame.groups)
+            if (
+                previous == last_ready
+                and ordinary_clock_ttl_predecessor(previous)
+                and clock.proven_latch_deadline(graph, state, now, workflows)
+                and quiet_mixed_group_replacement(
+                    last_ready, frame, deps, captured.snapshots, graph, workflows
+                )
+                and refresh.pending(mode, run_id) is None
+            ):
+                proof = ClockTTLProof(
+                    schema_version=1,
+                    prior_ordinal=last_ready.ordinal,
+                    prior_frame_hash=canonical_sha256(last_ready.model_dump(mode="json")),
+                    pairs=candidate_pairs,
+                )
+                invalidate = False
+            elif (
+                previous.clock_ttl_proof is not None
+                and previous.clock_ttl_proof.prior_ordinal == last_ready.ordinal
+                and previous.clock_ttl_proof.pairs == candidate_pairs
+                and not clock.needed(graph, state, now, invalidate=False, workflows=workflows)
+                and quiet_mixed_group_replacement(
+                    last_ready, frame, deps, captured.snapshots, graph, workflows
+                )
+                and refresh.pending(mode, run_id) is None
+            ):
+                # Only the same still-fresh candidate may wait for ordinary
+                # evaluation after a saved proof; no second deadline is deferred.
+                return None
         if not clock.needed(graph, state, now, invalidate=invalidate, workflows=workflows):
             return None
         frame = frame.model_copy(
@@ -2417,6 +2621,7 @@ def replay_ordinary(
                 "scalars": {},
                 "groups": (),
                 "invalidate": True if invalidate else None,
+                "clock_ttl_proof": proof,
             }
         )
     elif last_ready and ready:
@@ -2476,7 +2681,9 @@ def replay_ordinary(
     evidence = resolve(market, payload, frame, now)
     prior_state = state
     trace: Trace = {}
-    state, result = step(market, payload, state, frame, now, evidence=evidence, trace=trace)
+    state, result = step(
+        market, payload, state, frame, now, evidence=evidence, trace=trace, previous=previous
+    )
     if (
         generation is not None
         and frame.reason == "ready"

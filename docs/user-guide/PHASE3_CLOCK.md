@@ -351,6 +351,7 @@ apps/backend/.venv/Scripts/python.exe -m pytest apps/backend/tests/test_workflow
 - 0050 이후 기존 mixed-sequence seed가 있는 run에 `python -m autoaxe.entrypoints.workflow_mixed_clock_cli <run_id> --once` 또는 `--interval 5` 명시 실행. 기존 APP_RUNTIME/DRY_RUN_RUNTIME/MARKET_READ DSN 및 configured owner 환경변수 사용. clocked/idle/stopped 결과.
 - 마지막 정책을 사용해 원본 identity/품질/TTL/정규장 경계 확인. 새 가격을 평가하지 않고 이전 입력을 무효화할 수 있다. latch expiry, wait continuity 및 wait/timeout/cooldown deadline, epoch reset 처리. clock frame은 zero refs/실행 불허이며 기존 GET으로 재생 가능. 기준가 자동 변경/공급원 호출/주문 없음. 자동 event worker/readiness/UI는 후속.
 - Mixed에도 Session 100의 제한된 idle 예외를 적용한다. 조건 전용 Run에서 scalar 참조가 그대로이고 신선하며, 관련 그룹 지표가 실제로 정의되고 비교 그룹의 시각·기준가가 호환되는 경우만 해당한다. Action 모드, 비교/지표 미확정, GROUP_RETURN_SPEED 조건, 현재 입력 누락·정정, 이전 Clock 또는 unknown, 만료·경계·대기 Refresh는 기존 처리를 유지한다. idle은 마지막 저장 평가를 다시 유효한 현재 결과로 바꾸지 않는다. 저장된 invalidate=true의 재생 의미는 바뀌지 않는다.
+- Session 102의 Mixed 만료 예외: 같은 활성 장의 조건 전용 Run에 실제 래치 만료가 발생했을 때, 기존 scalar 참조가 바뀌지 않고 신선하며 모든 그룹의 연속 교체 원본이 검증되는 경우에만 적용한다. 하위 Workflow의 래치도 같은 기준으로 만료되며, 해당 만료에 의존하는 대기 시간은 초기화된다. 단독 타이머, 활성화 조건이 있는 Workflow, 만료 경로와 무관한 활성 Wait, 대기 Refresh, Action, 정정·누락·장 경계는 이 예외에 포함되지 않는다. Clock 결과로 새 시세나 달성은 기록되지 않으며, 실제 시세 평가는 뒤따르는 일반 평가가 담당한다.
 
 ## 관리형 혼합 조건 자동 평가 (Session 32)
 

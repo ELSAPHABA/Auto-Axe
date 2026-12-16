@@ -200,3 +200,49 @@ def test_nested_mixed_and_scalar_only_children():
         checkpoint.unpack(graph, groups, packed, {1: (e.observations, e.snapshots)}, workflows)
         == result.state
     )
+
+
+def test_due_proof_requires_wait_reset_in_each_active_invocation():
+    gs = definitions()
+    p = policy()
+    root, child = tree(gs, p, trigger="level")
+    nested = child.model_dump(mode="json")
+    latch = next(n for n in nested["nodes"] if n["node_id"] == "latch")
+    latch["config"].update(hits=1, expires_seconds=11)
+    nested["nodes"].append(node("child-wait", "wait", seconds=30))
+    nested["edges"] = [e for e in nested["edges"] if e["target_node_id"] != "out"]
+    nested["edges"].extend([edge("latch", "child-wait"), edge("child-wait", "out")])
+    child = Graph.model_validate(nested)
+    parent = root.model_dump(mode="json")
+    for raw in parent["nodes"]:
+        if raw["node_type"] == "workflow_condition":
+            raw["config"]["approval_hash"] = child.approval_hash()
+    parent["nodes"].append(node("root-wait", "wait", seconds=30))
+    parent["edges"].append(edge("scalar", "root-wait"))
+    graph = Graph.model_validate(parent)
+    workflows = {(child.workflow_id, child.workflow_version): child}
+    groups = {(g.group_id, g.version): g for g in gs}
+    e = event(gs, p, 1, "3", "1")
+    state = evaluate(graph, RunState(run_id="nested-proof"), e, groups, workflows).state
+    at = e.evaluation_at + timedelta(seconds=11)
+    assert state.memory["root-wait"].since == e.evaluation_at
+    for invocation in state.children.values():
+        assert invocation.memory["child-wait"].since == e.evaluation_at
+        assert invocation.memory["latch"].expires == at
+    assert clock.proven_latch_deadline(graph, state, at, workflows)
+    clocked = clock.transition(graph, state, at, invalidate=False, workflows=workflows)
+    assert clocked.state.memory["root-wait"].since is None
+    assert not clocked.source_quality_ok and not clocked.new_intents
+    for node_id, invocation in clocked.state.children.items():
+        assert invocation.run_id == state.children[node_id].run_id
+        assert invocation.memory["latch"].hits == 0
+        assert invocation.memory["child-wait"].since is None
+
+    sibling = state.children["right"]
+    later = sibling.memory["latch"].model_copy(update={"expires": at + timedelta(seconds=1)})
+    unrelated = sibling.model_copy(update={"memory": {**sibling.memory, "latch": later}})
+    unsafe = state.model_copy(update={"children": {**state.children, "right": unrelated}})
+    assert not clock.proven_latch_deadline(graph, unsafe, at, workflows)
+    parent["edges"].append(edge("scalar", "right", target_port="activation"))
+    gated = Graph.model_validate(parent)
+    assert not clock.proven_latch_deadline(gated, state, at, workflows)

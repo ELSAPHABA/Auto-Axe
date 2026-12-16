@@ -6,14 +6,18 @@ from pathlib import Path
 
 import psycopg
 import pytest
+from test_workflow_core import edge, node
 from test_workflow_db import IMAGE, OWNER, SCOPES
 from test_workflow_intraday_market import NOW, REFERENCE, price
 from test_workflow_mixed_preview import definitions, mixed_graph, policy
 from testcontainers.postgres import PostgresContainer
 
+from autoaxe.domain import workflow_path_audit as path_audit
 from autoaxe.domain.equity_price import SOURCE
 from autoaxe.domain.market import Candidate
+from autoaxe.domain.workflow_core import Graph
 from autoaxe.entrypoints.workflow_mixed_clock_cli import run_once
+from autoaxe.infrastructure import workflow_group_sequence as group_sequence
 from autoaxe.infrastructure import workflow_market_ingress as ingress
 from autoaxe.infrastructure import workflow_mixed_refresh as refresh
 from autoaxe.infrastructure import workflow_mixed_sequence as sequence
@@ -23,8 +27,40 @@ from autoaxe.infrastructure.market_store import ingest, set_permission
 from autoaxe.infrastructure.workflow_mixed_preview import MixedPreviewInput, PinnedPolicy
 
 
+def nested_deadline(graph: Graph) -> tuple[Graph, Graph]:
+    raw = graph.model_dump(mode="json")
+    relative = next(n for n in raw["nodes"] if n["node_id"] == "relative")
+    child = Graph.model_validate(
+        {
+            **raw,
+            "workflow_id": "mixed-due-child",
+            "nodes": [
+                relative,
+                node("short", "latch", hits=1, expires_seconds=3),
+                node("out", "condition_result"),
+            ],
+            "edges": [edge("relative", "short"), edge("short", "out")],
+        }
+    )
+    raw["nodes"].extend(
+        (
+            node(
+                "due-child",
+                "workflow_condition",
+                workflow_id=child.workflow_id,
+                workflow_version=child.workflow_version,
+                approval_hash=child.approval_hash(),
+            ),
+            node("parent-wait", "wait", seconds=30),
+        )
+    )
+    raw["edges"].append(edge("due-child", "parent-wait"))
+    return Graph.model_validate(raw), child
+
+
 @pytest.mark.integration
-def test_mixed_clock_order_preserves_checkpoint_and_fences_pending_refresh_pg17(monkeypatch):
+@pytest.mark.parametrize("due", [pytest.param(False, id="quiet"), pytest.param(True, id="due")])
+def test_mixed_clock_order_preserves_checkpoint_and_fences_pending_refresh_pg17(monkeypatch, due):
     monkeypatch.setenv("AUTOAXE_DISPOSABLE_DB", "true")
     monkeypatch.setenv("AUTOAXE_OWNER_SUBJECT_REF", OWNER)
     monkeypatch.setattr(sequence, "CHECKPOINT_INTERVAL", 4)
@@ -41,6 +77,9 @@ def test_mixed_clock_order_preserves_checkpoint_and_fences_pending_refresh_pg17(
     graph = graph.model_copy(
         update={"risk": graph.risk.model_copy(update={"refresh_timeout_seconds": 60})}
     )
+    child = None
+    if due:
+        graph, child = nested_deadline(graph)
     body = MixedPreviewInput(
         policies=tuple(
             PinnedPolicy(group_id=g.group_id, version=g.version, policy=group_policy)
@@ -52,7 +91,8 @@ def test_mixed_clock_order_preserves_checkpoint_and_fences_pending_refresh_pg17(
         "mixed-market-first",
         "mixed-pending",
     )
-    runs = (clock_first, market_first, pending)
+    observers = (clock_first,) if due else (clock_first, market_first)
+    runs = (*observers, pending)
     scope = "yahoo-treasury"
 
     with PostgresContainer(
@@ -95,6 +135,8 @@ def test_mixed_clock_order_preserves_checkpoint_and_fences_pending_refresh_pg17(
         with psycopg.connect(app) as c:
             for group in groups:
                 store.save_definition(c, OWNER, group, 0)
+            if child is not None:
+                store.save_definition(c, OWNER, child, 0)
             store.save_definition(c, OWNER, graph, 0)
 
         def write(*candidates):
@@ -154,9 +196,9 @@ def test_mixed_clock_order_preserves_checkpoint_and_fences_pending_refresh_pg17(
                     (run,),
                 ).fetchall()
 
-        def anchor(run):
+        def anchor(run, through=4):
             with psycopg.connect(dry) as c:
-                return sequence.read_anchor(c, run, 4)
+                return sequence.read_anchor(c, run, through)
 
         def audit(run, request):
             with psycopg.connect(dry) as c, psycopg.connect(reader) as market:
@@ -194,6 +236,10 @@ def test_mixed_clock_order_preserves_checkpoint_and_fences_pending_refresh_pg17(
         for run in runs:
             assert evaluate(run) == "evaluated"
         quotes("103", "50.5")
+        if due:
+            # At the crossing both the previous low quote and the current high quote
+            # are still fresh. The current high will age past 10s by its child deadline.
+            simulated += timedelta(seconds=8)
         for run in runs:
             assert evaluate(run) == "evaluated"
 
@@ -203,6 +249,13 @@ def test_mixed_clock_order_preserves_checkpoint_and_fences_pending_refresh_pg17(
             saved = sealed[run]
             assert saved and saved[0].last_ready_ordinal == 4 and saved[0].state.links
             assert (saved[0].frame_hash, saved[0].result_hash) == prefix[run][-1][2:]
+            if due:
+                control = saved[0].state.control
+                short = control.children["due-child"].memory["short"]
+                assert short.hits == 1 and short.expires == simulated + timedelta(seconds=3)
+                assert control.memory["latch"].hits == 1
+                assert control.memory["parent-wait"].since == simulated
+                assert simulated + timedelta(seconds=30) > short.expires
         with psycopg.connect(dry) as c:
             generation = refresh.pending(c, pending)
             assert generation and generation.parent_ordinal == 4
@@ -211,17 +264,78 @@ def test_mixed_clock_order_preserves_checkpoint_and_fences_pending_refresh_pg17(
 
         # Old prices expire, but both originals advance exactly once with new source times.
         # The scalar observation and every pinned Group baseline stay the same.
-        simulated += timedelta(seconds=10)
+        if not due:
+            simulated += timedelta(seconds=10)
         quotes("103", "50.5")
-        assert evaluate(market_first) == "evaluated"
-        assert task(clock_first) == "idle"
-        assert (
-            rows(clock_first) == prefix[clock_first] and anchor(clock_first) == sealed[clock_first]
-        )
+        if due:
+            simulated += timedelta(seconds=2)
+            # At the exact deadline automatic evaluation cannot bypass the Clock lane.
+            assert evaluate(clock_first) == "waiting_clock_poll"
+        else:
+            assert evaluate(market_first) == "evaluated"
+            assert task(clock_first) == "idle"
+        assert rows(clock_first) == prefix[clock_first]
+        assert anchor(clock_first) == sealed[clock_first]
+
+        if due:
+            assert task(clock_first) == "clocked"
+            clock_req, raw_due, frame_hash, result_hash = rows(clock_first)[-1]
+            due_result = audit(clock_first, clock_req)
+            assert due_result and due_result.reason == "clock" and due_result.ordinal == 5
+            assert due_result.nodes["due-child"].reason == "mixed_clock_child_transition"
+            assert due_result.nodes["parent-wait"].reason == "mixed_clock_wait_invalidated"
+            assert not due_result.source_quality_ok and not due_result.execution_allowed
+            assert all(
+                n.effective != "TRUE" and not n.input_refs for n in due_result.nodes.values()
+            )
+            assert (due_result.frame_hash, due_result.result_hash) == (frame_hash, result_hash)
+            assert raw_due["groups"] == [] and raw_due["scalars"] == {}
+            assert "invalidate" not in raw_due
+            proof = raw_due["clock_ttl_proof"]
+            assert proof["schema_version"] == 1
+            assert (
+                proof["prior_ordinal"] == 4
+                and proof["prior_frame_hash"] == prefix[clock_first][-1][2]
+            )
+            # A plausible but different observation ID must fail against the real market
+            # originals. Change only the in-memory proof; no fixture-table tampering.
+            before = sequence.Frame.model_validate(prefix[clock_first][-1][1])
+            proof_frame = sequence.Frame.model_validate(raw_due)
+            proof_model = proof_frame.clock_ttl_proof
+            assert proof_model is not None
+            member, pair = next(iter(proof_model.pairs[0].items()))
+            wrong = pair.current.model_copy(update={"observation_id": "not-the-mixed-original"})
+            forged_pairs = (
+                {**proof_model.pairs[0], member: pair.model_copy(update={"current": wrong})},
+                *proof_model.pairs[1:],
+            )
+            forged = proof_frame.model_copy(
+                update={"clock_ttl_proof": proof_model.model_copy(update={"pairs": forged_pairs})}
+            )
+            assert group_sequence.quiet_group_ttl_replacement(
+                (
+                    (old.pairs, new, old.policy)
+                    for old, new in zip(before.groups, forged_pairs, strict=True)
+                ),
+                proof_frame.as_of,
+            )
+            with psycopg.connect(dry) as c, psycopg.connect(reader) as market:
+                pinned, _ = store._run(c, OWNER, clock_first, digests[clock_first])
+                now = ingress.market_snapshot(market)
+                with pytest.raises(store.Conflict, match="group original reference changed"):
+                    sequence.resolve_clock_ttl_proof(market, pinned, forged, before, now)
+            simulated += timedelta(milliseconds=10)
+            assert task(clock_first) == "idle"  # Real CLI makes a fresh request ID on every poll.
+            assert rows(clock_first) == [
+                *prefix[clock_first],
+                (clock_req, raw_due, frame_hash, result_hash),
+            ]
+
         assert task(pending) == "clocked"
         clock_request, clock_frame, _, clock_hash = rows(pending)[-1]
         assert clock_frame["ordinal"] == 5 and clock_frame["invalidate"] is True
         assert clock_frame["groups"] == [] and clock_frame["scalars"] == {}
+        assert "clock_ttl_proof" not in clock_frame
         hard = audit(pending, clock_request)
         assert hard and hard.reason == "clock" and hard.result_hash == clock_hash
         assert not hard.source_quality_ok and not hard.execution_allowed
@@ -231,7 +345,8 @@ def test_mixed_clock_order_preserves_checkpoint_and_fences_pending_refresh_pg17(
 
         simulated += timedelta(milliseconds=10)
         assert evaluate(clock_first) == "evaluated"
-        assert task(market_first) == "idle"
+        if not due:
+            assert task(market_first) == "idle"
         assert evaluate(pending) == "evaluated"
         assert evaluate(pending) == "idle"
         after = {run: rows(run) for run in runs}
@@ -256,8 +371,8 @@ def test_mixed_clock_order_preserves_checkpoint_and_fences_pending_refresh_pg17(
             ).fetchone() == (0,)
 
         replacement_pairs = []
-        for run in (clock_first, market_first):
-            assert len(after[run]) == 5
+        for run in observers:
+            assert len(after[run]) == (6 if due else 5)
             req, frame, _, result_hash = after[run][-1]
             previous = audit(run, prefix[run][-1][0])
             current = audit(run, req)
@@ -268,9 +383,14 @@ def test_mixed_clock_order_preserves_checkpoint_and_fences_pending_refresh_pg17(
             assert current.nodes["relative"].effective == "UNKNOWN"
             assert current.nodes["latch"].hits == previous.nodes["latch"].hits == 1
             assert current.nodes["out"].effective != "TRUE" and not frame["discontinuity"]
+            if due:
+                assert current.nodes["due-child"].effective != "TRUE"
+                assert current.nodes["parent-wait"].effective != "TRUE"
             original = prefix[run][-1][1]
             assert frame["scalars"] == original["scalars"]
             new_pairs = [g["pairs"] for g in frame["groups"]]
+            if due:
+                assert proof["pairs"] == new_pairs
             replacement_pairs.append(new_pairs)
             for old_group, new_group in zip(original["groups"], new_pairs, strict=True):
                 for name, old_pair in old_group["pairs"].items():
@@ -283,23 +403,63 @@ def test_mixed_clock_order_preserves_checkpoint_and_fences_pending_refresh_pg17(
                     assert new_pair["current"]["series_version"] == (
                         old_pair["current"]["series_version"] + 1
                     )
-        assert replacement_pairs[0] == replacement_pairs[1]
+        if not due:
+            assert replacement_pairs[0] == replacement_pairs[1]
 
         quotes("100", "50.5")
-        for run in (clock_first, market_first):
+        for run in observers:
             assert evaluate(run) == "evaluated"
             result = audit(run, rows(run)[-1][0])
             assert result and result.nodes["relative"].effective == "FALSE"
         quotes("104", "50.5")
-        for run in (clock_first, market_first):
+        for run in observers:
             assert evaluate(run) == "evaluated"
             result = audit(run, rows(run)[-1][0])
             assert result and result.nodes["latch"].hits == 2
             assert result.nodes["out"].effective == "TRUE" and not result.execution_allowed
         simulated += timedelta(milliseconds=10)
-        for run in (clock_first, market_first):
+        for run in observers:
             assert evaluate(run) == "idle"
-            assert len(rows(run)) == 7
+            assert len(rows(run)) == (8 if due else 7)
+        if due:
+            later = anchor(clock_first, 8)
+            prior = sealed[clock_first]
+            assert prior and later and later[0].ordinal == later[0].last_ready_ordinal == 8
+            assert later[0].previous_hash == prior[1]
+            old_child = prior[0].state.control.children["due-child"]
+            resumed_child = later[0].state.control.children["due-child"]
+            assert resumed_child.run_id == old_child.run_id
+            assert resumed_child.evaluation_seq == old_child.evaluation_seq + 4
+            assert all(link.ordinal != 5 for link in later[0].state.links)
+            assert anchor(clock_first) == sealed[clock_first]
+            assert audit(clock_first, clock_req) == due_result
+            latest = audit(clock_first, rows(clock_first)[-1][0])
+            assert latest and latest.ordinal == 8 and child is not None
+            # The bounded witness-projection reader must also replay the segment-leading
+            # Clock proof exactly. This is a projection audit, not witness admission.
+            with psycopg.connect(dry) as c, psycopg.connect(reader) as market:
+                pinned, _ = store._run(c, OWNER, clock_first, digests[clock_first])
+                now = ingress.market_snapshot(market)
+                expected, evidence, _, _ = sequence.restore_anchor(
+                    c, market, pinned, later[0], auth, now
+                )
+                nodes, trace = sequence.recover_anchor_projection(
+                    c, market, pinned, later[0], expected, auth, now
+                )
+            assert (
+                5 not in evidence and trace[("due-child",)].state == expected.children["due-child"]
+            )
+            assert nodes == latest.nodes
+            assert (
+                path_audit.build(
+                    pinned.graph,
+                    {(child.workflow_id, child.workflow_version): child},
+                    nodes,
+                    trace,
+                    expected.reset_epoch,
+                )
+                == latest.paths
+            )
 
         with psycopg.connect(dry) as c:
             assert c.execute("SELECT count(*) FROM workflow.intents").fetchone() == (0,)

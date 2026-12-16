@@ -39,6 +39,61 @@ def needed(
     )
 
 
+def supports_ttl_replacement_proof(graph: Graph, workflows: dict[tuple[str, int], Graph]) -> bool:
+    return not any(
+        edge.target_port == "activation"
+        for workflow in (graph, *workflows.values())
+        for edge in workflow.edges
+    )
+
+
+def proven_latch_deadline(
+    graph: Graph,
+    state: RunState,
+    at: datetime,
+    workflows: dict[tuple[str, int], Graph] | None = None,
+) -> bool:
+    """Bound the replacement proof to a real, same-session latch expiry."""
+    definitions = workflows or {}
+    if not supports_ttl_replacement_proof(graph, definitions):
+        return False
+
+    def visit(workflow: Graph, current: RunState) -> bool | None:
+        prior_at = current.evaluation_at
+        if (
+            prior_at is None
+            or at <= prior_at
+            or current.stopped
+            or boundary(workflow, current, at) != (False, True, False)
+        ):
+            return None
+        expires = False
+        active_wait = False
+        for node in workflow.nodes:
+            if isinstance(node, WorkflowConditionNode) and node.node_id in current.children:
+                child = definitions[(node.config.workflow_id, node.config.workflow_version)]
+                child_due = visit(child, current.children[node.node_id])
+                if child_due is None:
+                    return None
+                expires |= child_due
+            memory = current.memory.get(node.node_id)
+            if memory is None:
+                continue
+            if isinstance(node, LatchNode) and memory.expires is not None:
+                expires |= prior_at < memory.expires <= at
+            if (
+                isinstance(node, TimerNode)
+                and node.node_type == "wait"
+                and memory.since is not None
+            ):
+                active_wait = True
+        # A real expiry in this subtree makes the existing Clock reset its
+        # active Waits. An unrelated sibling deadline cannot cancel this Wait.
+        return None if active_wait and not expires else expires
+
+    return visit(graph, state) is True
+
+
 def transition(
     graph: Graph,
     state: RunState,
