@@ -413,15 +413,7 @@ def test_mixed_clock_order_preserves_checkpoint_and_fences_pending_refresh_pg17(
             with psycopg.connect(dry) as c, psycopg.connect(reader) as market:
                 return sequence.replay(c, market, OWNER, run, digests[run], auth, request)
 
-        earlier = REFERENCE - timedelta(seconds=2)
-        scalar_at = NOW - timedelta(milliseconds=100)
-        write(
-            price("NVDA", "100", earlier),
-            price("QLD", "50", earlier),
-            Candidate("UST_10Y", "clock-order-scalar", "4.2", scalar_at, scalar_at, scalar_at),
-        )
-        quotes("100", "50.5")
-        for run in runs:
+        def seed_run(run):
             with psycopg.connect(app) as c:
                 payload = store.reserve_run(
                     c, OWNER, run, graph.workflow_id, 1, graph.approval_hash()
@@ -435,6 +427,17 @@ def test_mixed_clock_order_preserves_checkpoint_and_fences_pending_refresh_pg17(
                 seed = sequence.replay(c, market, OWNER, run, digests[run], auth, "seed", body=body)
                 assert seed and seed.source_quality_ok and seed.ordinal == 1
             assert task(run, enroll=True, poll_scope=scope if run in scoped else None) == "active"
+
+        earlier = REFERENCE - timedelta(seconds=2)
+        scalar_at = NOW - timedelta(milliseconds=100)
+        write(
+            price("NVDA", "100", earlier),
+            price("QLD", "50", earlier),
+            Candidate("UST_10Y", "clock-order-scalar", "4.2", scalar_at, scalar_at, scalar_at),
+        )
+        quotes("100", "50.5")
+        for run in runs:
+            seed_run(run)
 
         simulated += timedelta(milliseconds=10)
         for run in runs:
@@ -1160,11 +1163,11 @@ def test_mixed_clock_order_preserves_checkpoint_and_fences_pending_refresh_pg17(
                             ).fetchone(),
                         )
 
-                def observed_poll(label, **kwargs):
+                def observed_poll(label, *, run=clock_first, **kwargs):
                     if not txn_lifetimes:
-                        return evaluate(clock_first)
+                        return evaluate(run)
                     return measure_market_poll(
-                        monkeypatch, reader, writer, lambda: evaluate(clock_first), label, **kwargs
+                        monkeypatch, reader, writer, lambda: evaluate(run), label, **kwargs
                     )
 
                 dispatch_before = market_dispatch_state()
@@ -1182,7 +1185,7 @@ def test_mixed_clock_order_preserves_checkpoint_and_fences_pending_refresh_pg17(
                 request = f"mixed-event-{recross_id}"
                 with monkeypatch.context() as recross:
                     recross.setattr(mixed_cli, "uuid4", lambda: recross_id)
-                    assert observed_poll("ready_no_pending") == "evaluated"
+                    assert observed_poll("ready_no_pending", tail=(12, 14)) == "evaluated"
                 recross_rows = rows(clock_first)
                 assert len(recross_rows) == 15 and recross_rows[:14] == finished
                 req, raw, digest, result_hash = recross_rows[-1]
@@ -1234,7 +1237,7 @@ def test_mixed_clock_order_preserves_checkpoint_and_fences_pending_refresh_pg17(
                     duplicate.setattr(mixed_cli, "uuid4", lambda: recross_id)
                     assert evaluate(clock_first) == "evaluated"
                 # A different UUID at the same cut does not dispatch the pending generation.
-                assert observed_poll("same_cut_idle") == "idle"
+                assert observed_poll("same_cut_idle", tail=(12, 15)) == "idle"
                 with psycopg.connect(dry) as c:
                     gen = refresh.pending(c, clock_first)
                     assert gen and (gen.parent_ordinal, gen.frame_hash, gen.epoch) == (
@@ -1269,7 +1272,12 @@ def test_mixed_clock_order_preserves_checkpoint_and_fences_pending_refresh_pg17(
                 if txn_lifetimes:
                     with monkeypatch.context() as abort:
                         abort.setattr(mixed_cli, "uuid4", lambda: terminal_id)
-                        assert observed_poll("cadence_rollback", cadence=True, abort=True) is None
+                        assert (
+                            observed_poll(
+                                "cadence_rollback", tail=(12, 15), cadence=True, abort=True
+                            )
+                            is None
+                        )
                     assert rows(clock_first) == recross_rows and anchor(clock_first, 16) == later12
                     assert market_dispatch_state() == dispatch_before and witnesses(gen) == []
                     with psycopg.connect(dry) as c:
@@ -1281,7 +1289,9 @@ def test_mixed_clock_order_preserves_checkpoint_and_fences_pending_refresh_pg17(
 
                 with monkeypatch.context() as followup:
                     followup.setattr(mixed_cli, "uuid4", lambda: terminal_id)
-                    assert observed_poll("cadence_commit", cadence=True) == "evaluated"
+                    assert (
+                        observed_poll("cadence_commit", tail=(12, 15), cadence=True) == "evaluated"
+                    )
                 closed = rows(clock_first)
                 assert len(closed) == 16 and closed[:15] == recross_rows
                 req, raw, frame_hash, result_hash = closed[-1]
@@ -2326,6 +2336,128 @@ def test_mixed_clock_order_preserves_checkpoint_and_fences_pending_refresh_pg17(
                                 (queued4.generation, key) for key in fresh_keys
                             }
                             assert set(outcomes(c)) == earlier_outcomes | {last_outcome}
+                elif txn_lifetimes:
+                    # Same pinned graph, worker roles and stored rolling cadence;
+                    # do not reopen the closed checkpointed run to make it shallow.
+                    shallow = "mixed-profile-shallow"
+                    scoped.add(shallow)
+                    seed_run(shallow)
+                    simulated += timedelta(milliseconds=10)
+                    assert task(shallow) == "clocked"
+                    quotes("100", "50.5", advance=pace)
+                    assert evaluate(shallow) == "evaluated"
+                    thin_prefix = rows(shallow)
+                    assert len(thin_prefix) == 3 and anchor(shallow, 3) is None
+                    with psycopg.connect(dry) as c:
+                        assert refresh.pending(c, shallow) is None
+
+                    quotes("106", "50.5", advance=pace)
+                    assert (
+                        observed_poll(
+                            "shallow_ready_no_pending", run=shallow, tail=(0, 3), anchors=()
+                        )
+                        == "evaluated"
+                    )
+                    thin_parent = rows(shallow)
+                    first_seal = anchor(shallow, 4)
+                    assert len(thin_parent) == 4 and thin_parent[:3] == thin_prefix
+                    assert first_seal and first_seal[0].frame_hash == thin_parent[-1][2]
+                    assert first_seal[0].ordinal == 4 and first_seal[0].previous_ordinal == 0
+                    thin_ready = sequence.Frame.model_validate(thin_parent[-1][1])
+                    thin_expiry = (
+                        first_seal[0].state.control.children["due-child"].memory["short"].expires
+                    )
+                    assert thin_ready.reason == "ready" and thin_expiry is not None
+                    with psycopg.connect(dry) as c:
+                        thin_generation = refresh.pending(c, shallow)
+                        assert thin_generation and (
+                            thin_generation.parent_ordinal,
+                            thin_generation.frame_hash,
+                            thin_generation.targets,
+                        ) == (4, first_seal[0].frame_hash, (scalar,))
+                        assert mixed_readiness.clock_recent(c, shallow, store.db_now(c))
+                        (thin_keys,) = c.execute(
+                            "SELECT array_agg(trigger_key ORDER BY trigger_key) "
+                            "FROM workflow.committed_mixed_refresh_hits "
+                            "WHERE run_id=%s AND generation=%s",
+                            (shallow, thin_generation.generation),
+                        ).fetchone()
+                        assert thin_keys and thin_generation.generation == canonical_sha256(
+                            [
+                                "mixed-refresh-v1",
+                                shallow,
+                                thin_generation.epoch,
+                                thin_generation.frame_hash,
+                                thin_keys,
+                                [scalar],
+                            ]
+                        )
+                        assert thin_generation.generation not in {
+                            fresh.generation,
+                            queued.generation,
+                            gen.generation,
+                        }
+                    # Scoped replay at max #4 reads only anchors <=#3, so both
+                    # measurements truly reconstruct the same unanchored prefix.
+                    assert (
+                        observed_poll("shallow_same_cut_idle", run=shallow, tail=(0, 4), anchors=())
+                        == "idle"
+                    )
+                    assert rows(shallow) == thin_parent
+                    assert market_dispatch_state() == dispatch_final
+
+                    simulated += timedelta(milliseconds=10)
+                    assert thin_ready.as_of < simulated < thin_expiry
+                    thin_id = UUID("00000000-0000-0000-0000-000000000117")
+                    with monkeypatch.context() as shallow_followup:
+                        shallow_followup.setattr(mixed_cli, "uuid4", lambda: thin_id)
+                        assert (
+                            observed_poll(
+                                "shallow_cadence_commit",
+                                run=shallow,
+                                tail=(0, 4),
+                                anchors=(),
+                                cadence=True,
+                            )
+                            == "evaluated"
+                        )
+                    thin_closed = rows(shallow)
+                    assert len(thin_closed) == 5 and thin_closed[:4] == thin_parent
+                    thin_req, thin_raw, thin_frame, thin_result = thin_closed[-1]
+                    assert thin_req == f"mixed-event-{thin_id}"
+                    thin_end = sequence.Frame.model_validate(thin_raw)
+                    assert thin_end.reason == "ready" and not thin_end.discontinuity
+                    assert thin_end.refresh_generation == thin_generation.generation
+                    assert thin_end.witness_selection is None and not thin_end.collection_origins
+                    assert sequence.original_vector(thin_end) == sequence.original_vector(
+                        thin_ready
+                    )
+                    thin_read = audit(shallow, thin_req)
+                    assert thin_read and thin_read.ordinal == 5 and thin_read.source_quality_ok
+                    assert not thin_read.execution_allowed and not thin_read.action_decisions
+                    assert (thin_read.frame_hash, thin_read.result_hash) == (
+                        thin_frame,
+                        thin_result,
+                    )
+                    thin_admission = canonical_sha256(
+                        ["mixed-refresh-admission-v1", thin_generation.generation, scalar]
+                    )
+                    dispatched = market_dispatch_state()
+                    assert dispatched[1:] == dispatch_final[1:]
+                    assert [r for r in dispatched[0] if r[0] != thin_admission] == dispatch_final[0]
+                    (thin_receipt,) = [r[1] for r in dispatched[0] if r[0] == thin_admission]
+                    assert thin_receipt == admitted
+                    with psycopg.connect(dry) as c:
+                        assert refresh.pending(c, shallow) is None
+                        assert c.execute(
+                            "SELECT generation,status,reason,ordinal "
+                            "FROM workflow.committed_mixed_refresh_outcomes WHERE run_id=%s",
+                            (shallow,),
+                        ).fetchall() == [
+                            (thin_generation.generation, "applied", "one_followup_evaluation", 5)
+                        ]
+                    assert anchor(shallow, 5) == first_seal and rows(clock_first) == closed
+                    assert anchor(clock_first, 16) == sealed16
                 elif scenario == "checkpoint_seal":
                     # Independent authorized HTTP checks at #16.
                     def poll_rows():
@@ -2434,9 +2566,15 @@ def test_mixed_clock_order_preserves_checkpoint_and_fences_pending_refresh_pg17(
             ).fetchone() == (0,)
             assert c.execute(
                 "SELECT count(*) FROM workflow.committed_mixed_refresh"
-            ).fetchone() == (1 + int(scenario == "due") + 2 * int(seals) + int(recross_checkpoint),)
+            ).fetchone() == (
+                1
+                + int(scenario == "due")
+                + 2 * int(seals)
+                + int(recross_checkpoint)
+                + int(txn_lifetimes),
+            )
         with psycopg.connect(writer) as c:
             assert c.execute("SELECT count(*) FROM ops.workflow_refresh_admissions").fetchone() == (
-                int(renewed) + 2 * int(seals),
+                int(renewed) + 2 * int(seals) + int(txn_lifetimes),
             )
             assert c.execute("SELECT count(*) FROM ops.jobs").fetchone() == (int(renewed),)

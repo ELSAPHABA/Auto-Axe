@@ -19,7 +19,9 @@ class ProbeAbort(RuntimeError):
     """Fail after a real provisional ordinary result, before writer commit."""
 
 
-def measure_market_poll(monkeypatch, reader, writer, poll, label, *, cadence=False, abort=False):
+def measure_market_poll(
+    monkeypatch, reader, writer, poll, label, *, tail, anchors=(12, 8), cadence=False, abort=False
+):
     """Observe actual scoped driver operations without adding SQL or timing limits."""
     events = []
     opened = {}
@@ -27,6 +29,11 @@ def measure_market_poll(monkeypatch, reader, writer, poll, label, *, cadence=Fal
     ends = []
     receipts = []
     receipt_inserts = []
+    active_restores = []
+    restored_ordinals = []
+    built_ordinals = []
+    history_spans = []
+    work = {}
     lanes = {reader: "reader", writer: "writer"}
     native_connect = psycopg.connect
 
@@ -44,11 +51,30 @@ def measure_market_poll(monkeypatch, reader, writer, poll, label, *, cadence=Fal
         else:
             mark(name + ".end")
 
+    def measure_work(name, fn, *args, **kwargs):
+        # The reader's execute bounds can overlap resolve/proof bounds.
+        stage = "after_admit" if receipts else "before_or_without_admit"
+        location = "inside_restore" if active_restores else "outside_restore"
+        key = (stage, location, name)
+        began = perf_counter_ns()
+        try:
+            return fn(*args, **kwargs)
+        finally:
+            calls, ns = work.get(key, (0, 0))
+            work[key] = (calls + 1, ns + perf_counter_ns() - began)
+
     class MeasuredConnection(psycopg.Connection):
         def execute(self, query, *args, **kwargs):
+            original = super().execute
+            if self.lane == "reader":
+
+                def execute(query, *args, **kwargs):
+                    return measure_work("reader_execute", original, query, *args, **kwargs)
+            else:
+                execute = original
             if self.info.transaction_status == TransactionStatus.IDLE:
                 with phase(self.lane + ".first_sql"):
-                    cursor = super().execute(query, *args, **kwargs)
+                    cursor = execute(query, *args, **kwargs)
                 starts.append((self.lane, self.info.transaction_status.name))
                 return cursor
             if (
@@ -57,10 +83,10 @@ def measure_market_poll(monkeypatch, reader, writer, poll, label, *, cadence=Fal
                 and query.startswith("INSERT INTO ops.workflow_refresh_admissions(")
             ):
                 with phase("receipt_insert"):
-                    cursor = super().execute(query, *args, **kwargs)
+                    cursor = execute(query, *args, **kwargs)
                 receipt_inserts.append(cursor.rowcount)
                 return cursor
-            return super().execute(query, *args, **kwargs)
+            return execute(query, *args, **kwargs)
 
         def finish(self, action, operation):
             before = self.info.transaction_status.name
@@ -88,6 +114,43 @@ def measure_market_poll(monkeypatch, reader, writer, poll, label, *, cadence=Fal
     native_dispatch = cli.dispatch_connection
     native_admit = refresh.dispatch.admit
     native_ordinary = sequence.replay_ordinary
+    native_restore = sequence.restore_anchor
+    native_build = sequence.build_anchor
+    native_history = sequence.history_rows
+    native_proof = sequence.resolve_clock_ttl_proof
+
+    def restore(mode, market, payload, anchor, *args, **kwargs):
+        restored_ordinals.append(anchor.ordinal)
+        active_restores.append(anchor.ordinal)
+        try:
+            with phase("restore"):
+                return native_restore(mode, market, payload, anchor, *args, **kwargs)
+        finally:
+            active_restores.pop()
+
+    def build(payload, state, pool, frame, *args, **kwargs):
+        built_ordinals.append(frame.ordinal)
+        with phase("build_anchor"):
+            return native_build(payload, state, pool, frame, *args, **kwargs)
+
+    def history(mode, run, start, end, **kwargs):
+        began = perf_counter_ns()
+        rows = native_history(mode, run, start, end, **kwargs)
+        history_spans.append(
+            (
+                start,
+                end,
+                len(rows),
+                bool(active_restores),
+                round((perf_counter_ns() - began) / 1e6, 3),
+            )
+        )
+        return rows
+
+    def resolve_proof(market, payload, frame, *args, **kwargs):
+        if frame.clock_ttl_proof is None:
+            return native_proof(market, payload, frame, *args, **kwargs)
+        return measure_work("clock_proof", native_proof, market, payload, frame, *args, **kwargs)
 
     @contextmanager
     def dispatch_connection(*args, **kwargs):
@@ -119,6 +182,12 @@ def measure_market_poll(monkeypatch, reader, writer, poll, label, *, cadence=Fal
 
         return wrapped
 
+    def observe_work(fn, name):
+        def wrapped(*args, **kwargs):
+            return measure_work(name, fn, *args, **kwargs)
+
+        return wrapped
+
     status = None
     mark("poll.begin")
     try:
@@ -127,7 +196,22 @@ def measure_market_poll(monkeypatch, reader, writer, poll, label, *, cadence=Fal
             patch.setattr(cli, "dispatch_connection", dispatch_connection)
             patch.setattr(sequence, "replay", observe(sequence.replay, "replay"))
             patch.setattr(ingress, "market_snapshot", observe(ingress.market_snapshot, "snapshot"))
-            patch.setattr(sequence, "restore_anchor", observe(sequence.restore_anchor, "restore"))
+            patch.setattr(sequence, "restore_anchor", restore)
+            patch.setattr(sequence, "build_anchor", build)
+            patch.setattr(sequence, "history_rows", history)
+            patch.setattr(
+                sequence,
+                "recover_anchor_projection",
+                observe(sequence.recover_anchor_projection, "projection"),
+            )
+            patch.setattr(sequence, "resolve", observe_work(sequence.resolve, "frame_resolve"))
+            patch.setattr(
+                sequence, "scalar_value", observe_work(sequence.scalar_value, "scalar_receipt")
+            )
+            patch.setattr(
+                sequence.groups, "resolve", observe_work(sequence.groups.resolve, "group_receipt")
+            )
+            patch.setattr(sequence, "resolve_clock_ttl_proof", resolve_proof)
             patch.setattr(refresh, "progress", observe(refresh.progress, "progress"))
             patch.setattr(refresh.dispatch, "admit", admit)
             patch.setattr(sequence, "replay_ordinary", ordinary)
@@ -147,6 +231,13 @@ def measure_market_poll(monkeypatch, reader, writer, poll, label, *, cadence=Fal
                     "ends": ends,
                     "admissions": receipts,
                     "receipt_inserts": receipt_inserts,
+                    "restore_ordinals": restored_ordinals,
+                    "build_ordinals": built_ordinals,
+                    "history_spans": history_spans,
+                    "inclusive_work_ms": {
+                        ".".join(key): [count, round(ns / 1e6, 3)]
+                        for key, (count, ns) in sorted(work.items())
+                    },
                 },
                 separators=(",", ":"),
             )
@@ -170,13 +261,16 @@ def measure_market_poll(monkeypatch, reader, writer, poll, label, *, cadence=Fal
         "reader.first_sql.end",
         "snapshot.end",
         "ordinary.begin",
-        "restore.begin",
-        "restore.end",
         "ordinary.end",
         "replay." + outcome,
         "reader." + finish + ".begin",
         "reader." + finish + ".end",
     )
+    assert tuple(restored_ordinals) == anchors
+    if anchors:
+        ordered("ordinary.begin", "restore.begin", "restore.end", "ordinary.end")
+    start, end = tail
+    assert (start, end, end - start, False) in [span[:4] for span in history_spans]
     assert all(conn.closed for conn in opened.values())
     assert starts == [(lane, "INTRANS") for lane in opened]
     assert ends == [
@@ -199,8 +293,10 @@ def measure_market_poll(monkeypatch, reader, writer, poll, label, *, cadence=Fal
     if cadence:
         assert "writer" in opened and receipts == [("cadence", False)]
         assert receipt_inserts == [1]
+        if anchors:
+            ordered("restore.end", "progress.begin")
+        ordered("writer.settings_ready", "admit.begin")
         ordered(
-            "restore.end",
             "progress.begin",
             "admit.begin",
             "receipt_insert.begin",
