@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useReducer, useRef, useState } from "react";
 import {
   Background,
   Controls,
@@ -46,6 +46,7 @@ import {
   IntradayGroupMarketPreview,
 } from "./strategy-group-market";
 import { ServerDrafts } from "./strategy-drafts";
+import { WorkflowValidation } from "./strategy-validation";
 import { edgeStatus, sameDefinition } from "./strategy-paths";
 import { NodeSettings } from "./strategy-node-settings";
 import { GroupPolicyEditor, policyIssue } from "./strategy-group-policy";
@@ -1009,7 +1010,11 @@ function initialGraph(template?: WorkflowTemplate): Graph {
 }
 
 export function WorkflowsPage() {
-  const [draft, setDraft] = useState<Graph>(initialGraph);
+  const [draft, setAppliedDraft] = useState<Graph>(initialGraph);
+  const [validationRevision, invalidateValidation] = useReducer(
+    (n: number) => n + 1,
+    0,
+  );
   const [saved, setSaved] = useState<GraphRecord | null>(null);
   const [templateId, setTemplateId] = useState("");
   const template = workflowTemplates.find((row) => row.id === templateId);
@@ -1126,6 +1131,11 @@ export function WorkflowsPage() {
     } finally {
       setBusy(false);
     }
+  }
+  function setDraft(next: Graph) {
+    setAppliedDraft(next);
+    // Undo may restore an old graph object, but not its earlier validation.
+    invalidateValidation();
   }
   function edit(next: Graph) {
     setPast((p) => [...p.slice(-49), draft]);
@@ -1750,6 +1760,17 @@ export function WorkflowsPage() {
           >
             Workflow 복제
           </button>
+          <WorkflowValidation
+            key={JSON.stringify([
+              validationRevision,
+              selectedIds,
+              draftBase,
+              registeredDraft?.draft_id,
+              registeredDraft?.revision,
+            ])}
+            disabled={busy}
+            definition={draft}
+          />
           <button
             disabled={busy}
             onClick={() =>
@@ -1912,7 +1933,10 @@ export function WorkflowsPage() {
                   draft.nodes.find((n) => n.node_id === selected)!.node_type
                 }
                 value={config}
-                onChange={setConfig}
+                onChange={(value) => {
+                  setConfig(value);
+                  invalidateValidation();
+                }}
                 onApply={(value) => {
                   try {
                     if (selected) edit(replaceConfig(draft, selected, value));
@@ -1928,7 +1952,10 @@ export function WorkflowsPage() {
               <textarea
                 rows={6}
                 value={risk}
-                onChange={(e) => setRisk(e.target.value)}
+                onChange={(e) => {
+                  setRisk(e.target.value);
+                  invalidateValidation();
+                }}
               />
             </label>
             <button
@@ -1952,6 +1979,7 @@ export function WorkflowsPage() {
             onChange={(e) => {
               setJson(e.target.value);
               setMigration(null);
+              invalidateValidation();
             }}
           />
         </label>

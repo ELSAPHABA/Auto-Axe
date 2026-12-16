@@ -17,6 +17,7 @@ const {
   statefulEditor,
   templateAcceptance,
   alignmentAcceptance,
+  validationAcceptance,
 } = JSON.parse(readFileSync(0, "utf8"));
 if (!/^https:\/\/127\.0\.0\.1:\d+$/.test(origin))
   throw Error("fixture origin required");
@@ -45,7 +46,90 @@ try {
       ? route.continue()
       : route.abort(),
   );
-  if (alignmentAcceptance) {
+  if (validationAcceptance) {
+    const { registered } = validationAcceptance;
+    const validationUrl = origin + "/api/v1/strategy/workflows/validate";
+    const posts = [];
+    const writes = [];
+    page.on("request", (r) => {
+      if (r.url() === validationUrl && r.method() === "POST") {
+        posts.push(r.postDataJSON());
+      } else if (
+        r.url().startsWith(origin + "/api/") &&
+        !["GET", "HEAD"].includes(r.method())
+      ) {
+        writes.push(r.method());
+      }
+    });
+    await page.setViewportSize({ width: 1440, height: 1100 });
+    await page.goto(origin + "/workflows");
+    const registry = page.getByRole("region", { name: "서버 초안 및 참조" });
+    await registry.getByRole("button", { name: "서버 초안 조회" }).click();
+    await registry
+      .getByRole("button", { name: "초안 열기", exact: true })
+      .click();
+    const binding = page.getByText(
+      "등록 초안 " + registered.draft_id + " · r1 · 실행 불허",
+      { exact: true },
+    );
+    await expect(binding).toBeVisible();
+    const json = page.getByLabel("Workflow JSON 가져오기 / 내보내기");
+    async function exportGraph() {
+      await page
+        .getByRole("button", { name: "JSON 내보내기", exact: true })
+        .click();
+      return JSON.parse(await json.inputValue());
+    }
+    const validate = page.getByRole("button", { name: "검증", exact: true });
+    const good = page.getByText(/그래프 구조 검증 통과/);
+    const arity = page.getByText(/필수 입력 연결 수를 확인하세요/);
+    const codes = [];
+    async function check(wanted, graph) {
+      const pending = page.waitForResponse(
+        (r) => r.url() === validationUrl && r.request().method() === "POST",
+      );
+      await validate.click();
+      const response = await pending;
+      expect(response.status()).toBe(200);
+      expect(response.headers()["cache-control"]).toBe("no-store");
+      expect(await response.json()).toEqual({ code: wanted });
+      codes.push(wanted);
+      expect(posts).toHaveLength(codes.length);
+      expect(posts.at(-1)).toEqual({ definition: graph });
+      await expect(wanted === "valid" ? good : arity).toBeVisible();
+      expect(await exportGraph()).toEqual(graph);
+      await expect(binding).toBeVisible();
+    }
+
+    const initial = await exportGraph();
+    expect(initial).toEqual(registered.definition);
+    expect(posts).toEqual([]);
+    await expect(validate).toBeVisible();
+    await check("valid", initial);
+    await page
+      .getByLabel("노드 종류", { exact: true })
+      .selectOption("condition_result");
+    await page.getByRole("button", { name: "노드 추가", exact: true }).click();
+    await expect(good).toHaveCount(0);
+    expect(posts).toHaveLength(1);
+    const incomplete = await exportGraph();
+    expect(incomplete.nodes).toHaveLength(initial.nodes.length + 1);
+    expect(incomplete.nodes.at(-1).node_type).toBe("condition_result");
+    expect(incomplete.edges).toEqual(initial.edges);
+    await check("invalid_input_arity", incomplete);
+    await page.getByRole("button", { name: "실행 취소", exact: true }).click();
+    await expect(arity).toHaveCount(0);
+    expect(await exportGraph()).toEqual(initial);
+    expect(posts).toHaveLength(2);
+    await check("valid", initial);
+    expect(writes).toEqual([]);
+    console.log(
+      JSON.stringify({
+        result: "Real browser structural validation remained read-only",
+        codes,
+      }),
+    );
+  } else if (alignmentAcceptance) {
     const { registered, saved, runId } = alignmentAcceptance;
     const apiWrites = [];
     page.on("request", (request) => {

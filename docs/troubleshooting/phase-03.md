@@ -658,3 +658,9 @@
 - The predecessor could snap drags but did not expose either alignment control. Both routed and actual signed prior builds reached a selected saved graph before the existing button assertion failed. No Windows application fault was identified.
 - The geometry-only fix uses selected min x/y, including normal canvas fallback when no position is stored, not the grid or any unselected coordinate. While busy or dragging, for fewer than two, or for invalid or already aligned input, the request does not consume undo history. Alignment does not distribute spacing; two axes can cause overlapping nodes.
 - Actual signed owner and registered draft checks confirmed reopened original positions, unchanged canonical approval hash and no write/activation. See [Session 129](../../.ai-context/phases/phase-03/2026-12-17-129.md).
+
+## TS-03-130 — Validate the applied draft without saving
+
+- Both predecessor browsers exported an ordinary unfinished draft but had no separate Validate button. The canonical graph's existing input arity error was already produced on save; this release reuses that rule outside persistence and returns only a fixed code.
+- The structural result does not certify references, version/save conflicts or execution. Treat auth/network or malformed responses as unavailable (never raw data or a stale “valid” badge). Editing, undo or another selected draft clears the old result; click again to verify the current draft.
+- A test-only Testing Library matcher option was replaced with an anchored name regex after TypeScript rejected it. Canonical/signed/routed behavior and deadlines were unchanged. See [Session 130](../../.ai-context/phases/phase-03/2026-12-17-130.md).

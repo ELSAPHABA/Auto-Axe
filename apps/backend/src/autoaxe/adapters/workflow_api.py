@@ -20,7 +20,7 @@ from fastapi import (
     Response,
 )
 from fastapi.responses import StreamingResponse
-from pydantic import Field
+from pydantic import Field, ValidationError
 
 from autoaxe.adapters import workflow_stream as stream
 from autoaxe.adapters.workflow_migration import DraftMigration, MigratedDraft, migrate_draft
@@ -38,6 +38,7 @@ from autoaxe.domain.stock_groups import (
     aggregate,
 )
 from autoaxe.domain.workflow_core import (
+    INPUT_ARITY_ERROR,
     Evaluation,
     EvaluationResult,
     Graph,
@@ -89,6 +90,14 @@ class GroupSave(Model):
 class GraphSave(Model):
     expected_version: Expected
     definition: Graph
+
+
+class WorkflowValidationInput(Model):
+    definition: dict[str, Any]
+
+
+class WorkflowValidationResult(Model):
+    code: Literal["valid", "invalid_input_arity", "invalid_graph"]
 
 
 class DraftSave(Model):
@@ -550,6 +559,36 @@ def close_workflow_draft(
     ):
         drafts.close(conn, grant.subject_ref, draft_id, expected_revision)
     return Response(status_code=204)
+
+
+@router.post("/workflows/validate", operation_id="validateWorkflowDraft", dependencies=[BodyCheck])
+def validate_workflow_draft(
+    body: WorkflowValidationInput,
+    request: Request,
+    sid: Sid = None,
+    cookie: CsrfCookie = None,
+    header: CsrfHeader = None,
+) -> WorkflowValidationResult:
+    """Check the submitted shape only, without resolving references or approving a run."""
+    with authority(
+        sid, "workflows:write", csrf(request, cookie, header), {"strategy_editor"}, touch=False
+    ) as (_, grant):
+        if not is_configured_owner(grant.subject_ref) or "workflows:read" not in grant.scopes:
+            raise PermissionError("private workflow validation denied")
+        try:
+            Graph.model_validate(body.definition)
+        except ValidationError as exc:
+            for error in exc.errors(include_input=False, include_url=False):
+                cause = error.get("ctx", {}).get("error")
+                if (
+                    error["loc"] == ()
+                    and error["type"] == "value_error"
+                    and isinstance(cause, ValueError)
+                    and cause.args == (INPUT_ARITY_ERROR,)
+                ):
+                    return WorkflowValidationResult(code="invalid_input_arity")
+            return WorkflowValidationResult(code="invalid_graph")
+        return WorkflowValidationResult(code="valid")
 
 
 @router.get("/workflows/{workflow_id}", operation_id="getWorkflow")

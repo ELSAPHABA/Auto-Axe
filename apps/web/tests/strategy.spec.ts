@@ -281,6 +281,139 @@ test("built-in workflow templates replace only the confirmed local draft", async
   expect(mutations).toEqual([]);
 });
 
+test("workflow validation is explicit, structural and bound to the current applied draft", async ({
+  page,
+}) => {
+  const bodies: { definition: Graph }[] = [];
+  const tokens: (string | undefined)[] = [];
+  const unexpected: string[] = [];
+  const endpoint = "/api/v1/strategy/workflows/validate";
+  const raw = "RAW VALIDATION TEXT MUST NOT RENDER";
+  let resume!: () => void;
+  const blocked = new Promise<void>((resolve) => {
+    resume = resolve;
+  });
+  await page.addInitScript(() => {
+    Object.defineProperty(document, "cookie", {
+      configurable: true,
+      get: () => "__Host-autoaxe-csrf=fixture-test",
+    });
+    Object.defineProperty(window, "EventSource", { value: undefined });
+  });
+  await page.route("**/api/v1/auth/session", (route) =>
+    route.fulfill({ status: 401, json: {} }),
+  );
+  await page.route("**/api/v1/strategy/**", async (route) => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    if (request.method() === "GET")
+      return route.fulfill({ json: { data: [], next_cursor: null } });
+    if (request.method() !== "POST" || path !== endpoint) {
+      unexpected.push(request.method() + " " + path);
+      return route.fulfill({ status: 409, json: {} });
+    }
+    bodies.push(request.postDataJSON() as { definition: Graph });
+    tokens.push(request.headers()["x-csrf-token"]);
+    const step = bodies.length;
+    if (step === 2) await blocked;
+    return route.fulfill({
+      json: {
+        code: step === 1 ? "invalid_input_arity" : step === 4 ? raw : "valid",
+      },
+    });
+  });
+  await page.goto("/workflows");
+  const nodes = page.locator(".react-flow__node");
+  await expect(nodes).toHaveCount(2);
+  await page.getByLabel("노드 종류").selectOption("condition_result");
+  await page.getByRole("button", { name: "노드 추가", exact: true }).click();
+  await expect(nodes).toHaveCount(3);
+  async function exported(): Promise<Graph> {
+    await page
+      .getByRole("button", { name: "JSON 내보내기", exact: true })
+      .click();
+    const json = page.getByLabel("Workflow JSON 가져오기 / 내보내기");
+    return JSON.parse(await json.inputValue()) as Graph;
+  }
+  const withExtra = await exported();
+  expect(withExtra.nodes.at(-1)?.node_type).toBe("condition_result");
+  expect(
+    withExtra.edges.some(
+      (e) => e.target_node_id === withExtra.nodes.at(-1)?.node_id,
+    ),
+  ).toBe(false);
+  const verify = page.getByRole("button", { name: "검증", exact: true });
+  await expect(verify).toBeVisible();
+  const arity = page.getByText(/필수 입력 연결 수를 확인하세요/);
+  const passed = page.getByText(/그래프 구조 검증 통과/);
+  const unavailable = page.getByText(/그래프 검증을 완료하지 못했습니다/);
+  const start = page.getByRole("button", {
+    name: "합성 실행 시작",
+    exact: true,
+  });
+  const save = page.getByRole("button", { name: "버전 저장", exact: true });
+  await page
+    .getByLabel("위험 정책 JSON")
+    .fill('{"unapplied":"must not leave the editor"}');
+  expect(bodies).toEqual([]);
+  await verify.click();
+  await expect(arity).toBeVisible();
+  expect(bodies).toEqual([{ definition: withExtra }]);
+  expect(await exported()).toEqual(withExtra);
+  await expect(save).toBeEnabled();
+  await expect(start).toBeDisabled();
+
+  await nodes.last().click();
+  await page.getByRole("button", { name: "노드 삭제", exact: true }).click();
+  await expect(nodes).toHaveCount(2);
+  await expect(arity).toHaveCount(0);
+  const corrected = await exported();
+  expect(bodies).toHaveLength(1);
+
+  const delayed = page.waitForResponse(
+    (r) => r.request().method() === "POST" && r.url().endsWith(endpoint),
+  );
+  await verify.click();
+  await expect(verify).toBeDisabled();
+  await expect(page.getByText(/그래프 구조 검증 중/)).toBeVisible();
+  await page.getByLabel("Workflow 이름").fill("검증 도중 수정");
+  await page.getByRole("button", { name: "실행 취소", exact: true }).click();
+  expect(await exported()).toEqual(corrected);
+  resume();
+  await (await delayed).finished();
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) => requestAnimationFrame(() => resolve())),
+  );
+  await expect(passed).toHaveCount(0);
+  expect(bodies).toEqual([
+    { definition: withExtra },
+    { definition: corrected },
+  ]);
+
+  await verify.click();
+  await expect(passed).toBeVisible();
+  await expect(start).toBeDisabled();
+  await nodes.first().click();
+  await expect(passed).toHaveCount(0);
+  expect(bodies).toHaveLength(3);
+
+  await verify.click();
+  await expect(unavailable).toBeVisible();
+  await expect(page.getByText(raw, { exact: false })).toHaveCount(0);
+  await expect(passed).toHaveCount(0);
+  await page.getByRole("button", { name: "새 Workflow", exact: true }).click();
+  await expect(unavailable).toHaveCount(0);
+  expect(bodies).toEqual([
+    { definition: withExtra },
+    { definition: corrected },
+    { definition: corrected },
+    { definition: corrected },
+  ]);
+  expect(tokens).toEqual(Array.from({ length: 4 }, () => "fixture-test"));
+  expect(unexpected).toEqual([]);
+});
+
 test("latch expiry settings are exclusive and survive export and undo", async ({
   page,
 }) => {

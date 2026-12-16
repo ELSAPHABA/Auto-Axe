@@ -43,6 +43,7 @@ from autoaxe.domain.workflow_calendar import (
 
 Hash = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
 PositiveSeconds = Annotated[int, Field(strict=True, ge=1, le=86400)]
+INPUT_ARITY_ERROR = "invalid input arity"
 
 
 class Truth(StrEnum):
@@ -480,7 +481,7 @@ class Graph(Model):
             else:
                 valid = count == 1
             if not valid:
-                raise ValueError("invalid input arity")
+                raise ValueError(INPUT_ARITY_ERROR)
         self.order()
         # Independent Stop paths cannot be branch-gated or action-dependent.
         for node in self.nodes:

@@ -916,6 +916,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/strategy/workflows/validate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Validate Workflow Draft
+         * @description Check the submitted shape only, without resolving references or approving a run.
+         */
+        post: operations["validateWorkflowDraft"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/strategy/workflows/{workflow_id}": {
         parameters: {
             query?: never;
@@ -5118,6 +5138,21 @@ export interface components {
              */
             node_type: "workflow_condition";
         };
+        /** WorkflowValidationInput */
+        WorkflowValidationInput: {
+            /** Definition */
+            definition: {
+                [key: string]: unknown;
+            };
+        };
+        /** WorkflowValidationResult */
+        WorkflowValidationResult: {
+            /**
+             * Code
+             * @enum {string}
+             */
+            code: "valid" | "invalid_input_arity" | "invalid_graph";
+        };
     };
     responses: never;
     parameters: never;
@@ -7510,6 +7545,44 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["GraphPage"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    validateWorkflowDraft: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-CSRF-Token"?: string | null;
+            };
+            path?: never;
+            cookie?: {
+                "__Host-autoaxe-sid"?: string | null;
+                "__Host-autoaxe-csrf"?: string | null;
+            };
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WorkflowValidationInput"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkflowValidationResult"];
                 };
             };
             /** @description Validation Error */

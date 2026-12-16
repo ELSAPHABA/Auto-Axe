@@ -22,11 +22,12 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
+from fastapi.testclient import TestClient
 from psycopg import sql
 from starlette.responses import FileResponse
 from starlette.staticfiles import StaticFiles
 from test_workflow_core import child_graph, edge, node
-from test_workflow_db import IMAGE, ISSUER, OWNER, SCOPES
+from test_workflow_db import IMAGE, ISSUER, OTHER, OWNER, SCOPES
 from test_workflow_group_sequence import pinned_graph
 from test_workflow_intraday_market import NOW, REFERENCE, group
 from test_workflow_market_ingress import market_graph
@@ -39,6 +40,7 @@ from autoaxe.domain.market import Candidate
 from autoaxe.domain.stock_groups import GroupPolicy
 from autoaxe.domain.workflow_core import Graph
 from autoaxe.entrypoints.api import create_app
+from autoaxe.entrypoints.auth import CSRF_COOKIE, SESSION_COOKIE
 from autoaxe.entrypoints.workflow_market_ingress_cli import run_once
 from autoaxe.entrypoints.workflow_mixed_clock_cli import run_once as mixed_once
 from autoaxe.infrastructure import workflow_drafts as drafts
@@ -170,7 +172,53 @@ def assert_retained_history_browser(monkeypatch, tmp_path, *, app, dry, reader, 
             assert f"Real browser archived {lane} monitor passed" in result.stdout
 
 
-def run_local_workflow_browser(monkeypatch, tmp_path, *, alignment):
+def assert_structural_validation_access(monkeypatch, *, app, origin, graph, owner, other, limited):
+    definition = graph.model_dump(mode="json")
+    path = "/api/v1/strategy/workflows/validate"
+
+    def session_times():
+        with psycopg.connect(app) as c:
+            return c.execute(
+                "SELECT last_seen_at,idle_expires_at,revoked_at "
+                "FROM identity.web_sessions ORDER BY session_hash"
+            ).fetchall()
+
+    old_times = session_times()
+    with TestClient(create_app(), base_url=origin) as client:
+
+        def post(who, raw, *, csrf_required=True):
+            sid, csrf = who
+            client.cookies.set(SESSION_COOKIE, sid)
+            client.cookies.set(CSRF_COOKIE, csrf)
+            headers = {"Origin": origin}
+            if csrf_required:
+                headers["X-CSRF-Token"] = csrf
+            response = client.post(path, json={"definition": raw}, headers=headers)
+            assert response.headers["Cache-Control"] == "no-store"
+            return response
+
+        result = post(owner, definition)
+        assert result.status_code == 200 and result.json() == {"code": "valid"}
+        incomplete = post(owner, {**definition, "edges": []})
+        assert incomplete.status_code == 200 and incomplete.json() == {
+            "code": "invalid_input_arity"
+        }
+        invalid = post(owner, {**definition, "name": ""})
+        assert invalid.status_code == 200 and invalid.json() == {"code": "invalid_graph"}
+        for response in (
+            post(owner, definition, csrf_required=False),
+            post(other, definition),
+        ):
+            assert response.status_code == 403 and "code" not in response.json()
+        with monkeypatch.context() as missing_scope:
+            missing_scope.setenv("AUTOAXE_OWNER_SUBJECT_REF", OTHER + "-write-only")
+            denied = post(limited, definition)
+            assert denied.status_code == 403 and "code" not in denied.json()
+    # The isolated validation calls (unlike ordinary GET navigation) do not renew sessions.
+    assert session_times() == old_times
+
+
+def run_local_workflow_browser(monkeypatch, tmp_path, *, alignment=False, validation=False):
     root = Path(__file__).resolve().parents[3]
     web = root / "apps/web"
     monkeypatch.setenv("AUTOAXE_DISPOSABLE_DB", "true")
@@ -201,6 +249,14 @@ def run_local_workflow_browser(monkeypatch, tmp_path, *, alignment):
                 "VALUES (%s,'strategy_editor',%s::jsonb)",
                 (OWNER, SCOPES.replace("]", ',"indicators:read"]')),
             )
+        if validation:
+            with psycopg.connect(admin, dbname="autoaxe_app") as c:
+                c.execute(
+                    "INSERT INTO identity.user_grants(subject_ref,role,scopes) "
+                    "VALUES (%s,'strategy_editor',%s::jsonb),"
+                    "(%s,'strategy_editor','[\"workflows:write\"]'::jsonb)",
+                    (OTHER, SCOPES, OTHER + "-write-only"),
+                )
         child = child_graph()
         nested = node(
             "nested",
@@ -233,7 +289,11 @@ def run_local_workflow_browser(monkeypatch, tmp_path, *, alignment):
             store.save_definition(c, OWNER, graph, 0)
             draft = drafts.save(c, OWNER, "existing-template-draft", 0, 1, registered)
             assert draft.revision == 1 and not draft.execution_allowed
-            sid, csrf = create_session(c, OWNER, ISSUER, datetime.now(UTC) + timedelta(hours=1))
+            expires = datetime.now(UTC) + timedelta(hours=1)
+            sid, csrf = create_session(c, OWNER, ISSUER, expires)
+            if validation:
+                other = create_session(c, OTHER, ISSUER, expires)
+                limited = create_session(c, OTHER + "-write-only", ISSUER, expires)
 
         run_id = "existing-alignment-run" if alignment else None
         if run_id:
@@ -305,6 +365,13 @@ def run_local_workflow_browser(monkeypatch, tmp_path, *, alignment):
         assert len(before["control.workflow_draft_child_refs"]) == 1
         assert len(before["workflow.runs"]) == len(before["workflow.stop_audit"]) == int(alignment)
         assert not before["workflow.intents"] and not before["ops.jobs"]
+        acceptance = (
+            "validationAcceptance"
+            if validation
+            else "alignmentAcceptance"
+            if alignment
+            else "templateAcceptance"
+        )
         with fixture_https(monkeypatch, tmp_path, web / "dist") as (origin, spki):
             result = subprocess.run(
                 ["node", "tests/strategy-real.mjs"],
@@ -315,7 +382,7 @@ def run_local_workflow_browser(monkeypatch, tmp_path, *, alignment):
                         "sid": sid,
                         "csrf": csrf,
                         "spki": spki,
-                        ("alignmentAcceptance" if alignment else "templateAcceptance"): {
+                        acceptance: {
                             "registered": draft.model_dump(mode="json"),
                             "saved": graph.model_dump(mode="json"),
                             "runId": run_id,
@@ -330,6 +397,16 @@ def run_local_workflow_browser(monkeypatch, tmp_path, *, alignment):
             )
             assert result.returncode == 0, (result.stderr or "")[:3000]
             data = json.loads(result.stdout)
+            if validation:
+                assert_structural_validation_access(
+                    monkeypatch,
+                    app=app,
+                    origin=origin,
+                    graph=registered,
+                    owner=(sid, csrf),
+                    other=other,
+                    limited=limited,
+                )
         assert state() == before
     return data, graph, registered, child
 
@@ -365,6 +442,18 @@ def test_real_workflow_alignment_remains_local_over_https(monkeypatch, tmp_path)
         expected["out"][axis] = expected["nested"][axis]
         assert graph.presentation != original.presentation
         assert graph.model_dump(mode="json")["presentation"] == expected
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(
+    os.getenv("AUTOAXE_PHASE3_BROWSER") != "1", reason="explicit local browser opt-in"
+)
+def test_real_workflow_validation_is_read_only_over_https(monkeypatch, tmp_path):
+    data, _, _, _ = run_local_workflow_browser(monkeypatch, tmp_path, validation=True)
+    assert data == {
+        "result": "Real browser structural validation remained read-only",
+        "codes": ["valid", "invalid_input_arity", "valid"],
+    }
 
 
 @pytest.mark.integration
