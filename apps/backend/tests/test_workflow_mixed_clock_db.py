@@ -536,13 +536,13 @@ def test_mixed_clock_order_preserves_checkpoint_and_fences_pending_refresh_pg17(
                 assert fresh.frame_hash == parent[-1][2] == later[0].frame_hash
                 assert not parent[-1][1].get("clock_ttl_proof")
 
-            def witnesses():
+            def witnesses(generation=fresh):
                 with psycopg.connect(dry) as c:
                     return c.execute(
                         "SELECT ordinal,frame,frame_hash "
                         "FROM workflow.committed_mixed_refresh_witnesses "
                         "WHERE run_id=%s AND generation=%s ORDER BY ordinal",
-                        (clock_first, fresh.generation),
+                        (clock_first, generation.generation),
                     ).fetchall()
 
             assert (
@@ -809,6 +809,136 @@ def test_mixed_clock_order_preserves_checkpoint_and_fences_pending_refresh_pg17(
                 assert c.execute("SELECT id::text,status,finished_at FROM ops.jobs").fetchall() == [
                     (job_id, "succeeded", finished_at)
                 ]
+            if scenario == "checkpoint_seal":
+                # A genuine successor comes from the two deferred hits already
+                # bound to #12. Repeated reads must not dispatch it early.
+                with psycopg.connect(dry) as c:
+                    assert refresh.pending(c, clock_first) == queued
+                    saved_hits = hits(c)
+                    assert {key for gen, key in saved_hits if gen == queued.generation} == set(
+                        frame.deferred_hits
+                    )
+                with psycopg.connect(writer) as c:
+                    slot = c.execute(
+                        "SELECT last_slot,last_enqueued_at FROM ops.poll_slots "
+                        "WHERE series_id='UST_10Y'"
+                    ).fetchone()
+                    assert slot is not None
+                assert witnesses(queued) == []
+
+                # Capture complete +1 changed Group originals and a target falling
+                # edge. The subsequent fresh cut advances ONLY the target, back
+                # above threshold. A ready target value is not a collection receipt.
+                quotes("100", "50.5", advance=pace)
+                at = simulated - timedelta(milliseconds=100)
+                write(Candidate("UST_10Y", "deferred-target-low", "3.8", at, at, at))
+                assert task(clock_first) == "idle"
+                recorded = witnesses(queued)
+                assert len(recorded) == 1 and rows(clock_first) == committed
+                witness_index, saved_frame, saved_hash = recorded[0]
+                assert witness_index == 1 and saved_frame["reason"] == "ready"
+                assert "clock_ttl_proof" not in saved_frame
+                with psycopg.connect(writer) as c:
+                    assert (
+                        c.execute(
+                            "SELECT request_hash,receipt FROM ops.workflow_refresh_admissions"
+                        ).fetchall()
+                        == admissions
+                    )
+                simulated += pace
+                at = simulated - timedelta(milliseconds=100)
+                write(Candidate("UST_10Y", "deferred-target-high", "4.4", at, at, at))
+                successor_id = UUID("00000000-0000-0000-0000-000000000106")
+                with monkeypatch.context() as successor:
+                    successor.setattr(mixed_cli, "uuid4", lambda: successor_id)
+                    assert evaluate(clock_first) == "evaluated"
+                finished = rows(clock_first)
+                assert len(finished) == 14 and finished[:12] == committed
+                low, high = (sequence.Frame.model_validate(row[1]) for row in finished[12:])
+                assert low.pending_refresh == queued.generation and low.witness_hash == saved_hash
+                assert (
+                    sequence.witness_shape(low, witness_index).model_dump(mode="json")
+                    == saved_frame
+                )
+                assert high.witness_count == 1 and high.refresh_generation == queued.generation
+                assert high.request_id == f"mixed-event-{successor_id}"
+                refs = sequence.versions(frame), sequence.versions(low), sequence.versions(high)
+                scalar = queued.targets[0]
+                assert queued.targets == ("UST_10Y",)
+                assert refs[0].keys() == refs[1].keys() == refs[2].keys()
+                for sid in refs[0].keys():
+                    before, middle, after = (v[sid] for v in refs)
+                    assert middle[0] == before[0] + 1 and middle[1] > before[1]
+                    if sid == scalar:
+                        assert after[0] == middle[0] + 1 and after[1] > middle[1]
+                    else:
+                        assert middle == after
+                for event in (low, high):
+                    assert event.reason == "ready" and not event.discontinuity
+                    # No scheduled/coalesced job output proof for either target original.
+                    assert event.collection_origins == ()
+                    assert event.witness_selection == sequence.WitnessSelection()
+                    assert not event.deferred_hits and not event.deferred_targets
+
+                successor_admission = canonical_sha256(
+                    ["mixed-refresh-admission-v1", queued.generation, scalar]
+                )
+                assert successor_admission != admission
+                with monkeypatch.context() as duplicate:
+                    duplicate.setattr(mixed_cli, "uuid4", lambda: successor_id)
+                    assert evaluate(clock_first) == "evaluated"
+                assert evaluate(clock_first) == "idle"  # Fresh ID, same final Market cut.
+                with psycopg.connect(writer) as c:
+                    receipts = dict(
+                        c.execute(
+                            "SELECT request_hash,receipt FROM ops.workflow_refresh_admissions"
+                        ).fetchall()
+                    )
+                    assert receipts.keys() == {admission, successor_admission}
+                    assert receipts[admission] == receipt
+                    assert receipts[successor_admission] == {
+                        **receipt,
+                        "decision": "cadence",
+                        "job_id": None,
+                    }
+                    assert (
+                        c.execute(
+                            "SELECT last_slot,last_enqueued_at FROM ops.poll_slots "
+                            "WHERE series_id='UST_10Y'"
+                        ).fetchone()
+                        == slot
+                    )
+                    assert c.execute(
+                        "SELECT id::text,status,finished_at FROM ops.jobs"
+                    ).fetchall() == [(job_id, "succeeded", finished_at)]
+                    assert c.execute(
+                        "SELECT count(*) FROM market.workflow_collection_results"
+                    ).fetchone() == (0,)
+                for row, truth in zip(finished[12:], ("FALSE", "TRUE"), strict=True):
+                    checked = audit(clock_first, row[0])
+                    assert checked and checked.source_quality_ok and not checked.execution_allowed
+                    assert checked.nodes["scalar"].effective == truth
+                    assert checked.nodes["relative"].effective == "FALSE"
+                    assert checked.nodes["scalar"].input_refs == (
+                        row[1]["scalars"][scalar]["observation_id"],
+                    )
+                    group_refs = {
+                        pair["current"]["observation_id"]
+                        for group in row[1]["groups"]
+                        for pair in group["pairs"].values()
+                    }
+                    assert len(group_refs) == 2
+                    assert group_refs <= set(checked.nodes["relative"].input_refs)
+                    assert (checked.frame_hash, checked.result_hash) == row[2:]
+                with psycopg.connect(dry) as c:
+                    assert refresh.pending(c, clock_first) is None and hits(c) == saved_hits
+                    assert set(outcomes(c)) == {
+                        (fresh.generation, "applied", "one_followup_evaluation", 12),
+                        (queued.generation, "applied", "one_followup_evaluation", 14),
+                    }
+                assert rows(clock_first) == finished and anchor(clock_first, 14) == later12
+                assert witnesses() == originals and witnesses(queued) == recorded
+                assert [audit(clock_first, row[0]) for row in committed[8:]] == verified
         elif renewed:
             retry = UUID("00000000-0000-0000-0000-000000000103")
             req = f"mixed-event-{retry}"
@@ -882,6 +1012,6 @@ def test_mixed_clock_order_preserves_checkpoint_and_fences_pending_refresh_pg17(
             ).fetchone() == (1 + int(scenario in {"due", "checkpoint_seal"}),)
         with psycopg.connect(writer) as c:
             assert c.execute("SELECT count(*) FROM ops.workflow_refresh_admissions").fetchone() == (
-                int(renewed),
+                int(renewed) + int(scenario == "checkpoint_seal"),
             )
             assert c.execute("SELECT count(*) FROM ops.jobs").fetchone() == (int(renewed),)
