@@ -7,6 +7,7 @@ from uuid import UUID
 
 import psycopg
 import pytest
+from _mixed_market_phase_probe import measure_market_poll
 from fastapi.testclient import TestClient
 from test_workflow_core import edge, node
 from test_workflow_db import IMAGE, ISSUER, ORIGIN, OTHER, OWNER, ROOT, SCOPES
@@ -250,6 +251,7 @@ def nested_deadline(graph: Graph) -> tuple[Graph, Graph]:
         "checkpoint_due_clock",
         "checkpoint_mode_deadline",
         "checkpoint_competing_deadlines",
+        "checkpoint_txn_lifetimes",
     ],
 )
 def test_mixed_clock_order_preserves_checkpoint_and_fences_pending_refresh_pg17(
@@ -260,7 +262,8 @@ def test_mixed_clock_order_preserves_checkpoint_and_fences_pending_refresh_pg17(
         "checkpoint_due_clock",
         "checkpoint_mode_deadline",
     }
-    seals = scenario == "checkpoint_seal" or recross_checkpoint
+    txn_lifetimes = scenario == "checkpoint_txn_lifetimes"
+    seals = scenario == "checkpoint_seal" or recross_checkpoint or txn_lifetimes
     checkpointed = seals or scenario == "checkpoint_expiry"
     due, renewed = scenario != "quiet", scenario in {"renewed", "merge_expiry"} or checkpointed
     pace = timedelta(milliseconds=300 if checkpointed else 1000)
@@ -1157,8 +1160,18 @@ def test_mixed_clock_order_preserves_checkpoint_and_fences_pending_refresh_pg17(
                             ).fetchone(),
                         )
 
+                def observed_poll(label, **kwargs):
+                    if not txn_lifetimes:
+                        return evaluate(clock_first)
+                    return measure_market_poll(
+                        monkeypatch, reader, writer, lambda: evaluate(clock_first), label, **kwargs
+                    )
+
                 dispatch_before = market_dispatch_state()
                 assert dispatch_before[-1] == (0,)
+                if txn_lifetimes:
+                    with psycopg.connect(dry) as c:
+                        assert refresh.pending(c, clock_first) is None
                 assert all(
                     item.nodes["relative"].effective == "FALSE" for item in final_audits[-1].paths
                 )
@@ -1169,7 +1182,7 @@ def test_mixed_clock_order_preserves_checkpoint_and_fences_pending_refresh_pg17(
                 request = f"mixed-event-{recross_id}"
                 with monkeypatch.context() as recross:
                     recross.setattr(mixed_cli, "uuid4", lambda: recross_id)
-                    assert evaluate(clock_first) == "evaluated"
+                    assert observed_poll("ready_no_pending") == "evaluated"
                 recross_rows = rows(clock_first)
                 assert len(recross_rows) == 15 and recross_rows[:14] == finished
                 req, raw, digest, result_hash = recross_rows[-1]
@@ -1220,9 +1233,8 @@ def test_mixed_clock_order_preserves_checkpoint_and_fences_pending_refresh_pg17(
                 with monkeypatch.context() as duplicate:
                     duplicate.setattr(mixed_cli, "uuid4", lambda: recross_id)
                     assert evaluate(clock_first) == "evaluated"
-                assert (
-                    evaluate(clock_first) == "idle"
-                )  # No progress on another UUID at the same cut.
+                # A different UUID at the same cut does not dispatch the pending generation.
+                assert observed_poll("same_cut_idle") == "idle"
                 with psycopg.connect(dry) as c:
                     gen = refresh.pending(c, clock_first)
                     assert gen and (gen.parent_ordinal, gen.frame_hash, gen.epoch) == (
@@ -1254,9 +1266,22 @@ def test_mixed_clock_order_preserves_checkpoint_and_fences_pending_refresh_pg17(
                 assert newest.as_of < simulated < child_deadline.expires
                 terminal_id = UUID("00000000-0000-0000-0000-000000000108")
                 terminal_req = f"mixed-event-{terminal_id}"
+                if txn_lifetimes:
+                    with monkeypatch.context() as abort:
+                        abort.setattr(mixed_cli, "uuid4", lambda: terminal_id)
+                        assert observed_poll("cadence_rollback", cadence=True, abort=True) is None
+                    assert rows(clock_first) == recross_rows and anchor(clock_first, 16) == later12
+                    assert market_dispatch_state() == dispatch_before and witnesses(gen) == []
+                    with psycopg.connect(dry) as c:
+                        assert refresh.pending(c, clock_first) == gen
+                        assert set(hits(c)) == set(saved_hits) | {
+                            (gen.generation, key) for key in keys
+                        }
+                        assert set(outcomes(c)) == terminal_outcomes
+
                 with monkeypatch.context() as followup:
                     followup.setattr(mixed_cli, "uuid4", lambda: terminal_id)
-                    assert evaluate(clock_first) == "evaluated"
+                    assert observed_poll("cadence_commit", cadence=True) == "evaluated"
                 closed = rows(clock_first)
                 assert len(closed) == 16 and closed[:15] == recross_rows
                 req, raw, frame_hash, result_hash = closed[-1]
@@ -2301,8 +2326,8 @@ def test_mixed_clock_order_preserves_checkpoint_and_fences_pending_refresh_pg17(
                                 (queued4.generation, key) for key in fresh_keys
                             }
                             assert set(outcomes(c)) == earlier_outcomes | {last_outcome}
-                else:  # checkpoint_seal: independent authorized HTTP checks at #16.
-
+                elif scenario == "checkpoint_seal":
+                    # Independent authorized HTTP checks at #16.
                     def poll_rows():
                         with psycopg.connect(dry) as c:
                             return c.execute(
