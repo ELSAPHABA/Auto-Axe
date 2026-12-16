@@ -1,12 +1,15 @@
 """Isolated PostgreSQL17 receipt integration; never pollute Group checkpoint fixtures."""
 
 import secrets
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from uuid import UUID
 
 import psycopg
 import pytest
 from fastapi.testclient import TestClient
+from psycopg import sql
 from test_workflow_core import edge, graph_data, node
 from test_workflow_db import IMAGE, ISSUER, ORIGIN, OWNER, ROOT, SCOPES
 from test_workflow_intraday_market import NOW, REFERENCE, group, price
@@ -18,9 +21,13 @@ from autoaxe.domain.market import Candidate
 from autoaxe.domain.stock_groups import GroupPolicy
 from autoaxe.domain.workflow_calendar import XNYS_VERSION
 from autoaxe.domain.workflow_core import Graph
+from autoaxe.entrypoints import workflow_mixed_clock_cli as cli
 from autoaxe.entrypoints.api import create_app
-from autoaxe.entrypoints.workflow_mixed_clock_cli import run_once as mixed_clock_once
+from autoaxe.infrastructure import workflow_interrupt_receipts as receipts
 from autoaxe.infrastructure import workflow_market_ingress as ingress
+from autoaxe.infrastructure import workflow_mixed_readiness as readiness
+from autoaxe.infrastructure import workflow_mixed_sequence as sequence
+from autoaxe.infrastructure import workflow_scalar_interrupt as interrupt
 from autoaxe.infrastructure import workflow_store as store
 from autoaxe.infrastructure.db_bootstrap import provision
 from autoaxe.infrastructure.market_store import ingest, set_permission
@@ -28,7 +35,9 @@ from autoaxe.infrastructure.sessions import create_session
 
 
 @pytest.mark.integration
-def test_group_and_scalar_outbox_interrupt_fifo_pg17(monkeypatch):
+@pytest.mark.parametrize("writer_failure", [False, True], ids=["interrupt_only", "writer_failure"])
+def test_group_and_scalar_outbox_interrupt_fifo_pg17(monkeypatch, writer_failure):
+    mixed_clock_once = cli.run_once
     monkeypatch.setenv("AUTOAXE_DISPOSABLE_DB", "true")
     monkeypatch.setenv("AUTOAXE_OWNER_SUBJECT_REF", OWNER)
     simulated = NOW
@@ -214,12 +223,234 @@ def test_group_and_scalar_outbox_interrupt_fifo_pg17(monkeypatch):
 
         serial_id = "mixed-original-serial-stop"
         serial = make_run(serial_id)
+
+        def fifo():
+            with psycopg.connect(dry) as c:
+                return c.execute(
+                    "SELECT ordinal,receipt,receipt_hash "
+                    "FROM workflow.committed_interrupt_receipts WHERE run_id=%s ORDER BY ordinal",
+                    (serial_id,),
+                ).fetchall()
+
+        def outcomes():
+            with psycopg.connect(dry) as c:
+                return c.execute(
+                    "SELECT ordinal,outcome,outcome_hash "
+                    "FROM workflow.committed_interrupt_receipt_outcomes "
+                    "WHERE run_id=%s ORDER BY ordinal",
+                    (serial_id,),
+                ).fetchall()
+
+        def journal():
+            with psycopg.connect(dry) as c:
+                return c.execute(
+                    "SELECT ordinal,frame,frame_hash,result_hash "
+                    "FROM workflow.committed_scalar_interrupt_history "
+                    "WHERE run_id=%s AND stop_id='interrupt' ORDER BY ordinal",
+                    (serial_id,),
+                ).fetchall()
+
+        def ordinary_state():
+            tables = (
+                "committed_mixed_history",
+                "committed_mixed_anchors",
+                "committed_mixed_polls",
+                "committed_mixed_refresh",
+                "committed_mixed_refresh_hits",
+                "committed_mixed_refresh_outcomes",
+                "committed_mixed_action_attempts",
+                "committed_mixed_action_outcomes",
+                "committed_mixed_action_rearms",
+                "intents",
+            )
+            with psycopg.connect(dry) as c:
+                return [
+                    c.execute(
+                        sql.SQL(
+                            "SELECT to_jsonb(t) FROM {} t WHERE run_id=%s ORDER BY to_jsonb(t)"
+                        ).format(sql.Identifier("workflow", table)),
+                        (serial_id,),
+                    ).fetchall()
+                    for table in tables
+                ]
+
+        def market_state():
+            with psycopg.connect(reader) as c:
+                return [
+                    c.execute(
+                        sql.SQL("SELECT to_jsonb(t) FROM {} t ORDER BY to_jsonb(t)").format(
+                            sql.Identifier(schema, table)
+                        )
+                    ).fetchall()
+                    for schema, table in (
+                        ("ops", "workflow_refresh_admissions"),
+                        ("ops", "jobs"),
+                        ("ops", "poll_slots"),
+                        ("market", "workflow_collection_results"),
+                        ("market", "publisher_reference_acks"),
+                        ("market", "publisher_reference_ack_checkpoint"),
+                    )
+                ]
+
+        ordinary_opts = {
+            "evaluate": True,
+            "poll_scope": "yahoo-treasury",
+            "intent_enabled": True,
+            "dispatch_dsn": writer,
+        }
+        missing_db = "autoaxe_missing_fifo_dispatch"
+        unavailable = {
+            **ordinary_opts,
+            "dispatch_dsn": psycopg.conninfo.make_conninfo(writer, dbname=missing_db),
+        }
+
+        def unavailable_poll(*, terminal=False):
+            trace = []
+            actual_dispatch = cli.dispatch_connection
+            actual_resolve, actual_ack = receipts.resolve, receipts.acknowledge
+            actual_current, actual_ordinary = sequence.mixed.capture, sequence.replay_ordinary
+
+            @contextmanager
+            def observe_writer(dsn):
+                configured_db = psycopg.conninfo.conninfo_to_dict(dsn)["dbname"]
+                assert configured_db == missing_db
+                trace.append(("writer_requested", None))
+                with actual_dispatch(dsn) as connection:
+                    trace.append(("writer_opened", None))
+                    yield connection
+
+            def observe_resolve(market, payload, seed, receipt, now):
+                trace.append(("resolve", receipt.ordinal))
+                return actual_resolve(market, payload, seed, receipt, now)
+
+            def observe_outcome(mode, receipt, clear, stopped):
+                actual_ack(mode, receipt, clear, stopped)
+                trace.append(("mode_outcome", receipt.ordinal))
+
+            def observe_current(*args, **kwargs):
+                trace.append(("current", None))
+                return actual_current(*args, **kwargs)
+
+            def observe_ordinary(*args, **kwargs):
+                trace.append(("ordinary", None))
+                return actual_ordinary(*args, **kwargs)
+
+            with monkeypatch.context() as probe:
+                probe.setattr(cli, "dispatch_connection", observe_writer)
+                probe.setattr(receipts, "resolve", observe_resolve)
+                probe.setattr(receipts, "acknowledge", observe_outcome)
+                probe.setattr(sequence.mixed, "capture", observe_current)
+                probe.setattr(sequence, "replay_ordinary", observe_ordinary)
+                if terminal:
+                    assert mixed_clock_once(*serial, **unavailable) == "stopped"
+                else:
+                    with pytest.raises(psycopg.OperationalError, match=missing_db):
+                        mixed_clock_once(*serial, **unavailable)
+            return trace
+
+        if writer_failure:
+            simulated += timedelta(milliseconds=10)
+            assert mixed_clock_once(*serial) == "clocked"
         assert mixed_clock_once(*serial, capture_mixed_event=True) == "idle"
         next_scalar("serial-scalar-one", "4.41")
         assert mixed_clock_once(*serial, capture_mixed_event=True) == "received_interrupt"
         assert mixed_clock_once(*serial, capture_mixed_event=True) == "idle"
         next_group_price("NVDA", "103")
         assert mixed_clock_once(*serial, capture_mixed_event=True) == "received_interrupt"
+        if writer_failure:
+            queued, prior_journal = fifo(), journal()
+            assert len(queued) == 2 and outcomes() == []
+            assert queued[1][1]["group_event_origin"] and len(prior_journal) == 1
+            before, market_before = ordinary_state(), market_state()
+            assert market_before[-2:] == [[], []]  # No Market Publisher Ack or checkpoint.
+            with psycopg.connect(dry) as mode:
+                assert readiness.clock_recent(mode, serial_id, store.db_now(mode))
+                assert mode.execute(
+                    "SELECT count(*) FROM workflow.publisher_capture_anchors WHERE run_id=%s",
+                    (serial_id,),
+                ).fetchone() == (0,)
+                enrolled, digest = mode.execute(
+                    "SELECT proof,proof_hash FROM workflow.committed_interrupt_enrollments "
+                    "WHERE run_id=%s",
+                    (serial_id,),
+                ).fetchone()
+                assert canonical_sha256(enrolled) == digest
+                proof = interrupt.Enrollment.model_validate(enrolled)
+                assert receipts.bounds(mode, proof)[:2] == (2, 0)
+            request = UUID("00000000-0000-0000-0000-000000000119")
+            with monkeypatch.context() as fixed:
+                fixed.setattr(cli, "uuid4", lambda: request)
+                assert unavailable_poll() == [
+                    ("resolve", 1),
+                    ("mode_outcome", 1),
+                    ("resolve", 2),
+                    ("mode_outcome", 2),
+                    ("current", None),
+                    ("writer_requested", None),
+                ]
+                assert ordinary_state() == before and market_state() == market_before
+                assert fifo() == queued
+                saved_outcomes, saved_journal = outcomes(), journal()
+                assert [row[0] for row in saved_outcomes] == [1, 2]
+                for (_, result, result_hash), (ordinal, _, receipt_hash) in zip(
+                    saved_outcomes, queued, strict=True
+                ):
+                    assert result == {
+                        "run_id": serial_id,
+                        "ordinal": ordinal,
+                        "receipt_hash": receipt_hash,
+                        "result": "clear",
+                        "terminal_hash": None,
+                    }
+                    assert canonical_sha256(result) == result_hash
+                assert saved_journal[:-1] == prior_journal
+                ordinal, frame, frame_hash, projection_hash = saved_journal[-1]
+                assert ordinal == prior_journal[-1][0] + 1
+                assert frame["previous_hash"] == prior_journal[-1][2]
+                assert frame["coverage"] == "observed" and frame["receipt_hash"] == queued[1][2]
+                assert frame["groups"][0]["pairs"] == queued[1][1]["groups"][0]["pairs"]
+                assert canonical_sha256(frame) == frame_hash and len(projection_hash) == 64
+                with psycopg.connect(dry) as mode:
+                    assert receipts.bounds(mode, proof)[:2] == (2, 2)
+                    receipts.verify_link(mode, interrupt.Frame.model_validate(frame))
+                    assert mode.execute(
+                        "SELECT stopped FROM workflow.runs WHERE run_id=%s", (serial_id,)
+                    ).fetchone() == (False,)
+                    assert mode.execute(
+                        "SELECT count(*) FROM workflow.stop_audit WHERE run_id=%s", (serial_id,)
+                    ).fetchone() == (0,)
+                    assert mode.execute(
+                        "SELECT count(*) FROM workflow.committed_mixed_interrupts WHERE run_id=%s",
+                        (serial_id,),
+                    ).fetchone() == (0,)
+
+                # Same cut, no new consumption. Normal evaluation can proceed
+                # only after the real configured writer is healthy again.
+                assert unavailable_poll() == [("current", None), ("writer_requested", None)]
+                assert ordinary_state() == before and market_state() == market_before
+                assert (fifo(), outcomes(), journal()) == (queued, saved_outcomes, saved_journal)
+                assert mixed_clock_once(*serial, **ordinary_opts) == "evaluated"
+            healthy = ordinary_state()
+            assert len(healthy[0]) == len(before[0]) + 1
+            assert healthy[1] == before[1] and healthy[3:] == before[3:]
+            assert (fifo(), outcomes(), journal()) == (queued, saved_outcomes, saved_journal)
+            with psycopg.connect(dry) as mode:
+                assert mode.execute(
+                    "SELECT request_id FROM workflow.committed_mixed_history "
+                    "WHERE run_id=%s ORDER BY ordinal DESC LIMIT 1",
+                    (serial_id,),
+                ).fetchone() == (f"mixed-event-{request}",)
+                assert receipts.bounds(mode, proof)[:2] == (2, 2)
+                assert mode.execute(
+                    "SELECT result FROM workflow.committed_mixed_polls "
+                    "WHERE run_id=%s AND kind='event'",
+                    (serial_id,),
+                ).fetchone() == ("evaluated",)
+            assert mixed_clock_once(*serial, **ordinary_opts) == "idle"
+            idle = ordinary_state()
+            assert idle[:2] == healthy[:2] and idle[3:] == healthy[3:]
+            assert market_state() == market_before
+            assert (fifo(), outcomes(), journal()) == (queued, saved_outcomes, saved_journal)
         next_scalar("serial-scalar-two", "4.5")
         assert mixed_clock_once(*serial, capture_mixed_event=True) == "received_interrupt"
         next_group_price("NVDA", "145")
@@ -253,14 +484,32 @@ def test_group_and_scalar_outbox_interrupt_fifo_pg17(monkeypatch):
                 bool(row[1].get("event_origin")) != bool(row[1].get("group_event_origin"))
                 for row in rows
             )
-        assert mixed_clock_once(*serial, interrupt_only=True) == "stopped"
+        if writer_failure:
+            before_stop, market_before_stop = ordinary_state(), market_state()
+            assert outcomes() == saved_outcomes
+            # The current snapshot is already the later safe #5. Its
+            # receipt remains stored but the FIFO stops resolving at #4.
+            terminal_trace = [
+                ("resolve", 3),
+                ("mode_outcome", 3),
+                ("resolve", 4),
+                ("mode_outcome", 4),
+            ]
+            assert unavailable_poll(terminal=True) == terminal_trace
+            assert fifo() == rows and journal() == saved_journal
+            assert ordinary_state() == before_stop and market_state() == market_before_stop
+        else:
+            assert mixed_clock_once(*serial, interrupt_only=True) == "stopped"
         with psycopg.connect(dry) as c:
-            stop_at, evidence = c.execute(
-                "SELECT as_of,evidence FROM workflow.committed_mixed_interrupts WHERE run_id=%s",
+            stop_at, evidence, stop_hash = c.execute(
+                "SELECT as_of,evidence,evidence_hash FROM workflow.committed_mixed_interrupts "
+                "WHERE run_id=%s",
                 (serial_id,),
             ).fetchone()
             assert stop_at == terminal_at
             assert evidence["interrupt_receipt_hash"] == rows[3][2]
+            assert evidence["stops"]["interrupt"]["effective"] == "TRUE"
+            assert canonical_sha256(evidence) == stop_hash
             assert c.execute(
                 "SELECT ordinal,outcome->>'result' "
                 "FROM workflow.committed_interrupt_receipt_outcomes "
@@ -271,6 +520,23 @@ def test_group_and_scalar_outbox_interrupt_fifo_pg17(monkeypatch):
                 "SELECT count(*) FROM workflow.committed_mixed_action_attempts WHERE run_id=%s",
                 (serial_id,),
             ).fetchone() == (0,)
+        if writer_failure:
+            final_outcomes = outcomes()
+            assert final_outcomes[:2] == saved_outcomes
+            assert [r[0] for r in final_outcomes] == [1, 2, 3, 4]
+            for (ordinal, outcome, outcome_hash), (_, _, digest) in zip(
+                final_outcomes, rows[:4], strict=True
+            ):
+                assert canonical_sha256(outcome) == outcome_hash
+                assert outcome["ordinal"] == ordinal and outcome["receipt_hash"] == digest
+                assert outcome["terminal_hash"] == (stop_hash if ordinal == 4 else None)
+            assert unavailable_poll(terminal=True) == []
+            assert (fifo(), outcomes(), journal()) == (rows, final_outcomes, saved_journal)
+            assert ordinary_state() == before_stop and market_state() == market_before_stop
+            with psycopg.connect(dry) as mode:
+                assert mode.execute(
+                    "SELECT reason FROM workflow.stop_audit WHERE run_id=%s", (serial_id,)
+                ).fetchall() == [("interrupt",)]
 
         collision_id = "mixed-original-unordered"
         collision = make_run(collision_id)
