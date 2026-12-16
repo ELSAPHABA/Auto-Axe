@@ -275,7 +275,13 @@ def versions(frame: Frame) -> dict[str, tuple[int, datetime, str]]:
     return result
 
 
-def continuity_gap(old: Frame, new: Frame, deps: dict[str, tuple[str, int]]) -> bool:
+def continuity_gap(
+    old: Frame,
+    new: Frame,
+    deps: dict[str, tuple[str, int]],
+    *,
+    include_group_ttl: bool = True,
+) -> bool:
     before, after = versions(old), versions(new)
     if before.keys() != after.keys():
         raise store.Conflict("mixed source set changed")
@@ -296,13 +302,25 @@ def continuity_gap(old: Frame, new: Frame, deps: dict[str, tuple[str, int]]) -> 
             raise store.Conflict("mixed group member set changed")
         if any(
             pair.baseline != current.pairs[i].baseline
-            or not 0
-            <= (new.as_of - pair.current.source_event_at).total_seconds()
-            <= prior.policy.max_age_seconds
+            or (
+                include_group_ttl
+                and not 0
+                <= (new.as_of - pair.current.source_event_at).total_seconds()
+                <= prior.policy.max_age_seconds
+            )
             for i, pair in prior.pairs.items()
         ):
             return True
     return False
+
+
+def classify_automatic_market_frame(
+    old: Frame, new: Frame, deps: dict[str, tuple[str, int]]
+) -> tuple[Frame, bool]:
+    """Keep ordinary group TTL gaps source-local; retain admission barriers."""
+    blocked = continuity_gap(old, new, deps)
+    invalidate = blocked and continuity_gap(old, new, deps, include_group_ttl=False)
+    return new.model_copy(update={"discontinuity": invalidate}), blocked
 
 
 def capture_frame(
@@ -2315,6 +2333,7 @@ def replay_ordinary(
         frame = frame.model_copy(update={"reason": "unknown", "scalars": {}, "groups": ()})
     if generation is not None:
         frame = frame.model_copy(update={"refresh_generation": generation.generation})
+    gap_blocks_admission = False
     if clock_only:
         # Revalidate current quality and the entire original pair identity.
         # Never adopt new data or promote a previous condition on a clock.
@@ -2351,15 +2370,18 @@ def replay_ordinary(
                 raise store.Conflict("no new mixed observation")
         if any(new[k][0] < old[k][0] or new[k][1] < old[k][1] for k in old):
             raise store.Conflict("mixed source regressed")
-        frame = frame.model_copy(
-            update={
-                "discontinuity": any(
-                    new[k][0] - old[k][0] > 1 or (new[k] != old[k] and new[k][1] <= old[k][1])
-                    for k in old
-                )
-                or (automatic and continuity_gap(last_ready, frame, deps))
-            }
-        )
+        if automatic and generation is None:
+            frame, gap_blocks_admission = classify_automatic_market_frame(last_ready, frame, deps)
+        else:
+            frame = frame.model_copy(
+                update={
+                    "discontinuity": any(
+                        new[k][0] - old[k][0] > 1 or (new[k] != old[k] and new[k][1] <= old[k][1])
+                        for k in old
+                    )
+                    or (automatic and continuity_gap(last_ready, frame, deps))
+                }
+            )
     if (
         automatic
         and generation is None
@@ -2510,7 +2532,13 @@ def replay_ordinary(
             refresh.finish(mode, run_id, canceled, "canceled", "reset_epoch_changed", None)
             if action_mode:
                 actions.cancel(mode, run_id, "reset_epoch_changed")
-    elif automatic and poll_scope is not None and previous is not None and result.source_quality_ok:
+    elif (
+        automatic
+        and not gap_blocks_admission
+        and poll_scope is not None
+        and previous is not None
+        and result.source_quality_ok
+    ):
         queued = (
             refresh.queue(
                 mode,

@@ -116,6 +116,152 @@ def test_group_clock_expiry_and_session_reset_do_not_promote_conditions():
 
 
 @pytest.mark.integration
+def test_manual_group_version_gap_after_checkpoint_pg17(monkeypatch):
+    monkeypatch.setenv("AUTOAXE_DISPOSABLE_DB", "true")
+    monkeypatch.setenv("AUTOAXE_OWNER_SUBJECT_REF", OWNER)
+    monkeypatch.setattr(sequence, "CHECKPOINT_INTERVAL", 2)
+    simulated = NOW
+    original_snapshot = sequence.market_snapshot
+
+    def snapshot(conn):
+        original_snapshot(conn)
+        return simulated
+
+    monkeypatch.setattr(sequence, "market_snapshot", snapshot)
+    definition = group()
+    policy = GroupPolicy(
+        as_of=NOW,
+        reference_at=REFERENCE,
+        session_id="2026-11-25",
+        max_age_seconds=10,
+        max_skew_seconds=5,
+    )
+    graph = pinned_graph(definition, policy)
+    run_id = "manual-group-gap"
+    with PostgresContainer(
+        IMAGE, username="fixture_admin", password=secrets.token_urlsafe(32), dbname="postgres"
+    ) as pg:
+        opts = dict(host=pg.get_container_host_ip(), port=pg.get_exposed_port(5432))
+        admin = psycopg.conninfo.make_conninfo(
+            **opts, dbname="postgres", user="fixture_admin", password=pg.password
+        )
+        passwords = provision(admin, Path(__file__).resolve().parents[1] / "alembic.ini")
+
+        def dsn(db, role="runtime"):
+            user = db + "_" + role
+            return psycopg.conninfo.make_conninfo(
+                **opts, dbname=db, user=user, password=passwords[user]
+            )
+
+        app, dry = dsn("autoaxe_app"), dsn("autoaxe_dry_run")
+        writer, reader = dsn("autoaxe_market"), dsn("autoaxe_market", "read")
+        monkeypatch.setenv("AUTOAXE_APP_RUNTIME_DSN", app)
+        monkeypatch.setenv("AUTOAXE_DRY_RUN_RUNTIME_DSN", dry)
+        monkeypatch.setenv("AUTOAXE_PUBLIC_ORIGIN", ORIGIN)
+        monkeypatch.setenv("AUTOAXE_MARKET_READ_DSN", reader)
+        with psycopg.connect(admin, dbname="autoaxe_app") as c:
+            c.execute(
+                "INSERT INTO identity.user_grants(subject_ref,role,scopes) "
+                "VALUES (%s,'strategy_editor',%s::jsonb)",
+                (OWNER, SCOPES.replace("]", ',"indicators:read"]')),
+            )
+        with psycopg.connect(app) as c:
+            store.save_definition(c, OWNER, definition, 0)
+            store.save_definition(c, OWNER, graph, 0)
+            sid, csrf = create_session(c, OWNER, ISSUER, datetime.now(UTC) + timedelta(hours=1))
+        owner = TestClient(create_app(), base_url=ORIGIN)
+        owner.cookies.set("__Host-autoaxe-sid", sid)
+        owner.cookies.set("__Host-autoaxe-csrf", csrf)
+        owner.headers.update({"Origin": ORIGIN, "X-CSRF-Token": csrf})
+        response = owner.post(
+            ROOT + "/dry-runs",
+            json={
+                "run_id": run_id,
+                "workflow_id": graph.workflow_id,
+                "workflow_version": 1,
+                "approval_hash": graph.approval_hash(),
+            },
+        )
+        assert response.status_code == 200, response.text
+        path = ROOT + f"/dry-runs/{run_id}/group-sequence/"
+        body = policy.model_dump(mode="json")
+        with psycopg.connect(admin, dbname="autoaxe_market") as c:
+            set_permission(
+                c, SOURCE, approved=True, evidence="manual-gap-fixture", fetch=True, storage=True
+            )
+
+        def write_pair(nvda, qld, at):
+            with (
+                psycopg.connect(writer) as w,
+                psycopg.connect(admin, dbname="autoaxe_market") as a,
+            ):
+                for symbol, value in (("NVDA", nvda), ("QLD", qld)):
+                    candidate = price(symbol, value, at)
+                    ingest(w, candidate)
+                    w.execute(
+                        "INSERT INTO ops.collector_health(series_id,status,reason,checked_at) "
+                        "VALUES (%s,'healthy','fixture',%s) ON CONFLICT(series_id) "
+                        "DO UPDATE SET status='healthy',checked_at=excluded.checked_at",
+                        (candidate.series_id, simulated),
+                    )
+                w.commit()
+                for symbol in ("NVDA", "QLD"):
+                    a.execute(
+                        "UPDATE market.observations SET ingested_at=%s "
+                        "WHERE series_id=%s AND source_event_at=%s",
+                        (at + timedelta(milliseconds=1), f"{symbol}_REGULAR_PRICE", at),
+                    )
+
+        def quote(nvda, qld):
+            nonlocal simulated
+            simulated += timedelta(seconds=1)
+            write_pair(nvda, qld, simulated - timedelta(milliseconds=100))
+
+        def append(key, ordinal):
+            response = owner.post(path + key, json=body)
+            assert response.status_code == 200, response.text
+            result = response.json()
+            assert result["ordinal"] == ordinal and result["execution_allowed"] is False
+            assert owner.get(path + key).json() == result
+            return result
+
+        def history():
+            with psycopg.connect(dry) as c:
+                return c.execute(
+                    "SELECT frame,frame_hash,result_hash FROM workflow.committed_group_history "
+                    "WHERE run_id=%s ORDER BY ordinal",
+                    (run_id,),
+                ).fetchall()
+
+        write_pair("100", "50", REFERENCE - timedelta(seconds=2))
+        quote("100", "50")
+        first = append("first", 1)
+        quote("100", "50")
+        second = append("second", 2)
+        with psycopg.connect(dry) as c:
+            assert sequence.read_anchor(c, run_id, 2) is not None
+        before = history()
+        quote("102", "51")  # committed but not evaluated by this Run
+        quote("103", "51.5")
+        discontinuous = append("gap", 3)
+        assert discontinuous["nodes"]["cross"]["effective"] == "UNKNOWN"
+        assert discontinuous["nodes"]["latch"]["hits"] == 0
+        after = history()
+        assert after[:2] == before
+        assert after[2][0]["discontinuity"] is True
+        assert owner.post(path + "gap", json=body).json() == discontinuous
+        assert history() == after
+        quote("100", "50")
+        assert append("recover-low", 4)["nodes"]["cross"]["effective"] == "FALSE"
+        quote("102", "51")
+        resumed = append("recover-cross", 5)
+        assert resumed["nodes"]["cross"]["effective"] == "TRUE"
+        assert resumed["nodes"]["latch"]["hits"] == 1
+        assert owner.get(path + "first").json() == first
+        assert owner.get(path + "second").json() == second
+
+
+@pytest.mark.integration
 def test_reference_only_group_sequence_pg17(monkeypatch):
     monkeypatch.setenv("AUTOAXE_DISPOSABLE_DB", "true")
     monkeypatch.setenv("AUTOAXE_OWNER_SUBJECT_REF", OWNER)

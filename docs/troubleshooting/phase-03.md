@@ -1,5 +1,14 @@
 # Phase 3 트러블슈팅
 
+## TS-03-97 — Session 99 committed append continuity
+
+- Single-Group manual API: a fresh quote was accepted after an unobserved source-version jump within TTL, and the crossing evaluator reused pre-gap memory from a reference checkpoint. Root cause: the append code computed the structural gap but serialized the existing discontinuity marker only in automatic mode. Actual disposable PostgreSQL 17 authenticated fixture reproduced TRUE instead of UNKNOWN (1 failure, 31.34s). Persist the existing flag for new ready manual frames as well; replay of old stored flags does not change. Same test passed (1 pass, 44.44s), with anchor at frame 2, untouched prior hashes, deterministic GET and duplicate POST, and legitimate fresh reactivation.
+- Automatic Mixed: a fresh contiguous frame after old Group TTL set the full-clear flag. That incorrectly erased the original latch reference despite unchanged TRUE. Split structural/global-clear classification from the strict Refresh/action-admission check in the no-pending-generation path. Regression RED had one actual marker failure and three spy-entry failures for hard gaps; the old downstream guards already prevented writes, so those spy failures do not demonstrate incorrectly admitted actions. GREEN with related tests: 24 pass (43.12s). Existing witness, pending Refresh, Clock and recorded hard flags retain strict behavior. No timeouts, skips, or historical hashes changed.
+- Not a root-cause fix for TS-03-96 or TS-03-94; see [Session 99](../../.ai-context/phases/phase-03/2026-12-16-99.md). New Mixed case uses scripted storage with real sequence/evaluator/checkpoint code; it does not prove new Mixed live-source/Clock-first or cross-session operating behavior.
+
+
+- 넓은 PG17 회귀에서 별도 읽기 타임아웃: 수동 Mixed의 과거 프레임 복원 중 권한 조회에 10초 reader transaction 만료가 표면화(1 fail, 105.50s). 새 자동 분류를 실행하기 전이며 Session 98의 Refresh writer 5초와 다름. TS-03-70에도 유사한 기존 reader 사례가 기록돼 있음. 제한·단언을 그대로 둔 단독 계측 재시험은 1 pass(364.47s); 첫 실패의 느린 구간이나 플랫폼 원인은 미확정. Clock/Draft는 별도 2 pass. 자세한 위치·진단·수치는 Session 99 로그 참조.
+
 ## TS-03-96 — Session98 absolute/business expiry, committed source gap, imported closure
 
 - 기존 LatchConfig 절대/영업일 만료 입력 불가(red67001 6 fail), green39837 32 pass 및23265 10 pass. 새 optional 필드 None 생략, 기존 승인 해시 보존, 검수된 달력·주기 상한·고정 절대 cutoff·미완료 달성·지연 clock/repeat/Stop 검증. UI red76699 후 schema Graph-Input/Output 분리로 tsc 실패, generated Graph-Output 사용 및 브라우저 설정/내보내기/Undo 검증; 기존 계약 수동 수정 없음.

@@ -821,7 +821,7 @@ def replay(
         pairs=pairs,
         reason="clock" if clock_only else "ready" if pairs else "unknown",
         invalidate=True if clock_only and invalidate else None,
-        discontinuity=True if automatic and not clock_only and pairs and discontinuity else None,
+        discontinuity=True if not clock_only and pairs and discontinuity else None,
         refresh_generation=generation.generation if automatic and generation else None,
         refresh_reason=(
             "deadline"
