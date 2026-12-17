@@ -881,3 +881,8 @@
 
 - The chosen latest committed baseline revision is checked against the selected reference instant. If it was not available by that reference, the preview does not reuse an older superseded revision merely to produce a complete number. An earlier reference can legitimately show UNKNOWN/count and weight coverage while preserving a separate member's exact valid pair.
 - Entering the new reference clears the previous positive preview. A newly returned exact snapshot is distinct from historical reuse of raw values, approved provider ingestion or authority revocation. Read-only committed intraday preview is not an execution signal or a historical replay dataset. [Session 170](../../.ai-context/phases/phase-03/2026-12-18-170.md).
+
+## TS-03-171 — A valid owner may get an unknown preview after source revoke
+
+- Same exact group and reference can remain accessible as a read while the source no longer provides licensed/authorized data to the fixture view. On explicit reread, UNKNOWN with zero coverage and source permission exclusions is distinct from expired owner/session, valid zero return, late price revision or service failure.
+- Only the committed preview panel and reread are verified. Old price/return/original refs are absent from the new result; do not infer instantaneous removal before reread or a whole-app logout. Existing immutable audit and original records remain. [Session 171](../../.ai-context/phases/phase-03/2026-12-18-171.md).

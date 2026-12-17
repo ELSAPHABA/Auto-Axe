@@ -271,6 +271,7 @@ def child_browser_progress(enabled):
                     "manual-evaluation-reply: ",
                     "group-quantitative: ",
                     "committed-intraday-revision: ",
+                    "committed-intraday-permission: ",
                     "run-session-expiry: ",
                 )
             )
@@ -1275,8 +1276,111 @@ def assert_manual_evaluation_reply_ledger(app_dsn, dry_dsn, graphs, data):
     }
 
 
+def run_intraday_permission_browser(web, tmp_path, payload, revoke_and_check):
+    """One native observation marker, one committed disposable cut, one private ack."""
+    acknowledgment = tmp_path / "intraday-source-permission-committed"
+    assert not acknowledgment.exists()
+    key = "AUTOAXE_GROUP_REVOCATION_ACK"
+    env = {**os.environ, key: str(acknowledgment)}
+    if env.get("WSL_INTEROP") or env.get("WSL_DISTRO_NAME"):
+        values = env.get("WSLENV", "").split(":")
+        env["WSLENV"] = ":".join(
+            [value for value in values if value and value.split("/")[0] != key] + [key + "/p"]
+        )
+    with (
+        ThreadPoolExecutor(max_workers=2) as worker,
+        subprocess.Popen(
+            ["node", "tests/strategy-real.mjs"],
+            cwd=web,
+            env=env,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            encoding="utf-8",
+            errors="replace",
+        ) as child,
+    ):
+        assert child.stdin is not None and child.stdout is not None and child.stderr is not None
+
+        def receive_marker():
+            denied = None
+            trace = []
+            for line in child.stderr:
+                trace.append(line)
+                if line.rstrip("\r\n") == "AUTOAXE_S171_INTRADAY_APPROVED_VISIBLE":
+                    assert denied is None
+                    denied = revoke_and_check()
+                    trace.append("committed-intraday-permission: signed marker, DB cut committed\n")
+                    temporary = acknowledgment.with_suffix(".tmp")
+                    temporary.write_text("revoked\n", encoding="utf-8")
+                    temporary.replace(acknowledgment)
+            return denied, "".join(trace)
+
+        marker = worker.submit(receive_marker)
+        output = worker.submit(child.stdout.read)
+        try:
+            child.stdin.write(json.dumps(payload))
+            child.stdin.close()
+            child.wait(timeout=90)  # Same budget as the existing signed roundtrip.
+        except BaseException as exc:
+            if child.poll() is None:
+                child.kill()
+                child.wait()
+            if isinstance(exc, subprocess.TimeoutExpired):
+                _, exc.stderr = marker.result()
+            raise
+        denied, diagnostics = marker.result()
+        assert child.returncode == 0, diagnostics[:4000]
+        assert denied is not None and acknowledgment.is_file()
+        return json.loads(output.result()), denied
+
+
+def assert_only_fixture_source_revoked(before, after):
+    allowed = {"catalog.source_registry", "catalog.permission_versions"}
+    assert before.keys() == after.keys()
+    assert {k: v for k, v in before.items() if k not in allowed} == {
+        k: v for k, v in after.items() if k not in allowed
+    }
+
+    def sources(snapshot):
+        return {r["source_id"]: r for (r,) in snapshot["catalog.source_registry"]}
+
+    def versions(snapshot):
+        return {
+            (r["source_id"], r["permission_version"]): r["definition"]
+            for (r,) in snapshot["catalog.permission_versions"]
+        }
+
+    previous, current = sources(before), sources(after)
+    old, new = previous.pop(SOURCE), current.pop(SOURCE)
+    assert previous == current
+    assert (old["permission_status"], old["enabled"], old["allow_fetch"], old["allow_storage"]) == (
+        "approved",
+        True,
+        True,
+        True,
+    )
+    assert not old["allow_trading"] and not old["allow_redistribution"]
+    version = old["permission_version"] + 1
+    assert new["verified_at"] is not None
+    assert new == {
+        **old,
+        "permission_status": "blocked",
+        "enabled": False,
+        "allow_fetch": False,
+        "allow_storage": False,
+        "evidence_ref": "disposable-fixture-s171-revoked",
+        "permission_version": version,
+        "verified_at": new["verified_at"],
+    }
+    prior_history, current_history = versions(before), versions(after)
+    assert (SOURCE, version) not in prior_history
+    assert current_history.pop((SOURCE, version)) == new
+    assert current_history == prior_history
+
+
 def assert_intraday_revision_group_browser(
-    monkeypatch, web, app, dry, admin, writer, reader, signed
+    monkeypatch, tmp_path, web, app, dry, admin, writer, reader, signed, *, revoke_permission=False
 ):
     definition = group()
     record = {"data": definition.model_dump(mode="json"), "checksum": definition.checksum()}
@@ -1435,7 +1539,7 @@ def assert_intraday_revision_group_browser(
             assert result["execution_allowed"] is False
             return result
 
-        full, restricted = verified_preview(later), verified_preview(REFERENCE)
+        full = verified_preview(later)
         nvda, qld = "XNAS:NVDA:equity", "ARCX:QLD:etf"
         assert (full["quality"], full["valid_count"], full["weight_coverage"]) == (
             "committed_regular_prices",
@@ -1475,6 +1579,53 @@ def assert_intraday_revision_group_browser(
             expected_ref["calendar_version"] = row["metadata"]["calendar_version"]
             assert full["pairs"][member][leg] == expected_ref
             assert full["pairs"][member][leg + "_price"] == str(row["value"])
+        payload = {
+            **signed,
+            "intradayRevisionAcceptance": {
+                "record": record,
+                "later": utc_string(later),
+                "earlier": utc_string(REFERENCE),
+                "revised": fixed_id,
+                "original": old_id,
+            },
+        }
+        if revoke_permission:
+            payload["intradayRevisionAcceptance"]["revokePermission"] = True
+
+            def revoke_and_check():
+                with psycopg.connect(admin, dbname="autoaxe_market") as conn:
+                    set_permission(
+                        conn,
+                        SOURCE,
+                        approved=False,
+                        evidence="disposable-fixture-s171-revoked",
+                        fetch=False,
+                        storage=False,
+                    )
+                denied = verified_preview(later)
+                assert (denied["quality"], denied["valid_count"], denied["total_count"]) == (
+                    "UNKNOWN",
+                    0,
+                    2,
+                )
+                assert denied["weight_coverage"] == "0" and not denied["pairs"]
+                assert denied["excluded"] == {i: "source_permission_denied" for i in (nvda, qld)}
+                assert denied["metrics"] == {
+                    key: "0" if key == "GROUP_COVERAGE" else None for key in full["metrics"]
+                }
+                assert denied["snapshot_hash"] != full["snapshot_hash"]
+                for field in ("reference_at", "as_of", "group_id", "version", "group_checksum"):
+                    assert denied[field] == full[field]
+                return denied
+
+            with child_browser_progress(True):
+                actual, denied = run_intraday_permission_browser(
+                    web, tmp_path, payload, revoke_and_check
+                )
+            assert actual == {"full": full, "denied": denied}
+            assert_only_fixture_source_revoked(before, protected_state())
+            return
+        restricted = verified_preview(REFERENCE)
         assert (
             restricted["quality"],
             restricted["valid_count"],
@@ -1489,18 +1640,7 @@ def assert_intraday_revision_group_browser(
             run = subprocess.run(
                 ["node", "tests/strategy-real.mjs"],
                 cwd=web,
-                input=json.dumps(
-                    {
-                        **signed,
-                        "intradayRevisionAcceptance": {
-                            "record": record,
-                            "later": utc_string(later),
-                            "earlier": utc_string(REFERENCE),
-                            "revised": fixed_id,
-                            "original": old_id,
-                        },
-                    }
-                ),
+                input=json.dumps(payload),
                 capture_output=True,
                 encoding="utf-8",
                 errors="replace",
@@ -1650,6 +1790,7 @@ def assert_quantitative_group_browser(web, app_dsn, dry_dsn, signed):
         "delayed-manual-evaluation",
         "group-quantitative",
         "committed-intraday-revision",
+        "committed-intraday-permission",
     ],
 )
 def test_real_browser_https_roundtrip(monkeypatch, tmp_path, scenario):
@@ -1691,9 +1832,10 @@ def test_real_browser_https_roundtrip(monkeypatch, tmp_path, scenario):
             worker = None
             capture_worker = None
             try:
-                if scenario == "committed-intraday-revision":
+                if scenario in {"committed-intraday-revision", "committed-intraday-permission"}:
                     assert_intraday_revision_group_browser(
                         monkeypatch,
+                        tmp_path,
                         web,
                         app_dsn,
                         dry_dsn,
@@ -1701,6 +1843,7 @@ def test_real_browser_https_roundtrip(monkeypatch, tmp_path, scenario):
                         dsn("autoaxe_market"),
                         dsn("autoaxe_market", "read"),
                         {"origin": origin, "spki": spki, "sid": sid, "csrf": csrf},
+                        revoke_permission=scenario == "committed-intraday-permission",
                     )
                     return
                 if scenario == "group-quantitative":

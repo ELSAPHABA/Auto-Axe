@@ -333,3 +333,7 @@ Genuine signed browser against local HTTPS/PG17 covers exact saved run snapshot/
 ### Session 170 — P3.1/P3.7: display committed intraday Group and bound the reference revision
 
 Signed browser against disposable actual App/Market PG reads immutable two-member Group v1. Later reference accepts the eligible revised NVDA baseline; earlier reference shows UNKNOWN and leaves just the valid QLD pair rather than selecting an unavailable revision or its predecessor. Positive numeric, complete original pairs, hash, count and weight coverage match the exact reader. Fixture-only, no external transport, permission revision, action or operating claim. [Session 170](../../.ai-context/phases/phase-03/2026-12-18-170.md).
+
+### Session 171 — P3.1/P3.7: explicit authorized reread after disposable source permission revoke
+
+Real signed Chromium → local HTTPS → App/Market PG17, same unchanged owner, Group v1 and reference. The once-valid preview becomes HTTP200 UNKNOWN after a single committed fixture-owned source grant revoke and explicit reread. Prior numeric data and Market original pairs are omitted; no owner-session revocation, auto-purge, external provider access or product behavior change. [Session 171](../../.ai-context/phases/phase-03/2026-12-18-171.md).

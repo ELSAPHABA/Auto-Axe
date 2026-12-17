@@ -52,3 +52,5 @@
 - S169: [targeted Workflow signed monitor expiry and fresh snapshot](../../.ai-context/phases/phase-03/2026-12-18-169.md) verifies scoped real authorization recheck, old panel clearing and a fresh same-owner context. Grant changes, open-in-flight atomicity, entire editor cache, broad overview/proxy/reconnect/overflow, and operations remain distinct gates.
 
 - S170: [native signed committed intraday preview on seeded originals](../../.ai-context/phases/phase-03/2026-12-18-170.md) adds positive exact v1/snapshot/time/metrics and earlier-reference refusal of a late baseline revision (no fallback), not actual provider collection, permission revocation, complete raw market scope, or operations.
+
+- S171: [same-reference signed intraday Group reread behind revoked fixture source](../../.ai-context/phases/phase-03/2026-12-18-171.md) separates authorized HTTP read from no-pairs/UNKNOWN domain result. Earlier valid originals and saved Group are not rewritten; only targeted test source policy plus audit changes. Production provider access, real asynchronous source/data lifecycle, other auth/operational gates remain open.

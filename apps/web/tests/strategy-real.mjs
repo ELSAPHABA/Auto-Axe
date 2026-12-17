@@ -2,6 +2,7 @@
 /* global URL, document, window */
 import { readFileSync } from "node:fs";
 import console from "node:console";
+import { env } from "node:process";
 import { chromium, expect } from "@playwright/test";
 
 const {
@@ -54,7 +55,9 @@ function previewStage(label) {
   if (runSessionExpiryAcceptance) console.error("run-session-expiry: " + label);
   if (clipboardShortcutAcceptance)
     console.error("clipboard-shortcuts: " + label);
-  if (intradayRevisionAcceptance)
+  if (intradayRevisionAcceptance?.revokePermission)
+    console.error("committed-intraday-permission: " + label);
+  else if (intradayRevisionAcceptance)
     console.error("committed-intraday-revision: " + label);
 }
 previewStage("starting Chromium");
@@ -85,7 +88,7 @@ try {
       : route.abort(),
   );
   if (intradayRevisionAcceptance) {
-    const { record, later, earlier, revised, original } =
+    const { record, later, earlier, revised, original, revokePermission } =
       intradayRevisionAcceptance;
     const catalogUrl = origin + "/api/v1/strategy/groups";
     const previewPath =
@@ -252,55 +255,134 @@ try {
       "exact v1 later reference displayed the revised baseline and both stored pairs",
     );
 
-    await at.fill(earlier);
-    await expect(metric("GROUP_AVG_RETURN")).toHaveCount(0);
-    expect(groupReads).toEqual([catalogUrl, url(later)]);
-    const restricted = await read(earlier);
-    expect(restricted).toMatchObject({
-      quality: "UNKNOWN",
-      valid_count: 1,
-      total_count: 2,
-      weight_coverage: "25",
-    });
-    expect(restricted.pairs).toEqual({ [qld]: full.pairs[qld] });
-    expect(restricted.excluded).toEqual({
-      [nvda]: "missing_or_unverified_price_pair",
-    });
-    expect(restricted.metrics).toEqual(
-      Object.fromEntries(
-        Object.keys(full.metrics).map((key) => [
-          key,
-          key === "GROUP_COVERAGE" ? "50" : null,
-        ]),
-      ),
-    );
-    expect(restricted.snapshot_hash).not.toBe(full.snapshot_hash);
-    await expect(
-      preview.getByText(
-        "장중 품질: UNKNOWN · 1/2 · 가중치 충족률 25% · 실행 불허",
-        { exact: true },
-      ),
-    ).toBeVisible();
-    await expect(metric("GROUP_AVG_RETURN")).toHaveText("UNKNOWN");
-    await expect(metric("GROUP_WEIGHTED_RETURN")).toHaveText("UNKNOWN");
-    await expect(metric("GROUP_COVERAGE")).toHaveText("50");
-    await expect(
-      preview.getByText(nvda + ": missing_or_unverified_price_pair", {
-        exact: true,
-      }),
-    ).toBeVisible();
-    await expect(
-      preview.getByText("100 USD → 104 USD", { exact: true }),
-    ).toHaveCount(0);
-    await expect(preview.getByText(new RegExp(revised))).toHaveCount(0);
-    await expect(preview.getByText(new RegExp(original))).toHaveCount(0);
-    await showPair(qld, full.pairs[qld]);
-    expect(groupReads).toEqual([catalogUrl, url(later), url(earlier)]);
-    expect(writes).toEqual([]);
-    previewStage(
-      "earlier reference rejected the unseen correction without rev1 fallback",
-    );
-    console.log(JSON.stringify({ full, restricted }));
+    if (revokePermission) {
+      const ackPath = env.AUTOAXE_GROUP_REVOCATION_ACK;
+      if (!ackPath) throw Error("fixture grant acknowledgment path required");
+      console.error("AUTOAXE_S171_INTRADAY_APPROVED_VISIBLE");
+      await expect
+        .poll(() => {
+          try {
+            return readFileSync(ackPath, "utf8");
+          } catch (error) {
+            if (error?.code === "ENOENT") return null;
+            throw error;
+          }
+        })
+        .toBe("revoked\n");
+      previewStage(
+        "fixture revocation committed and independent reader denied",
+      );
+      await expect(at).toHaveValue(later);
+      expect(groupReads).toEqual([catalogUrl, url(later)]);
+      const denied = await read(later);
+      expect(denied).toMatchObject({
+        quality: "UNKNOWN",
+        valid_count: 0,
+        total_count: 2,
+        weight_coverage: "0",
+      });
+      expect(denied.pairs).toEqual({});
+      expect(denied.excluded).toEqual({
+        [nvda]: "source_permission_denied",
+        [qld]: "source_permission_denied",
+      });
+      expect(denied.metrics).toEqual(
+        Object.fromEntries(
+          Object.keys(full.metrics).map((key) => [
+            key,
+            key === "GROUP_COVERAGE" ? "0" : null,
+          ]),
+        ),
+      );
+      expect(denied.snapshot_hash).not.toBe(full.snapshot_hash);
+      await expect(
+        preview.getByText(
+          "장중 품질: UNKNOWN · 0/2 · 가중치 충족률 0% · 실행 불허",
+          { exact: true },
+        ),
+      ).toBeVisible();
+      await expect(metric("GROUP_AVG_RETURN")).toHaveText("UNKNOWN");
+      await expect(metric("GROUP_WEIGHTED_RETURN")).toHaveText("UNKNOWN");
+      await expect(metric("GROUP_COVERAGE")).toHaveText("0");
+      for (const [id, pair] of Object.entries(full.pairs)) {
+        await expect(
+          preview.getByText(id + ": source_permission_denied", { exact: true }),
+        ).toBeVisible();
+        await expect(
+          preview.getByText(id + ": " + pair.return_pct + "%", { exact: true }),
+        ).toHaveCount(0);
+        await expect(
+          preview.getByText(
+            pair.baseline_price + " USD → " + pair.current_price + " USD",
+            { exact: true },
+          ),
+        ).toHaveCount(0);
+        for (const ref of [pair.baseline, pair.current])
+          await expect(
+            preview.getByText(new RegExp(ref.observation_id)),
+          ).toHaveCount(0);
+      }
+      await expect(
+        preview.getByText(new RegExp(full.snapshot_hash)),
+      ).toHaveCount(0);
+      await expect(at).toHaveValue(later);
+      expect(groupReads).toEqual([catalogUrl, url(later), url(later)]);
+      expect(writes).toEqual([]);
+      previewStage(
+        "same owner and reference reread removed both now-denied committed pairs",
+      );
+      console.log(JSON.stringify({ full, denied }));
+    } else {
+      await at.fill(earlier);
+      await expect(metric("GROUP_AVG_RETURN")).toHaveCount(0);
+      expect(groupReads).toEqual([catalogUrl, url(later)]);
+      const restricted = await read(earlier);
+      expect(restricted).toMatchObject({
+        quality: "UNKNOWN",
+        valid_count: 1,
+        total_count: 2,
+        weight_coverage: "25",
+      });
+      expect(restricted.pairs).toEqual({ [qld]: full.pairs[qld] });
+      expect(restricted.excluded).toEqual({
+        [nvda]: "missing_or_unverified_price_pair",
+      });
+      expect(restricted.metrics).toEqual(
+        Object.fromEntries(
+          Object.keys(full.metrics).map((key) => [
+            key,
+            key === "GROUP_COVERAGE" ? "50" : null,
+          ]),
+        ),
+      );
+      expect(restricted.snapshot_hash).not.toBe(full.snapshot_hash);
+      await expect(
+        preview.getByText(
+          "장중 품질: UNKNOWN · 1/2 · 가중치 충족률 25% · 실행 불허",
+          { exact: true },
+        ),
+      ).toBeVisible();
+      await expect(metric("GROUP_AVG_RETURN")).toHaveText("UNKNOWN");
+      await expect(metric("GROUP_WEIGHTED_RETURN")).toHaveText("UNKNOWN");
+      await expect(metric("GROUP_COVERAGE")).toHaveText("50");
+      await expect(
+        preview.getByText(nvda + ": missing_or_unverified_price_pair", {
+          exact: true,
+        }),
+      ).toBeVisible();
+      await expect(
+        preview.getByText("100 USD → 104 USD", { exact: true }),
+      ).toHaveCount(0);
+      await expect(preview.getByText(new RegExp(revised))).toHaveCount(0);
+      await expect(preview.getByText(new RegExp(original))).toHaveCount(0);
+      await showPair(qld, full.pairs[qld]);
+      expect(groupReads).toEqual([catalogUrl, url(later), url(earlier)]);
+      expect(writes).toEqual([]);
+      previewStage(
+        "earlier reference rejected the unseen correction without rev1 fallback",
+      );
+      console.log(JSON.stringify({ full, restricted }));
+    }
   } else if (runSessionExpiryAcceptance) {
     const { saved, runId, proof, fresh } = runSessionExpiryAcceptance;
     const base =
