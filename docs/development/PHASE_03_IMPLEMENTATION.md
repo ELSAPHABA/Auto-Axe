@@ -281,3 +281,7 @@ Current-Run Clock/status GET uses the captured saved pin and active run/editor/a
 ### Session 157 — P3.5/P3.8: prove run-release rollback preserves the exact version lock
 
 Existing retirement fixture covers true PG17 contention: selected old v2 archive waits on the exact uncommitted release holder; after rollback archive remains denied and read-only history unchanged. In a separate sequential normal release/archival pair, the expected markers are appended and the current version and stopped historical evaluation still read identically. No runtime or acceptance policy change. See [Session 157](../../.ai-context/phases/phase-03/2026-12-17-157.md).
+
+### Session 158 — P3.4/P3.6: an unexpired queued Refresh cannot extend an absolute latch
+
+Real disposable PostgreSQL inbox and worker prove separate manual synthetic runs immediately before, exactly at and just after the pinned +10s absolute latch cutoff while the Refresh itself is valid until +60s. All receipts and evaluations commit; only the before-cut branch records one local DRY_RUN intent. At/after, latch goes FALSE and Refresh cancels without intent. Exact retries preserve the stored receipt and selected ledger; no runtime or API change. See [Session 158](../../.ai-context/phases/phase-03/2026-12-17-158.md).

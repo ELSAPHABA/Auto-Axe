@@ -11,11 +11,13 @@ from pathlib import Path
 import psycopg
 import pytest
 from fastapi.testclient import TestClient
+from psycopg import sql
 from psycopg.errors import InsufficientPrivilege
-from test_workflow_core import event, graph_data
+from test_workflow_core import NOW, edge, event, graph_data, node
 from test_workflow_db import IMAGE, ISSUER, ORIGIN, OTHER, OWNER, ROOT, SCOPES
 from testcontainers.postgres import PostgresContainer
 
+from autoaxe.domain.canonical import canonical_sha256
 from autoaxe.domain.workflow_core import Graph
 from autoaxe.entrypoints.api import create_app
 from autoaxe.entrypoints.workflow_inbox_cli import run_once
@@ -25,8 +27,175 @@ from autoaxe.infrastructure.db_bootstrap import provision
 from autoaxe.infrastructure.sessions import create_session
 
 
+def assert_absolute_expiry_completion(owner, app, dry):
+    cutoff = NOW + timedelta(seconds=10)
+    raw = graph_data()
+    raw["workflow_id"] = "inbox-absolute-latch"
+    raw["risk"]["refresh_timeout_seconds"] = 60
+    raw["nodes"].append(node("absolute", "latch", hits=1, expires_at=cutoff.isoformat()))
+    raw["edges"] = [edge("c", "absolute"), edge("absolute", "intent"), edge("stop-c", "stop")]
+    graph = Graph.model_validate(raw)
+    saved = owner.put(
+        ROOT + "/workflows/" + graph.workflow_id,
+        json={"expected_version": 0, "definition": graph.model_dump(mode="json")},
+    )
+    assert saved.status_code == 200
+
+    def durable(run_id):
+        tables = (
+            "runs",
+            "event_inbox",
+            "refresh_generations",
+            "refresh_snapshots",
+            "evaluations",
+            "intents",
+        )
+        with psycopg.connect(dry) as fresh:
+            state = {
+                table: [
+                    row[0]
+                    for row in fresh.execute(
+                        sql.SQL(
+                            "SELECT to_jsonb(rec) FROM {} rec WHERE run_id=%s "
+                            "ORDER BY to_jsonb(rec)"
+                        ).format(sql.Identifier("workflow", table)),
+                        (run_id,),
+                    ).fetchall()
+                ]
+                for table in tables
+            }
+            assert (
+                fresh.execute(
+                    "SELECT 1 FROM workflow.clock_schedules WHERE run_id=%s", (run_id,)
+                ).fetchone()
+                is None
+            )  # Fixture event time only, never the worker's clock.
+        return state
+
+    for boundary, second, emitted in (("before", 9, 1), ("at", 10, 0), ("after", 11, 0)):
+        run_id = "inbox-absolute-" + boundary
+        url = ROOT + "/dry-runs/" + run_id
+        started = owner.post(
+            ROOT + "/dry-runs",
+            json={
+                "run_id": run_id,
+                "workflow_id": graph.workflow_id,
+                "workflow_version": 1,
+                "approval_hash": graph.approval_hash(),
+            },
+        )
+        assert started.status_code == 200
+        first = event(0).model_dump(mode="json")
+        seed = owner.post(url + "/inbox", json=first)
+        assert seed.status_code == 200 and seed.json()["ordinal"] == 1
+        assert run_once(app, dry, "absolute-seed") == "committed"
+        pending = owner.get(url).json()
+        assert pending["evaluation_seq"] == 1 and not pending["emitted"]
+        assert datetime.fromisoformat(pending["memory"]["absolute"]["expires"]) == cutoff
+        generation = pending["pending"]["intent"]
+        generation_id = generation["generation"]
+        evaluation = event(second)
+        assert evaluation.evaluation_at == cutoff + timedelta(seconds=second - 10)
+        assert datetime.fromisoformat(generation["deadline_at"]) == NOW + timedelta(seconds=60)
+        assert evaluation.evaluation_at < datetime.fromisoformat(generation["deadline_at"])
+
+        before_enqueue = durable(run_id)
+        body = {"status": "completed", "event": evaluation.model_dump(mode="json")}
+        refresh = url + "/inbox-refresh/" + generation_id
+        staged = owner.post(refresh, json=body)
+        assert staged.status_code == 200
+        assert (staged.json()["status"], staged.json()["ordinal"]) == ("queued", 2)
+        expected_input = {
+            **body["event"],
+            "refresh": {"generation": generation_id, "status": "completed"},
+        }
+        digest = canonical_sha256(expected_input)
+        queued = durable(run_id)
+        assert {table for table in queued if queued[table] != before_enqueue[table]} == {
+            "event_inbox",
+            "refresh_snapshots",
+        }
+        assert len(queued["refresh_snapshots"]) == 1 and len(queued["event_inbox"]) == 2
+        snapshot = queued["refresh_snapshots"][0]
+        job = next(row for row in queued["event_inbox"] if row["event_id"] == evaluation.event_id)
+        assert snapshot["generation"] == generation_id and snapshot["event_id"] == job["event_id"]
+        assert snapshot["input"] == job["input"] == expected_input
+        assert snapshot["input_hash"] == job["input_hash"] == digest
+        assert job["status"] == "queued" and job["evaluation_seq"] is None
+        assert not queued["intents"]
+
+        assert run_once(app, dry, "absolute-completion") == "committed"
+        receipt = owner.get(url + "/inbox/" + evaluation.event_id)
+        assert receipt.status_code == 200
+        acknowledged = receipt.json()
+        assert (
+            acknowledged["status"],
+            acknowledged["ordinal"],
+            acknowledged["evaluation_seq"],
+        ) == ("committed", 2, 2)
+        assert acknowledged["evaluation_at"] == expected_input["evaluation_at"]
+        assert acknowledged["reason"] is None
+        after = durable(run_id)
+        assert after["refresh_snapshots"] == queued["refresh_snapshots"]
+        assert len(after["evaluations"]) == 2 and len(after["event_inbox"]) == 2
+        assert (
+            next(row for row in after["event_inbox"] if row["ordinal"] == 1)
+            == before_enqueue["event_inbox"][0]
+        )
+        finished = next(row for row in after["event_inbox"] if row["ordinal"] == 2)
+        assert finished["input"] == expected_input and finished["input_hash"] == digest
+        evaluated = next(row for row in after["evaluations"] if row["evaluation_seq"] == 2)
+        assert evaluated["event_id"] == evaluation.event_id and evaluated["input_hash"] == digest
+        assert (
+            next(row for row in after["evaluations"] if row["evaluation_seq"] == 1)
+            == queued["evaluations"][0]
+        )
+        result = evaluated["result"]
+        assert result["source_quality_ok"] is True and result["state"]["stopped"] is False
+        latch = result["nodes"]["absolute"]
+        assert latch["raw"] == "TRUE"
+        assert latch["effective"] == ("TRUE" if emitted else "FALSE")
+        if not emitted:
+            assert latch["reason"] == "latch_absolute_expired" and latch["hits"] == 0
+            assert result["state"]["memory"]["absolute"]["expires"] is None
+        assert not result["state"]["pending"] and not result["refresh_requests"]
+        assert len(after["refresh_generations"]) == 1
+        terminal = after["refresh_generations"][0]
+        assert (terminal["generation"], terminal["created_seq"], terminal["finished_seq"]) == (
+            generation_id,
+            1,
+            2,
+        )
+        assert terminal["status"] == ("completed" if emitted else "canceled")
+        assert terminal["reason"] == result["nodes"]["intent"]["reason"]
+        assert (
+            len(after["intents"])
+            == len(result["new_intents"])
+            == len(result["state"]["emitted"])
+            == emitted
+        )
+        if emitted:
+            intent = result["new_intents"][0]
+            assert intent["mode"] == "DRY_RUN" and intent["external_order_allowed"] is False
+            assert intent["refresh_generation"] == generation_id
+            assert after["intents"][0]["payload"] == intent
+        detail = owner.get(url + "/detail")
+        assert detail.status_code == 200
+        assert detail.json()["definition"]["approval_hash"] == graph.approval_hash()
+        assert detail.json()["latest"] == result
+
+        retry = owner.post(refresh, json=body)
+        assert retry.status_code == 200 and retry.json() == acknowledged
+        changed = owner.post(refresh, json={**body, "status": "failed"})
+        assert changed.status_code == 409
+        assert changed.json()["error"]["reason"] == "inbox event idempotency mismatch"
+        assert run_once(app, dry, "absolute-completion-retry") == "idle"
+        assert durable(run_id) == after
+
+
 @pytest.mark.integration
-def test_inbox_fifo_recovery_and_refresh(monkeypatch):
+@pytest.mark.parametrize("scenario", ["fifo_recovery", "absolute_expiry_completion"])
+def test_inbox_fifo_recovery_and_refresh(monkeypatch, scenario):
     monkeypatch.setenv("AUTOAXE_DISPOSABLE_DB", "true")
     with PostgresContainer(
         IMAGE, username="fixture_admin", password=secrets.token_urlsafe(32), dbname="postgres"
@@ -69,6 +238,9 @@ def test_inbox_fifo_recovery_and_refresh(monkeypatch):
             return c
 
         with client(OWNER) as owner, client(OTHER) as other:
+            if scenario == "absolute_expiry_completion":
+                assert_absolute_expiry_completion(owner, app, dry)
+                return
             graph = Graph.model_validate(graph_data())
             assert (
                 owner.put(

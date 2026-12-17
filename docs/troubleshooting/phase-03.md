@@ -820,3 +820,8 @@
 
 - The fixture observes a competing exact-version archive waiting on the real registry advisory lock of an uncommitted release. A separate reader still sees the imported run's pin. When release rolls back the waiter returns Conflict; a subsequent owner archive request returns 409.
 - A normal committed release followed by archive is a separate successful control. It adds only the release and archive markers, preserves the actual stopped run's history, and does not affect the current v101 definition in the fixture. See [Session 157](../../.ai-context/phases/phase-03/2026-12-17-157.md).
+
+## TS-03-158 — A valid queued Refresh completion does not override the absolute cutoff
+
+- The normal inbox commits the completion's evaluation even at and after the absolute latch cutoff. That is not a successful refresh/intent: the latch is FALSE and the pending generation is canceled, with no new intent. A separate still-future +60s generation deadline isolates the +10s latch boundary.
+- The matching before-cut control emits one synthetic DRY_RUN-only intent; same-ID identical retry reads the already committed receipt, and changed input conflicts. Event time is fixture time, not PostgreSQL lease time or operational Clock. See [Session 158](../../.ai-context/phases/phase-03/2026-12-17-158.md).
