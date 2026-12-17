@@ -49,6 +49,7 @@ import { ServerDrafts } from "./strategy-drafts";
 import { WorkflowValidation } from "./strategy-validation";
 import { edgeStatus, sameDefinition } from "./strategy-paths";
 import { NodeSettings } from "./strategy-node-settings";
+import { WorkflowChildPreview } from "./strategy-child-preview";
 import { GroupPolicyEditor, policyIssue } from "./strategy-group-policy";
 import {
   groupIssue,
@@ -1038,6 +1039,7 @@ export function WorkflowsPage() {
     () => new Map<string, CanvasNode["measured"]>(),
   );
   const [selected, setSelected] = useState<string | null>(null);
+  const selectedNode = draft.nodes.find((n) => n.node_id === selected);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [clipboard, setClipboard] = useState<DraftSelection | null>(null);
   const dragBefore = useRef<Graph | null>(null);
@@ -1912,13 +1914,11 @@ export function WorkflowsPage() {
           <div className="strategy-stack">
             <h3>노드 설정</h3>
             <p>{selected ?? "노드 선택"}</p>
-            {draft.nodes.find((n) => n.node_id === selected) && (
+            {selectedNode && (
               <NodeSettings
-                key={selected}
+                key={selectedNode.node_id}
                 workflowId={draft.workflow_id}
-                kind={
-                  draft.nodes.find((n) => n.node_id === selected)!.node_type
-                }
+                kind={selectedNode.node_type}
                 value={config}
                 onChange={(value) => {
                   setConfig(value);
@@ -1932,6 +1932,19 @@ export function WorkflowsPage() {
                     setError(message(e));
                   }
                 }}
+              />
+            )}
+            {selectedNode?.node_type === "workflow_condition" && (
+              <WorkflowChildPreview
+                key={JSON.stringify([
+                  draft.workflow_id,
+                  draft.workflow_version,
+                  referenceRevision,
+                  selectedNode.node_id,
+                ])}
+                pin={selectedNode.config}
+                parentWorkflowId={draft.workflow_id}
+                disabled={busy}
               />
             )}
             <label>

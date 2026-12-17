@@ -218,8 +218,30 @@ def assert_structural_validation_access(monkeypatch, *, app, origin, graph, owne
     assert session_times() == old_times
 
 
+@contextmanager
+def child_preview_progress(enabled):
+    """On timed-out local Chromium, record only safe stage labels."""
+    try:
+        yield
+    except subprocess.TimeoutExpired as exc:
+        if not enabled:
+            raise
+        stderr = exc.stderr or ""
+        if isinstance(stderr, bytes):
+            stderr = stderr.decode("utf-8", errors="replace")
+        labels = [line for line in stderr.splitlines() if line.startswith("child-preview: ")]
+        pytest.fail(f"Chromium timed out after {exc.timeout}s; progress: {labels}")
+
+
 def run_local_workflow_browser(
-    monkeypatch, tmp_path, *, alignment=False, validation=False, comparison=False, retirement=False
+    monkeypatch,
+    tmp_path,
+    *,
+    alignment=False,
+    validation=False,
+    comparison=False,
+    retirement=False,
+    child_preview=False,
 ):
     root = Path(__file__).resolve().parents[3]
     web = root / "apps/web"
@@ -251,7 +273,7 @@ def run_local_workflow_browser(
                 "VALUES (%s,'strategy_editor',%s::jsonb)",
                 (OWNER, SCOPES.replace("]", ',"indicators:read"]')),
             )
-        if validation or comparison:
+        if validation or comparison or child_preview:
             with psycopg.connect(admin, dbname="autoaxe_app") as c:
                 c.execute(
                     "INSERT INTO identity.user_grants(subject_ref,role,scopes) "
@@ -260,6 +282,48 @@ def run_local_workflow_browser(
                     (OTHER, SCOPES, OTHER + "-write-only"),
                 )
         child = child_graph()
+        if child_preview:
+            # Different retained v1/v2 body and execution hash, not just a new version number.
+            raw_child = child.model_dump(mode="json")
+
+            def preview_child(version, label):
+                source = label + "-fixture-node"
+                return Graph.model_validate(
+                    {
+                        **raw_child,
+                        "workflow_version": version,
+                        "name": "Saved " + label + " child fixture",
+                        "nodes": [
+                            node(
+                                source,
+                                "indicator",
+                                series_id=label + "-private-fixture-signal",
+                                unit="index",
+                                threshold="17.125" if version == 1 else "87.5",
+                            ),
+                            node("out", "condition_result"),
+                        ],
+                        "edges": [edge(source, "out")],
+                    }
+                )
+
+            child = preview_child(1, "original")
+            later_child = preview_child(2, "latest")
+            archived_child = child.model_copy(
+                update={"workflow_id": "preview-archived-fixture", "name": "Archived child fixture"}
+            )
+            active_sibling = archived_child.model_copy(
+                update={"workflow_version": 2, "name": "Stored post-archive child fixture"}
+            )
+            preview_defs = {
+                key: {"data": g.model_dump(mode="json"), "approval_hash": g.approval_hash()}
+                for key, g in {
+                    "pinned": child,
+                    "later": later_child,
+                }.items()
+            }
+        else:
+            preview_defs = None
         nested = node(
             "nested",
             "workflow_condition",
@@ -314,6 +378,12 @@ def run_local_workflow_browser(
         )
         with psycopg.connect(app) as c:
             store.save_definition(c, OWNER, child, 0)
+            if child_preview:
+                store.save_definition(c, OWNER, later_child, 1)
+                store.save_definition(c, OWNER, archived_child, 0)
+                store.save_definition(c, OWNER, active_sibling, 1)
+                # The retained original child stays pinned; only a separate, unused v1 is archived.
+                store.archive_version(c, OWNER, archived_child.workflow_id, 1)
             for previous, definition in enumerate(versions):
                 store.save_definition(c, OWNER, definition, previous)
             if comparison:
@@ -324,7 +394,7 @@ def run_local_workflow_browser(
             assert draft.revision == 1 and not draft.execution_allowed
             expires = datetime.now(UTC) + timedelta(hours=1)
             sid, csrf = create_session(c, OWNER, ISSUER, expires)
-            if validation or comparison:
+            if validation or comparison or child_preview:
                 other = create_session(c, OTHER, ISSUER, expires)
                 limited = create_session(c, OTHER + "-write-only", ISSUER, expires)
 
@@ -395,12 +465,16 @@ def run_local_workflow_browser(
 
         before = state()
         assert len(before["control.workflow_references"]) == len(versions)
-        assert len(before["control.workflow_version_archives"]) == int(comparison)
+        assert len(before["control.workflow_version_archives"]) == int(comparison) + int(
+            child_preview
+        )
         assert len(before["control.workflow_draft_child_refs"]) == 1
         assert len(before["workflow.runs"]) == len(before["workflow.stop_audit"]) == int(alignment)
         assert not before["workflow.intents"] and not before["ops.jobs"]
         acceptance = (
-            "retirementAcceptance"
+            "childPreviewAcceptance"
+            if child_preview
+            else "retirementAcceptance"
             if retirement
             else "comparisonAcceptance"
             if comparison
@@ -410,7 +484,10 @@ def run_local_workflow_browser(
             if alignment
             else "templateAcceptance"
         )
-        with fixture_https(monkeypatch, tmp_path, web / "dist") as (origin, spki):
+        with (
+            fixture_https(monkeypatch, tmp_path, web / "dist") as (origin, spki),
+            child_preview_progress(child_preview),
+        ):
             result = subprocess.run(
                 ["node", "tests/strategy-real.mjs"],
                 cwd=web,
@@ -432,6 +509,7 @@ def run_local_workflow_browser(
                             ],
                             "runId": run_id,
                             "unpinned": unpinned.model_dump(mode="json") if retirement else None,
+                            "childDefinitions": preview_defs,
                         },
                     }
                 ),
@@ -456,6 +534,24 @@ def run_local_workflow_browser(
                         response = client.get(path, params={"version": version})
                         assert response.status_code == expected
                         assert "data" not in response.json()
+            if child_preview:
+                # Separate authority checks; the signed UI never makes these extra reads.
+                with TestClient(create_app(), base_url=origin) as client:
+                    path = "/api/v1/strategy/workflows/"
+                    for session, workflow_id, status in (
+                        (sid, archived_child.workflow_id, 404),
+                        (other[0], child.workflow_id, 404),
+                        (limited[0], child.workflow_id, 401),
+                    ):
+                        client.cookies.set(SESSION_COOKIE, session)
+                        denied = client.get(path + workflow_id, params={"version": 1})
+                        assert denied.status_code == status and "data" not in denied.json()
+                    client.cookies.set(SESSION_COOKIE, sid)
+                    still_active = client.get(
+                        path + archived_child.workflow_id, params={"version": 2}
+                    )
+                    assert still_active.status_code == 200
+                    assert still_active.json()["approval_hash"] == active_sibling.approval_hash()
             if validation:
                 assert_structural_validation_access(
                     monkeypatch,
@@ -468,6 +564,15 @@ def run_local_workflow_browser(
                 )
         assert state() == before
     return data, graph, registered, child
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(
+    os.getenv("AUTOAXE_PHASE3_BROWSER") != "1", reason="explicit local browser opt-in"
+)
+def test_real_pinned_child_preview_is_read_only_over_https(monkeypatch, tmp_path):
+    data, _, _, _ = run_local_workflow_browser(monkeypatch, tmp_path, child_preview=True)
+    assert data == {"result": "Real browser pinned child preview remained read-only"}
 
 
 @pytest.mark.integration

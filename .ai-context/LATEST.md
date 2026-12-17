@@ -1,5 +1,5 @@
 # Current Auto-Axe development handoff
 
-For the newest verified work, check the actual branch and working tree, then read the highest authorized session under [Phase 03](phases/phase-03/). The current handoff is [Session 132](phases/phase-03/2026-12-17-132.md), following [Session 131](phases/phase-03/2026-12-17-131.md). Use [CONTEXT.md](CONTEXT.md) for the historical contracts and standing safeguards, not as proof that later work has not happened.
+For the newest verified work, check the actual branch and working tree, then read the highest authorized session under [Phase 03](phases/phase-03/). The current handoff is [Session 133](phases/phase-03/2026-12-17-133.md), following [Session 132](phases/phase-03/2026-12-17-132.md). Use [CONTEXT.md](CONTEXT.md) for the historical contracts and standing safeguards, not as proof that later work has not happened.
 
 Update this small pointer when recording a newer session; preserve older logs and the existing approval boundaries. Released SHA and hosted test status must be confirmed against Git and GitHub Actions.

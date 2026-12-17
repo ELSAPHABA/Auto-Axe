@@ -675,3 +675,8 @@
 
 - Baseline showed the whole action enabled despite old pins and a free latest version. The bounded version list can omit the blocking version. Use the required complete server result; current nonarchived pin must match, missing/malformed/denied state is not eligible.
 - An advisory read does not reserve permission to mutate. Keep the original locked DELETE check and confirmation. A controlled conflict clears the prior result and reads status once; no auto-retry, raw error spill, or editor reset. See [Session 132](../../.ai-context/phases/phase-03/2026-12-17-132.md).
+
+## TS-03-133 — Inspect the selected applied child pin, not the latest definition
+
+- The predecessor can pick a reference but has no dedicated child preview. An explicit current-owner read must match the applied ID, exact version and approval hash; ordinary editing text and older or delayed responses cannot select other content on their own.
+- Archive/denied/missing/mismatched reads clear the preview rather than using a newer version. This view renders bounded topology, not raw settings or a proof of dependency authorization. See [Session 133](../../.ai-context/phases/phase-03/2026-12-17-133.md).

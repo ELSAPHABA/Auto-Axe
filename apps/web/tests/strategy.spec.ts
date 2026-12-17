@@ -549,6 +549,152 @@ test("multi-selection copies internal wiring, deletes atomically and undoes move
   });
 });
 
+test("pinned child inspector explicitly reads the applied revision without replacing the parent", async ({
+  page,
+}) => {
+  const workflows = "/api/v1/strategy/workflows";
+  const childId = "compare:child";
+  const exact = workflows + "/" + encodeURIComponent(childId);
+  const v1Hash = "a".repeat(64);
+  const v2Hash = "b".repeat(64);
+  const fixture: { parent?: Graph; child?: Graph } = {};
+  const childReads: string[] = [];
+  const writes: string[] = [];
+  await page.route("**/api/v1/auth/session", (route) =>
+    route.fulfill({ status: 401, json: {} }),
+  );
+  await page.route("**/api/v1/strategy/**", (route) => {
+    const req = route.request();
+    const { pathname, search } = new URL(req.url());
+    if (req.method() !== "GET") {
+      writes.push(req.method() + " " + pathname);
+      return route.fulfill({ status: 403, json: {} });
+    }
+    if (pathname === exact) {
+      childReads.push(pathname + search);
+      if (search === "?version=1" && fixture.child)
+        return route.fulfill({
+          json: { data: fixture.child, approval_hash: v1Hash },
+        });
+      return route.fulfill({
+        status: 404,
+        json: { detail: "private details" },
+      });
+    }
+    return route.fulfill({
+      json: {
+        data:
+          pathname === workflows && fixture.parent
+            ? [{ data: fixture.parent, approval_hash: "f".repeat(64) }]
+            : [],
+        next_cursor: null,
+      },
+    });
+  });
+  await page.goto("/workflows");
+  const exportButton = page.getByRole("button", { name: "JSON 내보내기" });
+  const json = page.getByLabel("Workflow JSON 가져오기 / 내보내기");
+  async function exportGraph(): Promise<Graph> {
+    await exportButton.click();
+    return JSON.parse(await json.inputValue()) as Graph;
+  }
+  const base = await exportGraph();
+  const input = base.nodes[0]!;
+  fixture.parent = {
+    ...base,
+    workflow_id: "fixture-parent",
+    name: "저장 부모",
+    nodes: [
+      {
+        node_id: input.node_id,
+        node_type: "workflow_condition",
+        node_schema_version: 1,
+        config: {
+          workflow_id: childId,
+          workflow_version: 1,
+          approval_hash: v1Hash,
+        },
+      },
+      ...base.nodes.slice(1),
+    ],
+  };
+  fixture.child = {
+    ...base,
+    workflow_id: childId,
+    name: "고정된 하위 정의",
+    nodes: [
+      {
+        node_id: "hold",
+        node_type: "latch",
+        node_schema_version: 1,
+        config: { hits: 2 },
+      },
+      {
+        node_id: "child-out",
+        node_type: "condition_result",
+        node_schema_version: 1,
+        config: {},
+      },
+    ],
+    edges: [
+      {
+        edge_id: "child-link",
+        source_node_id: "hold",
+        source_port: "result",
+        target_node_id: "child-out",
+        target_port: "condition",
+      },
+    ],
+    presentation: {},
+  };
+  await page.getByRole("button", { name: "검색", exact: true }).click();
+  await page.getByRole("button", { name: "저장 부모 v1", exact: true }).click();
+  await page.getByLabel("Workflow 이름", { exact: true }).fill("미저장 부모");
+  const dirty = await exportGraph();
+  const node = page.locator(
+    '.react-flow__node[data-id="' + input.node_id + '"]',
+  );
+  await node.click();
+  expect(childReads).toEqual([]);
+  const preview = page.getByRole("button", {
+    name: "하위 그래프 조회",
+    exact: true,
+  });
+  await expect(preview).toBeEnabled();
+  const version = page.getByLabel("고정 Workflow 버전", { exact: true });
+  await version.fill("2");
+  await page.getByLabel("고정 승인 해시", { exact: true }).fill(v2Hash);
+  expect(childReads).toEqual([]);
+  await preview.click();
+  const result = page.getByRole("region", { name: "하위 그래프 조회 결과" });
+  await expect(result).toContainText("고정된 하위 정의");
+  await expect(result).toContainText(childId + " · v1");
+  await expect(result).toContainText(v1Hash);
+  await expect(result.getByRole("list", { name: "하위 노드" })).toContainText(
+    "hold · latch",
+  );
+  await expect(result.getByRole("list", { name: "하위 연결" })).toContainText(
+    "child-link · hold [result] → child-out [condition]",
+  );
+  expect(childReads).toEqual([exact + "?version=1"]);
+  expect(await exportGraph()).toEqual(dirty);
+  await expect(version).toHaveValue("2");
+  await page.getByRole("button", { name: "설정 적용", exact: true }).click();
+  await expect(result).toHaveCount(0);
+  expect(childReads).toEqual([exact + "?version=1"]);
+  await preview.click();
+  const panel = page.getByRole("region", { name: "고정 하위 Workflow" });
+  await expect(panel.getByRole("alert")).toBeVisible();
+  await expect(panel).not.toContainText("private details");
+  await expect(result).toHaveCount(0);
+  expect(childReads).toEqual([exact + "?version=1", exact + "?version=2"]);
+  await page.getByRole("button", { name: "실행 취소", exact: true }).click();
+  expect(await exportGraph()).toEqual(dirty);
+  await expect(result).toHaveCount(0);
+  expect(childReads).toEqual([exact + "?version=1", exact + "?version=2"]);
+  expect(writes).toEqual([]);
+});
+
 test("whole-workflow retirement uses an aggregate read and keeps unsaved edits on conflict", async ({
   page,
 }) => {

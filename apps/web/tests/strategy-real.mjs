@@ -20,12 +20,18 @@ const {
   validationAcceptance,
   comparisonAcceptance,
   retirementAcceptance,
+  childPreviewAcceptance,
 } = JSON.parse(readFileSync(0, "utf8"));
 if (!/^https:\/\/127\.0\.0\.1:\d+$/.test(origin))
   throw Error("fixture origin required");
+function previewStage(label) {
+  if (childPreviewAcceptance) console.error("child-preview: " + label);
+}
+previewStage("starting Chromium");
 const browser = await chromium.launch({
   args: ["--ignore-certificate-errors-spki-list=" + spki],
 });
+previewStage("Chromium launched");
 try {
   const context = await browser.newContext();
   await context.addCookies([
@@ -48,7 +54,124 @@ try {
       ? route.continue()
       : route.abort(),
   );
-  if (retirementAcceptance) {
+  if (childPreviewAcceptance) {
+    const { saved, childDefinitions } = childPreviewAcceptance;
+    const { pinned, later } = childDefinitions;
+    const base = origin + "/api/v1/strategy/workflows/";
+    const reads = [];
+    const writes = [];
+    page.on("request", (request) => {
+      if (!request.url().startsWith(origin + "/api/")) return;
+      if (request.method() !== "GET") writes.push(request.method());
+      else if (request.url().startsWith(base)) reads.push(request.url());
+    });
+    await page.setViewportSize({ width: 1440, height: 1100 });
+    await page.goto(origin + "/workflows", { waitUntil: "domcontentloaded" });
+    previewStage("owner page loaded");
+    await page
+      .getByRole("button", { name: saved.name + " v1", exact: true })
+      .click();
+    const name = page.getByLabel("Workflow 이름", { exact: true });
+    const json = page.getByLabel("Workflow JSON 가져오기 / 내보내기");
+    async function exportGraph() {
+      await page
+        .getByRole("button", { name: "JSON 내보내기", exact: true })
+        .click();
+      return JSON.parse(await json.inputValue());
+    }
+    await expect(name).toHaveValue(saved.name);
+    previewStage("parent loaded");
+    const dirty = { ...saved, name: "Keep parent draft during child lookup" };
+    await name.fill(dirty.name);
+
+    const open = page.getByRole("button", {
+      name: "하위 그래프 조회",
+      exact: true,
+    });
+    const result = page.getByRole("region", { name: "하위 그래프 조회 결과" });
+    const nested = page.locator('.react-flow__node[data-id="nested"]');
+    const start = reads.length;
+    await nested.click();
+    await expect(open).toBeVisible();
+    previewStage("parent node selected");
+    await expect(result).toHaveCount(0);
+
+    const nodeConfig = saved.nodes.find((n) => n.node_id === "nested").config;
+    function readPin(record) {
+      return {
+        ...nodeConfig,
+        workflow_id: record.data.workflow_id,
+        workflow_version: record.data.workflow_version,
+        approval_hash: record.approval_hash,
+      };
+    }
+    async function stage(record) {
+      const editor = page.getByLabel("노드 설정 JSON", { exact: true });
+      if (!(await editor.isVisible()))
+        await page.getByText("고급 설정 JSON", { exact: true }).click();
+      const value = JSON.stringify(readPin(record), null, 2);
+      await editor.fill(value);
+      return { editor, value };
+    }
+    async function preview(record, status) {
+      const { workflow_id, workflow_version } = record.data;
+      const url =
+        base + encodeURIComponent(workflow_id) + "?version=" + workflow_version;
+      const pending = page.waitForResponse(url);
+      await open.click();
+      const response = await pending;
+      expect(response.status()).toBe(status);
+      expect(response.headers()["cache-control"]).toBe("no-store");
+      return { response, url };
+    }
+
+    const staged = await stage(later);
+    expect(await exportGraph()).toEqual(dirty);
+    expect(reads.slice(start)).toEqual([]);
+    const original = await preview(pinned, 200);
+    expect(await original.response.json()).toEqual(pinned);
+    previewStage("exact child response verified");
+    await expect(result).toContainText(pinned.data.name);
+    await expect(result).toContainText(pinned.data.workflow_id);
+    await expect(result).toContainText("v1");
+    await expect(result).toContainText(pinned.approval_hash);
+    await expect(result).toContainText("노드 2개 · 연결 1개");
+    await expect(
+      result.getByRole("list", { name: "하위 노드" }).getByRole("listitem"),
+    ).toHaveText([
+      "original-fixture-node · indicator",
+      "out · condition_result",
+    ]);
+    await expect(
+      result.getByRole("list", { name: "하위 연결" }).getByRole("listitem"),
+    ).toHaveText([
+      "original-fixture-node-out-result-condition · original-fixture-node [result] → out [condition]",
+    ]);
+    await expect(result).not.toContainText(later.data.name);
+    await expect(result).not.toContainText("original-private-fixture-signal");
+    await expect(result).not.toContainText("17.125");
+    await expect(staged.editor).toHaveValue(staged.value);
+    expect(await exportGraph()).toEqual(dirty);
+    expect(reads.slice(start)).toEqual([original.url]);
+
+    await page.locator('.react-flow__node[data-id="out"]').click();
+    await expect(result).toHaveCount(0);
+    await nested.click();
+    await expect(result).toHaveCount(0);
+    const undo = page.getByRole("button", { name: "실행 취소", exact: true });
+    await undo.click();
+    expect(await exportGraph()).toEqual(saved);
+    await page.getByRole("button", { name: "다시 실행", exact: true }).click();
+    expect(await exportGraph()).toEqual(dirty);
+    expect(reads.slice(start)).toEqual([original.url]);
+    previewStage("dirty editor and no fallback verified");
+    expect(writes).toEqual([]);
+    console.log(
+      JSON.stringify({
+        result: "Real browser pinned child preview remained read-only",
+      }),
+    );
+  } else if (retirementAcceptance) {
     const { saved, unpinned } = retirementAcceptance;
     const base = origin + "/api/v1/strategy/workflows/";
     const reads = [];
