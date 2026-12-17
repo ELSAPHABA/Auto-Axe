@@ -1,7 +1,24 @@
-import { useEffect, useState } from "react";
-import { StrategyError, strategyRequest } from "./strategy-api";
+import { useEffect, useMemo, useState } from "react";
+import {
+  qualifiedServerTime,
+  StrategyError,
+  strategyRequest,
+} from "./strategy-api";
 
 export type StreamStatus = "connecting" | "live" | "polling" | "unavailable";
+type StreamView<T> = {
+  data: T | null;
+  // Latest accepted server contact; a heartbeat carries no replacement data.
+  asOf: string | null;
+  viewAsOf: string | null;
+  status: StreamStatus;
+};
+const connecting = {
+  data: null,
+  asOf: null,
+  viewAsOf: null,
+  status: "connecting",
+} as const;
 type Frame = {
   schema_version: 1;
   mode: "DRY_RUN";
@@ -51,9 +68,15 @@ export function useWorkflowStream<T>(
   restPath: string,
   validate: (raw: unknown) => T,
 ) {
-  const [data, setData] = useState<T | null>(null);
-  const [asOf, setAsOf] = useState<string | null>(null);
-  const [status, setStatus] = useState<StreamStatus>("connecting");
+  // Avoid displaying a previous URL's state in the render before effects run.
+  const context = useMemo(
+    () => ({ streamPath, restPath, validate }),
+    [streamPath, restPath, validate],
+  );
+  const [view, setView] = useState<{
+    context: typeof context;
+    value: StreamView<T>;
+  }>();
   useEffect(() => {
     let disposed = false;
     let source: EventSource | undefined;
@@ -68,9 +91,11 @@ export function useWorkflowStream<T>(
       source?.close();
       source = undefined;
     };
-    const purge = () => {
-      setData(null);
-      setAsOf(null);
+    const purge = (status: StreamStatus) => {
+      setView({ context, value: { ...connecting, status } });
+    };
+    const publish = (data: T, asOf: string | null, status: StreamStatus) => {
+      setView({ context, value: { data, asOf, viewAsOf: asOf, status } });
     };
     const schedule = (fn: () => void, ms: number) => {
       window.clearTimeout(timer);
@@ -81,16 +106,18 @@ export function useWorkflowStream<T>(
       polling = true;
       const attempt = generation;
       try {
-        const value = validate(await strategyRequest<unknown>(restPath));
+        const value = context.validate(
+          await strategyRequest<unknown>(context.restPath),
+        );
         if (disposed || generation !== attempt) return;
-        setData(value);
-        const stamp = (value as { as_of?: unknown }).as_of;
-        setAsOf(typeof stamp === "string" ? stamp : null);
-        setStatus("polling");
+        publish(
+          value,
+          qualifiedServerTime((value as { as_of?: unknown }).as_of),
+          "polling",
+        );
       } catch (e) {
         if (disposed || generation !== attempt) return;
-        purge();
-        setStatus("unavailable");
+        purge("unavailable");
         if (
           e instanceof StrategyError &&
           (e.status === 401 || e.status === 403 || e.status === 404)
@@ -110,8 +137,7 @@ export function useWorkflowStream<T>(
       if (disposed || (current && current !== source)) return;
       generation++;
       clear();
-      purge();
-      setStatus("unavailable");
+      purge("unavailable");
       failures++;
       void fallback();
     }
@@ -120,11 +146,10 @@ export function useWorkflowStream<T>(
       generation++;
       clear();
       // Never keep a previous view across a connection generation.
-      purge();
-      setStatus("connecting");
+      purge("connecting");
       let current: EventSource;
       try {
-        current = new EventSource("/api/v1/strategy" + streamPath, {
+        current = new EventSource("/api/v1/strategy" + context.streamPath, {
           withCredentials: true,
         });
       } catch {
@@ -146,6 +171,7 @@ export function useWorkflowStream<T>(
               name,
               sequence,
             );
+            const stamp = qualifiedServerTime(frame.as_of);
             if (name !== "heartbeat") {
               if (
                 typeof frame.data !== "object" ||
@@ -153,12 +179,19 @@ export function useWorkflowStream<T>(
                 Array.isArray(frame.data)
               )
                 throw Error("invalid workflow data");
-              const value = validate({ ...frame.data, as_of: frame.as_of });
-              setData(value);
+              const value = context.validate({
+                ...frame.data,
+                as_of: frame.as_of,
+              });
+              publish(value, stamp, "live");
               sequence = frame.sequence;
+            } else {
+              setView((old) =>
+                old?.context === context && old.value.status === "live"
+                  ? { context, value: { ...old.value, asOf: stamp } }
+                  : old,
+              );
             }
-            setAsOf(frame.as_of);
-            setStatus("live");
             failures = 0;
             watch();
           } catch {
@@ -170,15 +203,15 @@ export function useWorkflowStream<T>(
       current.onerror = () => disconnect(current);
       watch();
     }
-    purge();
-    setStatus("connecting");
-    if (typeof EventSource === "undefined") void fallback();
-    else connect();
+    if (typeof EventSource === "undefined") {
+      purge("connecting");
+      void fallback();
+    } else connect();
     return () => {
       disposed = true;
       generation++;
       clear();
     };
-  }, [streamPath, restPath, validate]);
-  return { data, asOf, status };
+  }, [context]);
+  return view?.context === context ? view.value : connecting;
 }

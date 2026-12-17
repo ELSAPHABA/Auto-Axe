@@ -3454,3 +3454,315 @@ test("the inspector disconnects exactly one existing port edge without selecting
   expect(await exported()).toEqual(graph);
   expect(requests).toEqual(["GET " + catalog]);
 });
+
+test("Workflow monitor separates the accepted snapshot time from later server contact", async ({
+  page,
+}) => {
+  const snapshotAt = "2026-12-01T01:02:03.123456Z";
+  const heartbeatAt = "2026-12-01T01:02:05.234567Z";
+  const deltaAt = "2026-12-01T01:02:07.345678Z";
+  const restAt = "2026-12-01T01:02:09.456789Z";
+  const evaluationAt = "2026-12-01T01:02:01Z";
+  const ownerRun = "run-exact-evidence";
+  const wrongRun = "unrelated-run";
+  const approval = "a".repeat(64);
+  const graph: Graph = {
+    schema_version: 2,
+    mode: "DRY_RUN",
+    fixture_only: true,
+    name: "합성 근거",
+    workflow_id: "monitor-evidence",
+    workflow_version: 1,
+    priority: 50,
+    reset_policy: {
+      business_days: 1,
+      calendar_id: "XNYS",
+      calendar_version: "fixture-1",
+      timezone: "America/New_York",
+    },
+    nodes: [
+      {
+        node_id: "out",
+        node_type: "condition_result",
+        node_schema_version: 1,
+        config: {},
+      },
+    ],
+    edges: [],
+  };
+  const state = {
+    run_id: ownerRun,
+    stopped: false,
+    evaluation_seq: 7,
+    evaluation_at: evaluationAt,
+    reset_epoch: 0,
+    emitted: [],
+    pending: {},
+  };
+  const clock = { status: "manual", due_now: false };
+  const summary = {
+    run_id: ownerRun,
+    name: graph.name,
+    workflow_id: graph.workflow_id,
+    workflow_version: 1,
+    status: "RUNNING",
+    evaluation_seq: 7,
+    reset_epoch: 0,
+    pending_count: 0,
+    intent_count: 0,
+  };
+  const overview = {
+    mode: "DRY_RUN",
+    active_definitions: 1,
+    active_runs: 1,
+    clock_pool_healthy: false,
+    inbox_pool_healthy: false,
+    data: [summary],
+    next_cursor: null,
+  };
+  const detail = {
+    mode: "DRY_RUN",
+    ...state,
+    workflow_id: graph.workflow_id,
+    workflow_version: 1,
+    approval_hash: approval,
+    pending_count: 0,
+    intent_count: 0,
+    clock,
+    committed_enrolled: false,
+    nodes: [],
+    condition_summary: [],
+  };
+  const listStream = "/dry-runs-stream?after=&limit=20";
+  const countStream = "/dry-runs-stream?after=&limit=1";
+  const runPath = "/dry-runs/" + ownerRun;
+  const runStream = runPath + "/stream";
+  const requests: string[] = [];
+
+  await page.addInitScript(() => {
+    const clients = new Map<string, EventTarget>();
+    class FixtureWorkflowStream extends EventTarget {
+      onerror: (() => void) | null = null;
+      constructor(private url: string) {
+        super();
+        clients.set(url, this);
+      }
+      close() {
+        if (clients.get(this.url) === this) clients.delete(this.url);
+      }
+    }
+    Object.defineProperty(window, "EventSource", {
+      value: FixtureWorkflowStream,
+    });
+    Object.defineProperty(window, "emitWorkflowFrame", {
+      value(path: string, event: string, frame: unknown) {
+        const stream = clients.get("/api/v1/strategy" + path);
+        if (!stream) return false;
+        stream.dispatchEvent(
+          new MessageEvent(event, {
+            data: JSON.stringify(frame),
+          }),
+        );
+        return true;
+      },
+    });
+  });
+  const emit = async (path: string, event: string, frame: unknown) =>
+    page.evaluate(
+      ({ path, event, frame }) => {
+        const fixture = window as typeof window & {
+          emitWorkflowFrame: (
+            path: string,
+            event: string,
+            frame: unknown,
+          ) => boolean;
+        };
+        return fixture.emitWorkflowFrame(path, event, frame);
+      },
+      { path, event, frame },
+    );
+  const envelope = (
+    sequence: number,
+    as_of: string,
+    fields: { data?: unknown; base_sequence?: number } = {},
+  ) => ({ schema_version: 1, mode: "DRY_RUN", sequence, as_of, ...fields });
+  await page.route("**/api/v1/auth/session", (r) =>
+    r.fulfill({ status: 401, json: {} }),
+  );
+  await page.route("**/api/v1/strategy/**", (r) => {
+    const { pathname, search } = new URL(r.request().url());
+    const path = pathname.replace("/api/v1/strategy", "");
+    const method = r.request().method();
+    requests.push(method + " " + path + search);
+    if (method !== "GET") return r.fulfill({ status: 409, json: {} });
+    if (path === "/workflows")
+      return r.fulfill({ json: { data: [], next_cursor: null } });
+    if (path === runPath + "/detail")
+      return r.fulfill({
+        json: {
+          definition: { data: graph, approval_hash: approval },
+          state,
+          clock,
+          latest: null,
+        },
+      });
+    if (path === "/dry-runs" && search === "?after=&limit=20")
+      return r.fulfill({
+        json: { ...overview, as_of: restAt, active_runs: 3 },
+      });
+    return r.fulfill({
+      status: path.endsWith("/live-view") ? 403 : 404,
+      json: {},
+    });
+  });
+  await page.goto("/workflows");
+  const monitor = page.locator("#run-monitor");
+  await expect(monitor.getByText("연결 중", { exact: false })).toBeVisible();
+  await expect(monitor.locator("time")).toHaveCount(0);
+
+  await expect
+    .poll(() =>
+      emit(
+        listStream,
+        "workflow.snapshot",
+        envelope(0, snapshotAt, { data: overview }),
+      ),
+    )
+    .toBe(true);
+  await expect(
+    monitor.getByText("활성 정의 1개 · 활성 실행 1개"),
+  ).toBeVisible();
+  await expect(monitor.locator("time")).toHaveAttribute("datetime", snapshotAt);
+  await expect(
+    monitor.getByText("서버 확인 " + snapshotAt, { exact: false }),
+  ).toBeVisible();
+
+  expect(
+    await emit(
+      countStream,
+      "workflow.snapshot",
+      envelope(0, snapshotAt, { data: overview }),
+    ),
+  ).toBe(true);
+  const count = page.getByRole("link", { name: "활성 Workflow 1개 (DRY_RUN)" });
+  await expect(count).toHaveAttribute("title", new RegExp(snapshotAt));
+
+  expect(await emit(listStream, "heartbeat", envelope(0, heartbeatAt))).toBe(
+    true,
+  );
+  expect(await emit(countStream, "heartbeat", envelope(0, heartbeatAt))).toBe(
+    true,
+  );
+  await expect(
+    monitor.getByText("서버 확인 " + heartbeatAt, { exact: false }),
+  ).toBeVisible();
+  await expect(monitor.locator("time")).toHaveAttribute("datetime", snapshotAt);
+  await expect(count).toHaveAttribute(
+    "title",
+    new RegExp(snapshotAt + ".*" + heartbeatAt),
+  );
+  expect(
+    await emit(
+      listStream,
+      "workflow.delta",
+      envelope(1, deltaAt, {
+        base_sequence: 0,
+        data: { ...overview, active_runs: 2 },
+      }),
+    ),
+  ).toBe(true);
+  await expect(
+    monitor.getByText("활성 정의 1개 · 활성 실행 2개"),
+  ).toBeVisible();
+  await expect(monitor.locator("time")).toHaveAttribute("datetime", deltaAt);
+  await expect(
+    monitor.getByText("서버 확인 " + deltaAt, { exact: false }),
+  ).toBeVisible();
+
+  await monitor
+    .getByRole("button", { name: graph.name + " v1 · " + ownerRun })
+    .click();
+  const live = page.getByLabel("실시간 실행 상태");
+  await expect
+    .poll(() =>
+      emit(
+        runStream,
+        "workflow.snapshot",
+        envelope(0, snapshotAt, { data: { ...detail, run_id: wrongRun } }),
+      ),
+    )
+    .toBe(true);
+  await expect(
+    live.getByText("서버 확인 " + snapshotAt, { exact: false }),
+  ).toBeVisible();
+  await expect(live.locator("time")).toHaveCount(0);
+  await expect(
+    live.getByText("서버 평가 순번 7", { exact: false }),
+  ).toHaveCount(0);
+  expect(
+    await emit(
+      runStream,
+      "workflow.delta",
+      envelope(1, heartbeatAt, {
+        base_sequence: 0,
+        data: { ...detail, approval_hash: "b".repeat(64) },
+      }),
+    ),
+  ).toBe(true);
+  await expect(
+    live.getByText("서버 확인 " + heartbeatAt, { exact: false }),
+  ).toBeVisible();
+  await expect(live.locator("time")).toHaveCount(0);
+  expect(
+    await emit(
+      runStream,
+      "workflow.delta",
+      envelope(2, deltaAt, {
+        base_sequence: 1,
+        data: detail,
+      }),
+    ),
+  ).toBe(true);
+  await expect(
+    live.getByText("서버 평가 순번 7", { exact: false }),
+  ).toBeVisible();
+  await expect(
+    live.getByText("평가 시각 " + evaluationAt, { exact: false }),
+  ).toBeVisible();
+  await expect(live.locator("time")).toHaveAttribute("datetime", deltaAt);
+  expect(await emit(runStream, "heartbeat", envelope(2, restAt))).toBe(true);
+  await expect(
+    live.getByText("서버 확인 " + restAt, { exact: false }),
+  ).toBeVisible();
+  await expect(live.locator("time")).toHaveAttribute("datetime", deltaAt);
+
+  expect(
+    await emit(runStream, "resync", { reason: "authorization_changed" }),
+  ).toBe(true);
+  await expect(live.getByText("연결 끊김 · 서버 확인 —")).toBeVisible();
+  await expect(live.locator("time")).toHaveCount(0);
+  await expect(
+    live.getByText("서버 평가 순번 7", { exact: false }),
+  ).toHaveCount(0);
+  expect(
+    await emit(listStream, "resync", { reason: "authorization_changed" }),
+  ).toBe(true);
+  await expect(
+    monitor.getByText("REST 조회 (SSE 미연결)", { exact: false }),
+  ).toBeVisible();
+  await expect(
+    monitor.getByText("활성 정의 1개 · 활성 실행 3개"),
+  ).toBeVisible();
+  await expect(monitor.locator("time")).toHaveAttribute("datetime", restAt);
+  await expect(
+    monitor.getByText("서버 확인 " + restAt, { exact: false }),
+  ).toBeVisible();
+  expect(requests.sort()).toEqual(
+    [
+      "GET /dry-runs?after=&limit=20",
+      "GET " + runPath + "/detail",
+      "GET " + runPath + "/live-view",
+      "GET /workflows",
+    ].sort(),
+  );
+});

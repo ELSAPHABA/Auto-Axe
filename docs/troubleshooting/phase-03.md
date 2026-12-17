@@ -740,3 +740,9 @@
 
 - Colored canvas paths already had a bounded last-synthetic-result proof but the canvas legend did not expose which evaluation ordinal and server-recorded evaluation instant the projection referred to. An envelope `asOf`, source time, Clock observation, or browser time cannot supply that proof.
 - Use only the matching evaluator state's positive ordinal and qualified `evaluation_at`; if the existing run/editor/sequence/definition/stopped gate fails, hide both rather than using a stale or newer value. If the exact evaluation exists but its timestamp is missing or invalid, show that the time is unknown. Layout-only edits and semantic Undo reuse the existing proof as appropriate. No new request, evaluation, backend contract or real-time signal. See [Session 143](../../.ai-context/phases/phase-03/2026-12-17-143.md).
+
+
+## TS-03-144 — A heartbeat does not carry a new Workflow state body
+
+- The server rechecks state and access before heartbeat, but the heartbeat contains no changed state body. A shared envelope clock formerly displayed newer heartbeat contact next to unchanged counts/detail. Separate the server stamp of the accepted snapshot/delta/REST response from latest server contact rather than assigning apparent payload recency or evaluation semantics.
+- Maintain the existing authorized fallback, association, cursor/sequence, resync, watchdog and purge. An exact accepted detail/run pin is required to display its state time, and another stream key or denied/failing generation must not inherit old data, time or actionable rows. Never use a browser time or manufacture fresh evaluation from a heartbeat. See [Session 144](../../.ai-context/phases/phase-03/2026-12-17-144.md).

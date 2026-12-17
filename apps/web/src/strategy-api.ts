@@ -34,6 +34,30 @@ export type IntradayGroupPreview = Schema["IntradayPreview"];
 export type DraftRecord = Schema["DraftRecord"];
 export type DraftPage = Schema["DraftPage"];
 
+// Keep a qualified server wire time exactly; do not substitute or round it.
+export function qualifiedServerTime(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const match =
+    /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.\d{1,6})?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.exec(
+      value,
+    );
+  const seconds = match?.[1];
+  if (
+    !seconds ||
+    match?.[0] !== value ||
+    seconds.startsWith("0000-") ||
+    value.endsWith("-00:00")
+  )
+    return null;
+
+  // Validate the literal calendar components without applying its zone or reading a clock.
+  const calendar = new Date(seconds + "Z");
+  return Number.isFinite(calendar.getTime()) &&
+    calendar.toISOString().slice(0, 19) === seconds
+    ? value
+    : null;
+}
+
 export class StrategyError extends Error {
   constructor(public readonly status: number) {
     super(

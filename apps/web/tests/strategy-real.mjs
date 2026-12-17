@@ -425,6 +425,39 @@ try {
     const base = origin + "/api/v1/strategy";
     const runPath = base + "/dry-runs/" + encodeURIComponent(runId);
     const detailUrl = runPath + "/detail";
+    const streamUrl = runPath + "/stream";
+    // Observe only this page's existing authorized EventSource; never inject frames.
+    const cdp = await context.newCDPSession(page);
+    const streamIds = new Set();
+    const frames = [];
+    cdp.on("Network.requestWillBeSent", ({ requestId, request }) => {
+      if (request.url === streamUrl) streamIds.add(requestId);
+    });
+    cdp.on(
+      "Network.eventSourceMessageReceived",
+      ({ requestId, eventName, data }) => {
+        if (!streamIds.has(requestId)) return;
+        if (eventName !== "workflow.snapshot" && eventName !== "heartbeat")
+          return;
+        const frame = JSON.parse(data);
+        const view = frame.data;
+        frames.push({
+          requestId,
+          eventName,
+          mode: frame.mode,
+          seq: frame.sequence,
+          asOf: frame.as_of,
+          hasPayload: Object.hasOwn(frame, "data"),
+          runId: view?.run_id,
+          workflowId: view?.workflow_id,
+          version: view?.workflow_version,
+          pin: view?.approval_hash,
+          ordinal: view?.evaluation_seq,
+          evaluationAt: view?.evaluation_at,
+        });
+      },
+    );
+    await cdp.send("Network.enable");
     const writes = [];
     const reads = [];
     const background = new Set([
@@ -508,6 +541,7 @@ try {
     await noCanvasStamp();
     expect(reads).toEqual([base + "/workflows"]);
     const loading = page.waitForResponse(detailUrl);
+    const streamOpen = page.waitForResponse(streamUrl);
     await page
       .getByRole("button", { name: saved.name + " v1 · " + runId, exact: true })
       .click();
@@ -533,13 +567,60 @@ try {
     }
     await assertCanvas(true);
     await checkCanvasStamp();
-    const confirmed = page
-      .getByLabel("실시간 실행 상태", { exact: true })
-      .getByText(/서버 확인 \d{4}-\d{2}-\d{2}T/);
-    await expect(confirmed).toBeVisible();
+    const live = page.getByLabel("실시간 실행 상태", { exact: true });
+    const confirmed = live.getByText(/서버 확인 \d{4}-\d{2}-\d{2}T/);
+    const acceptedStamp = live
+      .getByText(/상태 스냅샷 수신 기준/)
+      .locator("time");
+    const firstSnapshot = () =>
+      frames.find((f) => f.eventName === "workflow.snapshot");
+    await expect.poll(() => !!firstSnapshot()).toBe(true);
+    const headers = await streamOpen;
+    expect(headers.status()).toBe(200);
+    expect(headers.headers()["content-type"]).toMatch(/^text\/event-stream\b/);
+    expect(headers.headers()["cache-control"]).toBe("no-store");
+    const snapshot = firstSnapshot();
+    expect(snapshot).toMatchObject({
+      mode: "DRY_RUN",
+      seq: 0,
+      hasPayload: true,
+      runId,
+      workflowId: saved.workflow_id,
+      version: saved.workflow_version,
+      pin: detail.definition.approval_hash,
+      ordinal: 1,
+      evaluationAt,
+    });
+    expect(Number.isFinite(Date.parse(snapshot.asOf))).toBe(true);
+    expect(snapshot.asOf).not.toBe(evaluationAt);
+    await expect(acceptedStamp).toHaveText(snapshot.asOf);
+    await expect(acceptedStamp).toHaveAttribute("datetime", snapshot.asOf);
+    await expect(confirmed).toContainText("SSE 연결");
+
+    // On the same stream, a real heartbeat advances contact only, not the payload.
+    await expect
+      .poll(async () => {
+        const contact = await confirmed.textContent();
+        return frames.some(
+          (f) =>
+            f.requestId === snapshot.requestId &&
+            f.eventName === "heartbeat" &&
+            f.mode === "DRY_RUN" &&
+            f.seq === snapshot.seq &&
+            !f.hasPayload &&
+            Date.parse(f.asOf) > Date.parse(snapshot.asOf) &&
+            contact?.includes(f.asOf),
+        );
+      })
+      .toBe(true);
+    await expect(acceptedStamp).toHaveText(snapshot.asOf);
+    await expect(acceptedStamp).toHaveAttribute("datetime", snapshot.asOf);
     await expect(confirmed).not.toContainText(evaluationAt);
+    await expect(live.getByText(/서버 평가 순번 1 · v1/)).toBeVisible();
+    await checkCanvasStamp();
+    await cdp.detach();
     previewStage(
-      "matched case_2, ordinal and evaluated time distinct from live confirmation",
+      "genuine snapshot and heartbeat kept frame, contact and evaluation times separate",
     );
 
     await canvas.locator('.react-flow__node[data-id="a"]').click();

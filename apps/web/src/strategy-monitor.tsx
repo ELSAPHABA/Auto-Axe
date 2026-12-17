@@ -8,7 +8,7 @@ import {
   strategyRequest,
 } from "./strategy-api";
 import type { components } from "../../../packages/contracts/generated/api";
-import { useWorkflowStream } from "./strategy-stream";
+import { type StreamStatus, useWorkflowStream } from "./strategy-stream";
 import { PathAudit, validPaths } from "./strategy-paths";
 
 function overview(raw: unknown): RunOverview {
@@ -45,15 +45,32 @@ function useRunOverview(after = "", limit = 20) {
   return useWorkflowStream("/dry-runs-stream" + q, "/dry-runs" + q, overview);
 }
 
+const connectionLabel: Record<StreamStatus, string> = {
+  live: "SSE 연결",
+  polling: "REST 조회 (SSE 미연결)",
+  unavailable: "연결 끊김",
+  connecting: "연결 중",
+};
+const overviewStamp = "활성 집계 스냅샷 수신 기준";
+
+function SnapshotTime({ at }: { at: string | null }) {
+  return at === null ? "—" : <time dateTime={at}>{at}</time>;
+}
+
 export function WorkflowCount() {
-  const { data, status, asOf } = useRunOverview("", 1);
+  const { data, status, asOf, viewAsOf } = useRunOverview("", 1);
   return (
     <Link
       to="/workflows#run-monitor"
       className="topbar-pill"
       title={
         data
-          ? "합성 DRY_RUN의 실행·시계 감시만 집계, " + status + " " + asOf
+          ? [
+              "합성 DRY_RUN의 실행·시계 감시만 집계",
+              connectionLabel[status],
+              overviewStamp + " " + (viewAsOf ?? "—"),
+              "서버 확인 " + (asOf ?? "—"),
+            ].join(" · ")
           : "서버 집계 미확인"
       }
     >
@@ -75,7 +92,7 @@ export function RunMonitor({
   disabled: boolean;
 }) {
   const [after, setAfter] = useState("");
-  const { data, status, asOf } = useRunOverview(after);
+  const { data, status, asOf, viewAsOf } = useRunOverview(after);
   return (
     <section className="panel strategy-stack" id="run-monitor">
       <h2>DRY_RUN 실행 모니터링</h2>
@@ -85,17 +102,11 @@ export function RunMonitor({
       </p>
       <small>
         활성 집계는 합성 실행만 포함 · 확정 시장 등록은 별도 표시 ·{" "}
-        {status === "live"
-          ? "SSE 연결"
-          : status === "polling"
-            ? "REST 조회 (SSE 미연결)"
-            : status === "unavailable"
-              ? "연결 끊김"
-              : "연결 중"}
+        {connectionLabel[status]} · 서버 확인 {asOf ?? "—"}
       </small>
       {data ? (
         <small>
-          서버 시각 {asOf ?? "—"} · 시계 Worker 최근 poll{" "}
+          {overviewStamp} <SnapshotTime at={viewAsOf} /> · 시계 Worker 최근 poll{" "}
           {data.clock_pool_healthy ? "확인" : "미확인"} · 이벤트 Worker 최근
           poll {data.inbox_pool_healthy ? "확인" : "미확인"}
         </small>
@@ -945,7 +956,7 @@ export function RunLiveMonitor({
   onCommitted?: (committed: boolean) => void;
 }) {
   const path = "/dry-runs/" + encodeURIComponent(runId);
-  const { data, status, asOf } = useWorkflowStream(
+  const { data, status, asOf, viewAsOf } = useWorkflowStream(
     path + "/stream",
     path + "/live-view",
     detail,
@@ -965,17 +976,15 @@ export function RunLiveMonitor({
     <div className="strategy-stack" aria-label="실시간 실행 상태">
       <h3>실시간 실행 상태</h3>
       <small>
-        {status === "live"
-          ? "SSE 연결"
-          : status === "polling"
-            ? "REST 조회 (SSE 미연결)"
-            : status === "unavailable"
-              ? "연결 끊김"
-              : "연결 중"}{" "}
-        · 서버 확인 {asOf ?? "—"}
+        {connectionLabel[status]} · 서버 확인 {asOf ?? "—"}
       </small>
       {v && (
         <>
+          {pinned && (
+            <small>
+              상태 스냅샷 수신 기준 <SnapshotTime at={viewAsOf} />
+            </small>
+          )}
           <p>
             {v.committed_enrolled ? "합성 원장 순번" : "서버 평가 순번"}{" "}
             {v.evaluation_seq} · v{v.workflow_version} · 리셋 주기{" "}
