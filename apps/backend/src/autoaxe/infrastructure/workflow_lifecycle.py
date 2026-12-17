@@ -129,13 +129,33 @@ def get_reservation(conn: Connection[Any], owner: str, run_id: str) -> Reservati
     return _reservation(row)
 
 
-def list_reservations(conn: Connection[Any], owner: str, after: str, limit: int) -> ReservationPage:
+def list_reservations(
+    conn: Connection[Any],
+    owner: str,
+    after: str,
+    limit: int,
+    *,
+    blocking_workflow_id: str | None = None,
+) -> ReservationPage:
     store._app(conn)
+    # Only direct, unreleased owner pins. Indirect/draft blockers stay in the reference view.
+    scoped = (
+        " AND r.workflow_id=%s AND x.run_id IS NULL"
+        " AND EXISTS (SELECT 1 FROM control.workflows w WHERE w.workflow_id=r.workflow_id"
+        " AND w.owner_ref=r.owner_ref AND w.retired_at IS NULL)"
+        if blocking_workflow_id is not None
+        else ""
+    )
+    params = (
+        (owner, after, blocking_workflow_id, limit + 1)
+        if blocking_workflow_id is not None
+        else (owner, after, limit + 1)
+    )
     rows = conn.execute(
         "SELECT " + _COLUMNS + " FROM control.run_imports r "
         "LEFT JOIN control.run_reference_releases x USING(run_id) "
-        "WHERE r.owner_ref=%s AND r.run_id>%s ORDER BY r.run_id LIMIT %s",
-        (owner, after, limit + 1),
+        "WHERE r.owner_ref=%s AND r.run_id>%s" + scoped + " ORDER BY r.run_id LIMIT %s",
+        params,
     ).fetchall()
     data = [_reservation(r) for r in rows[:limit]]
     return ReservationPage(data=data, next_cursor=data[-1].run_id if len(rows) > limit else None)

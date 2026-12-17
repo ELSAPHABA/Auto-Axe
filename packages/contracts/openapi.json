@@ -16770,6 +16770,25 @@
             }
           },
           {
+            "in": "query",
+            "name": "blocking_workflow_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "pattern": "^[A-Za-z0-9_.:-]+$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Blocking Workflow Id"
+            }
+          },
+          {
             "in": "cookie",
             "name": "__Host-autoaxe-sid",
             "required": false,

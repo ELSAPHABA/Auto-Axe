@@ -55,10 +55,25 @@ def test_complete_retirement_advisory_includes_unlisted_pins(monkeypatch):
         path = ROOT + "/workflows/" + graph.workflow_id
         refs = path + "/references"
         run_id = "unlisted-retirement-pin"
+        imported_id = "z-imported-retirement-pin"
+        released_id = "b-released-retirement-pin"
+        unrelated = graph.model_copy(update={"workflow_id": "unrelated-retirement-fixture"})
+        foreign = graph.model_copy(update={"workflow_id": "foreign-retirement-fixture"})
+        reservation_path = ROOT + "/run-reservations"
         with psycopg.connect(app) as c:
             for version in range(1, 102):
                 store.save_definition(
                     c, OWNER, graph.model_copy(update={"workflow_version": version}), version - 1
+                )
+            for who, definition in ((OWNER, unrelated), (OTHER, foreign)):
+                store.save_definition(c, who, definition, 0)
+                store.reserve_run(
+                    c,
+                    who,
+                    "a-" + definition.workflow_id,
+                    definition.workflow_id,
+                    1,
+                    definition.approval_hash(),
                 )
             expires = datetime.now(UTC) + timedelta(hours=1)
             sessions = {
@@ -96,7 +111,12 @@ def test_complete_retirement_advisory_includes_unlisted_pins(monkeypatch):
                         )
                     ),
                 ),
-                "autoaxe_dry_run": ("workflow.runs", "workflow.evaluations", "workflow.intents"),
+                "autoaxe_dry_run": (
+                    "workflow.runs",
+                    "workflow.evaluations",
+                    "workflow.intents",
+                    "workflow.stop_audit",
+                ),
                 "autoaxe_market": ("market.series_versions", "market.observations", "ops.jobs"),
             }
             state = {}
@@ -110,8 +130,58 @@ def test_complete_retirement_advisory_includes_unlisted_pins(monkeypatch):
                         ).fetchall()
             return state
 
+        empty = {"data": [], "next_cursor": None}
+
+        def pins(viewer, workflow_id=graph.workflow_id, **query):
+            response = viewer.get(
+                reservation_path, params={"blocking_workflow_id": workflow_id, **query}
+            )
+            assert response.status_code == 200 and response.headers["Cache-Control"] == "no-store"
+            return response.json()
+
+        def seed_stopped_import(viewer, id_):
+            definition = graph.model_copy(update={"workflow_version": 2})
+            response = viewer.post(
+                ROOT + "/dry-runs",
+                json={
+                    "run_id": id_,
+                    "workflow_id": graph.workflow_id,
+                    "workflow_version": 2,
+                    "approval_hash": definition.approval_hash(),
+                },
+            )
+            assert response.status_code == 200
+            assert viewer.post(ROOT + f"/dry-runs/{id_}/stop").status_code == 200
+
+        def release_pin(viewer, id_, status):
+            response = viewer.post(reservation_path + f"/{id_}/release")
+            assert response.status_code == 200 and response.json()["status"] == status
+
         with client(OWNER) as owner, client(OTHER) as other, client(limited) as write_only:
+            # Earlier unrelated and already released rows must not consume a filtered page.
+            seed_stopped_import(owner, released_id)
+            release_pin(owner, released_id, "released")
             before = snapshot()
+            assert pins(owner) == empty
+            assert pins(owner, foreign.workflow_id) == pins(owner, "unknown-workflow") == empty
+            assert pins(other) == pins(other, "unknown-workflow") == empty
+            assert [r["run_id"] for r in pins(other, foreign.workflow_id)["data"]] == [
+                "a-" + foreign.workflow_id
+            ]
+            for viewer in (write_only, client()):
+                assert (
+                    viewer.get(
+                        reservation_path, params={"blocking_workflow_id": graph.workflow_id}
+                    ).status_code
+                    == 401
+                )
+            for invalid in ("", "bad/id", "x" * 129):
+                assert (
+                    owner.get(
+                        reservation_path, params={"blocking_workflow_id": invalid}
+                    ).status_code
+                    == 422
+                )
             clear = owner.get(refs)
             assert clear.status_code == 200 and clear.headers["Cache-Control"] == "no-store"
             assert clear.json()["retirement_blocked"] is False
@@ -136,10 +206,34 @@ def test_complete_retirement_advisory_includes_unlisted_pins(monkeypatch):
             assert view["retirement_blocked"] is True
             assert snapshot() == pinned
 
-            # Abandoning an unimported test reservation removes only its active pin.
-            release = owner.post(ROOT + "/run-reservations/" + run_id + "/release")
-            assert release.status_code == 200 and release.json()["status"] == "abandoned"
+            seed_stopped_import(owner, imported_id)
+            listed = snapshot()
+            default = owner.get(reservation_path)
+            assert default.status_code == 200 and default.headers["Cache-Control"] == "no-store"
+            rows = default.json()["data"]
+            assert [(r["run_id"], r["status"]) for r in rows] == [
+                ("a-" + unrelated.workflow_id, "reserved"),
+                (released_id, "released"),
+                (run_id, "reserved"),
+                (imported_id, "imported"),
+            ]
+            assert pins(owner, limit=1) == {"data": rows[2:3], "next_cursor": run_id}
+            assert pins(owner, limit=1, after=released_id) == {
+                "data": rows[2:3],
+                "next_cursor": run_id,
+            }
+            assert pins(owner, limit=1, after=run_id) == {"data": rows[3:], "next_cursor": None}
+            assert pins(owner, after=imported_id) == pins(other) == empty
+            assert [r["workflow_version"] for r in pins(owner)["data"]] == [1, 2]
+            assert snapshot() == listed
+
+            # Separately authorized fixture release; the new GET never changes a reservation.
+            release_pin(owner, run_id, "abandoned")
+            assert pins(owner) == {"data": rows[3:], "next_cursor": None}
+            assert owner.get(refs).json()["retirement_blocked"] is True
+            release_pin(owner, imported_id, "released")
             cleared = snapshot()
+            assert pins(owner) == empty
             assert owner.get(refs).json()["retirement_blocked"] is False
             stale = owner.delete(path, params={"expected_version": 100})
             assert stale.status_code == 409
@@ -147,6 +241,7 @@ def test_complete_retirement_advisory_includes_unlisted_pins(monkeypatch):
             assert snapshot() == cleared
             assert owner.delete(path, params={"expected_version": 101}).status_code == 204
             assert owner.get(path).status_code == 404
+            assert pins(owner) == empty
             retired = owner.get(refs).json()
             assert retired["versions"][0]["archived"] is True
             # Retiring never overwrites immutable revisions or deletes history.

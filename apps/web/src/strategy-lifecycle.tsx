@@ -76,6 +76,131 @@ const retirementMessage: Record<ReturnType<typeof retirementStatus>, string> = {
     "보관 잠금 없음 · 최종 권한과 버전 및 참조 상태는 서버가 다시 확인합니다.",
 };
 
+function validReservationId(id: unknown): id is string {
+  return (
+    typeof id === "string" &&
+    id.length > 0 &&
+    id.length <= 128 &&
+    !/[^A-Za-z0-9_.:-]/.test(id)
+  );
+}
+
+function validBlockerPage(
+  page: ReservationPage,
+  workflowId: string,
+  after: string,
+) {
+  if (!page || !Array.isArray(page.data) || page.data.length > 20) return false;
+  const runs = new Set<string>();
+  for (const row of page.data) {
+    if (
+      !row ||
+      !validReservationId(row.run_id) ||
+      row.run_id === after ||
+      runs.has(row.run_id) ||
+      row.workflow_id !== workflowId ||
+      !Number.isSafeInteger(row.workflow_version) ||
+      row.workflow_version < 1 ||
+      (row.status !== "reserved" && row.status !== "imported") ||
+      row.released_at !== null
+    )
+      return false;
+    runs.add(row.run_id);
+  }
+  return (
+    page.next_cursor === null ||
+    (validReservationId(page.next_cursor) &&
+      page.next_cursor === page.data.at(-1)?.run_id)
+  );
+}
+
+function BlockingReservations({ workflowId }: { workflowId: string }) {
+  const [page, setPage] = useState<
+    ReservationPage | "pending" | "error" | null
+  >(null);
+  const active = useRef<object | null>(null);
+  useLayoutEffect(
+    () => () => {
+      active.current = null;
+    },
+    [],
+  );
+
+  async function read(after = "") {
+    if (active.current) return;
+    const request = {};
+    active.current = request;
+    setPage("pending");
+    const query = new URLSearchParams({ blocking_workflow_id: workflowId });
+    if (after) query.set("after", after);
+    try {
+      const next = await strategyRequest<ReservationPage>(
+        "/run-reservations?" + query,
+      );
+      if (active.current !== request) return;
+      setPage(validBlockerPage(next, workflowId, after) ? next : "error");
+    } catch {
+      if (active.current === request) setPage("error");
+    } finally {
+      if (active.current === request) active.current = null;
+    }
+  }
+
+  return (
+    <section className="strategy-stack" aria-label="저장본 실행 예약 차단 근거">
+      <small>
+        조회 시점에 이 Workflow의 모든 버전에 직접 연결된 내 미해제 실행 예약만
+        표시합니다. 다른 참조 원인은 별도로 확인하세요.
+      </small>
+      <button
+        aria-expanded={page !== null}
+        onClick={() => {
+          if (page === null) void read();
+          else {
+            active.current = null;
+            setPage(null);
+          }
+        }}
+      >
+        {page === null ? "내 미해제 실행 예약 조회" : "예약 차단 근거 닫기"}
+      </button>
+      {page === "pending" && (
+        <small role="status">미해제 실행 예약 조회 중</small>
+      )}
+      {page === "error" && (
+        <p role="alert">
+          내 미해제 실행 예약을 조회할 수 없습니다. 권한과 연결을 확인하고 다시
+          시도하세요.
+        </p>
+      )}
+      {page && typeof page === "object" && (
+        <>
+          {page.data.length ? (
+            <ul aria-label="내 미해제 실행 예약">
+              {page.data.map((row) => (
+                <li key={row.run_id}>
+                  <code>{row.run_id}</code> · <code>{row.workflow_id}</code> v
+                  {row.workflow_version} · {row.status}
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <small>
+              이 페이지에 표시할 내 미해제 실행 예약이 없습니다. 이 결과만으로
+              보관 잠금이 해제되지는 않습니다.
+            </small>
+          )}
+          {page.next_cursor && (
+            <button onClick={() => void read(page.next_cursor!)}>
+              다음 미해제 예약 페이지
+            </button>
+          )}
+        </>
+      )}
+    </section>
+  );
+}
+
 export function WorkflowReferences({
   workflowId,
   version,
@@ -192,6 +317,12 @@ export function WorkflowReferences({
         <button disabled={!canRetire} onClick={retire}>
           보관
         </button>
+        {status === "locked" && !blocked && validReservationId(workflowId) && (
+          <BlockingReservations
+            key={JSON.stringify([workflowId, version, approvalHash])}
+            workflowId={workflowId}
+          />
+        )}
       </section>
       {view && (
         <>

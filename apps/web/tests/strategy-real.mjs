@@ -1641,15 +1641,23 @@ try {
       }),
     );
   } else if (retirementAcceptance) {
-    const { saved, unpinned } = retirementAcceptance;
+    const { saved, unpinned, retirementPin } = retirementAcceptance;
     const base = origin + "/api/v1/strategy/workflows/";
+    const reservationEndpoint = origin + "/api/v1/strategy/run-reservations";
+    const reservationPath = reservationEndpoint + "?";
     const reads = [];
+    const reservationReads = [];
     const writes = [];
     const dialogs = [];
     page.on("request", (request) => {
       if (!request.url().startsWith(origin + "/api/")) return;
       if (request.method() !== "GET") writes.push(request.method());
       else if (request.url().startsWith(base)) reads.push(request.url());
+      else if (
+        request.url() === reservationEndpoint ||
+        request.url().startsWith(reservationPath)
+      )
+        reservationReads.push(request.url());
     });
     page.on("dialog", async (dialog) => {
       dialogs.push(dialog.type());
@@ -1666,6 +1674,26 @@ try {
     const json = page.getByLabel("Workflow JSON 가져오기 / 내보내기");
     const retire = page.getByRole("button", { name: "보관", exact: true });
     const panel = page.getByRole("region", { name: "Workflow 보관" });
+    const blockers = panel.getByRole("region", {
+      name: "저장본 실행 예약 차단 근거",
+      exact: true,
+    });
+    async function reservationProof(graph) {
+      const url =
+        reservationPath +
+        "blocking_workflow_id=" +
+        encodeURIComponent(graph.workflow_id);
+      const previous = reservationReads.length;
+      const pending = page.waitForResponse(url);
+      await blockers
+        .getByRole("button", { name: "내 미해제 실행 예약 조회", exact: true })
+        .click();
+      const response = await pending;
+      expect(response.status()).toBe(200);
+      expect(response.headers()["cache-control"]).toBe("no-store");
+      expect(reservationReads.slice(previous)).toEqual([url]);
+      return response.json();
+    }
     async function open(graph) {
       await page
         .getByRole("button", {
@@ -1717,6 +1745,23 @@ try {
     expect(blocked.retirement_blocked).toBe(true);
     await expect(retire).toBeDisabled();
     await expect(panel).toContainText("보관 잠금");
+    expect(reservationReads).toEqual([]);
+    expect(await reservationProof(saved)).toMatchObject({
+      data: [
+        {
+          run_id: retirementPin,
+          workflow_id: saved.workflow_id,
+          workflow_version: 1,
+          status: "reserved",
+          released_at: null,
+        },
+      ],
+      next_cursor: null,
+    });
+    await expect(blockers.getByRole("listitem")).toHaveText([
+      retirementPin + " · " + saved.workflow_id + " v1 · reserved",
+    ]);
+    await expect(retire).toBeDisabled();
     expect(dialogs).toEqual([]);
     expect(await exportGraph()).toEqual(dirty);
     await page.getByRole("button", { name: "실행 취소", exact: true }).click();
@@ -1731,6 +1776,10 @@ try {
     ]);
     const allowed = await advisory(unpinned);
     expect(allowed.retirement_blocked).toBe(false);
+    await expect(blockers).toHaveCount(0);
+    await expect(page.getByText(retirementPin, { exact: false })).toHaveCount(
+      0,
+    );
     await expect(retire).toBeEnabled();
     await expect(panel).toContainText("보관 잠금 없음");
     const clearDirty = {
@@ -1741,6 +1790,11 @@ try {
     await retire.click();
     expect(dialogs).toEqual(["confirm"]);
     expect(await exportGraph()).toEqual(clearDirty);
+    expect(reservationReads).toEqual([
+      reservationPath +
+        "blocking_workflow_id=" +
+        encodeURIComponent(saved.workflow_id),
+    ]);
     expect(writes).toEqual([]);
     console.log(
       JSON.stringify({

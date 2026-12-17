@@ -7254,6 +7254,7 @@ export interface operations {
             query?: {
                 after?: string;
                 limit?: number;
+                blocking_workflow_id?: string | null;
             };
             header?: never;
             path?: never;

@@ -1174,6 +1174,20 @@ test("whole-workflow retirement uses an aggregate read and keeps unsaved edits o
   let latest = 101;
   let rejectRead = false;
   const calls: string[] = [];
+  const reservationReads: string[] = [];
+  const reservationPath = "/api/v1/strategy/run-reservations";
+  const scope = "?blocking_workflow_id=" + id;
+  let reservationResult: "available" | "foreign" | "empty" | "denied" =
+    "available";
+  const reservation = {
+    run_id: "reservation-01",
+    workflow_id: id,
+    workflow_version: 1,
+    status: "reserved",
+    created_at: "2026-12-17T00:00:00Z",
+    imported_at: null,
+    released_at: null,
+  };
 
   await page.addInitScript(() => {
     Object.defineProperty(document, "cookie", {
@@ -1212,6 +1226,52 @@ test("whole-workflow retirement uses an aggregate read and keeps unsaved edits o
             },
           ],
         },
+      });
+    }
+    if (
+      method === "GET" &&
+      pathname === reservationPath &&
+      new URLSearchParams(search).has("blocking_workflow_id")
+    ) {
+      reservationReads.push(pathname + search);
+      if (reservationResult === "denied")
+        return route.fulfill({
+          status: 403,
+          json: { detail: "private reservation error" },
+        });
+      if (reservationResult === "foreign")
+        return route.fulfill({
+          json: {
+            data: [
+              reservation,
+              {
+                ...reservation,
+                run_id: "wrong-owner-record",
+                workflow_id: "other-workflow",
+              },
+            ],
+            next_cursor: null,
+          },
+        });
+      if (reservationResult === "empty")
+        return route.fulfill({ json: { data: [], next_cursor: null } });
+      if (new URLSearchParams(search).has("after"))
+        return route.fulfill({
+          json: {
+            data: [
+              {
+                ...reservation,
+                run_id: "reservation-02",
+                workflow_version: 44,
+                status: "imported",
+                imported_at: "2026-12-17T00:01:00Z",
+              },
+            ],
+            next_cursor: null,
+          },
+        });
+      return route.fulfill({
+        json: { data: [reservation], next_cursor: reservation.run_id },
       });
     }
     if (method !== "GET") {
@@ -1253,17 +1313,76 @@ test("whole-workflow retirement uses an aggregate read and keeps unsaved edits o
   });
   const retire = page.getByRole("button", { name: "보관", exact: true });
 
+  const retirementReservations = page.getByRole("region", {
+    name: "저장본 실행 예약 차단 근거",
+    exact: true,
+  });
   expect(calls).toEqual([]);
+  expect(reservationReads).toEqual([]);
+  await expect(retirementReservations).toHaveCount(0);
   await read.click();
   await expect(page.getByText(/v101 · LATEST · 참조 잠금 없음/)).toBeVisible();
   await expect(retire).toBeDisabled();
   const guard = page.getByRole("region", { name: "Workflow 보관" });
   await expect(guard).toContainText("보관 잠금");
   expect(calls).toEqual(["GET " + path + "/references"]);
+  expect(reservationReads).toEqual([]);
+  const openReservations = retirementReservations.getByRole("button", {
+    name: "내 미해제 실행 예약 조회",
+    exact: true,
+  });
+  const closeReservations = retirementReservations.getByRole("button", {
+    name: "예약 차단 근거 닫기",
+    exact: true,
+  });
+  await openReservations.click();
+  await expect(retirementReservations.getByRole("listitem")).toHaveText(
+    "reservation-01 · retire-fixture v1 · reserved",
+  );
+  await expect(
+    retirementReservations.getByRole("button", { name: /복구|해제$/ }),
+  ).toHaveCount(0);
+  await retirementReservations
+    .getByRole("button", { name: "다음 미해제 예약 페이지", exact: true })
+    .click();
+  await expect(retirementReservations.getByRole("listitem")).toHaveText(
+    "reservation-02 · retire-fixture v44 · imported",
+  );
+  await closeReservations.click();
+  await expect(retirementReservations.getByRole("listitem")).toHaveCount(0);
+
+  for (const failure of ["foreign", "denied"] as const) {
+    reservationResult = failure;
+    await openReservations.click();
+    await expect(retirementReservations.getByRole("alert")).toContainText(
+      "내 미해제 실행 예약을 조회할 수 없습니다.",
+    );
+    await expect(retirementReservations).not.toContainText(
+      /reservation-01|wrong-owner-record|private reservation error/,
+    );
+    await expect(retire).toBeDisabled();
+    await closeReservations.click();
+  }
+
+  reservationResult = "empty";
+  await openReservations.click();
+  await expect(retirementReservations).toContainText(
+    "이 페이지에 표시할 내 미해제 실행 예약이 없습니다.",
+  );
+  await expect(retire).toBeDisabled();
+  await expect(name).toHaveValue("유지해야 할 미저장 편집");
+  expect(reservationReads).toEqual([
+    reservationPath + scope,
+    reservationPath + scope + "&after=reservation-01",
+    reservationPath + scope,
+    reservationPath + scope,
+    reservationPath + scope,
+  ]);
 
   aggregate = false;
   await read.click();
   await expect(retire).toBeEnabled();
+  await expect(retirementReservations).toHaveCount(0);
   page.once("dialog", (dialog) => dialog.dismiss());
   await retire.click();
   expect(calls).toEqual(Array(2).fill("GET " + path + "/references"));

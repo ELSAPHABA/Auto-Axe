@@ -754,10 +754,15 @@ def start_run(
 
 @router.get("/run-reservations", operation_id="listRunReservations")
 def reservations(
-    sid: Sid = None, after: str = Query("", max_length=128), limit: int = Query(20, ge=1, le=50)
+    sid: Sid = None,
+    after: str = Query("", max_length=128),
+    limit: int = Query(20, ge=1, le=50),
+    blocking_workflow_id: Id | None = None,
 ) -> lifecycle.ReservationPage:
     with authority(sid, "workflows:read", touch=False) as (app, grant):
-        return lifecycle.list_reservations(app, grant.subject_ref, after, limit)
+        return lifecycle.list_reservations(
+            app, grant.subject_ref, after, limit, blocking_workflow_id=blocking_workflow_id
+        )
 
 
 @router.post("/run-reservations/{run_id}/recover", operation_id="recoverRunReservation")

@@ -782,3 +782,9 @@
 
 - The prior S137 audited tally deliberately counted all effective node results; `InvocationAudit` does not expose kinds, and archived registry lookup is not an authorized historical substitute. Use canonical condition-summary roots over the immutable imported child graph and complete own results of the exact verified direct invocation for the selected ready Mixed GET only.
 - Optional bounded derived counters are presentation-only after existing result integrity and authorization. Missing, unrelated/deeper, unknown/malformed or incomplete continuation does not fabricate a count or use latest Graph/types. A proven 0/M may display; do not mix this with the audited-node tally. No ledger/hash or write-path effect. See [Session 150](../../.ai-context/phases/phase-03/2026-12-17-150.md).
+
+## TS-03-151 — Inspect direct reservations without deciding retirement
+
+- An unreleased run can hold a direct pin on a Workflow version outside the bounded version list. The absence of a listed blocked version, incoming reference, or draft does not prove the Workflow can be retired. The aggregate `retirement_blocked` advisory and the unchanged authoritative retirement mutation still cover all reference classes.
+- When inspecting a locked saved Workflow, explicitly request the owned, unreleased direct reservations for that exact Workflow ID, across its versions. The filter is applied before keyset pagination, not to the unfiltered results on the client. A no-match result is indistinguishable from a foreign, unknown, or retired target and does not reveal another owner's run IDs.
+- The inspection is read-only and cannot recover, release, start, stop, or retire anything. An empty, invalid or stale result cannot unlock the editor. See [Session 151](../../.ai-context/phases/phase-03/2026-12-17-151.md).

@@ -461,6 +461,7 @@ def run_local_workflow_browser(
             versions.append(versions[0].model_copy(update={"workflow_version": 2}))
         graph = versions[-1]
         base = 1 if retirement else graph.workflow_version
+        retirement_pin = "existing-retirement-v1-reservation" if retirement else None
         unpinned = child.model_copy(
             update={
                 "workflow_id": "retirement-clear-fixture",
@@ -485,6 +486,18 @@ def run_local_workflow_browser(
                 store.archive_version(c, OWNER, graph.workflow_id, 1)
             if retirement:
                 store.save_definition(c, OWNER, unpinned, 0)
+                assert retirement_pin is not None
+                old = versions[0]
+                store.reserve_run(c, OWNER, retirement_pin, old.workflow_id, 1, old.approval_hash())
+                # Same owner, different saved Workflow: this earlier run must not be listed.
+                store.reserve_run(
+                    c,
+                    OWNER,
+                    "a-retirement-other-workflow",
+                    child.workflow_id,
+                    1,
+                    child.approval_hash(),
+                )
             draft = drafts.save(c, OWNER, "existing-template-draft", 0, base, registered)
             assert draft.revision == 1 and not draft.execution_allowed
             expires = datetime.now(UTC) + timedelta(hours=1)
@@ -786,6 +799,7 @@ def run_local_workflow_browser(
                             "overviewStatuses": overview_statuses,
                             "activeIds": active_ids,
                             "unpinned": unpinned.model_dump(mode="json") if retirement else None,
+                            "retirementPin": retirement_pin,
                             "childDefinitions": preview_defs,
                         },
                     }
