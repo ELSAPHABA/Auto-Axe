@@ -337,3 +337,7 @@ Signed browser against disposable actual App/Market PG reads immutable two-membe
 ### Session 171 — P3.1/P3.7: explicit authorized reread after disposable source permission revoke
 
 Real signed Chromium → local HTTPS → App/Market PG17, same unchanged owner, Group v1 and reference. The once-valid preview becomes HTTP200 UNKNOWN after a single committed fixture-owned source grant revoke and explicit reread. Prior numeric data and Market original pairs are omitted; no owner-session revocation, auto-purge, external provider access or product behavior change. [Session 171](../../.ai-context/phases/phase-03/2026-12-18-171.md).
+
+### Session 172 — P3.2/P3.7: distinguish local JSON envelope from saved graph validation
+
+On the signed existing editor, unsupported schema import preserves the current dirty draft, while typed v2 with an invalid activation target remains a new unsaved draft. Real read-only validation reports `invalid_graph`, explicit invalid save is rejected, and a repaired compatible draft validates without saving or starting. Previously saved exact version and inspected business state remain unchanged. No new validation contract or cycle-import claim. [Session 172](../../.ai-context/phases/phase-03/2026-12-18-172.md).

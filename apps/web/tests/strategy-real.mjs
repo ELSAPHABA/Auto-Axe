@@ -22,6 +22,7 @@ const {
   templateAcceptance,
   alignmentAcceptance,
   validationAcceptance,
+  workflowImportAcceptance,
   comparisonAcceptance,
   retirementAcceptance,
   childPreviewAcceptance,
@@ -53,6 +54,7 @@ function previewStage(label) {
   if (groupQuantitativeAcceptance)
     console.error("group-quantitative: " + label);
   if (runSessionExpiryAcceptance) console.error("run-session-expiry: " + label);
+  if (workflowImportAcceptance) console.error("workflow-import: " + label);
   if (clipboardShortcutAcceptance)
     console.error("clipboard-shortcuts: " + label);
   if (intradayRevisionAcceptance?.revokePermission)
@@ -3200,6 +3202,223 @@ try {
         result: "Real browser retained workflow comparison remained read-only",
       }),
     );
+  } else if (workflowImportAcceptance) {
+    const { saved } = workflowImportAcceptance;
+    const strategy = origin + "/api/v1/strategy";
+    const catalogUrl = strategy + "/workflows";
+    const validationUrl = catalogUrl + "/validate";
+    const workflowRequests = [];
+    const writes = [];
+    const codes = [];
+    page.on("request", (r) => {
+      const url = r.url();
+      const method = r.method();
+      if (
+        url === catalogUrl ||
+        url.startsWith(catalogUrl + "/") ||
+        url.startsWith(catalogUrl + "?")
+      )
+        workflowRequests.push(method + " " + url.slice(strategy.length));
+      if (url.startsWith(origin + "/api/") && !["GET", "HEAD"].includes(method))
+        writes.push(method + " " + url.slice(origin.length));
+    });
+    await page.setViewportSize({ width: 1440, height: 1100 });
+    const source = saved.data;
+    const sourceButton = page.getByRole("button", {
+      name: source.name + " v1",
+      exact: true,
+    });
+    const pin = page.getByText("고정 버전 v1 · " + saved.approval_hash, {
+      exact: true,
+    });
+    const json = page.getByLabel("Workflow JSON 가져오기 / 내보내기");
+    const name = page.getByLabel("Workflow 이름", { exact: true });
+    const undo = page.getByRole("button", { name: "실행 취소", exact: true });
+    const redo = page.getByRole("button", { name: "다시 실행", exact: true });
+    const start = page.getByRole("button", {
+      name: "합성 실행 시작",
+      exact: true,
+    });
+    const importJson = page.getByRole("button", {
+      name: "새 Workflow로 가져오기",
+      exact: true,
+    });
+    async function exportGraph() {
+      await page
+        .getByRole("button", { name: "JSON 내보내기", exact: true })
+        .click();
+      return JSON.parse(await json.inputValue());
+    }
+    async function openOriginal(navigate, phase) {
+      previewStage(phase + " navigation started");
+      const [response] = await Promise.all([
+        page.waitForResponse(
+          (r) => r.url() === catalogUrl && r.request().method() === "GET",
+        ),
+        navigate(),
+      ]);
+      expect(response.status()).toBe(200);
+      expect(response.headers()["cache-control"]).toBe("no-store");
+      previewStage(phase + " catalogue status and headers accepted");
+      const catalog = await response.json();
+      previewStage(phase + " catalogue body received");
+      expect(
+        catalog.data.filter(
+          (item) => item.data.workflow_id === source.workflow_id,
+        ),
+      ).toEqual([saved]);
+      expect(
+        catalog.data.some(
+          (item) => item.data.name === "Session172 local import fixture",
+        ),
+      ).toBe(false);
+      await sourceButton.click();
+      await expect(pin).toBeVisible();
+      expect(await exportGraph()).toEqual(source);
+      previewStage(phase + " saved editor verified");
+    }
+    async function validate(graph, code, label) {
+      previewStage("validation started: " + code);
+      const [response] = await Promise.all([
+        page.waitForResponse(
+          (r) => r.url() === validationUrl && r.request().method() === "POST",
+        ),
+        page.getByRole("button", { name: "검증", exact: true }).click(),
+      ]);
+      expect(response.status()).toBe(200);
+      expect(response.headers()["cache-control"]).toBe("no-store");
+      expect(response.request().postDataJSON()).toEqual({ definition: graph });
+      previewStage("validation status and request accepted: " + code);
+      expect(await response.json()).toEqual({ code });
+      previewStage("validation body accepted: " + code);
+      await expect(
+        page.getByRole("status").getByText(label, { exact: true }),
+      ).toBeVisible();
+      codes.push(code);
+      previewStage("validation status visible: " + code);
+    }
+
+    await openOriginal(() => page.goto(origin + "/workflows"), "initial");
+    const dirty = { ...source, name: "S172 unsaved edit of original" };
+    await name.fill(dirty.name);
+    expect(await exportGraph()).toEqual(dirty);
+    await json.fill(JSON.stringify({ ...source, schema_version: 3 }));
+    await importJson.click();
+    await expect(
+      page
+        .getByRole("alert")
+        .getByText("Workflow v2 합성 계약 필요", { exact: true }),
+    ).toBeVisible();
+    await expect(pin).toBeVisible();
+    expect(await exportGraph()).toEqual(dirty);
+    await expect(undo).toBeEnabled();
+    await undo.click();
+    expect(await exportGraph()).toEqual(source);
+    await expect(undo).toBeDisabled();
+    await redo.click();
+    expect(await exportGraph()).toEqual(dirty);
+    expect(workflowRequests).toEqual(["GET /workflows"]);
+    expect(writes).toEqual([]);
+
+    previewStage("schema refusal, original pin and undo/redo verified");
+    const validInput = { ...source, name: "Session172 local import fixture" };
+    const invalidInput = {
+      ...validInput,
+      edges: [{ ...validInput.edges[0], target_port: "activation" }],
+    };
+    await json.fill(JSON.stringify(invalidInput));
+    await importJson.click();
+    await expect(name).toHaveValue(validInput.name);
+    await expect(pin).toHaveCount(0);
+    await expect(start).toBeDisabled();
+    const invalid = await exportGraph();
+    expect(invalid.workflow_id).toMatch(/^workflow-[a-f0-9-]{36}$/);
+    expect(invalid.workflow_id).not.toBe(source.workflow_id);
+    expect(invalid).toEqual({
+      ...invalidInput,
+      workflow_id: invalid.workflow_id,
+    });
+    expect(workflowRequests).toEqual(["GET /workflows"]);
+    expect(writes).toEqual([]);
+    await validate(
+      invalid,
+      "invalid_graph",
+      "그래프 구조 검증 실패 · 노드 설정과 연결을 확인하세요.",
+    );
+    previewStage("invalid import remained local");
+    const savePath = "/workflows/" + invalid.workflow_id;
+    previewStage("explicit invalid save started");
+    const [rejected] = await Promise.all([
+      page.waitForResponse(
+        (r) =>
+          r.url() === strategy + savePath && r.request().method() === "PUT",
+      ),
+      page.getByRole("button", { name: "버전 저장", exact: true }).click(),
+    ]);
+    expect(rejected.status()).toBe(422);
+    const headers = rejected.headers();
+    expect(headers["cache-control"]).toBe("no-store");
+    expect(headers["x-request-id"]).toBeTruthy();
+    // The editor uses the rejected response's status, not its body. Verify
+    // the native refusal and rendered error without re-reading that body.
+    previewStage("invalid save returned expected status and headers");
+    expect(rejected.request().postDataJSON()).toEqual({
+      expected_version: 0,
+      definition: invalid,
+    });
+    await expect(
+      page
+        .getByRole("alert")
+        .getByText("요청 검증에 실패했습니다.", { exact: true }),
+    ).toBeVisible();
+    await expect(start).toBeDisabled();
+    expect(await exportGraph()).toEqual(invalid);
+    previewStage("invalid save denial visible; same local draft");
+
+    // Explicitly reopen the original catalogue after denial. A corrected
+    // import is still only a new local draft, not a server-side save.
+    await openOriginal(() => page.reload(), "restored");
+    await json.fill(JSON.stringify(validInput));
+    await importJson.click();
+    await expect(name).toHaveValue(validInput.name);
+    await expect(pin).toHaveCount(0);
+    await expect(start).toBeDisabled();
+    const corrected = await exportGraph();
+    expect(corrected.workflow_id).toMatch(/^workflow-[a-f0-9-]{36}$/);
+    expect(corrected.workflow_id).not.toBe(source.workflow_id);
+    expect(corrected.workflow_id).not.toBe(invalid.workflow_id);
+    expect(corrected).toEqual({
+      ...validInput,
+      workflow_id: corrected.workflow_id,
+    });
+    await validate(
+      corrected,
+      "valid",
+      "그래프 구조 검증 통과 · 참조 확인, 저장 또는 실행 승인과는 별개입니다.",
+    );
+    await expect(sourceButton).toBeVisible();
+    await expect(start).toBeDisabled();
+    expect(workflowRequests).toEqual([
+      "GET /workflows",
+      "POST /workflows/validate",
+      "PUT " + savePath,
+      "GET /workflows",
+      "POST /workflows/validate",
+    ]);
+    expect(writes).toEqual([
+      "POST /api/v1/strategy/workflows/validate",
+      "PUT /api/v1/strategy" + savePath,
+      "POST /api/v1/strategy/workflows/validate",
+    ]);
+    previewStage("corrected draft and request ledger verified");
+    console.log(
+      JSON.stringify({
+        result: "Real browser workflow import rejected invalid structures",
+        codes,
+        invalid,
+        corrected,
+      }),
+    );
   } else if (validationAcceptance) {
     const { registered } = validationAcceptance;
     const validationUrl = origin + "/api/v1/strategy/workflows/validate";
@@ -4634,13 +4853,15 @@ try {
     );
   }
 } catch (error) {
-  if (runSessionExpiryAcceptance)
+  if (runSessionExpiryAcceptance || workflowImportAcceptance)
     previewStage(
       "assertion or operation failed before browser cleanup: " +
         (error instanceof Error ? error.name : "unknown"),
     );
   throw error;
 } finally {
-  if (runSessionExpiryAcceptance) previewStage("closing native browser");
+  if (runSessionExpiryAcceptance || workflowImportAcceptance)
+    previewStage("closing native browser");
   await browser.close();
+  if (workflowImportAcceptance) previewStage("native browser closed");
 }

@@ -54,3 +54,5 @@
 - S170: [native signed committed intraday preview on seeded originals](../../.ai-context/phases/phase-03/2026-12-18-170.md) adds positive exact v1/snapshot/time/metrics and earlier-reference refusal of a late baseline revision (no fallback), not actual provider collection, permission revocation, complete raw market scope, or operations.
 
 - S171: [same-reference signed intraday Group reread behind revoked fixture source](../../.ai-context/phases/phase-03/2026-12-18-171.md) separates authorized HTTP read from no-pairs/UNKNOWN domain result. Earlier valid originals and saved Group are not rewritten; only targeted test source policy plus audit changes. Production provider access, real asynchronous source/data lifecycle, other auth/operational gates remain open.
+
+- S172: [negative signed import and typed graph validation](../../.ai-context/phases/phase-03/2026-12-18-172.md) checks local envelope refusal, local-only semantic-invalid draft, actual signed validation and 422 save refusal, and corrected read-only validation without modifying existing state. Actual negative cycle import, broader node combinations and larger editor lifecycle remain separately scoped.

@@ -26,6 +26,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
 from fastapi.testclient import TestClient
 from psycopg import sql
+from pydantic import ValidationError
 from starlette.responses import FileResponse
 from starlette.staticfiles import StaticFiles
 from test_workflow_core import child_graph, edge, group_definition, group_inputs, node
@@ -273,6 +274,7 @@ def child_browser_progress(enabled):
                     "committed-intraday-revision: ",
                     "committed-intraday-permission: ",
                     "run-session-expiry: ",
+                    "workflow-import: ",
                 )
             )
         ]
@@ -368,6 +370,7 @@ def run_local_workflow_browser(
     *,
     alignment=False,
     validation=False,
+    workflow_import=False,
     comparison=False,
     retirement=False,
     child_preview=False,
@@ -817,6 +820,8 @@ def run_local_workflow_browser(
             if retirement
             else "comparisonAcceptance"
             if comparison
+            else "workflowImportAcceptance"
+            if workflow_import
             else "validationAcceptance"
             if validation
             else "alignmentAcceptance"
@@ -834,6 +839,7 @@ def run_local_workflow_browser(
                 or clipboard_shortcuts
                 or retained_latch
                 or active_overview
+                or workflow_import
             ),
         ):
             if session_expiry:
@@ -914,7 +920,14 @@ def run_local_workflow_browser(
                         "spki": spki,
                         acceptance: {
                             "registered": draft.model_dump(mode="json"),
-                            "saved": graph.model_dump(mode="json"),
+                            "saved": (
+                                {
+                                    "data": graph.model_dump(mode="json"),
+                                    "approval_hash": graph.approval_hash(),
+                                }
+                                if workflow_import
+                                else graph.model_dump(mode="json")
+                            ),
                             "pair": [
                                 {
                                     "data": g.model_dump(mode="json"),
@@ -1133,6 +1146,35 @@ def test_real_workflow_validation_is_read_only_over_https(monkeypatch, tmp_path)
     assert data == {
         "result": "Real browser structural validation remained read-only",
         "codes": ["valid", "invalid_input_arity", "valid"],
+    }
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(
+    os.getenv("AUTOAXE_PHASE3_BROWSER") != "1", reason="explicit local browser opt-in"
+)
+def test_real_workflow_import_validation_over_https(monkeypatch, tmp_path):
+    data, original, registered, child = run_local_workflow_browser(
+        monkeypatch, tmp_path, workflow_import=True
+    )
+    assert data["result"] == "Real browser workflow import rejected invalid structures"
+    assert data["codes"] == ["invalid_graph", "valid"]
+    invalid, corrected = data["invalid"], data["corrected"]
+    with pytest.raises(ValidationError, match="unsupported activation port"):
+        Graph.model_validate(invalid)
+    repaired = Graph.model_validate(corrected)
+    assert repaired.workflow_version == 1
+    assert len({original.workflow_id, invalid["workflow_id"], repaired.workflow_id}) == 3
+    assert repaired.workflow_id not in {registered.workflow_id, child.workflow_id}
+    assert corrected == {
+        **original.model_dump(mode="json"),
+        "workflow_id": repaired.workflow_id,
+        "name": "Session172 local import fixture",
+    }
+    assert invalid == {
+        **corrected,
+        "workflow_id": invalid["workflow_id"],
+        "edges": [{**corrected["edges"][0], "target_port": "activation"}],
     }
 
 

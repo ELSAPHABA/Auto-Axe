@@ -886,3 +886,8 @@
 
 - Same exact group and reference can remain accessible as a read while the source no longer provides licensed/authorized data to the fixture view. On explicit reread, UNKNOWN with zero coverage and source permission exclusions is distinct from expired owner/session, valid zero return, late price revision or service failure.
 - Only the committed preview panel and reread are verified. Old price/return/original refs are absent from the new result; do not infer instantaneous removal before reread or a whole-app logout. Existing immutable audit and original records remain. [Session 171](../../.ai-context/phases/phase-03/2026-12-18-171.md).
+
+## TS-03-172 — Opening a draft does not approve its wiring
+
+- The existing local JSON import rejects unsupported workflow envelopes before replacing the applied draft. For recognized editable v2, opening a new unsaved draft doesn't validate graph semantics. An unsupported target port is visible through explicit validation, and explicit save against the server is refused without changing stored versions or runs.
+- Correcting the port can make a new local draft structurally valid without turning it into a saved or runnable version. Check the exact saved pin when returning to the former graph. No general implication for cycle import, external references, new schema, or account/order authority. See [Session 172](../../.ai-context/phases/phase-03/2026-12-18-172.md).
