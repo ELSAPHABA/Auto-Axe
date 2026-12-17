@@ -2394,10 +2394,29 @@ try {
       origin + "/api/v1/strategy/dry-runs/" + encodeURIComponent(latest.run_id);
     const history =
       runPath + (ingress ? "/ingress-history" : "/" + lane + "-sequence");
+    const streamUrl = runPath + "/stream";
+    const monitored = new Set([
+      ...["/dry-runs", "/dry-runs-stream"].flatMap((path) =>
+        [1, 20].map(
+          (limit) =>
+            origin + "/api/v1/strategy" + path + "?after=&limit=" + limit,
+        ),
+      ),
+      streamUrl,
+      runPath + "/live-view",
+    ]);
+    const foreground = [];
     const mutations = [];
     const reads = [];
     const otherLaneReads = [];
     page.on("request", (request) => {
+      if (
+        mixed &&
+        request.method() === "GET" &&
+        request.url().startsWith(origin + "/api/v1/strategy/") &&
+        !monitored.has(request.url())
+      )
+        foreground.push(request.url());
       if (
         request.url().startsWith(origin + "/api/v1/strategy/") &&
         request.method() !== "GET"
@@ -2413,14 +2432,43 @@ try {
       )
         otherLaneReads.push(request.url());
     });
+    const cdp = mixed ? await context.newCDPSession(page) : undefined;
+    let stoppedFrame;
+    if (cdp) {
+      const streamIds = new Set();
+      cdp.on("Network.requestWillBeSent", ({ requestId, request }) => {
+        if (request.url === streamUrl) streamIds.add(requestId);
+      });
+      cdp.on(
+        "Network.eventSourceMessageReceived",
+        ({ requestId, eventName, data }) => {
+          if (
+            !stoppedFrame &&
+            streamIds.has(requestId) &&
+            eventName === "workflow.snapshot"
+          )
+            stoppedFrame = JSON.parse(data);
+        },
+      );
+      await cdp.send("Network.enable");
+    }
     await page.goto(origin + "/workflows");
     const detailWait = page.waitForResponse(
       (r) => r.url() === runPath + "/detail",
     );
-    await page.getByRole("button", { name: new RegExp(latest.run_id) }).click();
+    const streamOpen = mixed ? page.waitForResponse(streamUrl) : undefined;
+    const historyRow = page.getByRole("button", {
+      name: new RegExp(latest.run_id),
+    });
+    if (mixed)
+      await expect(
+        historyRow.locator("..").getByText(/^STOPPED · 평가/),
+      ).toBeVisible();
+    await historyRow.click();
     const detailResponse = await detailWait;
     expect(detailResponse.status()).toBe(200);
-    expect(await detailResponse.json()).toMatchObject({
+    const detailBody = await detailResponse.json();
+    expect(detailBody).toMatchObject({
       definition: {
         data: { workflow_id: root.workflow_id, workflow_version: 1 },
         approval_hash: root.approval_hash,
@@ -2429,6 +2477,46 @@ try {
       reservation_status: "released",
       definition_archived: true,
     });
+    if (mixed) {
+      expect(detailResponse.headers()["cache-control"]).toBe("no-store");
+      expect(detailBody.state).toMatchObject({
+        run_id: latest.run_id,
+        stop_reason: "operator",
+      });
+      await expect.poll(() => stoppedFrame?.data?.run_id).toBe(latest.run_id);
+      const streamResponse = await streamOpen;
+      expect(streamResponse.status()).toBe(200);
+      expect(streamResponse.headers()["content-type"]).toMatch(
+        /^text\/event-stream\b/,
+      );
+      expect(streamResponse.headers()["cache-control"]).toBe("no-store");
+      expect(stoppedFrame).toMatchObject({
+        mode: "DRY_RUN",
+        sequence: 0,
+        data: {
+          run_id: latest.run_id,
+          workflow_id: root.workflow_id,
+          workflow_version: 1,
+          approval_hash: root.approval_hash,
+          stopped: true,
+          stop_reason: detailBody.state.stop_reason,
+          committed_enrolled: true,
+        },
+      });
+      const live = page.getByLabel("실시간 실행 상태", { exact: true });
+      await expect(
+        live.getByText("중단 사유 · 명시적 중단 요청", { exact: true }),
+      ).toBeVisible();
+      await expect(live.getByText(/중단 사유/)).toHaveCount(1);
+      await expect(live.getByText("operator", { exact: true })).toHaveCount(0);
+      await expect(live.getByText(/달성 후 유지/)).toHaveCount(0);
+      await expect(
+        page
+          .getByRole("region", { name: "Workflow 캔버스", exact: true })
+          .getByText(/마지막 합성 평가 #/),
+      ).toHaveCount(0);
+      await cdp.detach();
+    }
     await expect(
       page.getByText("중단된 확정 실행 · 기록 조회 전용"),
     ).toBeVisible();
@@ -2608,6 +2696,12 @@ try {
     expect(reads).toEqual(expected);
     expect(otherLaneReads).toEqual([]);
     expect(mutations).toEqual([]);
+    if (mixed)
+      expect(foreground).toEqual([
+        origin + "/api/v1/strategy/workflows",
+        runPath + "/detail",
+        ...expected,
+      ]);
     console.log("Real browser archived " + lane + " monitor passed");
   } else if (mixedRun) {
     await page.goto(origin + "/workflows");

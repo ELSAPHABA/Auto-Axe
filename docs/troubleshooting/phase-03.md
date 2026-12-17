@@ -770,3 +770,9 @@
 
 - Previously the run list used the clicked row ID to request detail but had no exact opened-row marker. The id-only response check also let an ordinary row-open complete after a new editor load. Use the existing explicit authorized detail, current monotonic load/edit/attempt context, exact row run/Workflow/version and returned pin matched to the actually displayed saved definition. Do not claim a list-provided hash exists.
 - An editable ID, same Workflow sibling, pending/failed/cross-context response or duplicated row identity does not mark a row. Preserve the current draft on stale row-open; the row-specific guard does not certify unrelated asynchronous actions. Strictly presentational marker, no auto requests/evaluation/auth change. See [Session 148](../../.ai-context/phases/phase-03/2026-12-17-148.md).
+
+
+## TS-03-149 — Display only the exact persisted stop reason
+
+- Live-view already exposes stored `state.stop_reason`; previously a stopped detail displayed only the generic stopped flag. Only an exact matching pinned/current owner monitor with literal stopped true may show the fixed reason: `operator` for explicit Stop path, `interrupt` for a proven TRUE Stop, otherwise unknown. Do not echo arbitrary reason text or infer a human actor, connection outage, expiry, uncertainty, history, or order cancellation.
+- Existing normal/committed read, auth, transport, history and actions unchanged. No additional detail request or stop trigger. See [Session 149](../../.ai-context/phases/phase-03/2026-12-17-149.md).

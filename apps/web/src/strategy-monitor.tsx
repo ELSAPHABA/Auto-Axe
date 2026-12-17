@@ -11,6 +11,7 @@ import {
 import type { components } from "../../../packages/contracts/generated/api";
 import { type StreamStatus, useWorkflowStream } from "./strategy-stream";
 import { PathAudit, validPaths } from "./strategy-paths";
+import { validSavedWorkflowPin } from "./strategy-node-drag";
 
 function overview(raw: unknown): RunOverview {
   const v = raw as RunOverview;
@@ -1112,6 +1113,30 @@ function retainedLatchNotes(view: RunLiveView, pinned: GraphRecord) {
   return notes;
 }
 
+function verifiedStopReason(view: RunLiveView | null, pinned?: GraphRecord) {
+  if (view?.stopped !== true || !pinned) return null;
+  // The caller already matched the accepted view against the selected run and pin.
+  const pin = {
+    workflow_id: pinned.data.workflow_id,
+    workflow_version: pinned.data.workflow_version,
+    approval_hash: pinned.approval_hash,
+  };
+  if (
+    typeof view.run_id !== "string" ||
+    view.run_id !== view.run_id.trim() ||
+    !/^[A-Za-z0-9_.:-]{1,128}$/.test(view.run_id) ||
+    pinned.data.mode !== "DRY_RUN" ||
+    pinned.data.fixture_only !== true ||
+    !validSavedWorkflowPin(pin) ||
+    pin.workflow_id !== pin.workflow_id.trim() ||
+    pin.approval_hash.length !== 64
+  )
+    return null;
+  if (view.stop_reason === "operator") return "명시적 중단 요청";
+  if (view.stop_reason === "interrupt") return "중단 조건 충족";
+  return "확인 불가";
+}
+
 export function RunLiveMonitor({
   runId,
   pinned,
@@ -1136,6 +1161,7 @@ export function RunLiveMonitor({
       ? data
       : null;
   const latchNotes = v && pinned ? retainedLatchNotes(v, pinned) : undefined;
+  const stopReason = verifiedStopReason(v, pinned);
   useEffect(() => {
     if (v?.committed_enrolled) onCommitted?.(true);
   }, [v?.committed_enrolled, onCommitted]);
@@ -1158,6 +1184,7 @@ export function RunLiveMonitor({
             {v.reset_epoch} · {v.stopped ? "중단" : v.clock.status} · 대기{" "}
             {v.pending_count} · Intent {v.intent_count}
           </p>
+          {stopReason !== null && <small>중단 사유 · {stopReason}</small>}
           <small>
             평가 시각 {v.evaluation_at ?? "—"} · 다음 리셋{" "}
             {v.next_reset_at ?? "—"} · {v.approval_hash}

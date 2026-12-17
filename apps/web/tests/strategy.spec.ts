@@ -3687,12 +3687,20 @@ test("Workflow monitor separates the accepted snapshot time from later server co
     .getByRole("button", { name: graph.name + " v1 · " + ownerRun })
     .click();
   const live = page.getByLabel("실시간 실행 상태");
+  const stopReason = live.getByText(/^중단 사유 · /);
   await expect
     .poll(() =>
       emit(
         runStream,
         "workflow.snapshot",
-        envelope(0, snapshotAt, { data: { ...detail, run_id: wrongRun } }),
+        envelope(0, snapshotAt, {
+          data: {
+            ...detail,
+            run_id: wrongRun,
+            stopped: true,
+            stop_reason: "operator",
+          },
+        }),
       ),
     )
     .toBe(true);
@@ -3703,13 +3711,19 @@ test("Workflow monitor separates the accepted snapshot time from later server co
   await expect(
     live.getByText("서버 평가 순번 7", { exact: false }),
   ).toHaveCount(0);
+  await expect(stopReason).toHaveCount(0);
   expect(
     await emit(
       runStream,
       "workflow.delta",
       envelope(1, heartbeatAt, {
         base_sequence: 0,
-        data: { ...detail, approval_hash: "b".repeat(64) },
+        data: {
+          ...detail,
+          approval_hash: "b".repeat(64),
+          stopped: true,
+          stop_reason: "interrupt",
+        },
       }),
     ),
   ).toBe(true);
@@ -3717,13 +3731,14 @@ test("Workflow monitor separates the accepted snapshot time from later server co
     live.getByText("서버 확인 " + heartbeatAt, { exact: false }),
   ).toBeVisible();
   await expect(live.locator("time")).toHaveCount(0);
+  await expect(stopReason).toHaveCount(0);
   expect(
     await emit(
       runStream,
       "workflow.delta",
       envelope(2, deltaAt, {
         base_sequence: 1,
-        data: detail,
+        data: { ...detail, stop_reason: "operator" },
       }),
     ),
   ).toBe(true);
@@ -3739,11 +3754,43 @@ test("Workflow monitor separates the accepted snapshot time from later server co
     live.getByText("서버 확인 " + restAt, { exact: false }),
   ).toBeVisible();
   await expect(live.locator("time")).toHaveAttribute("datetime", deltaAt);
+  await expect(stopReason).toHaveCount(0);
+  const sendStop = async (sequence: number, fields: Record<string, unknown>) =>
+    expect(
+      await emit(
+        runStream,
+        "workflow.delta",
+        envelope(sequence, restAt, {
+          base_sequence: sequence - 1,
+          data: { ...detail, stopped: true, ...fields },
+        }),
+      ),
+    ).toBe(true);
+  await sendStop(3, { stop_reason: "operator" });
+  await expect(live.getByText(/리셋 주기 0 · 중단/)).toBeVisible();
+  await expect(stopReason).toHaveText("중단 사유 · 명시적 중단 요청");
+  await sendStop(4, { stop_reason: "interrupt" });
+  await expect(stopReason).toHaveText("중단 사유 · 중단 조건 충족");
+  await sendStop(5, { stop_reason: "private-untrusted-stop-code" });
+  await expect(stopReason).toHaveText("중단 사유 · 확인 불가");
+  await expect(
+    live.getByText("private-untrusted-stop-code", { exact: false }),
+  ).toHaveCount(0);
+  await sendStop(6, { stop_reason: null });
+  await expect(stopReason).toHaveText("중단 사유 · 확인 불가");
+  await sendStop(7, { stopped: "true", stop_reason: "interrupt" });
+  await expect(stopReason).toHaveCount(0);
+  await sendStop(8, { approval_hash: "f".repeat(64), stop_reason: "operator" });
+  await expect(live.getByText(/서버 평가 순번/)).toHaveCount(0);
+  await expect(stopReason).toHaveCount(0);
+  await sendStop(9, { stop_reason: "operator" });
+  await expect(stopReason).toHaveText("중단 사유 · 명시적 중단 요청");
 
   expect(
     await emit(runStream, "resync", { reason: "authorization_changed" }),
   ).toBe(true);
   await expect(live.getByText("연결 끊김 · 서버 확인 —")).toBeVisible();
+  await expect(stopReason).toHaveCount(0);
   await expect(live.locator("time")).toHaveCount(0);
   await expect(
     live.getByText("서버 평가 순번 7", { exact: false }),

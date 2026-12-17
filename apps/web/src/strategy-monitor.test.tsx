@@ -1676,3 +1676,133 @@ test("run monitor marks only the exact visible opened row without activating it"
   expect(select).not.toHaveBeenCalled();
   expect(fetch).toHaveBeenCalledTimes(1);
 });
+
+test("opened exact stopped monitor shows only allowlisted durable reason evidence", () => {
+  const streams: EventTarget[] = [];
+  class FixtureStream extends EventTarget {
+    constructor() {
+      super();
+      streams.push(this);
+    }
+    close() {}
+  }
+  vi.stubGlobal("EventSource", FixtureStream);
+  const fetch = vi.fn();
+  vi.stubGlobal("fetch", fetch);
+  const at = "2026-12-01T01:00:00Z";
+  const pin: GraphRecord = {
+    approval_hash: "e".repeat(64),
+    data: {
+      workflow_id: "stop-proof",
+      workflow_version: 1,
+      name: "Stopped Graph",
+      schema_version: 2,
+      mode: "DRY_RUN",
+      fixture_only: true,
+      priority: 50,
+      reset_policy: {
+        business_days: 1,
+        calendar_id: "XNYS",
+        calendar_version: "fixture-1",
+        timezone: "America/New_York",
+      },
+      nodes: [
+        {
+          node_id: "out",
+          node_type: "condition_result",
+          node_schema_version: 1,
+          config: {},
+        },
+      ],
+      edges: [],
+    },
+  };
+  const view: RunLiveView = {
+    run_id: "stop-proof-run",
+    workflow_id: pin.data.workflow_id,
+    workflow_version: 1,
+    approval_hash: pin.approval_hash,
+    mode: "DRY_RUN",
+    as_of: at,
+    clock: { status: "stopped", due_now: false },
+    committed_enrolled: false,
+    evaluation_seq: 0,
+    evaluation_at: null,
+    next_reset_at: null,
+    reset_epoch: 0,
+    pending_count: 0,
+    intent_count: 0,
+    condition_summary: [],
+    nodes: [],
+    stopped: true,
+    stop_reason: "operator",
+  };
+  const { rerender } = render(
+    <RunLiveMonitor runId={view.run_id} pinned={pin} />,
+  );
+  const reason = () => screen.queryByText(/^중단 사유 · /);
+  let sequence = -1;
+  function show(data: unknown) {
+    sequence++;
+    act(() =>
+      streams[0]!.dispatchEvent(
+        new MessageEvent(sequence ? "workflow.delta" : "workflow.snapshot", {
+          data: JSON.stringify({
+            schema_version: 1,
+            mode: "DRY_RUN",
+            sequence,
+            as_of: at,
+            data,
+            ...(sequence ? { base_sequence: sequence - 1 } : {}),
+          }),
+        }),
+      ),
+    );
+  }
+  expect(reason()).not.toBeInTheDocument();
+  show(view);
+  expect(reason()).toHaveTextContent("중단 사유 · 명시적 중단 요청");
+  show({
+    ...view,
+    evaluation_seq: 3,
+    committed_enrolled: true,
+    stop_reason: "interrupt",
+  });
+  expect(reason()).toHaveTextContent("중단 사유 · 중단 조건 충족");
+  for (const value of [
+    null,
+    undefined,
+    "OPERATOR",
+    "operator ",
+    "private-reason-marker",
+    { code: "interrupt" },
+  ]) {
+    show({ ...view, stop_reason: value });
+    expect(reason()).toHaveTextContent("중단 사유 · 확인 불가");
+    expect(screen.queryByText(/private-reason-marker/)).not.toBeInTheDocument();
+  }
+  for (const data of [
+    { ...view, stopped: false },
+    { ...view, stopped: "true" },
+    { ...view, stopped: 1 },
+    { ...view, run_id: "other-run" },
+    { ...view, workflow_id: "other-workflow" },
+    { ...view, workflow_version: 2 },
+    { ...view, approval_hash: "a".repeat(64) },
+  ]) {
+    show(data);
+    expect(reason()).not.toBeInTheDocument();
+  }
+
+  show(view);
+  expect(reason()).toBeInTheDocument();
+  rerender(<RunLiveMonitor runId={view.run_id} />);
+  expect(reason()).not.toBeInTheDocument();
+  expect(screen.getByText(/리셋 주기 0 · 중단/)).toBeInTheDocument();
+
+  const malformedPin = { ...pin, approval_hash: pin.approval_hash + "\n" };
+  rerender(<RunLiveMonitor runId={view.run_id} pinned={malformedPin} />);
+  show({ ...view, approval_hash: malformedPin.approval_hash });
+  expect(reason()).not.toBeInTheDocument();
+  expect(fetch).not.toHaveBeenCalled();
+});
