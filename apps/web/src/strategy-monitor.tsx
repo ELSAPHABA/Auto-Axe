@@ -128,6 +128,10 @@ export function WorkflowCount() {
 type RunMonitorProps = {
   onSelect: (row: RunSummary) => void;
   disabled: boolean;
+  openedRun?: Pick<
+    RunSummary,
+    "run_id" | "workflow_id" | "workflow_version"
+  > | null;
 };
 
 export function RunMonitor(props: RunMonitorProps) {
@@ -153,6 +157,7 @@ export function RunMonitor(props: RunMonitorProps) {
 function RunMonitorPage({
   onSelect,
   disabled,
+  openedRun,
   activeOnly,
 }: RunMonitorProps & { activeOnly: boolean }) {
   const navigate = useNavigate();
@@ -162,6 +167,18 @@ function RunMonitorPage({
     20,
     activeOnly,
   );
+  const rowCounts = new Map<string, number>();
+  for (const row of data?.data ?? [])
+    rowCounts.set(row.run_id, (rowCounts.get(row.run_id) ?? 0) + 1);
+  const current =
+    openedRun && rowCounts.get(openedRun.run_id) === 1
+      ? data?.data.find(
+          (row) =>
+            row.run_id === openedRun.run_id &&
+            row.workflow_id === openedRun.workflow_id &&
+            row.workflow_version === openedRun.workflow_version,
+        )
+      : undefined;
   return (
     <section
       className="panel strategy-stack"
@@ -214,11 +231,23 @@ function RunMonitorPage({
             : "조회 중"}
         </p>
       )}
-      {data?.data.map((row) => (
-        <div className="strategy-toolbar" key={row.run_id}>
-          <button disabled={disabled} onClick={() => onSelect(row)}>
+      {data?.data.map((row, index) => (
+        <div
+          className="strategy-toolbar"
+          key={
+            rowCounts.get(row.run_id) === 1
+              ? row.run_id
+              : JSON.stringify([row.run_id, index])
+          }
+        >
+          <button
+            disabled={disabled}
+            aria-current={current === row ? "true" : undefined}
+            onClick={() => onSelect(row)}
+          >
             {row.name} v{row.workflow_version} · {row.run_id}
           </button>
+          {current === row && <small>상세 열림</small>}
           <small>
             {row.status} · 평가 #{row.evaluation_seq} · 주기 {row.reset_epoch} ·
             대기 {row.pending_count} · Intent {row.intent_count}

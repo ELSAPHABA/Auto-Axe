@@ -83,6 +83,11 @@ try {
         base + path + "?after=&limit=20&active_only=true",
       ]),
     );
+    const detailPath = (id) => base + "/dry-runs/" + encodeURIComponent(id);
+    for (const id of activeIds) {
+      knownOverviewReads.add(detailPath(id) + "/stream");
+      knownOverviewReads.add(detailPath(id) + "/live-view");
+    }
     const foreground = [];
     const writes = [];
     page.on("request", (request) => {
@@ -116,6 +121,8 @@ try {
         exact: true,
       });
     const allIds = Object.keys(overviewStatuses);
+    const currentButtons = panel.locator('button[aria-current="true"]');
+    const openMarks = panel.getByText("상세 열림", { exact: true });
     const activeButtons = page.getByRole("link", {
       name: "활성 Workflow 1개 (DRY_RUN)",
       exact: true,
@@ -143,6 +150,8 @@ try {
         });
     }
     expectedOverview(snapshots.get(overviewUrl), allIds);
+    await expect(currentButtons).toHaveCount(0);
+    await expect(openMarks).toHaveCount(0);
 
     const activePath = "/workflows?active_only=true#run-monitor";
     await expect(activeButtons).toHaveAttribute("href", activePath);
@@ -171,11 +180,66 @@ try {
     await expect(
       page.getByLabel("실시간 실행 상태", { exact: true }),
     ).toHaveCount(0);
-    expect(foreground).toEqual([base + "/workflows"]);
+    const expectedReads = [base + "/workflows"];
+    expect(foreground).toEqual(expectedReads);
+    expect(writes).toEqual([]);
+    await expect(currentButtons).toHaveCount(0);
+    await expect(openMarks).toHaveCount(0);
+    previewStage(
+      "exact owner active overview stream filtered before map without any detail read",
+    );
+
+    async function currentRow(id) {
+      await expect(row(id)).toHaveAttribute("aria-current", "true");
+      await expect(
+        row(id).locator("..").getByText("상세 열림", { exact: true }),
+      ).toBeVisible();
+      await expect(currentButtons).toHaveCount(1);
+      await expect(openMarks).toHaveCount(1);
+    }
+    async function readExactRow(id) {
+      const url = detailPath(id) + "/detail";
+      const loading = page.waitForResponse(url);
+      await row(id).click();
+      const response = await loading;
+      expect(response.status()).toBe(200);
+      expect(response.headers()["cache-control"]).toBe("no-store");
+      const detail = await response.json();
+      expect(detail.state.run_id).toBe(id);
+      expect(detail.definition.data).toEqual(saved);
+      expectedReads.push(url);
+      expect(foreground).toEqual(expectedReads);
+      await currentRow(id);
+      await expect(
+        page.getByLabel("실시간 실행 상태", { exact: true }),
+      ).toBeVisible();
+    }
+
+    const [first, second] = activeIds;
+    await readExactRow(first);
+    await page.getByLabel("실행 ID", { exact: true }).fill(second);
+    await currentRow(first);
+    expect(foreground).toEqual(expectedReads);
+    await panel.getByRole("button", { name: "전체 실행", exact: true }).click();
+    await expect(page).toHaveURL(origin + "/workflows#run-monitor");
+    await expect(row("a-filter-manual")).toBeVisible();
+    await currentRow(first);
+    expect(foreground).toEqual(expectedReads);
+
+    await readExactRow(second);
+    await page
+      .getByRole("button", { name: saved.name + " v1", exact: true })
+      .click();
+    await expect(
+      page.getByLabel("실시간 실행 상태", { exact: true }),
+    ).toHaveCount(0);
+    await expect(currentButtons).toHaveCount(0);
+    await expect(openMarks).toHaveCount(0);
+    expect(foreground).toEqual(expectedReads);
     expect(writes).toEqual([]);
     await cdp.detach();
     previewStage(
-      "exact owner active overview stream filtered before map with no browser writes",
+      "two exact run details moved the only marker and reopening the graph cleared it",
     );
     console.log(
       JSON.stringify({

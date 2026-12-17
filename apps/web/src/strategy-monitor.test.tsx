@@ -1606,3 +1606,73 @@ test("active RunMonitor rejects unfiltered wire rows and uses its own first-page
     "/api/v1/strategy/dry-runs?after=&limit=20&active_only=true",
   ]);
 });
+
+test("run monitor marks only the exact visible opened row without activating it", async () => {
+  vi.stubGlobal("EventSource", undefined);
+  const row = (id: string, status: "RUNNING" | "STOPPED") => ({
+    run_id: id,
+    workflow_id: "same-definition",
+    workflow_version: 1,
+    name: "Saved run",
+    status,
+    evaluation_seq: 0,
+    evaluation_at: null,
+    reset_epoch: 0,
+    pending_count: 0,
+    intent_count: 0,
+    next_due: null,
+  });
+  const a = row("first", "RUNNING");
+  const b = row("second", "STOPPED");
+  const fetch = vi.fn().mockResolvedValue({
+    ok: true,
+    json: async () => ({
+      mode: "DRY_RUN",
+      as_of: "2026-12-01T01:02:03Z",
+      active_definitions: 1,
+      active_runs: 1,
+      clock_pool_healthy: false,
+      inbox_pool_healthy: false,
+      data: [a, b],
+      next_cursor: null,
+    }),
+  });
+  vi.stubGlobal("fetch", fetch);
+  const select = vi.fn();
+  const ui = (
+    openedRun?: Pick<typeof a, "run_id" | "workflow_id" | "workflow_version">,
+  ) => (
+    <MemoryRouter>
+      <RunMonitor onSelect={select} disabled={false} openedRun={openedRun} />
+    </MemoryRouter>
+  );
+  const { rerender } = render(ui());
+  const first = await screen.findByRole("button", {
+    name: "Saved run v1 · first",
+  });
+  const second = screen.getByRole("button", { name: "Saved run v1 · second" });
+  expect(first).not.toHaveAttribute("aria-current");
+  expect(second).not.toHaveAttribute("aria-current");
+  rerender(ui(a));
+  expect(first).toHaveAttribute("aria-current", "true");
+  expect(second).not.toHaveAttribute("aria-current");
+  expect(screen.getAllByText("상세 열림")).toHaveLength(1);
+
+  for (const wrong of [
+    { ...a, workflow_id: "other-definition" },
+    { ...a, workflow_version: 2 },
+    { ...a, run_id: "not-on-page" },
+    undefined,
+  ]) {
+    rerender(ui(wrong));
+    expect(first).not.toHaveAttribute("aria-current");
+    expect(second).not.toHaveAttribute("aria-current");
+    expect(screen.queryByText("상세 열림")).not.toBeInTheDocument();
+  }
+  rerender(ui(b));
+  expect(second).toHaveAttribute("aria-current", "true");
+  expect(first).not.toHaveAttribute("aria-current");
+  expect(screen.getAllByText("상세 열림")).toHaveLength(1);
+  expect(select).not.toHaveBeenCalled();
+  expect(fetch).toHaveBeenCalledTimes(1);
+});

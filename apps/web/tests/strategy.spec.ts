@@ -4410,3 +4410,227 @@ test("dashboard opens the owner-filtered active Workflow list without changing t
     "GET " + activeRest,
   ]);
 });
+
+test("only a current exact list detail marks a Workflow run row as open", async ({
+  page,
+}) => {
+  const at = "2026-12-01T01:02:03Z";
+  const graph: Graph = {
+    schema_version: 2,
+    workflow_id: "same-exact-definition",
+    workflow_version: 1,
+    name: "정확한 동일 정의",
+    mode: "DRY_RUN",
+    fixture_only: true,
+    priority: 50,
+    reset_policy: {
+      business_days: 1,
+      calendar_id: "XNYS",
+      calendar_version: "fixture-1",
+      timezone: "America/New_York",
+    },
+    nodes: [
+      {
+        node_id: "out",
+        node_type: "condition_result",
+        node_schema_version: 1,
+        config: {},
+      },
+    ],
+    edges: [],
+  };
+  const approval = "a".repeat(64);
+  const summary = (id: string) => ({
+    run_id: id,
+    workflow_id: graph.workflow_id,
+    workflow_version: 1,
+    name: graph.name,
+    status: "RUNNING",
+    evaluation_seq: 0,
+    evaluation_at: null,
+    reset_epoch: 0,
+    pending_count: 0,
+    intent_count: 0,
+    next_due: null,
+  });
+  const rows = [summary("run-a"), summary("run-b")];
+  const detail = (id: string, version = 1) => ({
+    definition: {
+      data: { ...graph, workflow_version: version },
+      approval_hash: approval,
+    },
+    state: {
+      run_id: id,
+      stopped: false,
+      evaluation_seq: 0,
+      reset_epoch: 0,
+      emitted: [],
+      pending: {},
+    },
+    clock: { status: "manual", due_now: false },
+    latest: null,
+  });
+  const active = "/dry-runs-stream?after=&limit=20&active_only=true";
+  const allStream = "/dry-runs-stream?after=&limit=20";
+  const nextStream = "/dry-runs-stream?after=run-b&limit=20";
+  const emit = await mockWorkflowFrames(page);
+  const frame = (
+    sequence: number,
+    data: typeof rows,
+    next_cursor: string | null = null,
+  ) => ({
+    schema_version: 1,
+    mode: "DRY_RUN",
+    sequence,
+    as_of: at,
+    ...(sequence ? { base_sequence: sequence - 1 } : {}),
+    data: {
+      mode: "DRY_RUN",
+      active_definitions: 1,
+      active_runs: 2,
+      clock_pool_healthy: false,
+      inbox_pool_healthy: false,
+      data,
+      next_cursor,
+    },
+  });
+  const show = (
+    path: string,
+    data: typeof rows = rows,
+    next: string | null = null,
+  ) =>
+    expect
+      .poll(() => emit(path, "workflow.snapshot", frame(0, data, next)))
+      .toBe(true);
+  const requests: string[] = [];
+  let mode: "wrong-pin" | "pending" | "valid" = "wrong-pin";
+  let release: (() => void) | undefined;
+  await page.route("**/api/v1/auth/session", (r) =>
+    r.fulfill({ status: 401, json: {} }),
+  );
+  await page.route("**/api/v1/strategy/**", async (r) => {
+    const { pathname, search } = new URL(r.request().url());
+    const path = pathname.replace("/api/v1/strategy", "");
+    const method = r.request().method();
+    requests.push(method + " " + path + search);
+    if (method !== "GET") return r.fulfill({ status: 409, json: {} });
+    if (path === "/workflows")
+      return r.fulfill({ json: { data: [], next_cursor: null } });
+    if (path === "/dry-runs/run-a/detail")
+      return r.fulfill({ json: detail("run-a") });
+    if (path === "/dry-runs/run-b/detail") {
+      const issued = mode;
+      if (issued === "pending")
+        await new Promise<void>((resolve) => {
+          release = resolve;
+        });
+      return r.fulfill({
+        json: detail("run-b", issued === "wrong-pin" ? 2 : 1),
+      });
+    }
+    return r.fulfill({ status: 403, json: {} });
+  });
+  await page.goto("/workflows?active_only=true#run-monitor");
+  const monitor = page.locator("#run-monitor");
+  const byRun = (id: string) =>
+    monitor.getByRole("button", {
+      name: graph.name + " v1 · " + id,
+      exact: true,
+    });
+  const mark = monitor.getByText("상세 열림", { exact: true });
+  const current = monitor.locator('button[aria-current="true"]');
+  const rawId = page.getByLabel("실행 ID", { exact: true });
+  const editor = page.getByLabel("Workflow 이름", { exact: true });
+  await show(active);
+  await expect(byRun("run-a")).toBeVisible();
+  await rawId.fill("run-a");
+  await expect(mark).toHaveCount(0);
+  await expect(current).toHaveCount(0);
+  expect(requests).toEqual(["GET /workflows"]);
+
+  await byRun("run-a").click();
+  await expect(editor).toHaveValue(graph.name);
+  await expect(byRun("run-a")).toHaveAttribute("aria-current", "true");
+  await expect(mark).toHaveCount(1);
+  await rawId.fill("run-b");
+  await expect(byRun("run-a")).toHaveAttribute("aria-current", "true");
+  await expect(byRun("run-b")).not.toHaveAttribute("aria-current", "true");
+
+  await monitor.getByRole("button", { name: "전체 실행", exact: true }).click();
+  await show(allStream, rows, "run-b");
+  await expect(byRun("run-a")).toHaveAttribute("aria-current", "true");
+  await monitor
+    .getByRole("button", { name: "다음 실행 페이지", exact: true })
+    .click();
+  await show(nextStream, [rows[1]!]);
+  await expect(byRun("run-b")).toBeVisible();
+  await expect(mark).toHaveCount(0);
+  await monitor.getByRole("button", { name: "첫 페이지", exact: true }).click();
+  await show(allStream);
+  await expect(byRun("run-a")).toHaveAttribute("aria-current", "true");
+  expect(
+    await emit(
+      allStream,
+      "workflow.delta",
+      frame(1, [...rows, rows[0]!, { ...rows[0]!, workflow_version: 2 }]),
+    ),
+  ).toBe(true);
+  await expect(
+    monitor.getByRole("button", {
+      name: graph.name + " v2 · run-a",
+      exact: true,
+    }),
+  ).toBeVisible();
+  await expect(byRun("run-a")).toHaveCount(2);
+  await expect(current).toHaveCount(0);
+  expect(await emit(allStream, "workflow.delta", frame(2, []))).toBe(true);
+  await expect(byRun("run-a")).toHaveCount(0);
+  expect(await emit(allStream, "workflow.delta", frame(3, rows))).toBe(true);
+  await expect(byRun("run-a")).toHaveCount(1);
+  await expect(byRun("run-a")).toHaveAttribute("aria-current", "true");
+
+  await editor.fill("이미 변경한 정의 이름");
+  await expect(byRun("run-a")).toHaveAttribute("aria-current", "true");
+  await byRun("run-b").click();
+  await expect(page.getByRole("alert")).toHaveText("실행 고정 버전 확인 불가");
+  await expect(mark).toHaveCount(0);
+  await expect(current).toHaveCount(0);
+  await expect(editor).toHaveValue("이미 변경한 정의 이름");
+
+  mode = "pending";
+  await byRun("run-b").evaluate((button) => {
+    if (!(button instanceof HTMLButtonElement))
+      throw new Error("expected a native run button");
+    button.click();
+    button.click();
+  });
+  await expect.poll(() => !!release).toBe(true);
+  expect(
+    requests.filter((request) => request === "GET /dry-runs/run-b/detail"),
+  ).toHaveLength(2);
+  await expect(mark).toHaveCount(0);
+  await editor.fill("대기 중 바꾼 이름");
+  await editor.fill("이미 변경한 정의 이름");
+  release?.();
+  await expect(byRun("run-b")).toBeEnabled();
+  await expect(mark).toHaveCount(0);
+  await expect(editor).toHaveValue("이미 변경한 정의 이름");
+
+  mode = "valid";
+  await byRun("run-b").click();
+  await expect(byRun("run-b")).toHaveAttribute("aria-current", "true");
+  await expect(mark).toHaveCount(1);
+  await rawId.fill("run-a");
+  await expect(byRun("run-b")).toHaveAttribute("aria-current", "true");
+  await page.getByRole("button", { name: "실행 조회", exact: true }).click();
+  await expect(byRun("run-a")).toBeEnabled();
+  await expect(mark).toHaveCount(0);
+  expect(requests).toEqual([
+    "GET /workflows",
+    "GET /dry-runs/run-a/detail",
+    "GET /dry-runs/run-b/detail",
+    "GET /dry-runs/run-b/detail",
+    "GET /dry-runs/run-b/detail",
+    "GET /dry-runs/run-a/detail",
+  ]);
+});

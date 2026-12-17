@@ -764,3 +764,9 @@
 
 - The dashboard active pill previously opened the all-status owner list. Filtering a page after its keyset LIMIT can hide later active runs behind earlier inactive IDs. Apply the same server status set used for the global active count before page slicing, retaining distinct Workflow definition counts and per-run rows.
 - Preserve owner/import/hash/capacity/auth checks, existing default all list and exact cursor/stream lifecycle, and do not synthesize active status or enumerate all pages in the browser. Active-only is a read-only filter, not permission to start or evaluate. See [Session 147](../../.ai-context/phases/phase-03/2026-12-17-147.md).
+
+
+## TS-03-148 — Mark only the exact run whose detail actually opened
+
+- Previously the run list used the clicked row ID to request detail but had no exact opened-row marker. The id-only response check also let an ordinary row-open complete after a new editor load. Use the existing explicit authorized detail, current monotonic load/edit/attempt context, exact row run/Workflow/version and returned pin matched to the actually displayed saved definition. Do not claim a list-provided hash exists.
+- An editable ID, same Workflow sibling, pending/failed/cross-context response or duplicated row identity does not mark a row. Preserve the current draft on stale row-open; the row-specific guard does not certify unrelated asynchronous actions. Strictly presentational marker, no auto requests/evaluation/auth change. See [Session 148](../../.ai-context/phases/phase-03/2026-12-17-148.md).

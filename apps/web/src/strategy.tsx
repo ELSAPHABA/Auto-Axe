@@ -1045,7 +1045,8 @@ function initialGraph(template?: WorkflowTemplate): Graph {
 
 export function WorkflowsPage() {
   const [draft, setAppliedDraft] = useState<Graph>(initialGraph);
-  const [validationRevision, invalidateValidation] = useReducer(
+  const draftRevision = useRef(0);
+  const [validationRevision, bumpValidationRevision] = useReducer(
     (n: number) => n + 1,
     0,
   );
@@ -1139,6 +1140,11 @@ export function WorkflowsPage() {
   const [past, setPast] = useState<Graph[]>([]);
   const [future, setFuture] = useState<Graph[]>([]);
   const [run, setRun] = useState<RunState | null>(null);
+  const [openedRun, setOpenedRun] = useState<
+    (SavedWorkflowPin & { run_id: string }) | null
+  >(null);
+  const rowOpenAttempt = useRef(0);
+  const rowOpening = useRef(false);
   const editorLoad = useRef(0);
   const pointerConnectLoad = useRef<number | null>(null);
   const clickConnectLoad = useRef<number | null>(null);
@@ -1163,6 +1169,14 @@ export function WorkflowsPage() {
   const busy = working || retirementPending;
   const receiptId = receipt?.event_id;
   const currentRunId = run?.run_id;
+  const displayedOpenRun =
+    openedRun &&
+    currentRunId === openedRun.run_id &&
+    saved?.data.workflow_id === openedRun.workflow_id &&
+    saved.data.workflow_version === openedRun.workflow_version &&
+    saved.approval_hash === openedRun.approval_hash
+      ? openedRun
+      : null;
   const released = runLifecycle?.reservation_status === "released";
   const archived = runLifecycle?.definition_archived === true;
   const runReadOnly =
@@ -1241,6 +1255,10 @@ export function WorkflowsPage() {
       setBusy(false);
     }
   }
+  function invalidateValidation() {
+    draftRevision.current++;
+    bumpValidationRevision();
+  }
   function setDraft(next: Graph) {
     setAppliedDraft(next);
     // Undo may restore an old graph object, but not its earlier validation.
@@ -1251,8 +1269,13 @@ export function WorkflowsPage() {
     setFuture([]);
     setDraft(next);
   }
+  function clearOpenedRun() {
+    rowOpenAttempt.current++;
+    setOpenedRun(null);
+  }
   function load(next: Graph, record: GraphRecord | null) {
     editorLoad.current++;
+    clearOpenedRun();
     setCanvasRun(null);
     setMeasured(new Map());
     setDraft(next);
@@ -1655,15 +1678,76 @@ export function WorkflowsPage() {
       ),
     );
   }
-  async function selectRun(row: RunSummary) {
-    await readRunDetail(row.run_id, true);
+  function selectRun(row: RunSummary) {
+    if (busy || rowOpening.current) return;
+    clearOpenedRun();
+    const id = row.run_id;
+    if (
+      typeof id !== "string" ||
+      id !== id.trim() ||
+      !/^[A-Za-z0-9_.:-]{1,128}$/.test(id)
+    ) {
+      setError("실행 ID 확인 불가");
+      return;
+    }
+    rowOpening.current = true;
+    const request = {
+      attempt: rowOpenAttempt.current,
+      workflowId: row.workflow_id,
+      version: row.workflow_version,
+    };
+    void act(async () => {
+      try {
+        await readRunDetail(id, true, request);
+      } finally {
+        rowOpening.current = false;
+      }
+    });
   }
-  async function readRunDetail(id: string, reloadDefinition: boolean) {
+  async function readRunDetail(
+    id: string,
+    reloadDefinition: boolean,
+    row?: { attempt: number; workflowId: string; version: number },
+  ) {
     const loadAtRequest = editorLoad.current;
-    const detail = await strategyRequest<RunDetail>(
-      "/dry-runs/" + enc(id) + "/detail",
-    );
-    if (detail.state.run_id !== id) throw Error("실행 ID 확인 불가");
+    const revisionAtRequest = draftRevision.current;
+    const rowIsCurrent = () =>
+      !row ||
+      (row.attempt === rowOpenAttempt.current &&
+        loadAtRequest === editorLoad.current &&
+        revisionAtRequest === draftRevision.current);
+    let detail: RunDetail;
+    try {
+      detail = await strategyRequest<RunDetail>(
+        "/dry-runs/" + enc(id) + "/detail",
+      );
+    } catch (error) {
+      if (!rowIsCurrent()) return;
+      throw error;
+    }
+    if (!rowIsCurrent()) return;
+    if (detail?.state?.run_id !== id) throw Error("실행 ID 확인 불가");
+
+    let accepted: typeof openedRun = null;
+    if (row) {
+      const definition = detail.definition;
+      const pin = {
+        workflow_id: definition?.data?.workflow_id,
+        workflow_version: definition?.data?.workflow_version,
+        approval_hash: definition?.approval_hash,
+      };
+      if (
+        definition?.data?.mode !== "DRY_RUN" ||
+        definition.data.fixture_only !== true ||
+        !validSavedWorkflowPin(pin) ||
+        pin.approval_hash.length !== 64 ||
+        pin.workflow_id !== pin.workflow_id.trim() ||
+        pin.workflow_id !== row.workflowId ||
+        pin.workflow_version !== row.version
+      )
+        throw Error("실행 고정 버전 확인 불가");
+      accepted = { run_id: id, ...pin };
+    }
     // A response from before a local load cannot color the new editor.
     const sameLoad = loadAtRequest === editorLoad.current;
     if (
@@ -1675,6 +1759,7 @@ export function WorkflowsPage() {
       setEvaluation("");
     }
     setRun(detail.state);
+    if (accepted) setOpenedRun(accepted);
     setCanvasRun(sameLoad ? { id, definition: detail.definition } : null);
     setCommittedEnrolled(detail.committed_enrolled === true);
     setRunLifecycle({
@@ -1768,7 +1853,8 @@ export function WorkflowsPage() {
       )}
       <RunMonitor
         disabled={busy}
-        onSelect={(row) => void act(() => selectRun(row))}
+        openedRun={displayedOpenRun}
+        onSelect={selectRun}
       />
       <RunReservations
         disabled={busy}
@@ -2465,6 +2551,7 @@ export function WorkflowsPage() {
             onClick={() =>
               void act(async () => {
                 if (!saved || registeredDraft || runReadOnly) return;
+                clearOpenedRun();
                 // A reservation may already be pinned even if import fails.
                 setReferenceRevision((n) => n + 1);
                 const id = newId("run");
@@ -2506,6 +2593,7 @@ export function WorkflowsPage() {
             disabled={busy || !runId}
             onClick={() =>
               void act(async () => {
+                clearOpenedRun();
                 await readRunDetail(runId, true);
               })
             }
