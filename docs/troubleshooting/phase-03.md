@@ -794,3 +794,9 @@
 - Previously the typed run lookup reused the detail reader but skipped the S148 row-open freshness fence. A delayed valid response could overwrite a newer editor session, unsaved edit or retyped run ID; a late failure could put an unrelated error on the new editor.
 - Explicit manual opens and overview-row opens are serialized and fenced by the editor load and draft revision at request time. Manual opens also track the sequence of changes to the typed ID, so changing it away and back is still a new intent. Discard stale success and failure before applying run/editor state or reporting an error. The read may still finish on the server.
 - A current explicit manual read still opens its exact returned run and does not mark an overview row. The current-run Clock/status refresh, server authorizations, writes, and save behavior are not part of this fix. See [Session 152](../../.ai-context/phases/phase-03/2026-12-17-152.md).
+
+## TS-03-153 — Show only the operand actually used in the saved level comparison
+
+- A generic indicator result value is not always the operand of its configured comparison: a change-percent trigger computes a baseline-relative value, crossings/reversals use history, and a repeat-ID shortcut can return a value with older truth. A plain evaluated level indicator directly compares the observed decimal to its exact configured threshold.
+- In ordinary synthetic run details, show only a direct evaluated level with exact saved pin, complete same-node evidence and a supported simple operator. Do not guess time, infer live/current price, show observation IDs, or recalculate engine truth. Unknown, unsupported and mismatched evidence has no numeric annotation.
+- Other lanes, saved data, transport, permissions and evaluation are unchanged. See [Session 153](../../.ai-context/phases/phase-03/2026-12-17-153.md).

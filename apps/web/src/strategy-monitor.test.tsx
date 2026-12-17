@@ -1820,3 +1820,243 @@ test("opened exact stopped monitor shows only allowlisted durable reason evidenc
   expect(reason()).not.toBeInTheDocument();
   expect(fetch).not.toHaveBeenCalled();
 });
+
+test("level comparisons use only exact accepted recent fixture observations and pinned operands", () => {
+  class FixtureStream extends EventTarget {
+    static instances: FixtureStream[] = [];
+    constructor() {
+      super();
+      FixtureStream.instances.push(this);
+    }
+    close() {}
+  }
+  vi.stubGlobal("EventSource", FixtureStream);
+  const fetch = vi.fn();
+  vi.stubGlobal("fetch", fetch);
+  const at = "2026-12-01T01:02:03.456789Z";
+  const samples = [
+    ["GTE", "≥", "0", "10", "FALSE"],
+    ["LTE", "≤", "-0.125000000000000000000000001", "-0.125", "TRUE"],
+    ["GT", ">", "12345678901234567890.1", "12345678901234567890", "TRUE"],
+    ["LT", "<", "1", "2", "TRUE"],
+    ["EQ", "=", "2", "2", "TRUE"],
+  ] as const;
+  const graphNodes = samples.map(
+    ([operator, , , threshold], i) =>
+      ({
+        node_id: "indicator-" + i,
+        node_type: "indicator",
+        node_schema_version: 1,
+        config: {
+          series_id: "fixture-" + i,
+          unit: "index",
+          threshold,
+          operator,
+          trigger: "level",
+          freshness_seconds: 60,
+        },
+      }) as const,
+  );
+  const pinned: GraphRecord = {
+    approval_hash: "a".repeat(64),
+    data: {
+      workflow_id: "level-workflow",
+      workflow_version: 1,
+      name: "Level example",
+      schema_version: 2,
+      mode: "DRY_RUN",
+      fixture_only: true,
+      priority: 50,
+      reset_policy: {
+        business_days: 1,
+        calendar_id: "XNYS",
+        calendar_version: "fixture-1",
+        timezone: "America/New_York",
+      },
+      nodes: graphNodes,
+      edges: [],
+    },
+  };
+  const nodes: NodeView[] = samples.map(([, , value, , truth], i) => ({
+    node_id: "indicator-" + i,
+    kind: "indicator",
+    operator: null,
+    required_hits: null,
+    expires_at: null,
+    result: {
+      raw: truth,
+      effective: truth,
+      value,
+      reason: "evaluated",
+      hits: 0,
+      input_refs: ["unshown-fixture-proof-" + i],
+    },
+  }));
+  const view: RunLiveView = {
+    as_of: at,
+    mode: "DRY_RUN",
+    workflow_id: pinned.data.workflow_id,
+    workflow_version: 1,
+    approval_hash: pinned.approval_hash,
+    run_id: "normal-level-frame",
+    clock: { status: "manual", due_now: false },
+    committed_enrolled: false,
+    stopped: false,
+    stop_reason: null,
+    evaluation_seq: 7,
+    evaluation_at: at,
+    next_reset_at: null,
+    reset_epoch: 0,
+    pending_count: 0,
+    intent_count: 0,
+    nodes,
+    condition_summary: [{ node_id: "indicator-0", inputs: [], edges: [] }],
+  };
+  const { rerender } = render(
+    <RunLiveMonitor runId={view.run_id} pinned={pinned} />,
+  );
+  let sequence = -1;
+  function show(data: unknown) {
+    sequence++;
+    act(() =>
+      FixtureStream.instances[0]!.dispatchEvent(
+        new MessageEvent(sequence ? "workflow.delta" : "workflow.snapshot", {
+          data: JSON.stringify({
+            schema_version: 1,
+            mode: "DRY_RUN",
+            sequence,
+            as_of: at,
+            ...(sequence ? { base_sequence: sequence - 1 } : {}),
+            data,
+          }),
+        }),
+      ),
+    );
+  }
+  const found = () =>
+    screen.queryAllByRole("group", { name: "합성 지표 평가 근거" });
+  expect(found()).toHaveLength(0);
+  show(view);
+  expect(found()).toHaveLength(5);
+  for (const [, symbol, value, threshold] of samples) {
+    const observed = screen.getByText(
+      "마지막 합성 평가 관측값 · " + value + " index",
+    );
+    expect(observed.parentElement).toHaveTextContent(
+      "고정 비교 기준 · " + symbol + " " + threshold + " index",
+    );
+  }
+  expect(screen.queryByText(/unshown-fixture-proof/)).not.toBeInTheDocument();
+  expect(
+    within(
+      screen.getByRole("region", { name: "연결 조건식 요약" }),
+    ).queryByRole("group", { name: "합성 지표 평가 근거" }),
+  ).not.toBeInTheDocument();
+
+  const node = nodes[0]!;
+  const saved = graphNodes[0]!;
+  const single = { ...view, nodes: [node] };
+  for (const patch of [
+    { stopped: true },
+    { stopped: undefined },
+    { committed_enrolled: true },
+    { committed_enrolled: undefined },
+    { clock: { ...view.clock, status: "failed" } },
+    { evaluation_seq: 0 },
+    { evaluation_at: "2026-02-30T01:00:00Z" },
+    { evaluation_at: null },
+    { workflow_id: "foreign-workflow" },
+    { workflow_version: 2 },
+    { approval_hash: "b".repeat(64) },
+    { run_id: "other-run" },
+  ]) {
+    show({ ...single, ...patch });
+    expect(found()).toHaveLength(0);
+  }
+
+  for (const patch of [
+    { raw: "UNKNOWN" },
+    { raw: "SKIPPED" },
+    { effective: "TRUE" },
+    { reason: "same_observation" },
+    { reason: "invalid_input" },
+    { input_refs: [] },
+    { input_refs: ["unshown-fixture-proof-0", "ambiguous"] },
+    { input_refs: ["invalid ref"] },
+    { value: null },
+    { value: 0 },
+    { value: "0.00" },
+    { value: "-0" },
+    { value: "1e2" },
+    { value: "0\n" },
+    { value: "1".repeat(129) },
+  ]) {
+    show({
+      ...single,
+      nodes: [{ ...node, result: { ...node.result, ...patch } }],
+    });
+    expect(found()).toHaveLength(0);
+  }
+  show({ ...single, nodes: [{ ...node, kind: "latch" }] });
+  expect(found()).toHaveLength(0);
+  show({ ...single, nodes: [{ ...node, node_id: "different" }] });
+  expect(found()).toHaveLength(0);
+
+  show({ ...single, clock: { ...view.clock, status: "active" } });
+  expect(found()).toHaveLength(1);
+  for (const patch of [
+    { trigger: "cross_up" },
+    { trigger: "cross_down" },
+    { trigger: "change_pct" },
+    { trigger: "reverse_down" },
+    { trigger: "reverse_up" },
+    { operator: "BETWEEN", upper: "11" },
+    { operator: "constructor" },
+    { operator: ["GTE"] },
+    { operator: 1 },
+    { operator: { toString: "malformed" } },
+    { series_id: "malformed series" },
+    { unit: "different unit" },
+    { unit: null },
+    { threshold: "10 " },
+    { threshold: 10 },
+    { reversal: "1" },
+  ]) {
+    const wrongGraph = {
+      ...pinned,
+      data: {
+        ...pinned.data,
+        nodes: [{ ...saved, config: { ...saved.config, ...patch } }],
+      },
+    };
+    rerender(
+      <RunLiveMonitor runId={view.run_id} pinned={wrongGraph as GraphRecord} />,
+    );
+    expect(found()).toHaveLength(0);
+  }
+  rerender(
+    <RunLiveMonitor
+      runId={view.run_id}
+      pinned={{ ...pinned, data: { ...pinned.data, nodes: [saved, saved] } }}
+    />,
+  );
+  expect(found()).toHaveLength(0);
+  rerender(
+    <RunLiveMonitor
+      runId={view.run_id}
+      pinned={pinned}
+      suppressLevelComparison
+    />,
+  );
+  expect(found()).toHaveLength(0);
+  rerender(<RunLiveMonitor runId={view.run_id} />);
+  expect(found()).toHaveLength(0);
+  expect(
+    screen.getAllByText("FALSE / FALSE", { exact: true }).length,
+  ).toBeGreaterThan(0);
+  rerender(<RunLiveMonitor runId={view.run_id} pinned={pinned} />);
+  expect(found()).toHaveLength(1);
+  rerender(<RunLiveMonitor runId="new-exact-run" pinned={pinned} />);
+  expect(found()).toHaveLength(0);
+  expect(fetch).not.toHaveBeenCalled();
+});

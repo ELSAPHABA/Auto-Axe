@@ -261,3 +261,7 @@ The saved-Workflow reference panel can explicitly page the owner's direct, unrel
 ### Session 152 — P3.7: protect the current editor during an explicit manual run lookup
 
 The typed-ID lookup and overview-row open share an explicit request attempt and existing editor/draft fences. Only the manual open also captures the exact monotonic input identity. Discard stale success/failure before adopting graph, run, monitor or error; retain the original exact current response and row-only proof rules. No change to Clock/detail refresh, backend runtime/authorization, saved graph, or trading behavior. See [Session 152](../../.ai-context/phases/phase-03/2026-12-17-152.md).
+
+### Session 153 — P3.7: exact direct level comparison evidence in ordinary synthetic runs
+
+The normal synthetic monitor can present the recorded last evaluated operand beside the exact saved simple level threshold and unit. Require owner read result, matching DRY_RUN fixture pin, current supported ordinary context and unique corresponding node with evaluated TRUE/FALSE proof. Suppress unsupported, reused, malformed and unavailable evidence; do not infer a current market value or compute truth. No endpoint, stream, evaluator, authority, storage or operation change. See [Session 153](../../.ai-context/phases/phase-03/2026-12-17-153.md).

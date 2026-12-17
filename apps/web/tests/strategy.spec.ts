@@ -5012,3 +5012,238 @@ test("manual Workflow run lookup cannot replace later edits or an obsolete typed
     ...Array(6).fill("GET " + lookup),
   ]);
 });
+
+test("ordinary synthetic indicator shows only exact latest level comparison evidence", async ({
+  page,
+}) => {
+  const runId = "s153-level-run";
+  const archiveId = "s153-archived-run";
+  const at = "2026-12-01T02:00:00.123456Z";
+  const hash = "c".repeat(64);
+  const graph: Graph = {
+    schema_version: 2,
+    workflow_id: "s153-sampled-level",
+    workflow_version: 1,
+    name: "합성 지표 비교 예시",
+    mode: "DRY_RUN",
+    fixture_only: true,
+    priority: 50,
+    reset_policy: {
+      business_days: 1,
+      calendar_id: "XNYS",
+      calendar_version: "fixture-1",
+      timezone: "America/New_York",
+    },
+    nodes: [
+      {
+        node_id: "signal",
+        node_type: "indicator",
+        node_schema_version: 1,
+        config: {
+          series_id: "fixture-signal",
+          unit: "index",
+          threshold: "10",
+          operator: "GTE",
+          trigger: "level",
+          freshness_seconds: 60,
+        },
+      },
+      {
+        node_id: "out",
+        node_type: "condition_result",
+        node_schema_version: 1,
+        config: {},
+      },
+    ],
+    edges: [
+      {
+        edge_id: "signal-result",
+        source_node_id: "signal",
+        source_port: "result",
+        target_node_id: "out",
+        target_port: "condition",
+      },
+    ],
+  };
+  const clock = { status: "manual", due_now: false };
+  const state = {
+    run_id: runId,
+    stopped: false,
+    evaluation_seq: 2,
+    evaluation_at: at,
+    reset_epoch: 0,
+    emitted: [],
+    pending: {},
+  };
+  const wire = {
+    node_id: "signal",
+    kind: "indicator",
+    operator: null,
+    required_hits: null,
+    expires_at: null,
+    result: {
+      raw: "FALSE",
+      effective: "FALSE",
+      reason: "evaluated",
+      value: "0",
+      hits: 0,
+      input_refs: ["present-observation-id"],
+    },
+  };
+  const data = {
+    ...state,
+    workflow_id: graph.workflow_id,
+    workflow_version: graph.workflow_version,
+    approval_hash: hash,
+    mode: "DRY_RUN",
+    clock,
+    committed_enrolled: false,
+    pending_count: 0,
+    intent_count: 0,
+    condition_summary: [{ node_id: "signal", inputs: [], edges: [] }],
+    nodes: [wire],
+  };
+  const emit = await mockWorkflowFrames(page);
+  const requests: string[] = [];
+  let ordinaryStopped = false;
+  await page.route("**/api/v1/auth/session", (route) =>
+    route.fulfill({ status: 401, json: {} }),
+  );
+  await page.route("**/api/v1/strategy/**", (route) => {
+    const request = route.request();
+    const { pathname, search } = new URL(request.url());
+    const path = pathname.replace("/api/v1/strategy", "");
+    requests.push(request.method() + " " + path + search);
+    if (request.method() !== "GET")
+      return route.fulfill({ status: 409, json: {} });
+    if (path === "/workflows")
+      return route.fulfill({ json: { data: [], next_cursor: null } });
+    const archived = path === "/dry-runs/" + archiveId + "/detail";
+    if (archived || path === "/dry-runs/" + runId + "/detail")
+      return route.fulfill({
+        json: {
+          definition: { data: graph, approval_hash: hash },
+          state:
+            archived || ordinaryStopped
+              ? {
+                  ...state,
+                  run_id: archived ? archiveId : runId,
+                  stopped: true,
+                }
+              : state,
+          clock,
+          latest: null,
+          reservation_status: archived ? "released" : "imported",
+          definition_archived: archived,
+        },
+      });
+    return route.fulfill({ status: 403, json: {} });
+  });
+  await page.goto("/workflows");
+  async function open(id: string) {
+    await page.getByLabel("실행 ID", { exact: true }).fill(id);
+    await page.getByRole("button", { name: "실행 조회", exact: true }).click();
+  }
+  const frame = (sequence: number, payload: unknown) => ({
+    schema_version: 1,
+    mode: "DRY_RUN",
+    sequence,
+    as_of: at,
+    ...(sequence ? { base_sequence: sequence - 1 } : {}),
+    data: payload,
+  });
+  async function stream(id: string, sequence: number, payload: unknown) {
+    const path = "/dry-runs/" + id + "/stream";
+    const event = sequence ? "workflow.delta" : "workflow.snapshot";
+    const send = () => emit(path, event, frame(sequence, payload));
+    if (sequence) expect(await send()).toBe(true);
+    else await expect.poll(send).toBe(true);
+  }
+  await open(runId);
+  const monitor = page.getByLabel("실시간 실행 상태");
+  const metric = monitor.locator(".strategy-metrics > div").filter({
+    has: page.getByText("signal · indicator", { exact: true }),
+  });
+  const evidence = monitor.getByRole("group", {
+    name: "합성 지표 평가 근거",
+    exact: true,
+  });
+  await expect(evidence).toHaveCount(0);
+  await stream(runId, 0, data);
+  await expect(
+    metric.getByText("FALSE / FALSE", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    metric.getByRole("group", { name: "합성 지표 평가 근거", exact: true }),
+  ).toBeVisible();
+  await expect(
+    evidence.getByText("마지막 합성 평가 관측값 · 0 index"),
+  ).toBeVisible();
+  await expect(evidence.getByText("고정 비교 기준 · ≥ 10 index")).toBeVisible();
+  await expect(monitor).not.toContainText("present-observation-id");
+
+  const hidden = [
+    {
+      ...data,
+      nodes: [
+        {
+          ...wire,
+          result: {
+            ...wire.result,
+            raw: "UNKNOWN",
+            effective: "UNKNOWN",
+            reason: "invalid_input",
+          },
+        },
+      ],
+    },
+    {
+      ...data,
+      nodes: [
+        { ...wire, result: { ...wire.result, reason: "same_observation" } },
+      ],
+    },
+    { ...data, clock: { ...clock, status: "failed" } },
+    { ...data, approval_hash: "d".repeat(64) },
+    { ...data, stopped: true },
+  ];
+  for (let i = 0; i < hidden.length; i++) {
+    // A newly accepted positive in between prevents stale absence false positives.
+    await stream(runId, 2 * i + 1, hidden[i]);
+    await expect(evidence).toHaveCount(0);
+    await stream(runId, 2 * i + 2, data);
+    await expect(evidence).toHaveCount(1);
+  }
+
+  // The exact same ordinary run becomes known stopped through a read while
+  // its prior accepted active SSE payload is still mounted.
+  ordinaryStopped = true;
+  await page
+    .getByRole("button", { name: "시계 및 실행 상태 조회", exact: true })
+    .click();
+  await expect(
+    page.getByText("실행 " + runId + " · STOPPED", { exact: false }),
+  ).toBeVisible();
+  await expect(
+    metric.getByText("FALSE / FALSE", { exact: true }),
+  ).toBeVisible();
+  await expect(evidence).toHaveCount(0);
+
+  await open(archiveId);
+  await expect(
+    page.getByText("고정 정의 보관됨", { exact: true }),
+  ).toBeVisible();
+  await expect(evidence).toHaveCount(0);
+  // Contradictory active-looking mock still cannot qualify a known archive.
+  await stream(archiveId, 0, { ...data, run_id: archiveId });
+  await expect(
+    metric.getByText("FALSE / FALSE", { exact: true }),
+  ).toBeVisible();
+  await expect(evidence).toHaveCount(0);
+  expect(requests).toEqual([
+    "GET /workflows",
+    "GET /dry-runs/" + runId + "/detail",
+    "GET /dry-runs/" + runId + "/detail",
+    "GET /dry-runs/" + archiveId + "/detail",
+  ]);
+});

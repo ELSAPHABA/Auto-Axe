@@ -550,6 +550,62 @@ try {
       await expect(row.getByText(label, { exact: true })).toBeVisible();
     }
     await expect(page.getByText(/달성 후 유지/)).toHaveCount(2);
+
+    const evidenceLabel = { name: "합성 지표 평가 근거", exact: true };
+    const indicatorRow = (id) =>
+      metrics.locator(":scope > div").filter({
+        has: page.getByText(id + " · indicator", { exact: true }),
+      });
+    const definition = detail.definition.data.nodes;
+    const pinnedSignal = definition.find((n) => n.node_id === "signal");
+    const signal = frame.data.nodes.find((n) => n.node_id === "signal");
+    expect(pinnedSignal).toMatchObject({
+      node_type: "indicator",
+      config: {
+        trigger: "level",
+        operator: "GTE",
+        threshold: "10",
+        unit: "index",
+      },
+    });
+    expect(signal).toMatchObject({
+      kind: "indicator",
+      result: {
+        raw: "FALSE",
+        effective: "FALSE",
+        reason: "evaluated",
+        value: "0",
+      },
+    });
+    expect(signal.result).toEqual(latchProof.nodes.signal);
+    expect(signal.result.input_refs).toHaveLength(1);
+    const evidence = indicatorRow("signal").getByRole("group", evidenceLabel);
+    await expect(
+      evidence.getByText("마지막 합성 평가 관측값 · 0 index", { exact: true }),
+    ).toBeVisible();
+    await expect(
+      evidence.getByText("고정 비교 기준 · ≥ 10 index", { exact: true }),
+    ).toBeVisible();
+    await expect(evidence).not.toContainText(signal.result.input_refs[0]);
+
+    const halt = frame.data.nodes.find((n) => n.node_id === "halt");
+    expect(halt).toMatchObject({
+      kind: "indicator",
+      result: {
+        raw: "UNKNOWN",
+        effective: "UNKNOWN",
+        reason: "invalid_input",
+        value: null,
+      },
+    });
+    expect(halt.result).toEqual(latchProof.nodes.halt);
+    await expect(
+      indicatorRow("halt").getByText("UNKNOWN / UNKNOWN", { exact: true }),
+    ).toBeVisible();
+    await expect(
+      indicatorRow("halt").getByRole("group", evidenceLabel),
+    ).toHaveCount(0);
+    await expect(live.getByRole("group", evidenceLabel)).toHaveCount(1);
     expect(reads).toEqual([base + "/workflows", detailUrl]);
     expect(writes).toEqual([]);
     previewStage(

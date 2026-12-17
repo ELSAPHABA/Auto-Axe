@@ -2671,6 +2671,9 @@ export function WorkflowsPage() {
             key={"live:" + run.run_id}
             runId={run.run_id}
             pinned={saved ?? undefined}
+            suppressLevelComparison={
+              runReadOnly || run.stopped !== false || committedEnrolled
+            }
             onCommitted={setCommittedEnrolled}
           />
         )}

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router";
 import {
+  type GraphNode,
   type GraphRecord,
   type RunOverview,
   type RunSummary,
@@ -1124,37 +1125,149 @@ function retainedLatchNotes(view: RunLiveView, pinned: GraphRecord) {
   return notes;
 }
 
-function verifiedStopReason(view: RunLiveView | null, pinned?: GraphRecord) {
-  if (view?.stopped !== true || !pinned) return null;
-  // The caller already matched the accepted view against the selected run and pin.
+function canonicalId(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.length > 0 &&
+    value.length <= 128 &&
+    !/[^A-Za-z0-9_.:-]/.test(value)
+  );
+}
+
+function validFixturePin(view: RunLiveView, pinned: GraphRecord) {
+  // Callers have already matched the accepted view against the selected run and pin.
   const pin = {
     workflow_id: pinned.data.workflow_id,
     workflow_version: pinned.data.workflow_version,
     approval_hash: pinned.approval_hash,
   };
-  if (
-    typeof view.run_id !== "string" ||
-    view.run_id !== view.run_id.trim() ||
-    !/^[A-Za-z0-9_.:-]{1,128}$/.test(view.run_id) ||
-    pinned.data.mode !== "DRY_RUN" ||
-    pinned.data.fixture_only !== true ||
-    !validSavedWorkflowPin(pin) ||
-    pin.workflow_id !== pin.workflow_id.trim() ||
-    pin.approval_hash.length !== 64
-  )
+  return (
+    canonicalId(view.run_id) &&
+    pinned.data.mode === "DRY_RUN" &&
+    pinned.data.fixture_only === true &&
+    validSavedWorkflowPin(pin) &&
+    canonicalId(pin.workflow_id) &&
+    pin.approval_hash.length === 64
+  );
+}
+
+function verifiedStopReason(view: RunLiveView | null, pinned?: GraphRecord) {
+  if (view?.stopped !== true || !pinned || !validFixturePin(view, pinned))
     return null;
   if (view.stop_reason === "operator") return "명시적 중단 요청";
   if (view.stop_reason === "interrupt") return "중단 조건 충족";
   return "확인 불가";
 }
 
+const levelOperators = { GTE: "≥", LTE: "≤", GT: ">", LT: "<", EQ: "=" };
+type LevelComparison = { observed: string; criterion: string };
+type IndicatorNode = Extract<GraphNode, { node_type: "indicator" }>;
+
+function canonicalDecimal(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.length <= 128 &&
+    value === value.trim() &&
+    /^(?:0|-?(?:[1-9][0-9]*(?:\.[0-9]*[1-9])?|0\.[0-9]*[1-9]))$/.test(value)
+  );
+}
+
+function lastLevelComparisons(view: RunLiveView, pinned: GraphRecord) {
+  if (
+    view.mode !== "DRY_RUN" ||
+    view.stopped !== false ||
+    view.committed_enrolled !== false ||
+    !Number.isSafeInteger(view.evaluation_seq) ||
+    view.evaluation_seq < 1 ||
+    qualifiedServerTime(view.evaluation_at) === null ||
+    (view.clock.status !== "manual" && view.clock.status !== "active") ||
+    !validFixturePin(view, pinned) ||
+    pinned.data.schema_version !== 2 ||
+    !Array.isArray(pinned.data.nodes) ||
+    pinned.data.nodes.length > 100 ||
+    view.nodes.length > 100
+  )
+    return undefined;
+
+  const indicators = new Map<string, IndicatorNode | null>();
+  for (const node of pinned.data.nodes) {
+    if (!node || !canonicalId(node.node_id)) continue;
+    indicators.set(
+      node.node_id,
+      !indicators.has(node.node_id) &&
+        node.node_type === "indicator" &&
+        node.node_schema_version === 1
+        ? node
+        : null,
+    );
+  }
+
+  const comparisons = new Map<string, LevelComparison | null>();
+  for (const node of view.nodes) {
+    if (!node || !canonicalId(node.node_id)) continue;
+    const duplicate = comparisons.has(node.node_id);
+    comparisons.set(node.node_id, null);
+    const config = indicators.get(node.node_id)?.config;
+    const operator = config?.operator;
+    const result = node.result;
+    // A repeated reference may carry a value with the previous truth, not a new comparison.
+    if (
+      duplicate ||
+      node.kind !== "indicator" ||
+      config?.trigger !== "level" ||
+      !canonicalId(config.series_id) ||
+      !canonicalId(config.unit) ||
+      !canonicalDecimal(config.threshold) ||
+      config.upper != null ||
+      config.reversal != null ||
+      typeof operator !== "string" ||
+      operator === "BETWEEN" ||
+      !Object.hasOwn(levelOperators, operator) ||
+      result?.reason !== "evaluated" ||
+      !Array.isArray(result.input_refs) ||
+      result.input_refs.length !== 1 ||
+      !canonicalId(result.input_refs[0]) ||
+      !canonicalDecimal(result.value) ||
+      (result.raw !== "TRUE" && result.raw !== "FALSE") ||
+      result.effective !== result.raw
+    )
+      continue;
+    comparisons.set(node.node_id, {
+      observed: result.value + " " + config.unit,
+      criterion:
+        levelOperators[operator] + " " + config.threshold + " " + config.unit,
+    });
+  }
+  return comparisons;
+}
+
+function LevelComparisonEvidence({
+  value,
+}: {
+  value?: LevelComparison | null;
+}) {
+  if (!value) return null;
+  return (
+    <span
+      className="strategy-stack"
+      role="group"
+      aria-label="합성 지표 평가 근거"
+    >
+      <small>마지막 합성 평가 관측값 · {value.observed}</small>
+      <small>고정 비교 기준 · {value.criterion}</small>
+    </span>
+  );
+}
+
 export function RunLiveMonitor({
   runId,
   pinned,
+  suppressLevelComparison = false,
   onCommitted,
 }: {
   runId: string;
   pinned?: GraphRecord;
+  suppressLevelComparison?: boolean;
   onCommitted?: (committed: boolean) => void;
 }) {
   const path = "/dry-runs/" + encodeURIComponent(runId);
@@ -1173,6 +1286,10 @@ export function RunLiveMonitor({
       : null;
   const latchNotes = v && pinned ? retainedLatchNotes(v, pinned) : undefined;
   const stopReason = verifiedStopReason(v, pinned);
+  const levelComparisons =
+    v && pinned && !suppressLevelComparison
+      ? lastLevelComparisons(v, pinned)
+      : undefined;
   useEffect(() => {
     if (v?.committed_enrolled) onCommitted?.(true);
   }, [v?.committed_enrolled, onCommitted]);
@@ -1249,6 +1366,9 @@ export function RunLiveMonitor({
                         {latchNotes.get(n.node_id)}
                       </small>
                     )}
+                    <LevelComparisonEvidence
+                      value={levelComparisons?.get(n.node_id)}
+                    />
                     {n.expires_at && <small>만료 {n.expires_at}</small>}
                   </div>
                 ))}
