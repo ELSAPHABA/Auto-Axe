@@ -28,6 +28,7 @@ const {
   childNameAcceptance,
   branchEdgeAcceptance,
   clipboardShortcutAcceptance,
+  retainedLatchAcceptance,
 } = JSON.parse(readFileSync(0, "utf8"));
 if (!/^https:\/\/127\.0\.0\.1:\d+$/.test(origin))
   throw Error("fixture origin required");
@@ -37,6 +38,7 @@ function previewStage(label) {
   if (childCardAcceptance) console.error("child-card: " + label);
   if (childNameAcceptance) console.error("child-name: " + label);
   if (branchEdgeAcceptance) console.error("branch-edges: " + label);
+  if (retainedLatchAcceptance) console.error("retained-latch: " + label);
   if (clipboardShortcutAcceptance)
     console.error("clipboard-shortcuts: " + label);
 }
@@ -67,7 +69,129 @@ try {
       ? route.continue()
       : route.abort(),
   );
-  if (clipboardShortcutAcceptance) {
+  if (retainedLatchAcceptance) {
+    const { saved, runId, latchProof } = retainedLatchAcceptance;
+    const base = origin + "/api/v1/strategy";
+    const runPath = base + "/dry-runs/" + encodeURIComponent(runId);
+    const streamUrl = runPath + "/stream";
+    const detailUrl = runPath + "/detail";
+    const background = new Set([
+      ...["/dry-runs", "/dry-runs-stream"].flatMap((path) =>
+        [1, 20].map((limit) => base + path + "?after=&limit=" + limit),
+      ),
+      streamUrl,
+      runPath + "/live-view",
+    ]);
+    const reads = [];
+    const writes = [];
+    page.on("request", (request) => {
+      const url = request.url();
+      if (!url.startsWith(origin + "/api/")) return;
+      if (request.method() !== "GET") writes.push(request.method());
+      else if (url.startsWith(base + "/") && !background.has(url))
+        reads.push(url);
+    });
+    const cdp = await context.newCDPSession(page);
+    const streamIds = new Set();
+    let frame;
+    cdp.on("Network.requestWillBeSent", ({ requestId, request }) => {
+      if (request.url === streamUrl) streamIds.add(requestId);
+    });
+    cdp.on(
+      "Network.eventSourceMessageReceived",
+      ({ requestId, eventName, data }) => {
+        if (
+          !frame &&
+          streamIds.has(requestId) &&
+          eventName === "workflow.snapshot"
+        )
+          frame = JSON.parse(data);
+      },
+    );
+    await cdp.send("Network.enable");
+    await page.goto(origin + "/workflows", { waitUntil: "domcontentloaded" });
+    const open = page.getByRole("button", {
+      name: saved.name + " v1 · " + runId,
+      exact: true,
+    });
+    await expect(open).toBeVisible();
+    await expect(page.getByText(/달성 후 유지/)).toHaveCount(0);
+    expect(reads).toEqual([base + "/workflows"]);
+    const loading = page.waitForResponse(detailUrl);
+    const streamOpen = page.waitForResponse(streamUrl);
+    await open.click();
+    const response = await loading;
+    expect(response.status()).toBe(200);
+    expect(response.headers()["cache-control"]).toBe("no-store");
+    const detail = await response.json();
+    expect(detail.definition.data).toEqual(saved);
+    expect(detail.committed_enrolled).toBe(false);
+    expect(detail.state.stopped).toBe(false);
+    expect(detail.state.evaluation_seq).toBe(2);
+    expect(detail.latest).toEqual(latchProof);
+    await expect.poll(() => frame?.data?.run_id).toBe(runId);
+    const transport = await streamOpen;
+    expect(transport.status()).toBe(200);
+    expect(transport.headers()["content-type"]).toMatch(
+      /^text\/event-stream\b/,
+    );
+    expect(transport.headers()["cache-control"]).toBe("no-store");
+    expect(frame).toMatchObject({
+      mode: "DRY_RUN",
+      sequence: 0,
+      data: {
+        run_id: runId,
+        workflow_id: saved.workflow_id,
+        workflow_version: saved.workflow_version,
+        approval_hash: detail.definition.approval_hash,
+        stopped: false,
+        committed_enrolled: false,
+        evaluation_seq: 2,
+        evaluation_at: latchProof.state.evaluation_at,
+      },
+    });
+    await cdp.detach();
+    previewStage("matched pinned normal synthetic live snapshot #2");
+
+    const live = page.getByLabel("실시간 실행 상태", { exact: true });
+    await expect(live.getByText(/서버 평가 순번 2 · v1/)).toBeVisible();
+    const metrics = live.locator(".strategy-metrics");
+    for (const [id, raw, label] of [
+      ["from-false", "FALSE", "달성 후 유지"],
+      ["from-unknown", "UNKNOWN", "달성 후 유지 · 원본 확인 불가"],
+    ]) {
+      const expiry = latchProof.state.memory[id].expires;
+      const node = frame.data.nodes.find((n) => n.node_id === id);
+      expect(node).toMatchObject({
+        kind: "latch",
+        required_hits: 1,
+        expires_at: expiry,
+        result: { raw, effective: "TRUE", reason: "latched", hits: 1 },
+      });
+      const row = metrics.locator(":scope > div").filter({
+        has: page.getByText(id + " · latch", { exact: true }),
+      });
+      await expect(
+        row.getByText(raw + " / TRUE", { exact: true }),
+      ).toBeVisible();
+      await expect(row).toContainText("latched · hit 1/1");
+      await expect(
+        row.getByText("만료 " + expiry, { exact: true }),
+      ).toBeVisible();
+      await expect(row.getByText(label, { exact: true })).toBeVisible();
+    }
+    await expect(page.getByText(/달성 후 유지/)).toHaveCount(2);
+    expect(reads).toEqual([base + "/workflows", detailUrl]);
+    expect(writes).toEqual([]);
+    previewStage(
+      "raw false and unknown retained latch labels from actual snapshot without writes",
+    );
+    console.log(
+      JSON.stringify({
+        result: "Real browser retained latch evidence remained read-only",
+      }),
+    );
+  } else if (clipboardShortcutAcceptance) {
     const { saved } = clipboardShortcutAcceptance;
     const base = origin + "/api/v1/strategy";
     const overview = new Set(

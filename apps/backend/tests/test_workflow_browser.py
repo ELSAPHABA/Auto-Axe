@@ -259,6 +259,7 @@ def child_browser_progress(enabled):
                     "child-name: ",
                     "branch-edges: ",
                     "clipboard-shortcuts: ",
+                    "retained-latch: ",
                 )
             )
         ]
@@ -279,6 +280,7 @@ def run_local_workflow_browser(
     child_name=False,
     branch_edges=False,
     clipboard_shortcuts=False,
+    retained_latch=False,
 ):
     root = Path(__file__).resolve().parents[3]
     web = root / "apps/web"
@@ -400,6 +402,27 @@ def run_local_workflow_browser(
                     "uncertain": {"x": 660, "y": 420},
                 },
             }
+        if retained_latch:
+            raw = {
+                **child.model_dump(mode="json"),
+                "workflow_id": "existing-retained-latch-fixture",
+                "name": "Existing retained latch fixture",
+                "nodes": [
+                    node("signal", "indicator", series_id="signal", unit="index", threshold="10"),
+                    node("halt", "indicator", series_id="halt", unit="index", threshold="1"),
+                    node("from-false", "latch", hits=1, expires_seconds=60),
+                    node("from-unknown", "latch", hits=1, expires_seconds=60),
+                    node("combined", "logic", operator="OR"),
+                    node("out", "condition_result"),
+                ],
+                "edges": [
+                    edge("signal", "from-false"),
+                    edge("halt", "from-unknown"),
+                    edge("from-false", "combined"),
+                    edge("from-unknown", "combined"),
+                    edge("combined", "out"),
+                ],
+            }
         versions = [Graph.model_validate(raw)]
         if comparison:
             # v1 is archived. v2 and v3 differ on one node's setting and position.
@@ -454,13 +477,16 @@ def run_local_workflow_browser(
                 limited = create_session(c, OTHER + "-write-only", ISSUER, expires)
 
         run_id = (
-            "existing-branch-board-run"
+            "existing-retained-latch-run"
+            if retained_latch
+            else "existing-branch-board-run"
             if branch_edges
             else "existing-alignment-run"
             if alignment
             else None
         )
         branch_proof = None
+        latch_proof = None
         if run_id:
             # Seed immutable fixture data before the browser observes read-only state.
             with psycopg.connect(app) as c:
@@ -475,6 +501,39 @@ def run_local_workflow_browser(
             with psycopg.connect(dsn("autoaxe_dry_run")) as mode:
                 if alignment:
                     assert store.stop_run(mode, OWNER, run_id, digest).stopped
+                elif retained_latch:
+                    attained = store.commit_evaluation(
+                        mode, OWNER, run_id, digest, switch_inputs(0, Truth.TRUE, Truth.TRUE)
+                    )
+                    retained = store.commit_evaluation(
+                        mode, OWNER, run_id, digest, switch_inputs(1, Truth.FALSE, Truth.UNKNOWN)
+                    )
+                    assert attained.state.evaluation_seq == 1
+                    assert retained.state.evaluation_seq == 2 and not retained.state.stopped
+                    evaluation_at = retained.state.evaluation_at
+                    assert evaluation_at is not None
+                    assert not attained.new_intents and not attained.refresh_requests
+                    assert not retained.new_intents and not retained.refresh_requests
+                    for id_, raw_truth in (
+                        ("from-false", Truth.FALSE),
+                        ("from-unknown", Truth.UNKNOWN),
+                    ):
+                        first = attained.nodes[id_]
+                        later = retained.nodes[id_]
+                        expiry = attained.state.memory[id_].expires
+                        assert first.raw == first.effective == Truth.TRUE and first.hits == 1
+                        assert (later.raw, later.effective, later.reason, later.hits) == (
+                            raw_truth,
+                            Truth.TRUE,
+                            "latched",
+                            1,
+                        )
+                        assert (
+                            expiry is not None
+                            and expiry == retained.state.memory[id_].expires
+                            and evaluation_at < expiry
+                        )
+                    latch_proof = retained.model_dump(mode="json")
                 else:
                     accepted = store.commit_evaluation(
                         mode, OWNER, run_id, digest, switch_inputs(0, Truth.FALSE, Truth.TRUE)
@@ -540,18 +599,23 @@ def run_local_workflow_browser(
             return snapshot
 
         before = state()
-        assert len(before["control.workflow_references"]) == (0 if branch_edges else len(versions))
+        unpinned_fixture = branch_edges or retained_latch
+        assert len(before["control.workflow_references"]) == (
+            0 if unpinned_fixture else len(versions)
+        )
         assert len(before["control.workflow_version_archives"]) == int(comparison) + int(
             child_preview or child_name
         )
-        assert len(before["control.workflow_draft_child_refs"]) == int(not branch_edges)
-        assert len(before["workflow.runs"]) == int(alignment or branch_edges)
+        assert len(before["control.workflow_draft_child_refs"]) == int(not unpinned_fixture)
+        assert len(before["workflow.runs"]) == int(alignment or branch_edges or retained_latch)
         assert len(before["workflow.stop_audit"]) == int(alignment)
-        if branch_edges:
-            assert len(before["workflow.evaluations"]) == 1
+        if branch_edges or retained_latch:
+            assert len(before["workflow.evaluations"]) == (2 if retained_latch else 1)
         assert not before["workflow.intents"] and not before["ops.jobs"]
         acceptance = (
-            "clipboardShortcutAcceptance"
+            "retainedLatchAcceptance"
+            if retained_latch
+            else "clipboardShortcutAcceptance"
             if clipboard_shortcuts
             else "branchEdgeAcceptance"
             if branch_edges
@@ -582,6 +646,7 @@ def run_local_workflow_browser(
                 or child_name
                 or branch_edges
                 or clipboard_shortcuts
+                or retained_latch
             ),
         ):
             result = subprocess.run(
@@ -605,6 +670,7 @@ def run_local_workflow_browser(
                             ],
                             "runId": run_id,
                             "branchProof": branch_proof,
+                            "latchProof": latch_proof,
                             "unpinned": unpinned.model_dump(mode="json") if retirement else None,
                             "childDefinitions": preview_defs,
                         },
@@ -673,6 +739,15 @@ def run_local_workflow_browser(
 def test_real_workflow_clipboard_shortcuts_remain_local_over_https(monkeypatch, tmp_path):
     data, _, _, _ = run_local_workflow_browser(monkeypatch, tmp_path, clipboard_shortcuts=True)
     assert data == {"result": "Real browser workflow clipboard shortcuts remained local"}
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(
+    os.getenv("AUTOAXE_PHASE3_BROWSER") != "1", reason="explicit local browser opt-in"
+)
+def test_real_retained_latch_monitor_remains_read_only_over_https(monkeypatch, tmp_path):
+    data, _, _, _ = run_local_workflow_browser(monkeypatch, tmp_path, retained_latch=True)
+    assert data == {"result": "Real browser retained latch evidence remained read-only"}
 
 
 @pytest.mark.integration

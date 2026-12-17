@@ -746,3 +746,9 @@
 
 - The server rechecks state and access before heartbeat, but the heartbeat contains no changed state body. A shared envelope clock formerly displayed newer heartbeat contact next to unchanged counts/detail. Separate the server stamp of the accepted snapshot/delta/REST response from latest server contact rather than assigning apparent payload recency or evaluation semantics.
 - Maintain the existing authorized fallback, association, cursor/sequence, resync, watchdog and purge. An exact accepted detail/run pin is required to display its state time, and another stream key or denied/failing generation must not inherit old data, time or actionable rows. Never use a browser time or manufacture fresh evaluation from a heartbeat. See [Session 144](../../.ai-context/phases/phase-03/2026-12-17-144.md).
+
+
+## TS-03-145 — Explain a proven held latch without treating its source as TRUE
+
+- §7.2 requires retained achievement to be distinguished from current input; previous synthetic node detail rendered only the wire raw/effective values and technical reason. Display the explanation only from exact active normal synthetic run+definition proof and its actual result of a `latch` node, with `reason=latched` and `effective=TRUE`. FALSE and UNKNOWN are distinct and no missing proof, epoch, hit count, parent result or clock can substitute.
+- Existing result rendering, validity, authority, expiry, clear-on-disconnect/stopped, committed view, history and engine behavior remain unchanged; display does not authorize execution or assert a real source is fresh. See [Session 145](../../.ai-context/phases/phase-03/2026-12-17-145.md).

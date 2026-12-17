@@ -946,6 +946,41 @@ export function GroupMonitor({
   );
 }
 
+function retainedLatchNotes(view: RunLiveView, pinned: GraphRecord) {
+  if (
+    view.stopped !== false ||
+    view.committed_enrolled !== false ||
+    !Number.isSafeInteger(view.evaluation_seq) ||
+    view.evaluation_seq < 1
+  )
+    return undefined;
+
+  // Require a unique latch in the exact pinned graph and in the live view.
+  const pinnedLatches = new Map<string, boolean>();
+  for (const n of pinned.data.nodes)
+    pinnedLatches.set(
+      n.node_id,
+      !pinnedLatches.has(n.node_id) && n.node_type === "latch",
+    );
+  const notes = new Map<string, string | null>();
+  for (const n of view.nodes) {
+    const r = n.result;
+    let note = null;
+    if (
+      !notes.has(n.node_id) &&
+      pinnedLatches.get(n.node_id) === true &&
+      n.kind === "latch" &&
+      r?.reason === "latched" &&
+      r.effective === "TRUE"
+    ) {
+      if (r.raw === "FALSE") note = "달성 후 유지";
+      else if (r.raw === "UNKNOWN") note = "달성 후 유지 · 원본 확인 불가";
+    }
+    notes.set(n.node_id, note);
+  }
+  return notes;
+}
+
 export function RunLiveMonitor({
   runId,
   pinned,
@@ -969,6 +1004,7 @@ export function RunLiveMonitor({
         data.approval_hash === pinned.approval_hash))
       ? data
       : null;
+  const latchNotes = v && pinned ? retainedLatchNotes(v, pinned) : undefined;
   useEffect(() => {
     if (v?.committed_enrolled) onCommitted?.(true);
   }, [v?.committed_enrolled, onCommitted]);
@@ -1038,6 +1074,11 @@ export function RunLiveMonitor({
                           ? " · " + n.result.selected_port
                           : ""}
                       </span>
+                    )}
+                    {latchNotes?.get(n.node_id) && (
+                      <small title="마지막으로 확인한 합성 평가의 유효 판정">
+                        {latchNotes.get(n.node_id)}
+                      </small>
                     )}
                     {n.expires_at && <small>만료 {n.expires_at}</small>}
                   </div>

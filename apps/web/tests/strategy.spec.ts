@@ -3455,6 +3455,51 @@ test("the inspector disconnects exactly one existing port edge without selecting
   expect(requests).toEqual(["GET " + catalog]);
 });
 
+async function mockWorkflowFrames(page: Page) {
+  await page.addInitScript(() => {
+    const clients = new Map<string, EventTarget>();
+    class FixtureWorkflowStream extends EventTarget {
+      onerror: (() => void) | null = null;
+      constructor(private url: string) {
+        super();
+        clients.set(url, this);
+      }
+      close() {
+        if (clients.get(this.url) === this) clients.delete(this.url);
+      }
+    }
+    Object.defineProperty(window, "EventSource", {
+      value: FixtureWorkflowStream,
+    });
+    Object.defineProperty(window, "emitWorkflowFrame", {
+      value(path: string, event: string, frame: unknown) {
+        const stream = clients.get("/api/v1/strategy" + path);
+        if (!stream) return false;
+        stream.dispatchEvent(
+          new MessageEvent(event, {
+            data: JSON.stringify(frame),
+          }),
+        );
+        return true;
+      },
+    });
+  });
+  return async (path: string, event: string, frame: unknown) =>
+    page.evaluate(
+      ({ path, event, frame }) => {
+        const fixture = window as typeof window & {
+          emitWorkflowFrame: (
+            path: string,
+            event: string,
+            frame: unknown,
+          ) => boolean;
+        };
+        return fixture.emitWorkflowFrame(path, event, frame);
+      },
+      { path, event, frame },
+    );
+}
+
 test("Workflow monitor separates the accepted snapshot time from later server contact", async ({
   page,
 }) => {
@@ -3539,48 +3584,7 @@ test("Workflow monitor separates the accepted snapshot time from later server co
   const runStream = runPath + "/stream";
   const requests: string[] = [];
 
-  await page.addInitScript(() => {
-    const clients = new Map<string, EventTarget>();
-    class FixtureWorkflowStream extends EventTarget {
-      onerror: (() => void) | null = null;
-      constructor(private url: string) {
-        super();
-        clients.set(url, this);
-      }
-      close() {
-        if (clients.get(this.url) === this) clients.delete(this.url);
-      }
-    }
-    Object.defineProperty(window, "EventSource", {
-      value: FixtureWorkflowStream,
-    });
-    Object.defineProperty(window, "emitWorkflowFrame", {
-      value(path: string, event: string, frame: unknown) {
-        const stream = clients.get("/api/v1/strategy" + path);
-        if (!stream) return false;
-        stream.dispatchEvent(
-          new MessageEvent(event, {
-            data: JSON.stringify(frame),
-          }),
-        );
-        return true;
-      },
-    });
-  });
-  const emit = async (path: string, event: string, frame: unknown) =>
-    page.evaluate(
-      ({ path, event, frame }) => {
-        const fixture = window as typeof window & {
-          emitWorkflowFrame: (
-            path: string,
-            event: string,
-            frame: unknown,
-          ) => boolean;
-        };
-        return fixture.emitWorkflowFrame(path, event, frame);
-      },
-      { path, event, frame },
-    );
+  const emit = await mockWorkflowFrames(page);
   const envelope = (
     sequence: number,
     as_of: string,
@@ -3763,6 +3767,249 @@ test("Workflow monitor separates the accepted snapshot time from later server co
       "GET " + runPath + "/detail",
       "GET " + runPath + "/live-view",
       "GET /workflows",
+    ].sort(),
+  );
+});
+
+test("synthetic Workflow detail explains only genuinely retained pinned latch results", async ({
+  page,
+}) => {
+  const runId = "s145-latch-run";
+  const path = "/dry-runs/" + runId;
+  const graph: Graph = {
+    schema_version: 2,
+    workflow_id: "retained-latch-example",
+    workflow_version: 1,
+    name: "합성 래치 유지",
+    mode: "DRY_RUN",
+    fixture_only: true,
+    priority: 50,
+    reset_policy: {
+      business_days: 1,
+      calendar_id: "XNYS",
+      calendar_version: "fixture-1",
+      timezone: "America/New_York",
+    },
+    nodes: [
+      {
+        node_id: "source",
+        node_type: "indicator",
+        node_schema_version: 1,
+        config: {
+          series_id: "fixture-latch-source",
+          unit: "index",
+          threshold: "10",
+          operator: "GTE",
+          trigger: "level",
+          freshness_seconds: 60,
+        },
+      },
+      {
+        node_id: "hold",
+        node_type: "latch",
+        node_schema_version: 1,
+        config: { hits: 1, expires_seconds: 60 },
+      },
+      {
+        node_id: "out",
+        node_type: "condition_result",
+        node_schema_version: 1,
+        config: {},
+      },
+    ],
+    edges: [
+      {
+        edge_id: "reach",
+        source_node_id: "source",
+        source_port: "result",
+        target_node_id: "hold",
+        target_port: "condition",
+      },
+      {
+        edge_id: "effective",
+        source_node_id: "hold",
+        source_port: "result",
+        target_node_id: "out",
+        target_port: "condition",
+      },
+    ],
+  };
+  const approvalHash = "c".repeat(64);
+  const at = "2026-12-01T02:00:00.123456Z";
+  const clock = { status: "manual", due_now: false };
+  const state = {
+    run_id: runId,
+    stopped: false,
+    evaluation_seq: 2,
+    evaluation_at: at,
+    reset_epoch: 0,
+    emitted: [],
+    pending: {},
+  };
+  const proof = (raw: "TRUE" | "FALSE" | "UNKNOWN") => ({
+    raw,
+    effective: "TRUE",
+    reason: "latched",
+    hits: 1,
+    input_refs: [],
+  });
+  const payload = {
+    ...state,
+    workflow_id: graph.workflow_id,
+    workflow_version: graph.workflow_version,
+    approval_hash: approvalHash,
+    mode: "DRY_RUN",
+    clock,
+    committed_enrolled: false,
+    pending_count: 0,
+    intent_count: 0,
+    condition_summary: [{ node_id: "hold", inputs: ["source"], edges: [] }],
+    nodes: [
+      {
+        node_id: "hold",
+        kind: "latch",
+        required_hits: 1,
+        result: proof("FALSE"),
+      },
+      // Even a latch-looking wire row is not a latch in the accepted graph.
+      {
+        node_id: "source",
+        kind: "latch",
+        required_hits: 1,
+        result: proof("FALSE"),
+      },
+    ],
+  };
+  const frame = (sequence: number, data: unknown) => ({
+    schema_version: 1,
+    mode: "DRY_RUN",
+    sequence,
+    as_of: at,
+    data,
+    ...(sequence ? { base_sequence: sequence - 1 } : {}),
+  });
+  const emit = await mockWorkflowFrames(page);
+  const requests: string[] = [];
+  await page.route("**/api/v1/auth/session", (route) =>
+    route.fulfill({ status: 401, json: {} }),
+  );
+  await page.route("**/api/v1/strategy/**", (route) => {
+    const request = route.request();
+    const url = new URL(request.url());
+    const clean = url.pathname.replace("/api/v1/strategy", "");
+    requests.push(request.method() + " " + clean + url.search);
+    if (request.method() !== "GET")
+      return route.fulfill({ status: 409, json: {} });
+    if (clean === "/workflows")
+      return route.fulfill({ json: { data: [], next_cursor: null } });
+    if (clean === path + "/detail")
+      return route.fulfill({
+        json: {
+          definition: { data: graph, approval_hash: approvalHash },
+          state,
+          clock,
+          latest: null,
+        },
+      });
+    return route.fulfill({
+      status: clean === path + "/live-view" ? 403 : 404,
+      json: {},
+    });
+  });
+  await page.goto("/workflows");
+  await expect
+    .poll(() =>
+      emit(
+        "/dry-runs-stream?after=&limit=20",
+        "workflow.snapshot",
+        frame(0, {
+          mode: "DRY_RUN",
+          active_definitions: 0,
+          active_runs: 0,
+          clock_pool_healthy: false,
+          inbox_pool_healthy: false,
+          data: [
+            {
+              ...state,
+              name: graph.name,
+              workflow_id: graph.workflow_id,
+              workflow_version: 1,
+              status: "MANUAL",
+              pending_count: 0,
+              intent_count: 0,
+            },
+          ],
+          next_cursor: null,
+        }),
+      ),
+    )
+    .toBe(true);
+  await page
+    .locator("#run-monitor")
+    .getByRole("button", { name: graph.name + " v1 · " + runId })
+    .click();
+  const live = page.getByLabel("실시간 실행 상태");
+  const labels = live.getByText(/달성 후 유지/);
+  const held = live.locator(".strategy-metrics > div").filter({
+    has: page.getByText("hold · latch", { exact: true }),
+  });
+  const retained = held.getByText("달성 후 유지", { exact: true });
+  const unknown = held.getByText("달성 후 유지 · 원본 확인 불가", {
+    exact: true,
+  });
+
+  await expect(labels).toHaveCount(0);
+  await expect
+    .poll(() => emit(path + "/stream", "workflow.snapshot", frame(0, payload)))
+    .toBe(true);
+  await expect(held.getByText("FALSE / TRUE", { exact: true })).toBeVisible();
+  await expect(retained).toBeVisible();
+  await expect(labels).toHaveCount(1);
+  // Counts and the existing expanded constituents are not new proof sources.
+  await live.getByText("hold · TRUE", { exact: true }).click();
+  await expect(
+    live
+      .getByRole("region", { name: "연결 조건식 요약" })
+      .getByText(/달성 후 유지/),
+  ).toHaveCount(0);
+
+  const update = async (sequence: number, data: unknown) =>
+    expect(
+      await emit(path + "/stream", "workflow.delta", frame(sequence, data)),
+    ).toBe(true);
+  const rawUnknown = {
+    ...payload,
+    evaluation_seq: 3,
+    nodes: [
+      { ...payload.nodes[0], result: proof("UNKNOWN") },
+      payload.nodes[1],
+    ],
+  };
+  await update(1, rawUnknown);
+  await expect(held.getByText("UNKNOWN / TRUE", { exact: true })).toBeVisible();
+  await expect(unknown).toBeVisible();
+  await expect(retained).toHaveCount(0);
+  await expect(labels).toHaveCount(1);
+
+  await update(2, { ...rawUnknown, approval_hash: "f".repeat(64) });
+  await expect(held).toHaveCount(0);
+  await expect(labels).toHaveCount(0);
+  await update(3, { ...rawUnknown, stopped: true });
+  await expect(live.getByText(/리셋 주기 0 · 중단/)).toBeVisible();
+  await expect(labels).toHaveCount(0);
+  await update(4, rawUnknown);
+  await expect(unknown).toBeVisible();
+  expect(
+    await emit(path + "/stream", "resync", { reason: "authorization_changed" }),
+  ).toBe(true);
+  await expect(live.getByText("연결 끊김 · 서버 확인 —")).toBeVisible();
+  await expect(labels).toHaveCount(0);
+
+  expect(requests.sort()).toEqual(
+    [
+      "GET /workflows",
+      "GET " + path + "/detail",
+      "GET " + path + "/live-view",
     ].sort(),
   );
 });

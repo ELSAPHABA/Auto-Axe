@@ -13,6 +13,7 @@ import {
   CommittedMonitor,
   ConditionOverview,
   GroupMonitor,
+  RunLiveMonitor,
 } from "./strategy-monitor";
 
 afterEach(cleanup);
@@ -1235,4 +1236,178 @@ test("mixed action audit shows a historical rejection and rejects executable met
   fireEvent.click(button);
   expect(await screen.findByText(/상세 조회 불가/)).toBeInTheDocument();
   expect(screen.queryByText("source_trading_denied")).not.toBeInTheDocument();
+});
+
+test("normal RunLiveMonitor explains only last-result retention of a uniquely pinned latch", () => {
+  class FixtureStream extends EventTarget {
+    static instances: FixtureStream[] = [];
+    constructor() {
+      super();
+      FixtureStream.instances.push(this);
+    }
+    close() {}
+  }
+  vi.stubGlobal("EventSource", FixtureStream);
+  const fetch = vi.fn();
+  vi.stubGlobal("fetch", fetch);
+  const time = "2026-12-01T01:02:03.456789Z";
+  const pinned: GraphRecord = {
+    approval_hash: "a".repeat(64),
+    data: {
+      workflow_id: "synthetic-latch",
+      workflow_version: 1,
+      name: "Latch example",
+      schema_version: 2,
+      fixture_only: true,
+      mode: "DRY_RUN",
+      priority: 50,
+      reset_policy: {
+        business_days: 1,
+        calendar_id: "XNYS",
+        calendar_version: "fixture-1",
+        timezone: "America/New_York",
+      },
+      nodes: [
+        {
+          node_id: "hold",
+          node_type: "latch",
+          node_schema_version: 1,
+          config: { hits: 1 },
+        },
+        {
+          node_id: "other",
+          node_type: "condition_result",
+          node_schema_version: 1,
+          config: {},
+        },
+      ],
+      edges: [],
+    },
+  };
+  const result = (
+    raw: NodeResult["raw"],
+    extras: Partial<NodeResult> = {},
+  ): NodeResult => ({
+    raw,
+    effective: "TRUE",
+    reason: "latched",
+    hits: 1,
+    input_refs: [],
+    ...extras,
+  });
+  const latch: NodeView = {
+    node_id: "hold",
+    kind: "latch",
+    operator: null,
+    required_hits: 1,
+    expires_at: null,
+    result: result("FALSE"),
+  };
+  const view: RunLiveView = {
+    as_of: time,
+    mode: "DRY_RUN",
+    workflow_id: pinned.data.workflow_id,
+    workflow_version: 1,
+    approval_hash: pinned.approval_hash,
+    run_id: "normal-fixture",
+    clock: { status: "manual", due_now: false },
+    committed_enrolled: false,
+    stopped: false,
+    stop_reason: null,
+    evaluation_seq: 2,
+    evaluation_at: time,
+    next_reset_at: null,
+    reset_epoch: 0,
+    pending_count: 0,
+    intent_count: 0,
+    nodes: [latch],
+    condition_summary: [{ node_id: "hold", inputs: [], edges: [] }],
+  };
+  const { rerender } = render(
+    <RunLiveMonitor runId={view.run_id} pinned={pinned} />,
+  );
+  let sequence = -1;
+  function show(payload: unknown) {
+    sequence++;
+    act(() =>
+      FixtureStream.instances[0]!.dispatchEvent(
+        new MessageEvent(
+          sequence === 0 ? "workflow.snapshot" : "workflow.delta",
+          {
+            data: JSON.stringify({
+              schema_version: 1,
+              mode: "DRY_RUN",
+              sequence,
+              as_of: time,
+              data: payload,
+              ...(sequence ? { base_sequence: sequence - 1 } : {}),
+            }),
+          },
+        ),
+      ),
+    );
+  }
+  const notes = () => screen.queryAllByText(/달성 후 유지/);
+  show({ ...view, nodes: [latch, { ...latch, node_id: "other" }] });
+  expect(notes()).toHaveLength(1);
+  expect(notes()[0]).toHaveTextContent(/^달성 후 유지$/);
+  expect(
+    within(
+      screen.getByRole("region", { name: "연결 조건식 요약" }),
+    ).queryByText(/달성 후 유지/),
+  ).not.toBeInTheDocument();
+  show({ ...view, nodes: [{ ...latch, result: result("UNKNOWN") }] });
+  expect(notes()).toHaveLength(1);
+  expect(notes()[0]).toHaveTextContent(/^달성 후 유지 · 원본 확인 불가$/);
+  expect(
+    screen.getByText("UNKNOWN / TRUE", { exact: true }),
+  ).toBeInTheDocument();
+
+  const unsupported = [
+    { ...view, nodes: [{ ...latch, result: result("TRUE") }] },
+    { ...view, nodes: [{ ...latch, result: result("SKIPPED") }] },
+    {
+      ...view,
+      nodes: [
+        {
+          ...latch,
+          result: result("FALSE", {
+            reason: "latch_absolute_expired",
+            hits: 99,
+          }),
+        },
+      ],
+    },
+    {
+      ...view,
+      nodes: [
+        {
+          ...latch,
+          result: result("UNKNOWN", { effective: "UNKNOWN", hits: 99 }),
+        },
+      ],
+    },
+    { ...view, nodes: [{ ...latch, result: null }] },
+    { ...view, nodes: [{ ...latch, kind: "controlled_loop" }] },
+    { ...view, stopped: true },
+    { ...view, stopped: undefined },
+    { ...view, committed_enrolled: true },
+    { ...view, committed_enrolled: undefined },
+    { ...view, evaluation_seq: 0 },
+    { ...view, workflow_version: 2 },
+    { ...view, approval_hash: "b".repeat(64) },
+    { ...view, run_id: "unrelated-run" },
+  ];
+  for (const payload of unsupported) {
+    show(payload);
+    expect(notes()).toHaveLength(0);
+  }
+  show(view);
+  expect(notes()).toHaveLength(1);
+  rerender(<RunLiveMonitor runId={view.run_id} />);
+  expect(notes()).toHaveLength(0);
+  expect(screen.getByText("FALSE / TRUE", { exact: true })).toBeInTheDocument();
+  rerender(<RunLiveMonitor runId="new-run" pinned={pinned} />);
+  expect(notes()).toHaveLength(0);
+  expect(fetch).not.toHaveBeenCalled();
 });
