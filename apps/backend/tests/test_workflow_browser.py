@@ -26,7 +26,7 @@ from fastapi.testclient import TestClient
 from psycopg import sql
 from starlette.responses import FileResponse
 from starlette.staticfiles import StaticFiles
-from test_workflow_core import child_graph, edge, node
+from test_workflow_core import child_graph, edge, group_definition, group_inputs, node
 from test_workflow_db import IMAGE, ISSUER, OTHER, OWNER, SCOPES
 from test_workflow_group_sequence import pinned_graph
 from test_workflow_intraday_market import NOW, REFERENCE, group
@@ -40,7 +40,7 @@ from testcontainers.postgres import PostgresContainer
 from autoaxe.domain.canonical import canonical_sha256
 from autoaxe.domain.equity_price import SOURCE
 from autoaxe.domain.market import Candidate
-from autoaxe.domain.stock_groups import GroupPolicy
+from autoaxe.domain.stock_groups import GroupPolicy, StockGroup, aggregate
 from autoaxe.domain.workflow_calendar import XNYS_VERSION
 from autoaxe.domain.workflow_core import Graph, Truth
 from autoaxe.entrypoints.api import create_app
@@ -264,6 +264,7 @@ def child_browser_progress(enabled):
                     "retained-latch: ",
                     "active-overview: ",
                     "manual-evaluation-reply: ",
+                    "group-quantitative: ",
                 )
             )
         ]
@@ -1144,13 +1145,144 @@ def assert_manual_evaluation_reply_ledger(app_dsn, dry_dsn, graphs, data):
     }
 
 
+def assert_quantitative_group_browser(web, app_dsn, dry_dsn, signed):
+    original = group_definition()
+    group = StockGroup.model_validate(
+        {
+            **original.model_dump(mode="json"),
+            "weighting_method": "fixed",
+            "members": [
+                {**member.model_dump(mode="json"), "weight": weight}
+                for member, weight in zip(original.members, ("2", "0", "1", "1", "1"), strict=True)
+            ],
+        }
+    )
+    policy, base = group_inputs(group)
+    policy = policy.model_copy(update={"min_count": 5})
+    samples = tuple(
+        sample.model_copy(
+            update={
+                "source_event_at": policy.as_of - timedelta(seconds=4 - i),
+                "available_at": policy.as_of - timedelta(seconds=4 - i),
+            }
+        )
+        for i, sample in enumerate(base)
+    )
+    definition = group.model_dump(mode="json")
+    checksum = canonical_sha256(definition)
+    policy_body = policy.model_dump(mode="json")
+    policy_checksum = canonical_sha256({k: v for k, v in policy_body.items() if k != "as_of"})
+    assert checksum == group.checksum() and policy_checksum == policy.checksum()
+    with psycopg.connect(app_dsn) as conn:
+        store.save_definition(conn, OWNER, group, 0)
+
+    def protected_state():
+        # The authorized POST and catalogue GET may renew session metadata;
+        # only group/registry, grant and ledger business records are frozen.
+        snapshot = {}
+        for dsn, tables in (
+            (
+                app_dsn,
+                (
+                    "identity.user_grants",
+                    "control.stock_groups",
+                    "control.stock_group_versions",
+                    "control.group_references",
+                    "control.workflows",
+                    "control.run_imports",
+                ),
+            ),
+            (
+                dry_dsn,
+                (
+                    "workflow.runs",
+                    "workflow.evaluations",
+                    "workflow.observation_refs",
+                    "workflow.intents",
+                    "workflow.refresh_generations",
+                    "workflow.clock_schedules",
+                    "workflow.event_inbox",
+                    "workflow.market_captures",
+                ),
+            ),
+        ):
+            with psycopg.connect(dsn) as conn:
+                for table in tables:
+                    snapshot[table] = conn.execute(
+                        sql.SQL(
+                            "SELECT to_jsonb(rec) FROM {} AS rec ORDER BY to_jsonb(rec)::text"
+                        ).format(sql.Identifier(*table.split(".")))
+                    ).fetchall()
+        return snapshot
+
+    baseline = protected_state()
+    [(header,)] = baseline["control.stock_groups"]
+    assert (header["group_id"], header["owner_ref"], header["latest_version"]) == (
+        group.group_id,
+        OWNER,
+        1,
+    )
+    assert header["retired_at"] is None
+    [(v1,)] = baseline["control.stock_group_versions"]
+    assert (v1["group_id"], v1["version"], v1["definition"], v1["checksum"]) == (
+        group.group_id,
+        1,
+        definition,
+        checksum,
+    )
+    assert not any(
+        rows
+        for table, rows in baseline.items()
+        if table.startswith("workflow.")
+        or table in {"control.group_references", "control.run_imports"}
+    )
+
+    with child_browser_progress(True):
+        result = subprocess.run(
+            ["node", "tests/strategy-real.mjs"],
+            cwd=web,
+            input=json.dumps(
+                {
+                    **signed,
+                    "groupQuantitativeAcceptance": {
+                        "record": {"data": definition, "checksum": checksum},
+                        "body": {
+                            "version": 1,
+                            "policy": policy_body,
+                            "samples": [s.model_dump(mode="json") for s in samples],
+                        },
+                        "policyChecksum": policy_checksum,
+                    },
+                }
+            ),
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=90,
+            check=False,
+        )
+    assert result.returncode == 0, (result.stderr or "")[:3000]
+    browser = json.loads(result.stdout)
+    assert browser == {
+        "full": aggregate(group, policy, samples).model_dump(mode="json"),
+        "strict": aggregate(group, policy, samples[1:]).model_dump(mode="json"),
+    }
+    assert protected_state() == baseline
+
+
 @pytest.mark.integration
 @pytest.mark.skipif(
     os.getenv("AUTOAXE_PHASE3_BROWSER") != "1", reason="explicit local browser opt-in"
 )
 @pytest.mark.parametrize(
     "scenario",
-    ["existing", "stateful-editor", "absolute-expiry-editor", "delayed-manual-evaluation"],
+    [
+        "existing",
+        "stateful-editor",
+        "absolute-expiry-editor",
+        "delayed-manual-evaluation",
+        "group-quantitative",
+    ],
 )
 def test_real_browser_https_roundtrip(monkeypatch, tmp_path, scenario):
     root = Path(__file__).resolve().parents[3]
@@ -1191,6 +1323,14 @@ def test_real_browser_https_roundtrip(monkeypatch, tmp_path, scenario):
             worker = None
             capture_worker = None
             try:
+                if scenario == "group-quantitative":
+                    assert_quantitative_group_browser(
+                        web,
+                        app_dsn,
+                        dry_dsn,
+                        {"origin": origin, "spki": spki, "sid": sid, "csrf": csrf},
+                    )
+                    return
                 if scenario == "delayed-manual-evaluation":
                     graphs = tuple(
                         Graph.model_validate(

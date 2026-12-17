@@ -321,3 +321,7 @@ Two direct scalar-indicator fixture runs on real PG17 differ by B trigger (cross
 ### Session 167 — P3.3/P3.8: evaluate both selected Fork paths and JOIN ALL/ANY
 
 Real PG17 condition-only fixture 2 pinned graphs × 5 ordinary cuts retains false-gate SKIPPED, unknown-gate UNEVALUATED, and different ALL/ANY results with selected FALSE/missing data. Both true contributes exactly one joined condition result in one evaluation; exact retries preserve existing ledgers. This is normal topological evaluation, not parallel workers, action multiplicity or a distinct signed editor claim. [Session 167](../../.ai-context/phases/phase-03/2026-12-17-167.md).
+
+### Session 168 — P3.1/P3.7: quantitative authenticated Group preview and strict UNKNOWN
+
+Exact signed Chromium → HTTPS → disposable PG17 confirmed the existing synthetic Group page's five-member arithmetic and strict-missing transition: mean 1%, weighted 1.2%, breadth 60/20/20, actual per-member timestamps; after removing the weight-two member, coverage 80% and weight coverage 60%, aggregate UNKNOWN and no retained breadth bar, with valid individual evidence retained. Test-only; not a committed provider/cross-database aggregation, all-member management table or hosted default browser claim. [Session 168](../../.ai-context/phases/phase-03/2026-12-18-168.md).

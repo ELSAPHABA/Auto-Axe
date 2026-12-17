@@ -866,3 +866,8 @@
 
 - With closed gate, both activated-source branches are SKIPPED. Missing gate proof leaves them UNEVALUATED and prevents treating them as excluded selected conditions. For a genuine selected TRUE plus UNKNOWN, ALL waits; ANY may be TRUE while overall source quality false. Inspect condition and quality separately before interpreting results.
 - An inactive branch may have no node input refs even though original observations supplied in the event were journaled. The single stored condition-only result and exact duplicate evaluation receipt do not prove one action execution or parallel workers. See [Session 167](../../.ai-context/phases/phase-03/2026-12-17-167.md).
+
+## TS-03-168 — Strict Group UNKNOWN still preserves known coverage and individual data
+
+- In the synthetic Group preview, below the pinned strict requirements is `strict_coverage`; aggregate nulls mean UNKNOWN, never numeric zero. The bar is hidden, while observed/total coverage, weight coverage, exclusion and the valid member rows/source times still describe the current request. Do not confuse a missing aggregate with zero daily return or invalidate otherwise valid individual data.
+- Signed coverage covers the exact authored fixture path and same approved v1 Group, not actual price provider mapping, production rights or delayed-response behavior. See [Session 168](../../.ai-context/phases/phase-03/2026-12-18-168.md).

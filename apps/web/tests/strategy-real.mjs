@@ -32,6 +32,7 @@ const {
   retainedLatchAcceptance,
   activeOverviewAcceptance,
   manualEvaluationReplyAcceptance,
+  groupQuantitativeAcceptance,
 } = JSON.parse(readFileSync(0, "utf8"));
 if (!/^https:\/\/127\.0\.0\.1:\d+$/.test(origin))
   throw Error("fixture origin required");
@@ -46,6 +47,8 @@ function previewStage(label) {
   if (activeOverviewAcceptance) console.error("active-overview: " + label);
   if (manualEvaluationReplyAcceptance)
     console.error("manual-evaluation-reply: " + label);
+  if (groupQuantitativeAcceptance)
+    console.error("group-quantitative: " + label);
   if (clipboardShortcutAcceptance)
     console.error("clipboard-shortcuts: " + label);
 }
@@ -76,7 +79,254 @@ try {
       ? route.continue()
       : route.abort(),
   );
-  if (manualEvaluationReplyAcceptance) {
+  if (groupQuantitativeAcceptance) {
+    const { record, body, policyChecksum } = groupQuantitativeAcceptance;
+    const strategy = origin + "/api/v1/strategy";
+    const groupsUrl = strategy + "/groups";
+    const aggregateUrl =
+      groupsUrl + "/" + encodeURIComponent(record.data.group_id) + "/aggregate";
+    const groupReads = [];
+    const writes = [];
+    page.on("request", (request) => {
+      const url = request.url();
+      if (!url.startsWith(origin + "/api/")) return;
+      if (request.method() !== "GET") writes.push([request.method(), url]);
+      else if (
+        url === groupsUrl ||
+        url.startsWith(groupsUrl + "/") ||
+        url.startsWith(groupsUrl + "?")
+      )
+        groupReads.push(url);
+    });
+
+    const [catalog] = await Promise.all([
+      page.waitForResponse(
+        (r) => r.url() === groupsUrl && r.request().method() === "GET",
+      ),
+      page.goto(origin + "/groups"),
+    ]);
+    expect(catalog.status()).toBe(200);
+    expect(await catalog.json()).toEqual({ data: [record], next_cursor: null });
+    const saved = page
+      .getByRole("heading", { name: "저장된 그룹", exact: true })
+      .locator("..");
+    const group = saved.getByRole("button", { name: /Five stocks · v1/ });
+    await expect(group).toContainText("5개 종목");
+    await group.click();
+
+    const calculation = page
+      .getByRole("heading", { name: "합성 그룹 계산", exact: true })
+      .locator("..");
+    await expect(
+      calculation.getByText(/계산 대상: Five stocks v1/),
+    ).toBeVisible();
+    const input = calculation.getByLabel("합성 그룹 입력 JSON", {
+      exact: true,
+    });
+    const minMembers = calculation.getByLabel("최소 유효 종목 수", {
+      exact: true,
+    });
+    const breadth = calculation.getByLabel("상승·하락·보합 구성", {
+      exact: true,
+    });
+    const calculate = calculation.getByRole("button", {
+      name: "계산",
+      exact: true,
+    });
+    const metric = (name) =>
+      calculation
+        .getByText(name, { exact: true })
+        .locator("..")
+        .locator("strong");
+    const member = (id) =>
+      calculation.getByText(id, { exact: true }).locator("..");
+    const returns = ["2", "1", "-3", "0", "5"];
+    const ids = record.data.members.map((m) => m.instrument_id);
+    const refs = Object.fromEntries(
+      body.samples.map((s) => [
+        s.instrument_id,
+        [s.observation_id, s.baseline_id],
+      ]),
+    );
+    const times = Object.fromEntries(
+      body.samples.map((s) => [s.instrument_id, s.source_event_at]),
+    );
+
+    await input.fill(
+      JSON.stringify({ ...body, policy: { ...body.policy, min_count: 1 } }),
+    );
+    await expect(minMembers).toHaveValue("1");
+    await expect(
+      calculation.getByLabel("부분 집계 허용", { exact: true }),
+    ).not.toBeChecked();
+    await expect(
+      calculation.getByLabel("최소 종목 coverage (%)", { exact: true }),
+    ).toHaveValue("100");
+    await expect(
+      calculation.getByLabel("최소 가중치 coverage (%)", { exact: true }),
+    ).toHaveValue("100");
+    await minMembers.fill("5");
+    expect(JSON.parse(await input.inputValue())).toEqual(body);
+    expect(writes).toEqual([]);
+
+    const submit = async (expected) => {
+      const [wire] = await Promise.all([
+        page.waitForResponse(
+          (r) => r.url() === aggregateUrl && r.request().method() === "POST",
+        ),
+        calculate.click(),
+      ]);
+      expect(wire.status()).toBe(200);
+      expect(wire.headers()["cache-control"]).toBe("no-store");
+      expect(wire.request().postDataJSON()).toEqual(expected);
+      const result = await wire.json();
+      expect(result).toMatchObject({
+        group_id: record.data.group_id,
+        version: 1,
+        group_checksum: record.checksum,
+        policy_checksum: policyChecksum,
+        policy: body.policy,
+      });
+      await expect(calculation.locator("code")).toHaveText(policyChecksum);
+      return result;
+    };
+    const full = await submit(body);
+    const metrics = {
+      GROUP_AVG_RETURN: "1",
+      GROUP_WEIGHTED_RETURN: "1.2",
+      GROUP_MEDIAN_RETURN: "1",
+      GROUP_UP_PCT: "60",
+      GROUP_DOWN_PCT: "20",
+      GROUP_FLAT_PCT: "20",
+      GROUP_COVERAGE: "100",
+    };
+    expect(full).toMatchObject({
+      quality: "fixture",
+      reason: null,
+      valid_count: 5,
+      total_count: 5,
+      coverage: "100",
+      weight_coverage: "100",
+      excluded: {},
+      input_refs: refs,
+      metrics,
+      returns: Object.fromEntries(ids.map((id, i) => [id, returns[i]])),
+      source_times: times,
+    });
+    await expect(
+      calculation.getByText(
+        "품질: fixture · 5/5 · coverage 100% · 가중치 coverage 100% · 유효",
+        { exact: true },
+      ),
+    ).toBeVisible();
+    await expect(
+      calculation.getByText("상승 60% · 하락 20% · 보합 20%", { exact: true }),
+    ).toBeVisible();
+    await expect(
+      calculation.getByText(
+        "평가 시각 " +
+          body.policy.as_of +
+          " · 기준 " +
+          body.policy.reference_at,
+        { exact: true },
+      ),
+    ).toBeVisible();
+    for (const [key, value] of Object.entries(metrics))
+      await expect(metric(key)).toHaveText(value);
+    for (const [side, percent] of [
+      ["UP", "60"],
+      ["DOWN", "20"],
+      ["FLAT", "20"],
+    ]) {
+      const bar = breadth.getByTitle(side + " " + percent + "%", {
+        exact: true,
+      });
+      await expect(bar).toHaveCSS("flex-basis", percent + "%");
+    }
+    for (const [i, id] of ids.entries()) {
+      await expect(member(id).locator("strong")).toHaveText(returns[i] + "%");
+      await expect(member(id).locator("span")).toHaveText(times[id]);
+    }
+    expect(times[ids[0]]).not.toBe(body.policy.as_of);
+    previewStage(
+      "exact v1 full coverage, equal and weighted calculations, and source stamps visible",
+    );
+
+    const [missing, ...retained] = ids;
+    const reduced = {
+      ...body,
+      samples: body.samples.filter((s) => s.instrument_id !== missing),
+    };
+    await input.fill(JSON.stringify(reduced));
+    await expect(metric("GROUP_AVG_RETURN")).toHaveCount(0);
+    await expect(breadth).toHaveCount(0);
+    expect(writes).toEqual([["POST", aggregateUrl]]);
+    const strict = await submit(reduced);
+    expect(strict).toMatchObject({
+      quality: "UNKNOWN",
+      reason: "strict_coverage",
+      valid_count: 4,
+      total_count: 5,
+      coverage: "80",
+      weight_coverage: "60",
+    });
+    expect(strict.excluded).toEqual({ [missing]: "missing" });
+    expect(strict.returns).toEqual(
+      Object.fromEntries(retained.map((id, i) => [id, returns[i + 1]])),
+    );
+    expect(strict.input_refs).toEqual(
+      Object.fromEntries(retained.map((id) => [id, refs[id]])),
+    );
+    expect(strict.source_times).toEqual(
+      Object.fromEntries(retained.map((id) => [id, times[id]])),
+    );
+    expect(strict.metrics).toEqual(
+      Object.fromEntries(
+        Object.keys(full.metrics).map((key) => [
+          key,
+          key === "GROUP_COVERAGE" ? "80" : null,
+        ]),
+      ),
+    );
+    await expect(
+      calculation.getByText(
+        "품질: UNKNOWN · 4/5 · coverage 80% · 가중치 coverage 60% · strict_coverage",
+        { exact: true },
+      ),
+    ).toBeVisible();
+    await expect(
+      calculation.getByText("상승 UNKNOWN% · 하락 UNKNOWN% · 보합 UNKNOWN%", {
+        exact: true,
+      }),
+    ).toBeVisible();
+    await expect(
+      calculation.getByText("상승 60% · 하락 20% · 보합 20%", { exact: true }),
+    ).toHaveCount(0);
+    await expect(breadth).toHaveCount(0);
+    await expect(member(missing)).toHaveCount(0);
+    for (const key of Object.keys(metrics))
+      await expect(metric(key)).toHaveText(
+        key === "GROUP_COVERAGE" ? "80" : "UNKNOWN",
+      );
+    for (const [i, id] of retained.entries()) {
+      await expect(member(id).locator("strong")).toHaveText(
+        returns[i + 1] + "%",
+      );
+      await expect(member(id).locator("span")).toHaveText(times[id]);
+    }
+    expect(JSON.parse(await calculation.locator("pre").textContent())).toEqual({
+      [missing]: "missing",
+    });
+    expect(groupReads).toEqual([groupsUrl]);
+    expect(writes).toEqual([
+      ["POST", aggregateUrl],
+      ["POST", aggregateUrl],
+    ]);
+    previewStage(
+      "strict 4/5 suppresses aggregate figures and keeps four valid audit rows",
+    );
+    console.log(JSON.stringify({ full, strict }));
+  } else if (manualEvaluationReplyAcceptance) {
     const { pinned, other } = manualEvaluationReplyAcceptance;
     const base = origin + "/api/v1/strategy/dry-runs";
     const writes = [];
