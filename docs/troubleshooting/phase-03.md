@@ -835,3 +835,8 @@
 
 - Signed native diagnostics showed the old generic `평가 #1` wait can match the aggregate run overview. In a controlled real owner-detail delivery hold, this enabled early form preparation; accepted detail reset the form as designed, then there was no second browser POST and no durable second evaluation. This reproduces a plausible prior timeout mechanism, not the cause of each uninstrumented incident.
 - Test-only wait now binds actual same-run detail 200, saved version/hash and original evaluation #1, then requires the exact selected execution paragraph before typing the second sample. Do not substitute aggregate text, a sleep or a longer deadline. Same build and product, full relative and absolute genuine fixtures resumed passing. See [Session 160](../../.ai-context/phases/phase-03/2026-12-17-160.md).
+
+## TS-03-161 — Count reviewed trading sessions, and do not equate closed input with expiry
+
+- Wednesday's pinned N=2 latch spans a holiday and expires at Friday's reviewed early close, not the next civil day or normal close. Ordinary evaluation exactly at the close records no child invocation; it is not a Clock transition.
+- The next qualifying high does not replay the old hit, while genuinely fresh FALSE→TRUE can rearm business expiry. Positive plus negative observations use the original v1 pins even after a v2 changes the configured expiry. See [Session 161](../../.ai-context/phases/phase-03/2026-12-17-161.md).

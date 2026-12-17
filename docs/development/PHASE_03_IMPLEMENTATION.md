@@ -293,3 +293,7 @@ A separate signed Chromium/HTTPS/PG17 fixture typed an offset, persisted and reo
 ### Session 160 — P3.4: restore reliable signed relative expiry verification after reload
 
 Controlled real native Chromium/HTTPS/PG17 fixture showed that old S95 readiness could match a run-list row before the selected detail was applied. A test-only wait for exact same-run pinned detail and its installed selected execution state removes that race; original relative expiry, resumed duplicate observation, reset, and Stop checks passed, as did the separate absolute test. No product code, auth, or time-limit change. See [Session 160](../../.ai-context/phases/phase-03/2026-12-17-160.md).
+
+### Session 161 — P3.4/P3.5: pinned two-trading-session expiry across holiday and early close
+
+Authenticated ordinary synthetic PG17 evaluates a pinned nested v1 business latch from Wednesday through a holiday and Friday shortened close. Closed-time ordinary evaluation does not update child state; on Monday fresh high clears the expired hit without rearming, and later fresh FALSE→TRUE reattains. Verified exact old closure despite publication of N=3 v2, unchanged reset epochs and immutable history. No Clock-at-cutoff or live-market claim. See [Session 161](../../.ai-context/phases/phase-03/2026-12-17-161.md).
