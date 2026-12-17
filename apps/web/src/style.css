@@ -978,6 +978,12 @@ a {
 .workflow-block span {
   font-size: 10px;
 }
+.workflow-reference-badge {
+  max-width: 10rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .workflow-true {
   border-color: #47ad8e;
 }

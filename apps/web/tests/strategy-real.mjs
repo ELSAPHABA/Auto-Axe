@@ -23,12 +23,14 @@ const {
   retirementAcceptance,
   childPreviewAcceptance,
   childDragAcceptance,
+  childCardAcceptance,
 } = JSON.parse(readFileSync(0, "utf8"));
 if (!/^https:\/\/127\.0\.0\.1:\d+$/.test(origin))
   throw Error("fixture origin required");
 function previewStage(label) {
   if (childPreviewAcceptance) console.error("child-preview: " + label);
   if (childDragAcceptance) console.error("child-drag: " + label);
+  if (childCardAcceptance) console.error("child-card: " + label);
 }
 previewStage("starting Chromium");
 const browser = await chromium.launch({
@@ -57,7 +59,116 @@ try {
       ? route.continue()
       : route.abort(),
   );
-  if (childDragAcceptance) {
+  if (childCardAcceptance) {
+    const { saved, childDefinitions } = childCardAcceptance;
+    const { pinned, later } = childDefinitions;
+    const list = origin + "/api/v1/strategy/workflows";
+    const reads = [];
+    const writes = [];
+    page.on("request", (request) => {
+      const url = request.url();
+      if (!url.startsWith(origin + "/api/")) return;
+      if (request.method() !== "GET") writes.push(request.method());
+      else if (
+        url === list ||
+        url.startsWith(list + "?") ||
+        url.startsWith(list + "/")
+      )
+        reads.push(url);
+    });
+    await page.setViewportSize({ width: 1440, height: 1100 });
+    const initial = page.waitForResponse(list);
+    await page.goto(origin + "/workflows", { waitUntil: "domcontentloaded" });
+    const catalog = await initial;
+    expect(catalog.status()).toBe(200);
+    expect(catalog.headers()["cache-control"]).toBe("no-store");
+    const childRecords = (await catalog.json()).data.filter(
+      (record) => record.data.workflow_id === pinned.data.workflow_id,
+    );
+    // The actual owner-visible catalog advertises latest v2, not the retained pin.
+    expect(childRecords).toEqual([later]);
+    await page
+      .getByRole("button", { name: saved.name + " v1", exact: true })
+      .click();
+
+    const nested = page.locator('.react-flow__node[data-id="nested"]');
+    const out = page.locator('.react-flow__node[data-id="out"]');
+    const badgeName = { name: "적용된 Workflow 참조", exact: true };
+    const badge = nested.getByRole("group", badgeName);
+    const unevaluated = nested.getByText("UNEVALUATED", { exact: true });
+    async function assertCard(record) {
+      await expect(badge).toHaveText(
+        "고정 v" +
+          record.data.workflow_version +
+          " · " +
+          record.data.workflow_id,
+      );
+      await expect(unevaluated).toBeVisible();
+      await expect(badge).not.toContainText("UNEVALUATED");
+      await expect(nested).not.toContainText(later.data.name);
+      await expect(nested).not.toContainText(pinned.data.name);
+    }
+    await assertCard(pinned);
+    await expect(out.getByRole("group", badgeName)).toHaveCount(0);
+    previewStage(
+      "retained card pin visible independently of the newer catalog",
+    );
+
+    const name = page.getByLabel("Workflow 이름", { exact: true });
+    await expect(name).toHaveValue(saved.name);
+    const dirty = {
+      ...saved,
+      name: "Keep original parent edits during local repin",
+    };
+    await name.fill(dirty.name);
+    const json = page.getByLabel("Workflow JSON 가져오기 / 내보내기");
+    const exportButton = page.getByRole("button", {
+      name: "JSON 내보내기",
+      exact: true,
+    });
+    async function exportGraph() {
+      await exportButton.click();
+      return JSON.parse(await json.inputValue());
+    }
+
+    await nested.click();
+    await page.getByText("고급 설정 JSON", { exact: true }).click();
+    const config = {
+      workflow_id: later.data.workflow_id,
+      workflow_version: later.data.workflow_version,
+      approval_hash: later.approval_hash,
+    };
+    await page
+      .getByLabel("노드 설정 JSON", { exact: true })
+      .fill(JSON.stringify(config));
+    await assertCard(pinned);
+    expect(await exportGraph()).toEqual(dirty);
+    expect(reads).toEqual([list]);
+
+    await page.getByRole("button", { name: "설정 적용", exact: true }).click();
+    const repinned = {
+      ...dirty,
+      nodes: dirty.nodes.map((node) =>
+        node.node_id === "nested" ? { ...node, config } : node,
+      ),
+    };
+    await assertCard(later);
+    expect(await exportGraph()).toEqual(repinned);
+    await page.getByRole("button", { name: "실행 취소", exact: true }).click();
+    await assertCard(pinned);
+    expect(await exportGraph()).toEqual(dirty);
+    await page.getByRole("button", { name: "다시 실행", exact: true }).click();
+    await assertCard(later);
+    expect(await exportGraph()).toEqual(repinned);
+    expect(reads).toEqual([list]);
+    expect(writes).toEqual([]);
+    previewStage("applied pin and undo/redo verified without extra requests");
+    console.log(
+      JSON.stringify({
+        result: "Real browser fixed child card remained read-only",
+      }),
+    );
+  } else if (childDragAcceptance) {
     const { saved, childDefinitions } = childDragAcceptance;
     const { pinned, later } = childDefinitions;
     const list = origin + "/api/v1/strategy/workflows";

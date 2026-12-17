@@ -57,6 +57,11 @@ import { WorkflowValidation } from "./strategy-validation";
 import { edgeStatus, sameDefinition } from "./strategy-paths";
 import { NodeSettings } from "./strategy-node-settings";
 import { WorkflowChildPreview } from "./strategy-child-preview";
+import {
+  appliedWorkflowReference,
+  WorkflowReferenceBadge,
+  type WorkflowReference,
+} from "./strategy-workflow-ref-badge";
 import { SavedWorkflowInsert } from "./strategy-saved-insert";
 import {
   canDropNodeDrag,
@@ -778,6 +783,7 @@ type CanvasNode = Node<
     result?: string;
     caseCount?: number;
     selectedPort?: string | null;
+    reference?: WorkflowReference | null;
   },
   "workflow"
 >;
@@ -815,6 +821,9 @@ function WorkflowBlock({ id, data }: NodeProps<CanvasNode>) {
       <strong>{data.title}</strong>
       <span>{data.result ?? "UNEVALUATED"}</span>
       {data.selectedPort && <span>선택: {data.selectedPort}</span>}
+      {data.reference !== undefined && (
+        <WorkflowReferenceBadge value={data.reference} />
+      )}
       {!terminalKinds.includes(data.kind) && data.kind !== "switch" && (
         <Handle type="source" position={Position.Right} id="result" />
       )}
@@ -1565,9 +1574,17 @@ export function WorkflowsPage() {
           result: canvasResult?.[n.node_id]?.effective,
           caseCount: n.node_type === "switch" ? n.config.case_count : undefined,
           selectedPort: canvasResult?.[n.node_id]?.selected_port,
+          reference: appliedWorkflowReference(draft.workflow_id, n),
         },
       })),
-    [draft.nodes, draft.presentation, selectedIds, canvasResult, measured],
+    [
+      draft.nodes,
+      draft.workflow_id,
+      draft.presentation,
+      selectedIds,
+      canvasResult,
+      measured,
+    ],
   );
   return (
     <div className="dashboard-view">

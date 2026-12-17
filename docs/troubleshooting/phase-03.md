@@ -685,3 +685,8 @@
 
 - Prior canvas palette supported dragging a node type, but did not offer a saved Workflow as the source of one fixed reference. There is no new endpoint; explicitly load references and selected exact version under existing authority. Archived, missing, mismatched or stale choices are not inserted.
 - Browser payload carries only a single-use editor gesture token; chosen saved pin is held locally and bound to current context. Drop/keyboard operation is one draft edit, no network mutation, extra edge or graph clone. Canonical save-time policy still applies. See [Session 134](../../.ai-context/phases/phase-03/2026-12-17-134.md).
+
+## TS-03-135 — Separate an applied fixed reference from evaluation
+
+- The previous Workflow Condition canvas card omitted its pin. A badge derives only from the applied node configuration and shows exact ID/version or a fixed incomplete state; unrelated node types are unchanged.
+- Staged text, catalogue names, latest versions and old evaluations provide no replacement value. Existing same-definition evaluation is separate and unchanged. No automatic fetch or edit. See [Session 135](../../.ai-context/phases/phase-03/2026-12-17-135.md).
