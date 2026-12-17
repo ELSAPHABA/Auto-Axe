@@ -13,6 +13,7 @@ import pytest
 from fastapi.testclient import TestClient
 from psycopg import sql
 from psycopg.errors import InsufficientPrivilege
+from test_workflow_activations import activation_graph
 from test_workflow_core import NOW, edge, event, graph_data, node
 from test_workflow_db import IMAGE, ISSUER, ORIGIN, OTHER, OWNER, ROOT, SCOPES
 from testcontainers.postgres import PostgresContainer
@@ -193,8 +194,222 @@ def assert_absolute_expiry_completion(owner, app, dry):
         assert durable(run_id) == after
 
 
+def assert_queued_refresh_interrupt_precedence(owner, app, dry):
+    data = activation_graph().model_dump(mode="json")
+    data["workflow_id"] = "inbox-completion-stop"
+    data["risk"]["refresh_timeout_seconds"] = 60
+    graph = Graph.model_validate(data)
+    saved = owner.put(
+        ROOT + "/workflows/" + graph.workflow_id,
+        json={"expected_version": 0, "definition": graph.model_dump(mode="json")},
+    )
+    assert saved.status_code == 200 and saved.json()["approval_hash"] == graph.approval_hash()
+
+    def durable(run_id):
+        tables = (
+            "runs",
+            "event_inbox",
+            "refresh_generations",
+            "refresh_snapshots",
+            "evaluations",
+            "intents",
+            "stop_audit",
+            "observation_refs",
+            "clock_schedules",
+        )
+        with psycopg.connect(dry) as c:
+            return {
+                table: [
+                    row[0]
+                    for row in c.execute(
+                        sql.SQL(
+                            "SELECT to_jsonb(rec) FROM {} rec WHERE run_id=%s "
+                            "ORDER BY to_jsonb(rec)"
+                        ).format(sql.Identifier("workflow", table)),
+                        (run_id,),
+                    ).fetchall()
+                ]
+                for table in tables
+            }
+
+    def receipt(url, id_):
+        r = owner.get(url + "/inbox/" + id_)
+        assert r.status_code == 200, r.json()
+        return r.json()
+
+    frames = []
+    for halt, interrupts in (("0", False), ("1", True)):
+        run_id = "inbox-completion-" + ("interrupt" if interrupts else "control")
+        url = ROOT + "/dry-runs/" + run_id
+        started = owner.post(
+            ROOT + "/dry-runs",
+            json={
+                "run_id": run_id,
+                "workflow_id": graph.workflow_id,
+                "workflow_version": 1,
+                "approval_hash": graph.approval_hash(),
+            },
+        )
+        assert started.status_code == 200 and started.json()["evaluation_seq"] == 0
+        seed = event(0).model_dump(mode="json")
+        seeded = owner.post(url + "/inbox", json=seed)
+        assert seeded.status_code == 200 and seeded.json()["ordinal"] == 1
+        assert run_once(app, dry, "paired-completion-seed") == "committed"
+        first = durable(run_id)
+        [original] = first["evaluations"]
+        first_result = original["result"]
+        assert (
+            first_result["source_quality_ok"]
+            and first_result["nodes"]["stop"]["effective"] == "FALSE"
+        )
+        first_state = first_result["state"]
+        assert not first_state["stopped"] and not first["intents"] and not first["stop_audit"]
+        pending = first_state["pending"]["intent"]
+        gen = pending["generation"]
+        activation = first_state["action_activations"]["intent"]
+        assert not activation["armed"] and pending["activation_id"] == activation["activation_id"]
+        assert pending["action_ordinal"] == 0
+        assert first["refresh_generations"][0]["request"] == pending
+
+        at_cut = event(10, halt=halt)
+        assert at_cut.evaluation_at == NOW + timedelta(seconds=10)
+        due = datetime.fromisoformat(pending["deadline_at"])
+        assert at_cut.evaluation_at < due == NOW + timedelta(seconds=60)
+        assert all(o.source_event_at == at_cut.evaluation_at for o in at_cut.observations)
+        raw = at_cut.model_dump(mode="json")
+        frames.append(raw)
+        body = {"event": raw, "status": "completed"}
+        endpoint = url + "/inbox-refresh/" + gen
+        accepted = owner.post(endpoint, json=body)
+        assert accepted.status_code == 200
+        assert (accepted.json()["status"], accepted.json()["ordinal"]) == ("queued", 2)
+        acknowledged = {**raw, "refresh": {"generation": gen, "status": "completed"}}
+        digest = canonical_sha256(acknowledged)
+        suffix = None
+        if interrupts:
+            suffix = event(11).model_dump(mode="json")
+            parked = owner.post(url + "/inbox", json=suffix)
+            assert parked.status_code == 200
+            assert (parked.json()["status"], parked.json()["ordinal"]) == ("queued", 3)
+
+        queued = durable(run_id)
+        assert {k for k in queued if queued[k] != first[k]} == {
+            "event_inbox",
+            "refresh_snapshots",
+        }
+        [snapshot] = queued["refresh_snapshots"]
+        assert (snapshot["generation"], snapshot["event_id"]) == (gen, at_cut.event_id)
+        by_ordinal = {r["ordinal"]: r for r in queued["event_inbox"]}
+        assert snapshot["input"] == by_ordinal[2]["input"] == acknowledged
+        assert snapshot["input_hash"] == by_ordinal[2]["input_hash"] == digest
+        assert by_ordinal[2]["evaluation_seq"] is None
+        if suffix is not None:
+            assert by_ordinal[3]["input"] == suffix
+            assert by_ordinal[3]["input_hash"] == canonical_sha256(suffix)
+            assert by_ordinal[3]["evaluation_seq"] is None
+
+        assert run_once(app, dry, "paired-completion-worker") == "committed"
+        done = durable(run_id)
+        assert done["refresh_snapshots"] == queued["refresh_snapshots"]
+        assert not done["clock_schedules"]
+        by_seq = {r["evaluation_seq"]: r for r in done["evaluations"]}
+        assert set(by_seq) == {1, 2} and by_seq[1] == original
+        assert by_seq[2]["event_id"] == at_cut.event_id
+        assert by_seq[2]["input"] == acknowledged and by_seq[2]["input_hash"] == digest
+        result = by_seq[2]["result"]
+        assert result["source_quality_ok"] is True and result["nodes"]["c"]["effective"] == "TRUE"
+        truth = "TRUE" if interrupts else "FALSE"
+        assert result["nodes"]["stop"]["raw"] == result["nodes"]["stop"]["effective"] == truth
+        assert result["nodes"]["stop-c"]["input_refs"] == ["halt-10"]
+        reason = "stop_gate" if interrupts else "dry_run_intent"
+        assert result["nodes"]["intent"]["reason"] == reason
+        assert result["nodes"]["intent"]["effective"] == ("SKIPPED" if interrupts else "TRUE")
+        state = result["state"]
+        assert state["stopped"] is interrupts
+        assert state["stop_reason"] == ("interrupt" if interrupts else None)
+        assert state["evaluation_seq"] == 2 and done["runs"][0]["state"] == state
+        assert state["action_activations"] == first_state["action_activations"]
+        assert state["refresh_attempted"] == first_state["refresh_attempted"]
+        assert not state["pending"] and not result["refresh_requests"]
+        assert done["refresh_generations"] == [
+            {
+                **first["refresh_generations"][0],
+                "status": "canceled" if interrupts else "completed",
+                "reason": reason,
+                "finished_seq": 2,
+            }
+        ]
+        count = int(not interrupts)
+        assert len(done["intents"]) == len(state["emitted"]) == len(result["new_intents"]) == count
+        assert len(done["stop_audit"]) == int(interrupts)
+        if interrupts:
+            assert done["stop_audit"][0]["reason"] == "interrupt"
+        else:
+            [intent] = result["new_intents"]
+            assert intent["mode"] == "DRY_RUN" and intent["external_order_allowed"] is False
+            assert (
+                intent["refresh_generation"] == gen
+                and intent["activation_id"] == activation["activation_id"]
+            )
+            assert intent["action_ordinal"] == 0 and done["intents"][0]["payload"] == intent
+
+        terminal = {r["ordinal"]: r for r in done["event_inbox"]}
+        assert terminal[1] == by_ordinal[1] and terminal.keys() == by_ordinal.keys()
+        for ord_ in terminal:
+            for field in ("event_id", "input", "input_hash", "evaluation_at", "queued_at"):
+                assert terminal[ord_][field] == by_ordinal[ord_][field]
+        completed = receipt(url, at_cut.event_id)
+        assert (completed["status"], completed["ordinal"], completed["evaluation_seq"]) == (
+            "committed",
+            2,
+            2,
+        )
+        assert completed["reason"] is None and completed["finished_at"] is not None
+        assert completed["evaluation_at"] == raw["evaluation_at"]
+        assert completed["queued_at"] == accepted.json()["queued_at"]
+        if suffix is not None:
+            assert terminal[3]["fence"] == by_ordinal[3]["fence"] + 1
+            parked_receipt = receipt(url, suffix["event_id"])
+            assert (
+                parked_receipt["status"],
+                parked_receipt["reason"],
+                parked_receipt["evaluation_seq"],
+            ) == ("canceled", "run_stopped", None)
+            assert parked_receipt["finished_at"] is not None
+            assert parked_receipt["ordinal"] == 3
+            assert parked_receipt["evaluation_at"] == suffix["evaluation_at"]
+            retry_tail = owner.post(url + "/inbox", json=suffix)
+            assert retry_tail.status_code == 200 and retry_tail.json() == parked_receipt
+            new_event = owner.post(url + "/inbox", json=event(12).model_dump(mode="json"))
+            assert new_event.status_code == 409
+        assert {(r["observation_id"], r["content_hash"]) for r in done["observation_refs"]} == {
+            (o["observation_id"], canonical_sha256(o))
+            for e in (seed, raw)
+            for o in e["observations"]
+        }  # The parked suffix never admitted an observation.
+
+        replay = owner.post(endpoint, json=body)
+        assert replay.status_code == 200 and replay.json() == completed
+        changed = owner.post(endpoint, json={**body, "status": "failed"})
+        assert changed.status_code == 409
+        assert changed.json()["error"]["reason"] == "inbox event idempotency mismatch"
+        assert run_once(app, dry, "paired-completion-repeat") == "idle"
+        assert durable(run_id) == done
+
+    control, interrupt = frames
+    assert control == {
+        **interrupt,
+        "observations": [
+            {**o, "value": "0"} if o["series_id"] == "halt" else o
+            for o in interrupt["observations"]
+        ],
+    }
+
+
 @pytest.mark.integration
-@pytest.mark.parametrize("scenario", ["fifo_recovery", "absolute_expiry_completion"])
+@pytest.mark.parametrize(
+    "scenario", ["fifo_recovery", "absolute_expiry_completion", "refresh_interrupt_precedence"]
+)
 def test_inbox_fifo_recovery_and_refresh(monkeypatch, scenario):
     monkeypatch.setenv("AUTOAXE_DISPOSABLE_DB", "true")
     with PostgresContainer(
@@ -240,6 +455,9 @@ def test_inbox_fifo_recovery_and_refresh(monkeypatch, scenario):
         with client(OWNER) as owner, client(OTHER) as other:
             if scenario == "absolute_expiry_completion":
                 assert_absolute_expiry_completion(owner, app, dry)
+                return
+            if scenario == "refresh_interrupt_precedence":
+                assert_queued_refresh_interrupt_precedence(owner, app, dry)
                 return
             graph = Graph.model_validate(graph_data())
             assert (

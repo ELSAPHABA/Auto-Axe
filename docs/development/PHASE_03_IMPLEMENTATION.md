@@ -297,3 +297,7 @@ Controlled real native Chromium/HTTPS/PG17 fixture showed that old S95 readiness
 ### Session 161 — P3.4/P3.5: pinned two-trading-session expiry across holiday and early close
 
 Authenticated ordinary synthetic PG17 evaluates a pinned nested v1 business latch from Wednesday through a holiday and Friday shortened close. Closed-time ordinary evaluation does not update child state; on Monday fresh high clears the expired hit without rearming, and later fresh FALSE→TRUE reattains. Verified exact old closure despite publication of N=3 v2, unchanged reset epochs and immutable history. No Clock-at-cutoff or live-market claim. See [Session 161](../../.ai-context/phases/phase-03/2026-12-17-161.md).
+
+### Session 162 — P3.6/P3.8: independent Stop wins inside a valid queued completion
+
+Two equivalent fixture runs on real disposable PG17 differ only in the independent Halt input at the same valid, fresh Refresh completion cut. Stop TRUE commits the head evaluation/receipt, cancels the generation and queued suffix, and writes no new DRY_RUN Intent; the clear control writes one local Intent, no external order. Exact duplicates are stable. Existing FIFO/absolute cases retained. See [Session 162](../../.ai-context/phases/phase-03/2026-12-17-162.md).

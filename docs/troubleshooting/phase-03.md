@@ -840,3 +840,8 @@
 
 - Wednesday's pinned N=2 latch spans a holiday and expires at Friday's reviewed early close, not the next civil day or normal close. Ordinary evaluation exactly at the close records no child invocation; it is not a Clock transition.
 - The next qualifying high does not replay the old hit, while genuinely fresh FALSE→TRUE can rearm business expiry. Positive plus negative observations use the original v1 pins even after a v2 changes the configured expiry. See [Session 161](../../.ai-context/phases/phase-03/2026-12-17-161.md).
+
+## TS-03-162 — A committed Inbox receipt can represent Stop, not execution
+
+- When a fresh valid queued Refresh completion carries TRUE independent Stop before its deadline, the processing receipt and evaluation commit but the Refresh cancels and no intent is created. A later already queued item is canceled without evaluation.
+- Do not infer an action from the head receipt alone. Compare the durable Stop audit, generation outcome and intent ledger. The exact clear-Stop control and idempotent retries are separate proof. See [Session 162](../../.ai-context/phases/phase-03/2026-12-17-162.md).
