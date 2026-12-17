@@ -9548,6 +9548,10 @@
             "title": "Outgoing",
             "type": "array"
           },
+          "retirement_blocked": {
+            "title": "Retirement Blocked",
+            "type": "boolean"
+          },
           "truncated": {
             "title": "Truncated",
             "type": "boolean"
@@ -9561,6 +9565,7 @@
           }
         },
         "required": [
+          "retirement_blocked",
           "versions",
           "incoming",
           "outgoing",

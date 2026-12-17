@@ -19,6 +19,7 @@ const {
   alignmentAcceptance,
   validationAcceptance,
   comparisonAcceptance,
+  retirementAcceptance,
 } = JSON.parse(readFileSync(0, "utf8"));
 if (!/^https:\/\/127\.0\.0\.1:\d+$/.test(origin))
   throw Error("fixture origin required");
@@ -47,7 +48,114 @@ try {
       ? route.continue()
       : route.abort(),
   );
-  if (comparisonAcceptance) {
+  if (retirementAcceptance) {
+    const { saved, unpinned } = retirementAcceptance;
+    const base = origin + "/api/v1/strategy/workflows/";
+    const reads = [];
+    const writes = [];
+    const dialogs = [];
+    page.on("request", (request) => {
+      if (!request.url().startsWith(origin + "/api/")) return;
+      if (request.method() !== "GET") writes.push(request.method());
+      else if (request.url().startsWith(base)) reads.push(request.url());
+    });
+    page.on("dialog", async (dialog) => {
+      dialogs.push(dialog.type());
+      await dialog.dismiss();
+    });
+    await page.setViewportSize({ width: 1440, height: 1100 });
+    await page.goto(origin + "/workflows");
+    await page
+      .getByLabel("Workflow 검색")
+      .locator("..")
+      .getByRole("button", { name: "검색", exact: true })
+      .click();
+    const name = page.getByLabel("Workflow 이름", { exact: true });
+    const json = page.getByLabel("Workflow JSON 가져오기 / 내보내기");
+    const retire = page.getByRole("button", { name: "보관", exact: true });
+    const panel = page.getByRole("region", { name: "Workflow 보관" });
+    async function open(graph) {
+      await page
+        .getByRole("button", {
+          name: graph.name + " v" + graph.workflow_version,
+          exact: true,
+        })
+        .click();
+      await expect(name).toHaveValue(graph.name);
+    }
+    async function advisory(graph) {
+      const url = base + graph.workflow_id + "/references";
+      const start = reads.length;
+      const pending = page.waitForResponse(url);
+      await page
+        .getByRole("button", { name: "참조 및 버전 조회", exact: true })
+        .click();
+      const response = await pending;
+      expect(response.status()).toBe(200);
+      expect(response.headers()["cache-control"]).toBe("no-store");
+      expect(reads.slice(start)).toEqual([url]);
+      return response.json();
+    }
+    async function exportGraph() {
+      await page
+        .getByRole("button", { name: "JSON 내보내기", exact: true })
+        .click();
+      return JSON.parse(await json.inputValue());
+    }
+
+    await open(saved);
+    const dirty = { ...saved, name: "Keep dirty retirement fixture" };
+    await name.fill(dirty.name);
+    expect(await exportGraph()).toEqual(dirty);
+    const blocked = await advisory(saved);
+    expect(blocked.versions[0]).toMatchObject({
+      version: 2,
+      latest: true,
+      blocked: false,
+    });
+    expect(blocked.versions[1]).toMatchObject({
+      version: 1,
+      latest: false,
+      blocked: true,
+    });
+    expect(blocked.draft_incoming[0]).toMatchObject({
+      node_id: null,
+      target_version: 1,
+    });
+    expect(blocked.retirement_blocked).toBe(true);
+    await expect(retire).toBeDisabled();
+    await expect(panel).toContainText("보관 잠금");
+    expect(dialogs).toEqual([]);
+    expect(await exportGraph()).toEqual(dirty);
+    await page.getByRole("button", { name: "실행 취소", exact: true }).click();
+    expect(await exportGraph()).toEqual(saved);
+    await page.getByRole("button", { name: "다시 실행", exact: true }).click();
+    expect(await exportGraph()).toEqual(dirty);
+
+    await open(unpinned);
+    await expect(retire).toBeDisabled();
+    expect(reads.filter((url) => url.endsWith("/references"))).toEqual([
+      base + saved.workflow_id + "/references",
+    ]);
+    const allowed = await advisory(unpinned);
+    expect(allowed.retirement_blocked).toBe(false);
+    await expect(retire).toBeEnabled();
+    await expect(panel).toContainText("보관 잠금 없음");
+    const clearDirty = {
+      ...unpinned,
+      name: "Keep cancelled retirement fixture",
+    };
+    await name.fill(clearDirty.name);
+    await retire.click();
+    expect(dialogs).toEqual(["confirm"]);
+    expect(await exportGraph()).toEqual(clearDirty);
+    expect(writes).toEqual([]);
+    console.log(
+      JSON.stringify({
+        result: "Real browser retirement advisory remained read-only",
+      }),
+    );
+  } else if (comparisonAcceptance) {
     const { saved, pair } = comparisonAcceptance;
     const base = origin + "/api/v1/strategy/workflows/" + saved.workflow_id;
     const requests = [];

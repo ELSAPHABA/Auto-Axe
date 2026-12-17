@@ -549,6 +549,149 @@ test("multi-selection copies internal wiring, deletes atomically and undoes move
   });
 });
 
+test("whole-workflow retirement uses an aggregate read and keeps unsaved edits on conflict", async ({
+  page,
+}) => {
+  const workflows = "/api/v1/strategy/workflows";
+  const id = "retire-fixture";
+  const path = workflows + "/" + id;
+  const hash = "a".repeat(64);
+  const stored: Graph[] = [];
+  let aggregate = true;
+  let latest = 101;
+  let rejectRead = false;
+  const calls: string[] = [];
+
+  await page.addInitScript(() => {
+    Object.defineProperty(document, "cookie", {
+      get: () => "__Host-autoaxe-csrf=fixture-test",
+    });
+  });
+  await page.route("**/api/v1/auth/session", (route) =>
+    route.fulfill({ status: 401, json: {} }),
+  );
+  await page.route("**/api/v1/strategy/**", (route) => {
+    const req = route.request();
+    const { pathname, search } = new URL(req.url());
+    const method = req.method();
+    if (pathname === path + "/references" && method === "GET") {
+      calls.push("GET " + pathname + search);
+      if (rejectRead)
+        return route.fulfill({
+          status: 401,
+          json: { detail: "private detail" },
+        });
+      return route.fulfill({
+        json: {
+          retirement_blocked: aggregate,
+          truncated: true,
+          incoming: [],
+          outgoing: [],
+          draft_incoming: [],
+          versions: [
+            {
+              version: latest,
+              approval_hash: hash,
+              archived: false,
+              latest: true,
+              blocked: false,
+              created_at: "2026-12-17T00:00:00Z",
+            },
+          ],
+        },
+      });
+    }
+    if (method !== "GET") {
+      calls.push(method + " " + pathname + search);
+      expect(req.headers()["x-csrf-token"]).toBe("fixture-test");
+      aggregate = true;
+      return route.fulfill({ status: 409, json: { detail: "private detail" } });
+    }
+    return route.fulfill({
+      json: {
+        data:
+          pathname === workflows
+            ? stored.map((data) => ({ data, approval_hash: hash }))
+            : [],
+        next_cursor: null,
+      },
+    });
+  });
+  await page.goto("/workflows");
+  const json = page.getByLabel("Workflow JSON 가져오기 / 내보내기");
+  const exportButton = page.getByRole("button", { name: "JSON 내보내기" });
+  await exportButton.click();
+  const base = JSON.parse(await json.inputValue()) as Graph;
+  stored.push({
+    ...base,
+    workflow_id: id,
+    workflow_version: 101,
+    name: "보관 시험 정의",
+  });
+  await page.getByRole("button", { name: "검색", exact: true }).click();
+  await page.getByRole("button", { name: "보관 시험 정의 v101" }).click();
+  const name = page.getByLabel("Workflow 이름");
+  await name.fill("유지해야 할 미저장 편집");
+  await exportButton.click();
+  const dirty = await json.inputValue();
+  const read = page.getByRole("button", {
+    name: "참조 및 버전 조회",
+    exact: true,
+  });
+  const retire = page.getByRole("button", { name: "보관", exact: true });
+
+  expect(calls).toEqual([]);
+  await read.click();
+  await expect(page.getByText(/v101 · LATEST · 참조 잠금 없음/)).toBeVisible();
+  await expect(retire).toBeDisabled();
+  const guard = page.getByRole("region", { name: "Workflow 보관" });
+  await expect(guard).toContainText("보관 잠금");
+  expect(calls).toEqual(["GET " + path + "/references"]);
+
+  aggregate = false;
+  await read.click();
+  await expect(retire).toBeEnabled();
+  page.once("dialog", (dialog) => dialog.dismiss());
+  await retire.click();
+  expect(calls).toEqual(Array(2).fill("GET " + path + "/references"));
+  page.once("dialog", (dialog) => dialog.accept());
+  await retire.click();
+  await expect(retire).toBeDisabled();
+  await expect(guard).toContainText("보관 잠금");
+  await expect(
+    page.getByRole("alert").filter({ hasText: "보관하지 못했습니다" }),
+  ).toBeVisible();
+  await expect(page.getByText("고정 버전 v101 · " + hash)).toBeVisible();
+  await expect(name).toHaveValue("유지해야 할 미저장 편집");
+  await exportButton.click();
+  await expect(json).toHaveValue(dirty);
+  await page.getByRole("button", { name: "실행 취소", exact: true }).click();
+  await expect(name).toHaveValue("보관 시험 정의");
+  await page.getByRole("button", { name: "다시 실행", exact: true }).click();
+  await expect(name).toHaveValue("유지해야 할 미저장 편집");
+  await expect
+    .poll(() => calls)
+    .toEqual([
+      "GET " + path + "/references",
+      "GET " + path + "/references",
+      "DELETE " + path + "?expected_version=101",
+      "GET " + path + "/references",
+    ]);
+  aggregate = false;
+  latest = 102;
+  await read.click();
+  await expect(guard).toContainText("선택한 저장 버전과 최신 버전이 다릅니다");
+  await expect(retire).toBeDisabled();
+  rejectRead = true;
+  await read.click();
+  await expect(retire).toBeDisabled();
+  await expect(
+    page.getByRole("alert").filter({ hasText: "다시 조회" }),
+  ).toBeVisible();
+  await expect(page.getByText("private detail")).toHaveCount(0);
+  expect(calls.filter((call) => call.startsWith("DELETE"))).toHaveLength(1);
+});
+
 test("retained version comparison uses only the exact selected GETs and leaves the editor untouched", async ({
   page,
 }) => {

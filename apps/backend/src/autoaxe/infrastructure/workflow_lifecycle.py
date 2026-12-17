@@ -53,6 +53,7 @@ class Reference(Model):
 
 
 class ReferenceView(Model):
+    retirement_blocked: bool
     versions: list[VersionStatus]
     incoming: list[Reference]
     outgoing: list[Reference]
@@ -319,6 +320,8 @@ def reference_view(conn: Connection[Any], owner: str, workflow_id: str) -> Refer
         (owner, workflow_id, owner, workflow_id),
     ).fetchall()
     return ReferenceView(
+        # Reuse the full retirement predicate, not the bounded display lists.
+        retirement_blocked=store.workflow_blocked(conn, workflow_id),
         versions=versions,
         incoming=incoming[:500],
         outgoing=outgoing[:500],

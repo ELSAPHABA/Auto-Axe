@@ -219,7 +219,7 @@ def assert_structural_validation_access(monkeypatch, *, app, origin, graph, owne
 
 
 def run_local_workflow_browser(
-    monkeypatch, tmp_path, *, alignment=False, validation=False, comparison=False
+    monkeypatch, tmp_path, *, alignment=False, validation=False, comparison=False, retirement=False
 ):
     root = Path(__file__).resolve().parents[3]
     web = root / "apps/web"
@@ -299,8 +299,16 @@ def run_local_workflow_browser(
                         }
                     )
                 )
+        if retirement:
+            versions.append(versions[0].model_copy(update={"workflow_version": 2}))
         graph = versions[-1]
-        base = graph.workflow_version
+        base = 1 if retirement else graph.workflow_version
+        unpinned = child.model_copy(
+            update={
+                "workflow_id": "retirement-clear-fixture",
+                "name": "Unpinned retirement fixture",
+            }
+        )
         registered = graph.model_copy(
             update={"workflow_version": base + 1, "name": "Existing registered fixture"}
         )
@@ -310,6 +318,8 @@ def run_local_workflow_browser(
                 store.save_definition(c, OWNER, definition, previous)
             if comparison:
                 store.archive_version(c, OWNER, graph.workflow_id, 1)
+            if retirement:
+                store.save_definition(c, OWNER, unpinned, 0)
             draft = drafts.save(c, OWNER, "existing-template-draft", 0, base, registered)
             assert draft.revision == 1 and not draft.execution_allowed
             expires = datetime.now(UTC) + timedelta(hours=1)
@@ -390,7 +400,9 @@ def run_local_workflow_browser(
         assert len(before["workflow.runs"]) == len(before["workflow.stop_audit"]) == int(alignment)
         assert not before["workflow.intents"] and not before["ops.jobs"]
         acceptance = (
-            "comparisonAcceptance"
+            "retirementAcceptance"
+            if retirement
+            else "comparisonAcceptance"
             if comparison
             else "validationAcceptance"
             if validation
@@ -419,6 +431,7 @@ def run_local_workflow_browser(
                                 for g in versions[1:3]
                             ],
                             "runId": run_id,
+                            "unpinned": unpinned.model_dump(mode="json") if retirement else None,
                         },
                     }
                 ),
@@ -455,6 +468,15 @@ def run_local_workflow_browser(
                 )
         assert state() == before
     return data, graph, registered, child
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(
+    os.getenv("AUTOAXE_PHASE3_BROWSER") != "1", reason="explicit local browser opt-in"
+)
+def test_real_workflow_retirement_advisory_is_read_only_over_https(monkeypatch, tmp_path):
+    data, _, _, _ = run_local_workflow_browser(monkeypatch, tmp_path, retirement=True)
+    assert data == {"result": "Real browser retirement advisory remained read-only"}
 
 
 @pytest.mark.integration

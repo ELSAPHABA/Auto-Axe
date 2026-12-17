@@ -670,3 +670,8 @@
 - Prior native routed and actual signed predecessor builds had no compare after loading the version list. Added explicit comparison for two retained versions; each requested version and approval digest must match. No latest substitution or write path.
 - Candidate review found a display collision between dotted node IDs and flattened coordinate labels. Per-node layout comparison fixed it without changing stored data. Stale or denied requests show no prior output.
 - First real green attempt counted an unrelated shell dashboard snapshot GET. Isolated that GET from the exact Workflow GET assertion while retaining all non-GET rejection and database checks; same signed test passed. The NTFS preflight produced status 1 before one run, not classified as application or Windows-only failure. See [Session 131](../../.ai-context/phases/phase-03/2026-12-17-131.md).
+
+## TS-03-132 — Whole-Workflow retirement differs from version archive
+
+- Baseline showed the whole action enabled despite old pins and a free latest version. The bounded version list can omit the blocking version. Use the required complete server result; current nonarchived pin must match, missing/malformed/denied state is not eligible.
+- An advisory read does not reserve permission to mutate. Keep the original locked DELETE check and confirmation. A controlled conflict clears the prior result and reads status once; no auto-retry, raw error spill, or editor reset. See [Session 132](../../.ai-context/phases/phase-03/2026-12-17-132.md).

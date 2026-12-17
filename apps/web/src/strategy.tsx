@@ -1063,7 +1063,9 @@ export function WorkflowsPage() {
   const [result, setResult] = useState<EvaluationResult | null>(null);
   const [history, setHistory] = useState<EvaluationResult[]>([]);
   const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
+  const [working, setBusy] = useState(false);
+  const [retirementPending, setRetirementPending] = useState(false);
+  const busy = working || retirementPending;
   const receiptId = receipt?.event_id;
   const currentRunId = run?.run_id;
   const released = runLifecycle?.reservation_status === "released";
@@ -1146,6 +1148,7 @@ export function WorkflowsPage() {
     setMeasured(new Map());
     setDraft(next);
     setSaved(record);
+    setReferenceRevision((n) => n + 1);
     setRegisteredDraft(null);
     setDraftBase(record?.data.workflow_version ?? 0);
     setSelected(null);
@@ -1776,6 +1779,7 @@ export function WorkflowsPage() {
             onClick={() =>
               void act(async () => {
                 const expected = saved?.data.workflow_version ?? draftBase;
+                setReferenceRevision((n) => n + 1);
                 const record = await strategyRequest<GraphRecord>(
                   "/workflows/" + enc(draft.workflow_id),
                   "PUT",
@@ -1791,43 +1795,26 @@ export function WorkflowsPage() {
           >
             버전 저장
           </button>
-          <button
-            disabled={!saved || busy}
-            onClick={() =>
+        </div>
+        {saved && (
+          <WorkflowReferences
+            key={JSON.stringify([
+              saved.data.workflow_id,
+              saved.data.workflow_version,
+              saved.approval_hash,
+              referenceRevision,
+            ])}
+            workflowId={saved.data.workflow_id}
+            version={saved.data.workflow_version}
+            approvalHash={saved.approval_hash}
+            disabled={busy}
+            onRetirementPending={setRetirementPending}
+            onRetired={() =>
               void act(async () => {
-                if (
-                  !saved ||
-                  !window.confirm("Workflow를 보관 처리하시겠습니까?")
-                )
-                  return;
-                await strategyRequest(
-                  "/workflows/" +
-                    enc(saved.data.workflow_id) +
-                    "?expected_version=" +
-                    saved.data.workflow_version,
-                  "DELETE",
-                );
                 load(initialGraph(), null);
                 await list();
               })
             }
-          >
-            보관
-          </button>
-        </div>
-        {saved && (
-          <WorkflowReferences
-            key={
-              saved.data.workflow_id +
-              ":" +
-              saved.data.workflow_version +
-              ":" +
-              referenceRevision
-            }
-            workflowId={saved.data.workflow_id}
-            version={saved.data.workflow_version}
-            disabled={busy}
-            onChange={() => {}}
           />
         )}
         <ServerDrafts
@@ -2101,6 +2088,8 @@ export function WorkflowsPage() {
             onClick={() =>
               void act(async () => {
                 if (!saved || registeredDraft || runReadOnly) return;
+                // A reservation may already be pinned even if import fails.
+                setReferenceRevision((n) => n + 1);
                 const id = newId("run");
                 setRunId(id);
                 const value = await strategyRequest<RunState>(

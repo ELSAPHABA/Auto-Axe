@@ -1,6 +1,7 @@
-import { useEffect, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import {
   strategyRequest,
+  StrategyError,
   type ReferenceView,
   type ReservationPage,
   type Reservation,
@@ -10,42 +11,170 @@ import { VersionCompare } from "./strategy-version-compare";
 const enc = encodeURIComponent;
 const message = (e: unknown) => (e instanceof Error ? e.message : "요청 실패");
 
+const referenceUnavailable =
+  "참조 또는 보관 상태를 처리하지 못했습니다. 권한과 연결을 확인하고 다시 조회하세요.";
+
+function validVersions(value: unknown): value is ReferenceView["versions"] {
+  return (
+    Array.isArray(value) &&
+    value.length <= 100 &&
+    value.every(
+      (v) =>
+        v &&
+        typeof v === "object" &&
+        Number.isSafeInteger(v.version) &&
+        v.version > 0 &&
+        typeof v.latest === "boolean" &&
+        typeof v.archived === "boolean" &&
+        typeof v.blocked === "boolean" &&
+        typeof v.approval_hash === "string" &&
+        /^[0-9a-f]{64}$/.test(v.approval_hash),
+    ) &&
+    new Set(value.map((v) => v.version)).size === value.length
+  );
+}
+
+export function retirementStatus(
+  view: unknown,
+  version: number,
+  approvalHash: string,
+) {
+  if (
+    !view ||
+    typeof view !== "object" ||
+    !Object.hasOwn(view, "retirement_blocked") ||
+    !("retirement_blocked" in view) ||
+    typeof view.retirement_blocked !== "boolean" ||
+    !("versions" in view) ||
+    !validVersions(view.versions)
+  )
+    return "unknown";
+  const latest = view.versions.find((row) => row.latest);
+  if (
+    !latest ||
+    view.versions.some(
+      (row) => row !== latest && (row.latest || row.version > latest.version),
+    )
+  )
+    return "unknown";
+  if (latest.version !== version || latest.approval_hash !== approvalHash)
+    return "stale";
+  if (latest.archived) return "retired";
+  // Old pinned versions can be outside this bounded view.
+  return view.retirement_blocked ? "locked" : "clear";
+}
+
+const retirementMessage: Record<ReturnType<typeof retirementStatus>, string> = {
+  unknown:
+    "참조 및 버전을 조회한 후 전체 Workflow의 보관 가능 여부를 확인할 수 있습니다.",
+  stale:
+    "선택한 저장 버전과 최신 버전이 다릅니다. 미저장 편집을 정리한 뒤 최신 Workflow를 선택하세요.",
+  retired: "이 Workflow는 이미 보관되었습니다.",
+  locked:
+    "보관 잠금 · 해제되지 않은 실행 예약, 다른 Workflow 또는 열린 등록 초안에서 참조 중입니다. 참조 목록과 실행 예약 대사를 확인하세요.",
+  clear:
+    "보관 잠금 없음 · 최종 권한과 버전 및 참조 상태는 서버가 다시 확인합니다.",
+};
+
 export function WorkflowReferences({
   workflowId,
   version,
+  approvalHash,
   disabled,
-  onChange,
+  onRetired,
+  onRetirementPending,
 }: {
   workflowId: string;
   version: number;
+  approvalHash: string;
   disabled: boolean;
-  onChange: () => void;
+  onRetired: () => void;
+  onRetirementPending: (pending: boolean) => void;
 }) {
   const [view, setView] = useState<ReferenceView | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  useEffect(() => {
-    setView(null);
-    setError("");
-  }, [workflowId, version]);
+  const mounted = useRef(false);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const path = "/workflows/" + enc(workflowId);
   async function refresh() {
     setView(null);
-    setView(await strategyRequest<ReferenceView>(path + "/references"));
+    const next = await strategyRequest<ReferenceView>(path + "/references");
+    if (
+      !next ||
+      !validVersions(next.versions) ||
+      !Array.isArray(next.incoming) ||
+      !Array.isArray(next.outgoing) ||
+      (next.draft_incoming !== undefined && !Array.isArray(next.draft_incoming))
+    )
+      throw Error("invalid references");
+    if (mounted.current) setView(next);
   }
   async function act(fn: () => Promise<void>) {
     setBusy(true);
     setError("");
     try {
       await fn();
-    } catch (e) {
-      setView(null);
-      setError(message(e));
+    } catch {
+      if (mounted.current) {
+        setView(null);
+        setError(referenceUnavailable);
+      }
     } finally {
-      setBusy(false);
+      if (mounted.current) setBusy(false);
     }
   }
   const blocked = disabled || busy;
+  const status = retirementStatus(view, version, approvalHash);
+  const canRetire = !blocked && status === "clear";
+  function retire() {
+    if (
+      !canRetire ||
+      !window.confirm(
+        "Workflow를 보관 처리하시겠습니까? 보관에 성공하면 현재 미저장 편집이 닫힙니다.",
+      )
+    )
+      return;
+    void act(async () => {
+      onRetirementPending(true);
+      try {
+        try {
+          const response = await strategyRequest<unknown>(
+            path + "?expected_version=" + version,
+            "DELETE",
+          );
+          if (response !== undefined)
+            throw Error("invalid retirement response");
+        } catch (e) {
+          if (!mounted.current) return;
+          if (!(e instanceof StrategyError) || e.status !== 409) throw e;
+          try {
+            await refresh();
+          } catch {
+            if (mounted.current)
+              setError(
+                "보관하지 못했습니다. 서버 상태를 다시 조회할 수 없습니다.",
+              );
+            return;
+          }
+          if (mounted.current)
+            setError(
+              "보관하지 못했습니다. 다시 조회한 버전과 참조 상태를 확인하세요.",
+            );
+          return;
+        }
+        // A completed request for the previous editor must not reset the new one.
+        if (mounted.current) onRetired();
+      } finally {
+        onRetirementPending(false);
+      }
+    });
+  }
   return (
     <section className="strategy-stack" aria-label="Workflow 참조 및 버전">
       <h3>Workflow 참조 및 버전</h3>
@@ -53,6 +182,17 @@ export function WorkflowReferences({
         참조 및 버전 조회
       </button>
       {error && <p role="alert">{error}</p>}
+      <section className="strategy-stack" aria-label="Workflow 보관">
+        <h4>전체 Workflow 보관</h4>
+        <small role="status">
+          {busy
+            ? "보관 및 참조 상태를 처리 중입니다."
+            : retirementMessage[status]}
+        </small>
+        <button disabled={!canRetire} onClick={retire}>
+          보관
+        </button>
+      </section>
       {view && (
         <>
           <p>
@@ -91,7 +231,6 @@ export function WorkflowReferences({
                       path + "/versions/" + v.version,
                       "DELETE",
                     );
-                    onChange();
                     await refresh();
                   })
                 }

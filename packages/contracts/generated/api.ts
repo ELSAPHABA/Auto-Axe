@@ -4325,6 +4325,8 @@ export interface components {
             incoming: components["schemas"]["Reference"][];
             /** Outgoing */
             outgoing: components["schemas"]["Reference"][];
+            /** Retirement Blocked */
+            retirement_blocked: boolean;
             /** Truncated */
             truncated: boolean;
             /** Versions */
