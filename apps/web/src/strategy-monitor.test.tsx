@@ -14,6 +14,7 @@ import {
   ConditionOverview,
   GroupMonitor,
   RunLiveMonitor,
+  RunMonitor,
 } from "./strategy-monitor";
 
 afterEach(cleanup);
@@ -1410,4 +1411,100 @@ test("normal RunLiveMonitor explains only last-result retention of a uniquely pi
   rerender(<RunLiveMonitor runId="new-run" pinned={pinned} />);
   expect(notes()).toHaveLength(0);
   expect(fetch).not.toHaveBeenCalled();
+});
+
+test("run overview binds each evaluation timestamp to only that exact accepted REST row", async () => {
+  vi.stubGlobal("EventSource", undefined);
+  const snapshotAt = "2026-12-01T01:10:00Z";
+  const firstAt = "2026-12-01T01:02:01.123456Z";
+  const secondAt = "2026-11-30T20:02:03.654321-05:00";
+  const wire = [
+    ["same-name-a", "MANUAL", 1, firstAt, firstAt],
+    ["same-name-b", "STOPPED", 7, secondAt, secondAt],
+    [
+      "committed-state",
+      "COMMITTED_BLOCKED",
+      Number.MAX_SAFE_INTEGER,
+      firstAt,
+      firstAt,
+    ],
+    ["committed-no-state", "COMMITTED", 0, null, "none"],
+    ["no-eval", "MANUAL", 0, null, "none"],
+    ["with-null", "WAITING", 2, null, "unknown"],
+    ["wire-field-omitted", "RUNNING", 3, undefined, "unknown"],
+    ["malformed", "MONITORING", 5, "2026-02-30T01:02:03Z", "unknown"],
+    ["zone-less", "MANUAL", 2, "2026-12-01T01:02:03", "unknown"],
+    ["false-zero", "MANUAL", 0, firstAt, null],
+    ["missing-zero", "MANUAL", 0, undefined, null],
+    ["fraction", "MANUAL", 0.5, secondAt, null],
+    ["negative", "MANUAL", -1, secondAt, null],
+    ["unsafe", "MANUAL", Number.MAX_SAFE_INTEGER + 1, secondAt, null],
+    ["string", "MANUAL", "1", firstAt, null],
+  ] as const;
+  const data = wire.map(([run_id, status, evaluation_seq, evaluation_at]) => ({
+    run_id,
+    status,
+    evaluation_seq,
+    evaluation_at,
+    name: "Same definition",
+    workflow_id: "same-definition",
+    workflow_version: 1,
+    reset_epoch: 0,
+    pending_count: 0,
+    intent_count: 0,
+    next_due: snapshotAt,
+  }));
+  const fetch = vi.fn().mockResolvedValue({
+    ok: true,
+    json: async () => ({
+      mode: "DRY_RUN",
+      as_of: snapshotAt,
+      active_definitions: 1,
+      active_runs: 1,
+      clock_pool_healthy: false,
+      inbox_pool_healthy: false,
+      data,
+      next_cursor: null,
+    }),
+  });
+  vi.stubGlobal("fetch", fetch);
+
+  const select = vi.fn();
+  render(<RunMonitor onSelect={select} disabled={false} />);
+  const button = (id: string) =>
+    screen.getByRole("button", {
+      name: "Same definition v1 · " + id,
+    });
+  await screen.findByRole("button", {
+    name: "Same definition v1 · same-name-a",
+  });
+  for (const [id, , , , expected] of wire) {
+    const row = button(id).parentElement!;
+    const indicator = row.querySelector("time");
+    const text = within(row);
+    if (expected === "none") {
+      expect(text.getByText("실행 상태 평가 기록 없음")).toBeInTheDocument();
+      expect(indicator).toBeNull();
+    } else if (expected === "unknown") {
+      expect(
+        text.getByText("실행 상태 평가 시각 확인 불가"),
+      ).toBeInTheDocument();
+      expect(indicator).toBeNull();
+    } else if (expected === null) {
+      expect(text.queryByText(/실행 상태 평가/)).not.toBeInTheDocument();
+      expect(indicator).toBeNull();
+    } else {
+      expect(indicator).toHaveAttribute("datetime", expected);
+      expect(indicator).toHaveTextContent(expected);
+    }
+  }
+  expect(screen.getByText(/활성 집계 스냅샷 수신 기준/)).toHaveTextContent(
+    snapshotAt,
+  );
+  expect(select).not.toHaveBeenCalled();
+  fireEvent.click(button("same-name-a"));
+  expect(select).toHaveBeenCalledExactlyOnceWith(data[0]);
+  expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+    "/api/v1/strategy/dry-runs?after=&limit=20",
+  ]);
 });

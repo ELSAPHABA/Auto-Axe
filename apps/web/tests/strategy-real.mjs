@@ -72,6 +72,7 @@ try {
   if (retainedLatchAcceptance) {
     const { saved, runId, latchProof } = retainedLatchAcceptance;
     const base = origin + "/api/v1/strategy";
+    const overviewUrl = base + "/dry-runs-stream?after=&limit=20";
     const runPath = base + "/dry-runs/" + encodeURIComponent(runId);
     const streamUrl = runPath + "/stream";
     const detailUrl = runPath + "/detail";
@@ -93,9 +94,13 @@ try {
     });
     const cdp = await context.newCDPSession(page);
     const streamIds = new Set();
+    const overviewIds = new Set();
+    const overviewBeats = [];
     let frame;
+    let overview;
     cdp.on("Network.requestWillBeSent", ({ requestId, request }) => {
       if (request.url === streamUrl) streamIds.add(requestId);
+      if (request.url === overviewUrl) overviewIds.add(requestId);
     });
     cdp.on(
       "Network.eventSourceMessageReceived",
@@ -106,17 +111,94 @@ try {
           eventName === "workflow.snapshot"
         )
           frame = JSON.parse(data);
+        if (!overviewIds.has(requestId)) return;
+        if (!overview && eventName === "workflow.snapshot")
+          overview = { requestId, frame: JSON.parse(data) };
+        if (overview?.requestId === requestId && eventName === "heartbeat")
+          overviewBeats.push(JSON.parse(data));
       },
     );
     await cdp.send("Network.enable");
+    const overviewOpen = page.waitForResponse(overviewUrl);
     await page.goto(origin + "/workflows", { waitUntil: "domcontentloaded" });
     const open = page.getByRole("button", {
       name: saved.name + " v1 · " + runId,
       exact: true,
     });
     await expect(open).toBeVisible();
+    const listResponse = await overviewOpen;
+    expect(listResponse.status()).toBe(200);
+    expect(listResponse.headers()["content-type"]).toMatch(
+      /^text\/event-stream\b/,
+    );
+    expect(listResponse.headers()["cache-control"]).toBe("no-store");
+    await expect
+      .poll(() =>
+        overview?.frame?.data?.data?.some((row) => row.run_id === runId),
+      )
+      .toBe(true);
+    const acceptedOverview = overview.frame;
+    expect(acceptedOverview).toMatchObject({ mode: "DRY_RUN", sequence: 0 });
+    const evaluationAt = latchProof.state.evaluation_at;
+    const rowSource = acceptedOverview.data.data.find(
+      (entry) => entry.run_id === runId,
+    );
+    expect(rowSource).toMatchObject({
+      run_id: runId,
+      workflow_id: saved.workflow_id,
+      workflow_version: saved.workflow_version,
+      evaluation_seq: 2,
+      evaluation_at: evaluationAt,
+    });
+    expect(Number.isFinite(Date.parse(evaluationAt))).toBe(true);
+    expect(evaluationAt).not.toBe(acceptedOverview.as_of);
+    const row = open.locator("..");
+    await expect(row).toContainText("평가 #2");
+    await expect(row).toContainText("실행 상태 평가 시각");
+    const rowTime = row.locator("time");
+    async function checkRowTime() {
+      await expect(rowTime).toBeVisible();
+      await expect(rowTime).toHaveAttribute("datetime", evaluationAt);
+      await expect(rowTime).toHaveText(evaluationAt);
+    }
+    await checkRowTime();
+    const runList = page.locator("#run-monitor");
+    const overviewTime = runList
+      .getByText(/활성 집계 스냅샷 수신 기준/)
+      .locator("time");
+    await expect(overviewTime).toHaveAttribute(
+      "datetime",
+      acceptedOverview.as_of,
+    );
+    const contact = runList.getByText(/서버 확인 \d{4}-\d{2}-\d{2}T/);
+    await expect
+      .poll(async () => {
+        const shown = await contact.textContent();
+        return overviewBeats.some(
+          (beat) =>
+            beat.mode === "DRY_RUN" &&
+            beat.sequence === acceptedOverview.sequence &&
+            !Object.hasOwn(beat, "data") &&
+            Date.parse(beat.as_of) > Date.parse(acceptedOverview.as_of) &&
+            shown?.includes(beat.as_of),
+        );
+      })
+      .toBe(true);
+    await expect(overviewTime).toHaveAttribute(
+      "datetime",
+      acceptedOverview.as_of,
+    );
+    await checkRowTime();
+    await expect(
+      page.getByLabel("실시간 실행 상태", { exact: true }),
+    ).toHaveCount(0);
     await expect(page.getByText(/달성 후 유지/)).toHaveCount(0);
     expect(reads).toEqual([base + "/workflows"]);
+    expect(writes).toEqual([]);
+    previewStage(
+      "exact overview row time held during heartbeat before any detail read",
+    );
+
     const loading = page.waitForResponse(detailUrl);
     const streamOpen = page.waitForResponse(streamUrl);
     await open.click();

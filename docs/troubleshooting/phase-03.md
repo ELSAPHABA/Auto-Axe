@@ -752,3 +752,9 @@
 
 - §7.2 requires retained achievement to be distinguished from current input; previous synthetic node detail rendered only the wire raw/effective values and technical reason. Display the explanation only from exact active normal synthetic run+definition proof and its actual result of a `latch` node, with `reason=latched` and `effective=TRUE`. FALSE and UNKNOWN are distinct and no missing proof, epoch, hit count, parent result or clock can substitute.
 - Existing result rendering, validity, authority, expiry, clear-on-disconnect/stopped, committed view, history and engine behavior remain unchanged; display does not authorize execution or assert a real source is fresh. See [Session 145](../../.ai-context/phases/phase-03/2026-12-17-145.md).
+
+
+## TS-03-146 — Use only the exact run row's recorded evaluation timestamp
+
+- The owner-scoped overview already carries `workflow.runs.evaluation_seq` and `r.state.evaluation_at` from one matched run row. The old row displayed the sequence but omitted its recorded time. Use that row's safe positive sequence and qualified time; an actual zero with explicit null describes no ordinary recorded run evaluation, not absence of a committed history. Malformed/missing evidence has no fabricated timestamp.
+- Do not borrow overview/SSE heartbeat, other run, newest committed history, REST detail, next-due, source, or browser time. Preserve clicked identity and authorization/purge, cursor, statuses and network. A STOPPED row may still show existing recorded history, not active execution. See [Session 146](../../.ai-context/phases/phase-03/2026-12-17-146.md).

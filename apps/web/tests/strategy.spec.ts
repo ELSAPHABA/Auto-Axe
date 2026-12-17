@@ -4013,3 +4013,202 @@ test("synthetic Workflow detail explains only genuinely retained pinned latch re
     ].sort(),
   );
 });
+
+test("Workflow overview displays only each authorized run state's recorded evaluation time", async ({
+  page,
+}) => {
+  const snapshotAt = "2026-12-01T01:02:15Z";
+  const heartbeatAt = "2026-12-01T01:02:17Z";
+  const firstAt = "2026-12-01T01:02:01.123456Z";
+  const stoppedAt = "2026-11-30T20:02:03.654321-05:00";
+  const updatedAt = "2026-12-01T01:02:04.987654Z";
+  const cursor = "run-wrong-time";
+  const retired = {
+    run_id: "run-stopped",
+    status: "STOPPED",
+    evaluation_seq: 2,
+    evaluation_at: stoppedAt,
+  };
+  const first = {
+    run_id: "run-a",
+    status: "MANUAL",
+    evaluation_seq: 7,
+    evaluation_at: firstAt,
+  };
+  const rows = [
+    first,
+    retired,
+    {
+      run_id: "run-committed",
+      status: "COMMITTED",
+      evaluation_seq: 0,
+      evaluation_at: null,
+    },
+    {
+      run_id: "run-null-time",
+      status: "MANUAL",
+      evaluation_seq: 3,
+      evaluation_at: null,
+    },
+    {
+      run_id: cursor,
+      status: "WAITING",
+      evaluation_seq: 4,
+      evaluation_at: "2026-02-30T01:02:00Z",
+    },
+  ];
+  const overview = (
+    data: Array<Record<string, unknown>>,
+    next: string | null,
+  ) => ({
+    mode: "DRY_RUN",
+    active_definitions: 1,
+    active_runs: 1,
+    clock_pool_healthy: false,
+    inbox_pool_healthy: false,
+    data: data.map((row) => ({
+      name: "같은 Workflow",
+      workflow_id: "same-definition",
+      workflow_version: 1,
+      reset_epoch: 0,
+      pending_count: 0,
+      intent_count: 0,
+      // These are not evaluation evidence.
+      next_due: snapshotAt,
+      ...row,
+    })),
+    next_cursor: next,
+  });
+  const envelope = (
+    sequence: number,
+    as_of: string,
+    fields: Record<string, unknown> = {},
+  ) => ({ schema_version: 1, mode: "DRY_RUN", sequence, as_of, ...fields });
+  const list = "/dry-runs-stream?after=&limit=20";
+  const nextList = "/dry-runs-stream?after=" + cursor + "&limit=20";
+  const emit = await mockWorkflowFrames(page);
+  const requests: string[] = [];
+  await page.route("**/api/v1/auth/session", (route) =>
+    route.fulfill({ status: 401, json: {} }),
+  );
+  await page.route("**/api/v1/strategy/**", (route) => {
+    const request = route.request();
+    const url = new URL(request.url());
+    const path = url.pathname.replace("/api/v1/strategy", "");
+    requests.push(request.method() + " " + path + url.search);
+    if (request.method() === "GET" && path === "/workflows")
+      return route.fulfill({ json: { data: [], next_cursor: null } });
+    return route.fulfill({ status: 403, json: {} });
+  });
+  await page.goto("/workflows");
+  const monitor = page.locator("#run-monitor");
+  const row = (id: string) =>
+    monitor.locator(".strategy-toolbar").filter({
+      has: page.getByRole("button", {
+        name: "같은 Workflow v1 · " + id,
+        exact: true,
+      }),
+    });
+
+  await expect
+    .poll(() =>
+      emit(
+        list,
+        "workflow.snapshot",
+        envelope(0, snapshotAt, { data: overview(rows, cursor) }),
+      ),
+    )
+    .toBe(true);
+  await expect(row("run-a").getByText(/MANUAL · 평가 #7/)).toBeVisible();
+  await expect(row("run-a").getByText(/실행 상태 평가 시각/)).toBeVisible();
+  await expect(row("run-a").locator("time")).toHaveAttribute(
+    "datetime",
+    firstAt,
+  );
+  await expect(row("run-a").locator("time")).toHaveText(firstAt);
+  await expect(row("run-stopped").getByText(/STOPPED · 평가 #2/)).toBeVisible();
+  await expect(row("run-stopped").locator("time")).toHaveAttribute(
+    "datetime",
+    stoppedAt,
+  );
+  await expect(row("run-stopped").locator("time")).toHaveText(stoppedAt);
+  await expect(
+    row("run-committed").getByText("실행 상태 평가 기록 없음", { exact: true }),
+  ).toBeVisible();
+  await expect(row("run-committed").locator("time")).toHaveCount(0);
+  for (const id of ["run-null-time", cursor]) {
+    await expect(
+      row(id).getByText("실행 상태 평가 시각 확인 불가", { exact: true }),
+    ).toBeVisible();
+    await expect(row(id).locator("time")).toHaveCount(0);
+  }
+
+  expect(await emit(list, "heartbeat", envelope(0, heartbeatAt))).toBe(true);
+  await expect(
+    monitor.getByText("서버 확인 " + heartbeatAt, { exact: false }),
+  ).toBeVisible();
+  await expect(row("run-a").locator("time")).toHaveAttribute(
+    "datetime",
+    firstAt,
+  );
+  expect(
+    await emit(
+      list,
+      "workflow.delta",
+      envelope(1, heartbeatAt, {
+        base_sequence: 0,
+        data: overview(
+          [
+            { ...first, evaluation_seq: 8, evaluation_at: updatedAt },
+            ...rows.slice(1),
+          ],
+          cursor,
+        ),
+      }),
+    ),
+  ).toBe(true);
+  await expect(row("run-a").getByText(/MANUAL · 평가 #8/)).toBeVisible();
+  await expect(row("run-a").locator("time")).toHaveAttribute(
+    "datetime",
+    updatedAt,
+  );
+  await expect(row("run-stopped").locator("time")).toHaveAttribute(
+    "datetime",
+    stoppedAt,
+  );
+
+  await monitor
+    .getByRole("button", { name: "다음 실행 페이지", exact: true })
+    .click();
+  await expect(row("run-a")).toHaveCount(0);
+  expect(await emit(list, "heartbeat", envelope(1, heartbeatAt))).toBe(false);
+  await expect
+    .poll(() =>
+      emit(
+        nextList,
+        "workflow.snapshot",
+        envelope(0, heartbeatAt, {
+          data: overview(
+            [{ ...first, run_id: "run-next-page", evaluation_at: stoppedAt }],
+            null,
+          ),
+        }),
+      ),
+    )
+    .toBe(true);
+  await expect(row("run-next-page").locator("time")).toHaveAttribute(
+    "datetime",
+    stoppedAt,
+  );
+  await expect(row("run-a")).toHaveCount(0);
+
+  expect(
+    await emit(nextList, "resync", { reason: "authorization_changed" }),
+  ).toBe(true);
+  await expect(monitor.getByText(/연결 끊김 · 서버 확인 —/)).toBeVisible();
+  await expect(row("run-next-page")).toHaveCount(0);
+  await expect(monitor.locator("time")).toHaveCount(0);
+  expect(requests.sort()).toEqual(
+    ["GET /workflows", "GET /dry-runs?after=" + cursor + "&limit=20"].sort(),
+  );
+});

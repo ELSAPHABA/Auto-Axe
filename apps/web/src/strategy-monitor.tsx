@@ -5,6 +5,7 @@ import {
   type RunOverview,
   type RunSummary,
   type RunLiveView,
+  qualifiedServerTime,
   strategyRequest,
 } from "./strategy-api";
 import type { components } from "../../../packages/contracts/generated/api";
@@ -55,6 +56,22 @@ const overviewStamp = "활성 집계 스냅샷 수신 기준";
 
 function SnapshotTime({ at }: { at: string | null }) {
   return at === null ? "—" : <time dateTime={at}>{at}</time>;
+}
+
+function RunEvaluationTime({ row }: { row: RunSummary }) {
+  const { evaluation_seq: sequence, evaluation_at: recorded } = row;
+  if (!Number.isSafeInteger(sequence) || sequence < 0) return null;
+  if (sequence === 0)
+    return recorded === null ? <small>실행 상태 평가 기록 없음</small> : null;
+
+  const at = qualifiedServerTime(recorded);
+  return at === null ? (
+    <small>실행 상태 평가 시각 확인 불가</small>
+  ) : (
+    <small>
+      실행 상태 평가 시각 <SnapshotTime at={at} />
+    </small>
+  );
 }
 
 export function WorkflowCount() {
@@ -126,6 +143,7 @@ export function RunMonitor({
             {row.status} · 평가 #{row.evaluation_seq} · 주기 {row.reset_epoch} ·
             대기 {row.pending_count} · Intent {row.intent_count}
           </small>
+          <RunEvaluationTime row={row} />
         </div>
       ))}
       {data && !data.data.length && <small>표시할 실행 없음</small>}
