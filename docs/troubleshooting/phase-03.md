@@ -800,3 +800,8 @@
 - A generic indicator result value is not always the operand of its configured comparison: a change-percent trigger computes a baseline-relative value, crossings/reversals use history, and a repeat-ID shortcut can return a value with older truth. A plain evaluated level indicator directly compares the observed decimal to its exact configured threshold.
 - In ordinary synthetic run details, show only a direct evaluated level with exact saved pin, complete same-node evidence and a supported simple operator. Do not guess time, infer live/current price, show observation IDs, or recalculate engine truth. Unknown, unsupported and mismatched evidence has no numeric annotation.
 - Other lanes, saved data, transport, permissions and evaluation are unchanged. See [Session 153](../../.ai-context/phases/phase-03/2026-12-17-153.md).
+
+## TS-03-154 — Distinguish a saved Mode commit from its caller's completion
+
+- In the disposable PG17 test, confirm one real COMMIT returns, then a distinct runtime connection sees the exact persisted FIFO before test code hides completion at the caller boundary. This contrasts with S120 (no commit method) and S121 (method entered but no COMMIT sent). It does not simulate server or driver response loss on the network.
+- The identical missing-writer lookup does not re-consume the stored outcomes, and a healthy same-cut test retry creates one ordinary frame. This does not establish cross-database atomicity, Publisher acknowledgment, production automatic retries or operating acceptance. See [Session 154](../../.ai-context/phases/phase-03/2026-12-17-154.md).
