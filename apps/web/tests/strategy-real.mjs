@@ -33,6 +33,7 @@ const {
   activeOverviewAcceptance,
   manualEvaluationReplyAcceptance,
   groupQuantitativeAcceptance,
+  runSessionExpiryAcceptance,
 } = JSON.parse(readFileSync(0, "utf8"));
 if (!/^https:\/\/127\.0\.0\.1:\d+$/.test(origin))
   throw Error("fixture origin required");
@@ -49,6 +50,7 @@ function previewStage(label) {
     console.error("manual-evaluation-reply: " + label);
   if (groupQuantitativeAcceptance)
     console.error("group-quantitative: " + label);
+  if (runSessionExpiryAcceptance) console.error("run-session-expiry: " + label);
   if (clipboardShortcutAcceptance)
     console.error("clipboard-shortcuts: " + label);
 }
@@ -79,7 +81,253 @@ try {
       ? route.continue()
       : route.abort(),
   );
-  if (groupQuantitativeAcceptance) {
+  if (runSessionExpiryAcceptance) {
+    const { saved, runId, proof, fresh } = runSessionExpiryAcceptance;
+    const base =
+      origin + "/api/v1/strategy/dry-runs/" + encodeURIComponent(runId);
+    const streamUrl = base + "/stream";
+    const restUrl = base + "/live-view";
+    const detailUrl = base + "/detail";
+
+    async function openMonitor(targetContext, targetPage) {
+      const requests = [];
+      const writes = [];
+      targetPage.on("request", (r) => {
+        if (!r.url().startsWith(origin + "/api/")) return;
+        if (r.method() !== "GET") writes.push(r.method());
+        else if ([detailUrl, streamUrl, restUrl].includes(r.url()))
+          requests.push(r.url());
+      });
+      const cdp = await targetContext.newCDPSession(targetPage);
+      const streams = new Set();
+      const frames = [];
+      const ended = new Map();
+      cdp.on("Network.requestWillBeSent", ({ requestId, request }) => {
+        if (request.url === streamUrl) streams.add(requestId);
+      });
+      cdp.on(
+        "Network.eventSourceMessageReceived",
+        ({ requestId, eventName, data }) => {
+          if (!streams.has(requestId)) return;
+          const payload = JSON.parse(data);
+          frames.push({ requestId, eventName, payload });
+          if (eventName === "resync")
+            previewStage(
+              payload.reason === "authority_unavailable"
+                ? "CDP selected Run resync authority_unavailable"
+                : "CDP selected Run resync unexpected reason",
+            );
+        },
+      );
+      cdp.on("Network.loadingFinished", ({ requestId }) => {
+        if (streams.has(requestId)) {
+          ended.set(requestId, "finished");
+          previewStage("CDP selected Run stream finished");
+        }
+      });
+      cdp.on("Network.loadingFailed", ({ requestId, canceled, errorText }) => {
+        if (
+          streams.has(requestId) &&
+          (canceled || errorText === "net::ERR_ABORTED")
+        ) {
+          ended.set(requestId, "canceled");
+          previewStage("CDP selected Run stream canceled");
+        }
+      });
+      await cdp.send("Network.enable");
+      await targetPage.goto(origin + "/workflows", {
+        waitUntil: "domcontentloaded",
+      });
+      const row = targetPage.locator("#run-monitor").getByRole("button", {
+        name: saved.data.name + " v1 · " + runId,
+        exact: true,
+      });
+      const [detail, stream] = await Promise.all([
+        targetPage.waitForResponse(detailUrl),
+        targetPage.waitForResponse(streamUrl),
+        row.click(),
+      ]);
+      expect(detail.status()).toBe(200);
+      expect(await detail.json()).toMatchObject({
+        definition: saved,
+        state: proof.state,
+        latest: proof,
+      });
+      expect(stream.status()).toBe(200);
+      expect(stream.headers()["content-type"]).toMatch(/^text\/event-stream\b/);
+      expect(stream.headers()["cache-control"]).toBe("no-store");
+      const snapshot = () =>
+        frames.find((f) => f.eventName === "workflow.snapshot");
+      await expect.poll(() => Boolean(snapshot())).toBe(true);
+      const accepted = snapshot();
+      expect(accepted.payload).toMatchObject({
+        schema_version: 1,
+        mode: "DRY_RUN",
+        sequence: 0,
+        data: {
+          run_id: runId,
+          workflow_id: saved.data.workflow_id,
+          workflow_version: 1,
+          approval_hash: saved.approval_hash,
+          evaluation_seq: 1,
+          evaluation_at: proof.state.evaluation_at,
+          stopped: false,
+          committed_enrolled: false,
+        },
+      });
+      expect(
+        accepted.payload.data.nodes.find((n) => n.node_id === "switch").result,
+      ).toEqual(proof.nodes.switch);
+      const live = targetPage.getByLabel("실시간 실행 상태", { exact: true });
+      await expect(live.getByText(/서버 평가 순번 1 · v1/)).toBeVisible();
+      await expect(
+        live.getByText("switch · switch", { exact: true }),
+      ).toBeVisible();
+      await expect(
+        live.getByText(new RegExp(saved.approval_hash)),
+      ).toBeVisible();
+      await expect(live.locator("time")).toHaveAttribute(
+        "datetime",
+        accepted.payload.as_of,
+      );
+      return { live, accepted, frames, ended, streams, requests, writes };
+    }
+    const initial = await openMonitor(context, page);
+    const boot = initial.accepted.payload.as_of;
+    const originalStream = initial.accepted.requestId;
+    await expect
+      .poll(async () => {
+        const shown = await initial.live
+          .getByText(/SSE 연결 · 서버 확인/)
+          .textContent();
+        return initial.frames.some(
+          (f) =>
+            f.requestId === originalStream &&
+            f.eventName === "heartbeat" &&
+            f.payload.mode === "DRY_RUN" &&
+            f.payload.sequence === 0 &&
+            !Object.hasOwn(f.payload, "data") &&
+            Date.parse(f.payload.as_of) > Date.parse(boot) &&
+            shown?.includes(f.payload.as_of),
+        );
+      })
+      .toBe(true);
+    await expect(initial.live.locator("time")).toHaveAttribute(
+      "datetime",
+      boot,
+    );
+    expect(initial.requests).toEqual([detailUrl, streamUrl]);
+    previewStage("owner snapshot and later no-payload heartbeat visible");
+    const fallback = page.waitForResponse(restUrl);
+    console.error("AUTOAXE_S169_INITIAL_VIEW_VERIFIED");
+
+    const denied = await fallback;
+    previewStage("native run REST fallback status " + denied.status());
+    expect(denied.status()).toBe(401);
+    expect(denied.headers()["cache-control"]).toBe("no-store");
+    previewStage("native exact denied fallback status and no-store confirmed");
+    await expect
+      .poll(() =>
+        initial.frames.some(
+          (f) => f.requestId === originalStream && f.eventName === "resync",
+        ),
+      )
+      .toBe(true);
+    const terminal = initial.frames.filter(
+      (f) => f.requestId === originalStream && f.eventName === "resync",
+    );
+    expect(terminal.map((f) => f.payload)).toEqual([
+      { reason: "authority_unavailable" },
+    ]);
+    expect(initial.frames.at(-1)).toEqual(terminal[0]);
+    previewStage("exact terminal resync verified, checking native closure");
+    await expect.poll(() => initial.ended.has(originalStream)).toBe(true);
+    previewStage(
+      "native old stream terminal kind " + initial.ended.get(originalStream),
+    );
+    await expect(
+      initial.live.getByText("연결 끊김 · 서버 확인 —", { exact: true }),
+    ).toBeVisible();
+    await expect(
+      initial.live.getByText(
+        /서버 평가 순번|상태 스냅샷 수신 기준|평가 시각|switch · switch/,
+      ),
+    ).toHaveCount(0);
+    await expect(
+      initial.live.getByText(new RegExp(saved.approval_hash)),
+    ).toHaveCount(0);
+    await expect(
+      initial.live.locator(
+        "time, .strategy-metrics, [aria-label='연결 조건식 요약']",
+      ),
+    ).toHaveCount(0);
+    previewStage(
+      "real terminal resync closed the old stream and fallback denied",
+    );
+
+    previewStage(
+      "old monitor proof cleared; opening independent owner context",
+    );
+    const independent = await browser.newContext();
+    await independent.addCookies([
+      {
+        name: "__Host-autoaxe-sid",
+        value: fresh.sid,
+        url: origin,
+        secure: true,
+        httpOnly: true,
+      },
+      {
+        name: "__Host-autoaxe-csrf",
+        value: fresh.csrf,
+        url: origin,
+        secure: true,
+      },
+    ]);
+    const freshPage = await independent.newPage();
+    await freshPage.route("**/*", (route) =>
+      route
+        .request()
+        .url()
+        .startsWith(origin + "/")
+        ? route.continue()
+        : route.abort(),
+    );
+    try {
+      const reopened = await openMonitor(independent, freshPage);
+      previewStage(
+        "fresh owner received exact immutable Run snapshot at connection sequence zero",
+      );
+      expect(Date.parse(reopened.accepted.payload.as_of)).toBeGreaterThan(
+        Date.parse(boot),
+      );
+      expect(reopened.requests).toEqual([detailUrl, streamUrl]);
+      expect(reopened.streams.size).toBe(1);
+      expect(reopened.writes).toEqual([]);
+      await expect(
+        initial.live.getByText("연결 끊김 · 서버 확인 —", { exact: true }),
+      ).toBeVisible();
+      expect(initial.requests).toEqual([detailUrl, streamUrl, restUrl]);
+      expect(initial.streams.size).toBe(1);
+      expect(initial.writes).toEqual([]);
+      console.log(
+        JSON.stringify({
+          result:
+            "Exact run monitor expired and fresh owner reopened the immutable run",
+          oldConnection: initial.ended.get(originalStream),
+        }),
+      );
+    } catch (error) {
+      previewStage(
+        "fresh-owner assertion or operation failed before cleanup: " +
+          (error instanceof Error ? error.name : "unknown"),
+      );
+      throw error;
+    } finally {
+      previewStage("closing independent native context");
+      await independent.close();
+    }
+  } else if (groupQuantitativeAcceptance) {
     const { record, body, policyChecksum } = groupQuantitativeAcceptance;
     const strategy = origin + "/api/v1/strategy";
     const groupsUrl = strategy + "/groups";
@@ -4083,6 +4331,14 @@ try {
       "Real browser HTTPS/BFF/PG group and workflow roundtrip passed",
     );
   }
+} catch (error) {
+  if (runSessionExpiryAcceptance)
+    previewStage(
+      "assertion or operation failed before browser cleanup: " +
+        (error instanceof Error ? error.name : "unknown"),
+    );
+  throw error;
 } finally {
+  if (runSessionExpiryAcceptance) previewStage("closing native browser");
   await browser.close();
 }

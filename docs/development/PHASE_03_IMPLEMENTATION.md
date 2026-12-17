@@ -325,3 +325,7 @@ Real PG17 condition-only fixture 2 pinned graphs × 5 ordinary cuts retains fals
 ### Session 168 — P3.1/P3.7: quantitative authenticated Group preview and strict UNKNOWN
 
 Exact signed Chromium → HTTPS → disposable PG17 confirmed the existing synthetic Group page's five-member arithmetic and strict-missing transition: mean 1%, weighted 1.2%, breadth 60/20/20, actual per-member timestamps; after removing the weight-two member, coverage 80% and weight coverage 60%, aggregate UNKNOWN and no retained breadth bar, with valid individual evidence retained. Test-only; not a committed provider/cross-database aggregation, all-member management table or hosted default browser claim. [Session 168](../../.ai-context/phases/phase-03/2026-12-18-168.md).
+
+### Session 169 — P3.7/P3.8: targeted live Workflow monitor session expiry and recovery
+
+Genuine signed browser against local HTTPS/PG17 covers exact saved run snapshot/heartbeat, expiration of one disposable session only, terminal reauthorization resync, scoped live panel clearing and an independent valid same-owner context re-opening the pinned run with a fresh full snapshot. Separately accepted editor details are not the real-time view. No runtime change, operating authentication, all-proxy or all-transport claim. [Session 169](../../.ai-context/phases/phase-03/2026-12-18-169.md).

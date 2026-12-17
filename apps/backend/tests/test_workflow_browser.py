@@ -10,6 +10,7 @@ import subprocess
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from ipaddress import ip_address
@@ -55,6 +56,7 @@ from autoaxe.infrastructure import workflow_store as store
 from autoaxe.infrastructure.db_bootstrap import provision
 from autoaxe.infrastructure.market_store import ingest, set_permission
 from autoaxe.infrastructure.sessions import create_session
+from autoaxe.infrastructure.sessions import digest as session_digest
 from autoaxe.infrastructure.workflow_mixed_preview import MixedPreviewInput, PinnedPolicy
 
 
@@ -265,10 +267,94 @@ def child_browser_progress(enabled):
                     "active-overview: ",
                     "manual-evaluation-reply: ",
                     "group-quantitative: ",
+                    "run-session-expiry: ",
                 )
             )
         ]
         pytest.fail(f"Chromium timed out after {exc.timeout}s; progress: {labels}")
+
+
+def expire_run_fixture_session(app, old_sid, new_sid):
+    old, new = session_digest(old_sid), session_digest(new_sid)
+    assert old != new
+    with psycopg.connect(app, connect_timeout=3) as conn:
+
+        def authority_metadata(key):
+            return conn.execute(
+                "SELECT s.subject_ref,s.auth_version,s.revoked_at,s.last_seen_at,"
+                "s.absolute_expires_at,g.auth_version,g.revoked_at,"
+                "s.idle_expires_at>clock_timestamp(),s.absolute_expires_at>clock_timestamp() "
+                "FROM identity.web_sessions s JOIN identity.user_grants g USING(subject_ref) "
+                "WHERE s.session_hash=%s AND s.subject_ref=%s FOR UPDATE OF s",
+                (key, OWNER),
+            ).fetchone()
+
+        before = authority_metadata(old)
+        fresh = authority_metadata(new)
+        assert before is not None and fresh is not None
+        assert before[0] == fresh[0] == OWNER
+        assert before[1] == fresh[1] == before[5] == fresh[5]
+        assert before[2] is before[6] is fresh[2] is fresh[6] is None
+        assert before[-2:] == fresh[-2:] == (True, True)
+        updated = conn.execute(
+            "UPDATE identity.web_sessions "
+            "SET idle_expires_at=clock_timestamp()-interval '1 second' "
+            "WHERE session_hash=%s AND subject_ref=%s AND revoked_at IS NULL",
+            (old, OWNER),
+        )
+        assert updated.rowcount == 1
+        assert authority_metadata(old) == (*before[:-2], False, True)
+        assert authority_metadata(new) == fresh
+
+
+def run_session_expiry_browser(web, tmp_path, app, payload):
+    """A safe stderr marker gates exactly one update in this disposable fixture."""
+    stderr = tmp_path / "run-session-expiry.stderr"
+    finished = threading.Event()
+    progress = []
+
+    def expire_on_ready():
+        while not finished.is_set():
+            seen = stderr.read_text(encoding="utf-8", errors="replace").splitlines()
+            if "AUTOAXE_S169_INITIAL_VIEW_VERIFIED" in seen:
+                progress.append("run-session-expiry: fixture received browser readiness")
+                expire_run_fixture_session(
+                    app, payload["sid"], payload["runSessionExpiryAcceptance"]["fresh"]["sid"]
+                )
+                progress.append("run-session-expiry: exact idle-only App row update committed")
+                return True
+            # Pace checking the explicit marker, without using elapsed time
+            # as evidence of either browser readiness or session expiry.
+            finished.wait(0.025)
+        return False
+
+    with ThreadPoolExecutor(max_workers=1) as worker, stderr.open("w", encoding="utf-8") as errors:
+        expiry = worker.submit(expire_on_ready)
+        try:
+            child = subprocess.run(
+                ["node", "tests/strategy-real.mjs"],
+                cwd=web,
+                input=json.dumps(payload),
+                stdout=subprocess.PIPE,
+                stderr=errors,
+                encoding="utf-8",
+                errors="replace",
+                timeout=45,  # The existing signed local Workflow test budget.
+                check=False,
+            )
+        except subprocess.TimeoutExpired as exc:
+            finished.set()
+            expiry.result()
+            exc.stderr = stderr.read_text(encoding="utf-8", errors="replace") + "\n".join(progress)
+            raise
+        finally:
+            finished.set()
+        expired = expiry.result()
+    assert child.returncode == 0, (
+        stderr.read_text(encoding="utf-8", errors="replace") + "\n".join(progress)
+    )[:4000]
+    assert expired, "browser never proved the original authorized snapshot and heartbeat"
+    return json.loads(child.stdout)
 
 
 def run_local_workflow_browser(
@@ -287,7 +373,9 @@ def run_local_workflow_browser(
     clipboard_shortcuts=False,
     retained_latch=False,
     active_overview=False,
+    session_expiry=False,
 ):
+    assert not session_expiry or branch_edges
     root = Path(__file__).resolve().parents[3]
     web = root / "apps/web"
     monkeypatch.setenv("AUTOAXE_DISPOSABLE_DB", "true")
@@ -505,6 +593,8 @@ def run_local_workflow_browser(
             assert draft.revision == 1 and not draft.execution_allowed
             expires = datetime.now(UTC) + timedelta(hours=1)
             sid, csrf = create_session(c, OWNER, ISSUER, expires)
+            if session_expiry:
+                fresh_sid, fresh_csrf = create_session(c, OWNER, ISSUER, expires)
             if active_overview:
                 overview_other, _ = create_session(c, OTHER, ISSUER, expires)
             if validation or comparison or child_preview:
@@ -741,6 +831,30 @@ def run_local_workflow_browser(
                 or active_overview
             ),
         ):
+            if session_expiry:
+                assert run_id is not None and branch_proof is not None
+                result = run_session_expiry_browser(
+                    web,
+                    tmp_path,
+                    app,
+                    {
+                        "origin": origin,
+                        "spki": spki,
+                        "sid": sid,
+                        "csrf": csrf,
+                        "runSessionExpiryAcceptance": {
+                            "saved": {
+                                "data": graph.model_dump(mode="json"),
+                                "approval_hash": graph.approval_hash(),
+                            },
+                            "runId": run_id,
+                            "proof": branch_proof,
+                            "fresh": {"sid": fresh_sid, "csrf": fresh_csrf},
+                        },
+                    },
+                )
+                assert state() == before
+                return result, graph, registered, child
             if active_overview:
                 path = "/api/v1/strategy/dry-runs"
                 with TestClient(create_app(), base_url=origin) as client:
@@ -895,6 +1009,18 @@ def test_real_active_overview_filters_owner_rows_before_pagination(monkeypatch, 
 def test_real_retained_latch_monitor_remains_read_only_over_https(monkeypatch, tmp_path):
     data, _, _, _ = run_local_workflow_browser(monkeypatch, tmp_path, retained_latch=True)
     assert data == {"result": "Real browser retained latch evidence remained read-only"}
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(
+    os.getenv("AUTOAXE_PHASE3_BROWSER") != "1", reason="explicit local browser opt-in"
+)
+def test_real_run_live_view_purges_expired_owner_over_https(monkeypatch, tmp_path):
+    data, _, _, _ = run_local_workflow_browser(
+        monkeypatch, tmp_path, branch_edges=True, session_expiry=True
+    )
+    assert data["result"] == "Exact run monitor expired and fresh owner reopened the immutable run"
+    assert data["oldConnection"] in {"finished", "canceled"}
 
 
 @pytest.mark.integration

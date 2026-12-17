@@ -871,3 +871,8 @@
 
 - In the synthetic Group preview, below the pinned strict requirements is `strict_coverage`; aggregate nulls mean UNKNOWN, never numeric zero. The bar is hidden, while observed/total coverage, weight coverage, exclusion and the valid member rows/source times still describe the current request. Do not confuse a missing aggregate with zero daily return or invalidate otherwise valid individual data.
 - Signed coverage covers the exact authored fixture path and same approved v1 Group, not actual price provider mapping, production rights or delayed-response behavior. See [Session 168](../../.ai-context/phases/phase-03/2026-12-18-168.md).
+
+## TS-03-169 — An expired targeted monitor session needs a new authorized view
+
+- The live Workflow detail stream rechecks its session independently of the previously accepted editor detail. If the session is no longer valid it may emit a data-free authorization resync, close the old live source and clear its state/contact timestamps. Check the live panel separately from cached editor history or definitions. An expired session is not evidence that the original stored run or evaluation was removed.
+- Reopen the exact run in a new valid context to get a complete fresh snapshot. A terminal authorization denial is not an automatic retry or permission to connect a different owner. This fixture does not test external proxy soak, network timing, or immediate interruption of an already in-progress authorization read. See [Session 169](../../.ai-context/phases/phase-03/2026-12-18-169.md).
