@@ -2076,7 +2076,19 @@ async function checkReleasedHistory(
             workflow_version: 1,
             approval_hash: childApproval,
             reset_epoch: 0,
-            nodes: { result: outcome },
+            nodes:
+              mixed && ref.ordinal === 4
+                ? {
+                    held: { ...outcome, effective: "TRUE", hits: 2 },
+                    unresolved: {
+                      ...outcome,
+                      raw: "TRUE",
+                      effective: "UNKNOWN",
+                      hits: 9,
+                    },
+                    result: outcome,
+                  }
+                : { result: outcome },
             edges: [],
           },
         ].slice(0, nested && ref.reason === "ready" ? 2 : 1),
@@ -2129,6 +2141,22 @@ async function checkReleasedHistory(
     name: label + " 평가 목록 조회",
   });
   await expect(list).toBeVisible();
+  const latestReads = mixed
+    ? [{ method: "GET", path: history + "/original-6" }]
+    : [];
+  if (mixed) {
+    await monitor
+      .getByRole("button", { name: "원본 검증 및 상세 조건 조회" })
+      .click();
+    const child = monitor.getByText("due-child · " + childId + " v1", {
+      exact: true,
+    });
+    await child.click();
+    await expect(
+      monitor.getByRole("group", { name: "직접 호출 감사 노드 집계" }),
+    ).toHaveCount(0);
+    expect(reads()).toEqual(latestReads);
+  }
   await list.click();
   const select = monitor.getByLabel("과거 " + label + " 평가", {
     exact: true,
@@ -2140,7 +2168,10 @@ async function checkReleasedHistory(
     name: "과거 평가 경로 감사",
   });
   await expect(select).toHaveValue("");
-  const expected = [{ method: "GET", path: history + "?limit=10" }];
+  const expected = [
+    ...latestReads,
+    { method: "GET", path: history + "?limit=10" },
+  ];
   for (const ordinal of [4, 5, 6]) {
     await select.selectOption(String(ordinal));
     await expect(audit).toHaveCount(0);
@@ -2175,6 +2206,19 @@ async function checkReleasedHistory(
       ).toBeVisible();
     }
     await expect(audit.getByText(/ v2/)).toHaveCount(0);
+    const directCount = audit.getByRole("group", {
+      name: "직접 호출 감사 노드 집계",
+      exact: true,
+    });
+    if (mixed && ordinal !== 5) {
+      await expect(directCount).toHaveText(
+        ordinal === 4
+          ? "유효 TRUE 1 / 감사 노드 3"
+          : "유효 TRUE 0 / 감사 노드 1",
+      );
+    } else {
+      await expect(directCount).toHaveCount(0);
+    }
     const blocked = monitor.getByText(
       /갱신 차단 · unsupported_group_transport/,
     );

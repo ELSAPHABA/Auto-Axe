@@ -698,6 +698,24 @@ function GroupHistory({
   const label = laneLabel(lane);
   const history = useHistorySelection(listPage, readExact);
   const { status, result, selected } = history;
+  // The exact read also checks the verified root and direct child pins.
+  // Merely opening latest, a Clock frame, or reading an unbound audit is not this summary.
+  const countDirectAuditNodes = !!(
+    lane === "mixed" &&
+    pinned &&
+    selected &&
+    result &&
+    result.mode === "committed_mixed_condition_sequence" &&
+    selected.reason === "ready" &&
+    result.reason === selected.reason &&
+    result.run_id === runId &&
+    result.request_id === selected.request_id &&
+    result.ordinal === selected.ordinal &&
+    result.frame_hash === selected.frame_hash &&
+    result.as_of === selected.as_of &&
+    typeof result.result_hash === "string" &&
+    /^[a-f0-9]{64}$/.test(result.result_hash)
+  );
 
   async function listPage(before?: number) {
     const data = await strategyRequest<HistoryPage>(
@@ -818,7 +836,10 @@ function GroupHistory({
               </div>
             ))}
           </div>
-          <PathAudit paths={result.paths} />
+          <PathAudit
+            paths={result.paths}
+            countDirectAuditNodes={countDirectAuditNodes}
+          />
           {"action_decisions" in result &&
             result.action_decisions &&
             result.action_decisions.length > 0 && (

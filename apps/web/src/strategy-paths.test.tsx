@@ -1,9 +1,10 @@
 import "@testing-library/jest-dom/vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, test } from "vitest";
 import type { components } from "../../../packages/contracts/generated/api";
 import type { Graph, GraphEdge } from "./strategy-api";
 import {
+  directAuditNodeTotals,
   edgeStatus,
   PathAudit,
   sameDefinition,
@@ -106,4 +107,85 @@ test("edge presentation distinguishes selected, skipped and unevaluated paths", 
     sameDefinition(graph, { ...graph, presentation: { yes: { x: 1, y: 2 } } }),
   ).toBe(true);
   expect(sameDefinition(graph, { ...graph, edges: [] })).toBe(false);
+});
+
+test("direct audit totals use every recorded state and only effective TRUE, without guessing kinds", () => {
+  const entry: Invocation = {
+    path: ["nested.call"],
+    workflow_id: "archived-child",
+    workflow_version: 1,
+    approval_hash: hash,
+    reset_epoch: 2,
+    nodes: {
+      held: { ...result("TRUE"), raw: "FALSE", hits: 8 },
+      off: { ...result("FALSE"), raw: "TRUE", hits: 21 },
+      missing: result("UNKNOWN"),
+      skipped: result("SKIPPED"),
+      unreached: result("UNEVALUATED"),
+    },
+    edges: [],
+  };
+  expect(directAuditNodeTotals(entry)).toEqual({ trueCount: 1, nodeCount: 5 });
+  expect(
+    directAuditNodeTotals({ ...entry, nodes: { off: entry.nodes.off! } }),
+  ).toEqual({ trueCount: 0, nodeCount: 1 });
+  for (const candidate of [
+    { ...entry, path: [] },
+    { ...entry, path: ["parent", "child"] },
+    { ...entry, path: ["bad caller"] },
+    { ...entry, nodes: {} },
+    { ...entry, nodes: [result("TRUE")] },
+    {
+      ...entry,
+      nodes: { invalid: { ...result("TRUE"), effective: "CORRUPT" } },
+    },
+    { ...entry, nodes: { invalid: { ...result("TRUE"), value: "7" } } },
+    {
+      ...entry,
+      nodes: Object.fromEntries(
+        Array.from({ length: 101 }, (_, i) => ["node-" + i, result("TRUE")]),
+      ),
+    },
+  ])
+    expect(directAuditNodeTotals(candidate as Invocation)).toBeNull();
+});
+
+test("path summaries are opt-in, exclude deeper/root and require an own direct caller row", () => {
+  const root: Invocation = {
+    path: [],
+    workflow_id: "parent",
+    workflow_version: 1,
+    approval_hash: hash,
+    reset_epoch: 1,
+    nodes: { direct: result("TRUE") },
+    edges: [],
+  };
+  const direct: Invocation = {
+    ...root,
+    path: ["direct"],
+    workflow_id: "child",
+    nodes: { grand: result("FALSE") },
+  };
+  const grand: Invocation = {
+    ...root,
+    path: ["direct", "grand"],
+    workflow_id: "grandchild",
+    nodes: { out: result("TRUE") },
+  };
+  const unbound: Invocation = { ...direct, path: ["constructor"] };
+  const paths = [root, direct, grand, unbound];
+  const group = () =>
+    screen.queryByRole("group", { name: "직접 호출 감사 노드 집계" });
+  const { rerender } = render(<PathAudit paths={paths} />);
+  fireEvent.click(screen.getByText("direct · child v1", { exact: true }));
+  expect(group()).toBeNull();
+  rerender(<PathAudit paths={paths} countDirectAuditNodes />);
+  expect(group()).toHaveTextContent("유효 TRUE 0 / 감사 노드 1");
+  fireEvent.click(
+    screen.getByText("direct / grand · grandchild v1", { exact: true }),
+  );
+  fireEvent.click(screen.getByText("constructor · child v1", { exact: true }));
+  expect(
+    screen.getAllByRole("group", { name: "직접 호출 감사 노드 집계" }),
+  ).toHaveLength(1);
 });

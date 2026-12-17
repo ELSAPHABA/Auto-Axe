@@ -13,6 +13,7 @@ const {
   groupRun,
   mixedRun,
   archivedMixed,
+  mixedDirectAuditCounts,
   archivedGroup,
   archivedIngress,
   statefulEditor,
@@ -1517,6 +1518,9 @@ try {
     });
     await expect(select).toHaveValue("");
     const paths = monitor.getByRole("region", { name: "과거 평가 경로 감사" });
+    const countLabel = { name: "직접 호출 감사 노드 집계", exact: true };
+    const counts = monitor.getByRole("group", countLabel);
+    await expect(counts).toHaveCount(0);
     for (const original of originals) {
       const { ordinal, request_id, frame_hash, reason, as_of, frame_kind } =
         original;
@@ -1539,6 +1543,7 @@ try {
       });
       await select.selectOption(String(ordinal));
       await expect(paths).toHaveCount(0);
+      await expect(counts).toHaveCount(0);
       expect(reads).toEqual(expected);
       const auditPath =
         history + "/" + (ingress ? ordinal : encodeURIComponent(request_id));
@@ -1550,6 +1555,8 @@ try {
         monitor.getByText("선택한 평가 #" + ordinal + " · " + kind),
       ).toBeVisible();
       await expect(paths.locator("summary")).toHaveCount(original.paths.length);
+      const wanted = mixed ? mixedDirectAuditCounts[String(ordinal)] : [];
+      expect(wanted).toHaveLength(mixed && reason === "ready" ? 1 : 0);
       for (const invocation of original.paths) {
         const title =
           (invocation.path.length
@@ -1573,7 +1580,19 @@ try {
               { exact: true },
             ),
         ).toBeVisible();
+        const direct = summary
+          .locator("xpath=..")
+          .getByRole("group", countLabel);
+        const count = wanted.find(
+          (row) => JSON.stringify(row.path) === JSON.stringify(invocation.path),
+        );
+        if (count)
+          await expect(direct).toHaveText(
+            "유효 TRUE " + count.true + " / 감사 노드 " + count.total,
+          );
+        else await expect(direct).toHaveCount(0);
       }
+      await expect(counts).toHaveCount(wanted.length);
       if (mixed && reason === "clock") {
         await expect(
           monitor.getByText(/mixed_clock_child_transition/).first(),

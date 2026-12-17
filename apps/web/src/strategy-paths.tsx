@@ -3,6 +3,7 @@ import type { Graph, GraphEdge } from "./strategy-api";
 
 type Invocation = components["schemas"]["InvocationAudit"];
 type Result = components["schemas"]["NodeResult"];
+const truth = ["TRUE", "FALSE", "UNKNOWN", "SKIPPED", "UNEVALUATED"];
 
 // Display the last evaluated fixture graph only, never an edited definition.
 export function sameDefinition(a: Graph, b: Graph): boolean {
@@ -75,7 +76,6 @@ export function validPaths(
   if (!Array.isArray(paths) || paths.length === 0 || paths.length > 301)
     return false;
   const seen = new Map<string, Invocation>();
-  const truth = ["TRUE", "FALSE", "UNKNOWN", "SKIPPED", "UNEVALUATED"];
   for (const p of paths) {
     if (
       !p ||
@@ -138,56 +138,114 @@ export function validPaths(
   );
 }
 
-export function PathAudit({ paths }: { paths?: Invocation[] }) {
+/** Counts the audit rows, not guessed condition kinds or the caller's hits. */
+export function directAuditNodeTotals(entry: Invocation): {
+  trueCount: number;
+  nodeCount: number;
+} | null {
+  if (
+    !Array.isArray(entry.path) ||
+    entry.path.length !== 1 ||
+    !/^[A-Za-z0-9_.:-]{1,128}$/.test(entry.path[0] ?? "") ||
+    !entry.nodes ||
+    typeof entry.nodes !== "object" ||
+    Array.isArray(entry.nodes)
+  )
+    return null;
+  const rows = Object.entries(entry.nodes);
+  if (
+    rows.length < 1 ||
+    rows.length > 100 ||
+    rows.some(
+      ([id, node]) =>
+        !/^[A-Za-z0-9_.:-]{1,128}$/.test(id) ||
+        !node ||
+        node.value != null ||
+        !truth.includes(node.raw) ||
+        !truth.includes(node.effective),
+    )
+  )
+    return null;
+  return {
+    trueCount: rows.filter(([, node]) => node.effective === "TRUE").length,
+    nodeCount: rows.length,
+  };
+}
+
+export function PathAudit({
+  paths,
+  countDirectAuditNodes = false,
+}: {
+  paths?: Invocation[];
+  countDirectAuditNodes?: boolean;
+}) {
   if (!paths?.length) return null;
+  const root = paths[0]?.path.length === 0 ? paths[0] : undefined;
   return (
     <section className="strategy-stack" aria-label="과거 평가 경로 감사">
       <h4>과거 평가 경로 감사</h4>
       <small>당시 입력 경로 · 실행 허가 아님</small>
-      {paths.map((p) => (
-        <details key={JSON.stringify(p.path)} open={p.path.length === 0}>
-          <summary>
-            {p.path.length ? p.path.join(" / ") : "최상위 Workflow"} ·{" "}
-            {p.workflow_id} v{p.workflow_version}
-          </summary>
-          <small>
-            리셋 주기 {p.reset_epoch} · {p.approval_hash}
-          </small>
-          {p.path.length > 0 && (
-            <div className="strategy-metrics">
-              {Object.entries(p.nodes).map(([id, n]) => (
-                <div key={id}>
-                  <small>{id}</small>
+      {paths.map((p) => {
+        const totals =
+          countDirectAuditNodes &&
+          root?.nodes &&
+          Object.hasOwn(root.nodes, p.path[0] ?? "")
+            ? directAuditNodeTotals(p)
+            : null;
+        return (
+          <details key={JSON.stringify(p.path)} open={p.path.length === 0}>
+            <summary>
+              {p.path.length ? p.path.join(" / ") : "최상위 Workflow"} ·{" "}
+              {p.workflow_id} v{p.workflow_version}
+            </summary>
+            <small>
+              리셋 주기 {p.reset_epoch} · {p.approval_hash}
+            </small>
+            {totals && (
+              <div
+                role="group"
+                aria-label="직접 호출 감사 노드 집계"
+                title="당시 직접 호출에 기록된 노드 결과의 집계이며, 조건 종류별 집계나 실행 허가가 아닙니다."
+              >
+                유효 TRUE {totals.trueCount} / 감사 노드 {totals.nodeCount}
+              </div>
+            )}
+            {p.path.length > 0 && (
+              <div className="strategy-metrics">
+                {Object.entries(p.nodes).map(([id, n]) => (
+                  <div key={id}>
+                    <small>{id}</small>
+                    <strong>
+                      {n.raw} / {n.effective}
+                    </strong>
+                    <span>
+                      {n.reason} · hit {n.hits}
+                      {n.selected_port ? " · 선택 " + n.selected_port : ""}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+            <div className="strategy-stack">
+              {p.edges.map((e) => (
+                <div key={e.edge_id} className={"workflow-path-" + e.status}>
                   <strong>
-                    {n.raw} / {n.effective}
-                  </strong>
-                  <span>
-                    {n.reason} · hit {n.hits}
-                    {n.selected_port ? " · 선택 " + n.selected_port : ""}
-                  </span>
+                    {e.status === "evaluated"
+                      ? "평가 경로"
+                      : e.status === "skipped"
+                        ? "미선택 경로"
+                        : "미평가 경로"}
+                  </strong>{" "}
+                  <small>
+                    {e.source_node_id}:{e.source_port} → {e.target_node_id}:
+                    {e.target_port}
+                  </small>
                 </div>
               ))}
             </div>
-          )}
-          <div className="strategy-stack">
-            {p.edges.map((e) => (
-              <div key={e.edge_id} className={"workflow-path-" + e.status}>
-                <strong>
-                  {e.status === "evaluated"
-                    ? "평가 경로"
-                    : e.status === "skipped"
-                      ? "미선택 경로"
-                      : "미평가 경로"}
-                </strong>{" "}
-                <small>
-                  {e.source_node_id}:{e.source_port} → {e.target_node_id}:
-                  {e.target_port}
-                </small>
-              </div>
-            ))}
-          </div>
-        </details>
-      ))}
+          </details>
+        );
+      })}
     </section>
   );
 }

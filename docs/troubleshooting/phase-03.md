@@ -695,3 +695,8 @@
 
 - Previously the exact read already showed the child name in the inspector but not the canvas card. The extra line appears only from the explicit validated result, bound to the current parent and selected applied node, not the latest catalogue.
 - On new read pending, denial or mismatch, selection/re-entry/repin clears the name to ID/version. No export/storage/approval change or new request. Scope no execution counts. See [Session 136](../../.ai-context/phases/phase-03/2026-12-17-136.md).
+
+## TS-03-137 — Historical direct-child audited node results, not satisfied business conditions
+
+- Exact Mixed path audit contains pinned invocation identity and NodeResults without node kinds. A TRUE record may be a logic/terminal node; do not describe the tally as a condition-only count or use parent `hits`/current child state as a substitute.
+- Show only a nonempty direct invocation after explicitly selecting ready historical Mixed metadata and verifying its exact replay and pins. Count effective TRUE/all audited results; no summary for root, deeper or missing/invalid/no-proof. The existing lane and authority checks are unchanged; no fetch, save, replay invocation or execution is added by rendering the tally. See [Session 137](../../.ai-context/phases/phase-03/2026-12-17-137.md).

@@ -136,6 +136,23 @@ def assert_retained_mixed_browser(monkeypatch, tmp_path, *, app, dry, reader, ex
 
 def assert_retained_history_browser(monkeypatch, tmp_path, *, app, dry, reader, expected, lane):
     web = Path(__file__).resolve().parents[3] / "apps/web"
+    records = [row if lane == "ingress" else row.model_dump(mode="json") for row in expected]
+    mixed_counts = (
+        {
+            str(row["ordinal"]): [
+                {
+                    "path": invocation["path"],
+                    "true": sum(n["effective"] == "TRUE" for n in invocation["nodes"].values()),
+                    "total": len(invocation["nodes"]),
+                }
+                for invocation in row["paths"]
+                if len(invocation["path"]) == 1 and invocation["nodes"] and row["reason"] == "ready"
+            ]
+            for row in records
+        }
+        if lane == "mixed"
+        else {}
+    )
     with psycopg.connect(app) as c:
         sid, csrf = create_session(c, OWNER, ISSUER, store.db_now(c) + timedelta(hours=1))
     with monkeypatch.context() as env:
@@ -156,10 +173,8 @@ def assert_retained_history_browser(monkeypatch, tmp_path, *, app, dry, reader, 
                         "sid": sid,
                         "csrf": csrf,
                         "spki": spki,
-                        f"archived{lane.title()}": [
-                            row if lane == "ingress" else row.model_dump(mode="json")
-                            for row in expected
-                        ],
+                        f"archived{lane.title()}": records,
+                        "mixedDirectAuditCounts": mixed_counts,
                     }
                 ),
                 capture_output=True,
@@ -170,6 +185,8 @@ def assert_retained_history_browser(monkeypatch, tmp_path, *, app, dry, reader, 
             )
             assert result.returncode == 0, (result.stderr or "")[:3000]
             assert f"Real browser archived {lane} monitor passed" in result.stdout
+            if mixed_counts:
+                print("Real Mixed direct audit counts:", json.dumps(mixed_counts, sort_keys=True))
 
 
 def assert_structural_validation_access(monkeypatch, *, app, origin, graph, owner, other, limited):

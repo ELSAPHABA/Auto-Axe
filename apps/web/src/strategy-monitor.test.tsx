@@ -889,8 +889,14 @@ test("mixed list pages backward without replay until the selected row is verifie
   expect(fetcher).toHaveBeenCalledTimes(2);
   fireEvent.click(read());
   expect(await screen.findByText(/선택한 평가 #2 · ready/)).toBeInTheDocument();
-  expect(screen.getByText(/invoke · child v1/)).toBeInTheDocument();
+  fireEvent.click(screen.getByText(/invoke · child v1/));
+  expect(
+    screen.getByRole("group", { name: "직접 호출 감사 노드 집계" }),
+  ).toHaveTextContent("유효 TRUE 0 / 감사 노드 1");
   await select(1);
+  expect(
+    screen.queryByRole("group", { name: "직접 호출 감사 노드 집계" }),
+  ).toBeNull();
   expect(screen.queryByText(/invoke · child/)).not.toBeInTheDocument();
   fireEvent.click(screen.getByText("최신 평가로 돌아가기"));
   expect(screen.queryByLabelText("과거 혼합 평가")).not.toBeInTheDocument();
@@ -959,6 +965,9 @@ test("mixed selection rejects mismatched replay or denial and clears prior detai
     fireEvent.click(read());
     expect(await screen.findByText(/상세 조회 불가/)).toBeInTheDocument();
     expect(screen.queryByText(/invoke · child/)).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("group", { name: "직접 호출 감사 노드 집계" }),
+    ).toBeNull();
     expect(screen.queryByLabelText("과거 혼합 평가")).not.toBeInTheDocument();
     expect(read()).toBeDisabled();
   }
