@@ -876,3 +876,8 @@
 
 - The live Workflow detail stream rechecks its session independently of the previously accepted editor detail. If the session is no longer valid it may emit a data-free authorization resync, close the old live source and clear its state/contact timestamps. Check the live panel separately from cached editor history or definitions. An expired session is not evidence that the original stored run or evaluation was removed.
 - Reopen the exact run in a new valid context to get a complete fresh snapshot. A terminal authorization denial is not an automatic retry or permission to connect a different owner. This fixture does not test external proxy soak, network timing, or immediate interruption of an already in-progress authorization read. See [Session 169](../../.ai-context/phases/phase-03/2026-12-18-169.md).
+
+## TS-03-170 — The latest committed intraday revision may not be valid at an earlier reference
+
+- The chosen latest committed baseline revision is checked against the selected reference instant. If it was not available by that reference, the preview does not reuse an older superseded revision merely to produce a complete number. An earlier reference can legitimately show UNKNOWN/count and weight coverage while preserving a separate member's exact valid pair.
+- Entering the new reference clears the previous positive preview. A newly returned exact snapshot is distinct from historical reuse of raw values, approved provider ingestion or authority revocation. Read-only committed intraday preview is not an execution signal or a historical replay dataset. [Session 170](../../.ai-context/phases/phase-03/2026-12-18-170.md).

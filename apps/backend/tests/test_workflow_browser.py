@@ -12,6 +12,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from ipaddress import ip_address
 from pathlib import Path
@@ -30,7 +31,7 @@ from starlette.staticfiles import StaticFiles
 from test_workflow_core import child_graph, edge, group_definition, group_inputs, node
 from test_workflow_db import IMAGE, ISSUER, OTHER, OWNER, SCOPES
 from test_workflow_group_sequence import pinned_graph
-from test_workflow_intraday_market import NOW, REFERENCE, group
+from test_workflow_intraday_market import NOW, REFERENCE, group, price
 from test_workflow_market_ingress import market_graph
 from test_workflow_mixed_preview import definitions as mixed_definitions
 from test_workflow_mixed_preview import mixed_graph
@@ -42,6 +43,7 @@ from autoaxe.domain.canonical import canonical_sha256
 from autoaxe.domain.equity_price import SOURCE
 from autoaxe.domain.market import Candidate
 from autoaxe.domain.stock_groups import GroupPolicy, StockGroup, aggregate
+from autoaxe.domain.types import utc_string
 from autoaxe.domain.workflow_calendar import XNYS_VERSION
 from autoaxe.domain.workflow_core import Graph, Truth
 from autoaxe.entrypoints.api import create_app
@@ -50,6 +52,7 @@ from autoaxe.entrypoints.workflow_market_ingress_cli import run_once
 from autoaxe.entrypoints.workflow_mixed_clock_cli import run_once as mixed_once
 from autoaxe.infrastructure import workflow_drafts as drafts
 from autoaxe.infrastructure import workflow_group_sequence as group_sequence
+from autoaxe.infrastructure import workflow_intraday_market as intraday_market
 from autoaxe.infrastructure import workflow_market_ingress as ingress
 from autoaxe.infrastructure import workflow_mixed_sequence as mixed_sequence
 from autoaxe.infrastructure import workflow_store as store
@@ -267,6 +270,7 @@ def child_browser_progress(enabled):
                     "active-overview: ",
                     "manual-evaluation-reply: ",
                     "group-quantitative: ",
+                    "committed-intraday-revision: ",
                     "run-session-expiry: ",
                 )
             )
@@ -1271,6 +1275,243 @@ def assert_manual_evaluation_reply_ledger(app_dsn, dry_dsn, graphs, data):
     }
 
 
+def assert_intraday_revision_group_browser(
+    monkeypatch, web, app, dry, admin, writer, reader, signed
+):
+    definition = group()
+    record = {"data": definition.model_dump(mode="json"), "checksum": definition.checksum()}
+    later = REFERENCE + timedelta(seconds=2)
+    original = price("NVDA", "99", REFERENCE - timedelta(seconds=2))
+    updated_at = REFERENCE + timedelta(seconds=1)
+    revised = replace(original, value="100", received_at=updated_at, available_at=updated_at)
+
+    with psycopg.connect(app) as conn:
+        store.save_definition(conn, OWNER, definition, 0)
+    with psycopg.connect(admin, dbname="autoaxe_market") as conn:
+        set_permission(
+            conn,
+            SOURCE,
+            approved=True,
+            evidence="disposable-fixture-s170",
+            fetch=True,
+            storage=True,
+        )
+        assert conn.execute(
+            "SELECT permission_status,enabled,allow_fetch,allow_storage,allow_trading,"
+            "allow_redistribution FROM catalog.source_registry WHERE source_id=%s",
+            (SOURCE,),
+        ).fetchone() == ("approved", True, True, True, False, False)
+
+    def seed(candidate):
+        with psycopg.connect(writer) as conn:
+            id_, revision, created = ingest(conn, candidate)
+            assert created
+        # Same isolated time model as the committed intraday backend fixture.
+        with psycopg.connect(admin, dbname="autoaxe_market") as conn:
+            assert (
+                conn.execute(
+                    "UPDATE market.observations SET ingested_at=%s WHERE observation_id=%s",
+                    (candidate.available_at + timedelta(milliseconds=1), id_),
+                ).rowcount
+                == 1
+            )
+        return id_, revision
+
+    old_id, old_revision = seed(original)
+    fixed_id, fixed_revision = seed(revised)
+    assert (old_revision, fixed_revision) == (1, 2) and old_id != fixed_id
+    qld_baseline_id, qld_base_revision = seed(price("QLD", "50", REFERENCE - timedelta(seconds=3)))
+    nvda_current_id, nvda_current_revision = seed(price("NVDA", "104", NOW - timedelta(seconds=2)))
+    qld_current_id, qld_current_revision = seed(price("QLD", "49", NOW - timedelta(seconds=1)))
+    assert qld_base_revision == nvda_current_revision == qld_current_revision == 1
+    with psycopg.connect(writer) as conn:
+        for key in ("NVDA_REGULAR_PRICE", "QLD_REGULAR_PRICE"):
+            conn.execute(
+                "INSERT INTO ops.collector_health(series_id,status,reason,checked_at) "
+                "VALUES (%s,'healthy','fixture',%s)",
+                (key, NOW - timedelta(seconds=1)),
+            )
+    with psycopg.connect(reader) as conn:
+        anchors = conn.execute(
+            "SELECT o.observation_id::text,o.revision,o.value::text,o.source_event_at,"
+            "o.available_at,o.ingested_at,o.mapping_version,e.payload_hash "
+            "FROM market.observations o JOIN market.source_events e "
+            "ON o.observation_id=e.observation_id AND o.partition_at=e.partition_at "
+            "WHERE o.series_id=%s AND o.source_event_key=%s ORDER BY o.revision",
+            (original.series_id, original.key),
+        ).fetchall()
+    for row, candidate, id_, revision in zip(
+        anchors, (original, revised), (old_id, fixed_id), (1, 2), strict=True
+    ):
+        mapping, checksum = row[-2:]
+        assert row[:-2] == (
+            id_,
+            revision,
+            candidate.value,
+            candidate.source_event_at,
+            candidate.available_at,
+            candidate.available_at + timedelta(milliseconds=1),
+        )
+        assert checksum == canonical_sha256(
+            {
+                "value": candidate.value,
+                "source_event_at": utc_string(candidate.source_event_at),
+                "quality": "valid",
+                "metadata": candidate.metadata,
+                "mapping_version": mapping,
+            }
+        )
+    assert anchors[0][5] < REFERENCE < anchors[1][5] < later < NOW
+
+    def protected_state():
+        snapshot = {}
+        for dsn, tables in (
+            (
+                app,
+                (
+                    "identity.user_grants",
+                    "control.stock_groups",
+                    "control.stock_group_versions",
+                    "control.group_references",
+                    "control.run_imports",
+                ),
+            ),
+            (
+                psycopg.conninfo.make_conninfo(admin, dbname="autoaxe_market"),
+                (
+                    "catalog.source_registry",
+                    "catalog.permission_versions",
+                    "market.source_events",
+                    "market.observations",
+                    "market.latest_observations",
+                    "market.series_versions",
+                    "ops.collector_health",
+                    "ops.jobs",
+                    "ops.outbox",
+                ),
+            ),
+            (
+                dry,
+                (
+                    "workflow.runs",
+                    "workflow.evaluations",
+                    "workflow.intents",
+                    "workflow.refresh_generations",
+                ),
+            ),
+        ):
+            with psycopg.connect(dsn) as conn:
+                for table in tables:
+                    snapshot[table] = conn.execute(
+                        sql.SQL(
+                            "SELECT to_jsonb(rec) FROM {} AS rec ORDER BY to_jsonb(rec)::text"
+                        ).format(sql.Identifier(*table.split(".")))
+                    ).fetchall()
+        return snapshot
+
+    before = protected_state()
+    [(group_row,)] = before["control.stock_groups"]
+    [(version_row,)] = before["control.stock_group_versions"]
+    assert (group_row["owner_ref"], group_row["latest_version"], group_row["retired_at"]) == (
+        OWNER,
+        1,
+        None,
+    )
+    assert (version_row["definition"], version_row["checksum"]) == (
+        record["data"],
+        record["checksum"],
+    )
+    with monkeypatch.context() as fixture:
+        fixture.setattr(intraday_market, "snapshot_now", lambda _conn: NOW)
+
+        def verified_preview(reference):
+            with psycopg.connect(reader) as conn:
+                result = intraday_market.preview(conn, definition, reference).model_dump(
+                    mode="json"
+                )
+            assert result["snapshot_hash"] == canonical_sha256(
+                {k: v for k, v in result.items() if k != "snapshot_hash"}
+            )
+            assert result["execution_allowed"] is False
+            return result
+
+        full, restricted = verified_preview(later), verified_preview(REFERENCE)
+        nvda, qld = "XNAS:NVDA:equity", "ARCX:QLD:etf"
+        assert (full["quality"], full["valid_count"], full["weight_coverage"]) == (
+            "committed_regular_prices",
+            2,
+            "100",
+        )
+        assert (full["metrics"]["GROUP_AVG_RETURN"], full["metrics"]["GROUP_WEIGHTED_RETURN"]) == (
+            "1",
+            "2.5",
+        )
+        committed = {row["observation_id"]: row for (row,) in before["market.observations"]}
+        assert len(committed) == 5
+        for member, leg, id_ in (
+            (nvda, "baseline", fixed_id),
+            (nvda, "current", nvda_current_id),
+            (qld, "baseline", qld_baseline_id),
+            (qld, "current", qld_current_id),
+        ):
+            row = committed[id_]
+            expected_ref = {
+                key: row[key]
+                for key in (
+                    "series_id",
+                    "observation_id",
+                    "revision",
+                    "series_version",
+                    "permission_version",
+                    "mapping_version",
+                )
+            }
+            expected_ref.update(
+                {
+                    key: utc_string(datetime.fromisoformat(row[key]))
+                    for key in ("source_event_at", "available_at", "ingested_at")
+                }
+            )
+            expected_ref["calendar_version"] = row["metadata"]["calendar_version"]
+            assert full["pairs"][member][leg] == expected_ref
+            assert full["pairs"][member][leg + "_price"] == str(row["value"])
+        assert (
+            restricted["quality"],
+            restricted["valid_count"],
+            restricted["weight_coverage"],
+        ) == ("UNKNOWN", 1, "25")
+        assert restricted["excluded"] == {nvda: "missing_or_unverified_price_pair"}
+        assert restricted["pairs"] == {qld: full["pairs"][qld]}
+        assert restricted["metrics"] == {
+            key: "50" if key == "GROUP_COVERAGE" else None for key in full["metrics"]
+        }
+        with child_browser_progress(True):
+            run = subprocess.run(
+                ["node", "tests/strategy-real.mjs"],
+                cwd=web,
+                input=json.dumps(
+                    {
+                        **signed,
+                        "intradayRevisionAcceptance": {
+                            "record": record,
+                            "later": utc_string(later),
+                            "earlier": utc_string(REFERENCE),
+                            "revised": fixed_id,
+                            "original": old_id,
+                        },
+                    }
+                ),
+                capture_output=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=90,
+                check=False,
+            )
+        assert run.returncode == 0, (run.stderr or "")[:3000]
+        assert json.loads(run.stdout) == {"full": full, "restricted": restricted}
+    assert protected_state() == before
+
+
 def assert_quantitative_group_browser(web, app_dsn, dry_dsn, signed):
     original = group_definition()
     group = StockGroup.model_validate(
@@ -1408,6 +1649,7 @@ def assert_quantitative_group_browser(web, app_dsn, dry_dsn, signed):
         "absolute-expiry-editor",
         "delayed-manual-evaluation",
         "group-quantitative",
+        "committed-intraday-revision",
     ],
 )
 def test_real_browser_https_roundtrip(monkeypatch, tmp_path, scenario):
@@ -1449,6 +1691,18 @@ def test_real_browser_https_roundtrip(monkeypatch, tmp_path, scenario):
             worker = None
             capture_worker = None
             try:
+                if scenario == "committed-intraday-revision":
+                    assert_intraday_revision_group_browser(
+                        monkeypatch,
+                        web,
+                        app_dsn,
+                        dry_dsn,
+                        admin,
+                        dsn("autoaxe_market"),
+                        dsn("autoaxe_market", "read"),
+                        {"origin": origin, "spki": spki, "sid": sid, "csrf": csrf},
+                    )
+                    return
                 if scenario == "group-quantitative":
                     assert_quantitative_group_browser(
                         web,

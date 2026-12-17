@@ -34,6 +34,7 @@ const {
   manualEvaluationReplyAcceptance,
   groupQuantitativeAcceptance,
   runSessionExpiryAcceptance,
+  intradayRevisionAcceptance,
 } = JSON.parse(readFileSync(0, "utf8"));
 if (!/^https:\/\/127\.0\.0\.1:\d+$/.test(origin))
   throw Error("fixture origin required");
@@ -53,6 +54,8 @@ function previewStage(label) {
   if (runSessionExpiryAcceptance) console.error("run-session-expiry: " + label);
   if (clipboardShortcutAcceptance)
     console.error("clipboard-shortcuts: " + label);
+  if (intradayRevisionAcceptance)
+    console.error("committed-intraday-revision: " + label);
 }
 previewStage("starting Chromium");
 const browser = await chromium.launch({
@@ -81,7 +84,224 @@ try {
       ? route.continue()
       : route.abort(),
   );
-  if (runSessionExpiryAcceptance) {
+  if (intradayRevisionAcceptance) {
+    const { record, later, earlier, revised, original } =
+      intradayRevisionAcceptance;
+    const catalogUrl = origin + "/api/v1/strategy/groups";
+    const previewPath =
+      catalogUrl +
+      "/" +
+      encodeURIComponent(record.data.group_id) +
+      "/intraday-market-preview";
+    const groupReads = [];
+    const writes = [];
+    page.on("request", (request) => {
+      const url = request.url();
+      if (!url.startsWith(origin + "/api/")) return;
+      if (request.method() !== "GET") writes.push([request.method(), url]);
+      else if (
+        url === catalogUrl ||
+        url.startsWith(catalogUrl + "/") ||
+        url.startsWith(catalogUrl + "?")
+      )
+        groupReads.push(url);
+    });
+    const [catalog] = await Promise.all([
+      page.waitForResponse(
+        (r) => r.url() === catalogUrl && r.request().method() === "GET",
+      ),
+      page.goto(origin + "/groups"),
+    ]);
+    expect(catalog.status()).toBe(200);
+    expect(await catalog.json()).toEqual({ data: [record], next_cursor: null });
+    const saved = page
+      .getByRole("heading", { name: "저장된 그룹", exact: true })
+      .locator("..");
+    await saved.getByRole("button", { name: /Regular prices · v1/ }).click();
+    const preview = page
+      .getByRole("heading", { name: "시장 원장 장중 그룹 비교", exact: true })
+      .locator("..");
+    await expect(
+      preview.getByText(/저장된 Regular prices v1의 동일 정규장/),
+    ).toBeVisible();
+    const at = preview.getByLabel("장중 기준 시각 (ISO 8601)", { exact: true });
+    const apply = preview.getByRole("button", {
+      name: "확정 장중 가격 조회",
+      exact: true,
+    });
+    const metric = (key) =>
+      preview.getByText(key, { exact: true }).locator("..").locator("strong");
+    const url = (reference) =>
+      previewPath +
+      "?" +
+      new globalThis.URLSearchParams({ version: "1", reference_at: reference });
+    const nvda = "XNAS:NVDA:equity";
+    const qld = "ARCX:QLD:etf";
+    async function read(reference) {
+      const [response] = await Promise.all([
+        page.waitForResponse(
+          (r) => r.url() === url(reference) && r.request().method() === "GET",
+        ),
+        apply.click(),
+      ]);
+      expect(response.status()).toBe(200);
+      expect(response.headers()["cache-control"]).toBe("no-store");
+      const result = await response.json();
+      expect(result).toMatchObject({
+        group_id: record.data.group_id,
+        version: 1,
+        group_checksum: record.checksum,
+        mode: "committed_intraday_group_preview",
+        price_basis: "unadjusted",
+        execution_allowed: false,
+        reference_at: reference,
+        as_of: "2026-11-25T16:00:00Z",
+      });
+      expect(result.snapshot_hash).toMatch(/^[a-f0-9]{64}$/);
+      await expect(
+        preview.getByText(
+          "기준 " +
+            reference +
+            " · 조회 " +
+            result.as_of +
+            " · 해시 " +
+            result.snapshot_hash,
+          { exact: true },
+        ),
+      ).toBeVisible();
+      return result;
+    }
+    async function showPair(id, pair) {
+      const card = preview
+        .getByText(id + ": " + pair.return_pct + "%", { exact: true })
+        .locator("..");
+      await expect(
+        card.getByText(
+          pair.baseline_price + " USD → " + pair.current_price + " USD",
+          { exact: true },
+        ),
+      ).toBeVisible();
+      for (const [label, proof] of [
+        ["기준", pair.baseline],
+        ["현재", pair.current],
+      ]) {
+        await expect(
+          card.getByText(
+            label +
+              " " +
+              proof.source_event_at +
+              " · " +
+              proof.observation_id +
+              " / rev " +
+              proof.revision +
+              " · 수신 가능 " +
+              proof.available_at,
+            { exact: true },
+          ),
+        ).toBeVisible();
+      }
+    }
+
+    await at.fill(later);
+    expect(groupReads).toEqual([catalogUrl]);
+    const full = await read(later);
+    expect(full).toMatchObject({
+      quality: "committed_regular_prices",
+      valid_count: 2,
+      total_count: 2,
+      weight_coverage: "100",
+      metrics: {
+        GROUP_AVG_RETURN: "1",
+        GROUP_WEIGHTED_RETURN: "2.5",
+        GROUP_COVERAGE: "100",
+        GROUP_UP_PCT: "50",
+        GROUP_DOWN_PCT: "50",
+        GROUP_FLAT_PCT: "0",
+        GROUP_RETURN_SPEED: null,
+        GROUP_RELATIVE_RETURN: null,
+      },
+    });
+    expect(full.excluded).toEqual({});
+    expect(full.pairs[nvda]).toMatchObject({
+      return_pct: "4",
+      current_price: "104",
+      baseline_price: "100",
+      baseline: {
+        observation_id: revised,
+        revision: 2,
+        source_event_at: "2026-11-25T15:54:58Z",
+        available_at: "2026-11-25T15:55:01Z",
+      },
+    });
+    expect(full.pairs[qld]).toMatchObject({
+      return_pct: "-2",
+      current_price: "49",
+      baseline_price: "50",
+    });
+    await expect(
+      preview.getByText(
+        "장중 품질: committed_regular_prices · 2/2 · 가중치 충족률 100% · 실행 불허",
+        { exact: true },
+      ),
+    ).toBeVisible();
+    await expect(metric("GROUP_AVG_RETURN")).toHaveText("1");
+    await expect(metric("GROUP_WEIGHTED_RETURN")).toHaveText("2.5");
+    await showPair(nvda, full.pairs[nvda]);
+    await showPair(qld, full.pairs[qld]);
+    previewStage(
+      "exact v1 later reference displayed the revised baseline and both stored pairs",
+    );
+
+    await at.fill(earlier);
+    await expect(metric("GROUP_AVG_RETURN")).toHaveCount(0);
+    expect(groupReads).toEqual([catalogUrl, url(later)]);
+    const restricted = await read(earlier);
+    expect(restricted).toMatchObject({
+      quality: "UNKNOWN",
+      valid_count: 1,
+      total_count: 2,
+      weight_coverage: "25",
+    });
+    expect(restricted.pairs).toEqual({ [qld]: full.pairs[qld] });
+    expect(restricted.excluded).toEqual({
+      [nvda]: "missing_or_unverified_price_pair",
+    });
+    expect(restricted.metrics).toEqual(
+      Object.fromEntries(
+        Object.keys(full.metrics).map((key) => [
+          key,
+          key === "GROUP_COVERAGE" ? "50" : null,
+        ]),
+      ),
+    );
+    expect(restricted.snapshot_hash).not.toBe(full.snapshot_hash);
+    await expect(
+      preview.getByText(
+        "장중 품질: UNKNOWN · 1/2 · 가중치 충족률 25% · 실행 불허",
+        { exact: true },
+      ),
+    ).toBeVisible();
+    await expect(metric("GROUP_AVG_RETURN")).toHaveText("UNKNOWN");
+    await expect(metric("GROUP_WEIGHTED_RETURN")).toHaveText("UNKNOWN");
+    await expect(metric("GROUP_COVERAGE")).toHaveText("50");
+    await expect(
+      preview.getByText(nvda + ": missing_or_unverified_price_pair", {
+        exact: true,
+      }),
+    ).toBeVisible();
+    await expect(
+      preview.getByText("100 USD → 104 USD", { exact: true }),
+    ).toHaveCount(0);
+    await expect(preview.getByText(new RegExp(revised))).toHaveCount(0);
+    await expect(preview.getByText(new RegExp(original))).toHaveCount(0);
+    await showPair(qld, full.pairs[qld]);
+    expect(groupReads).toEqual([catalogUrl, url(later), url(earlier)]);
+    expect(writes).toEqual([]);
+    previewStage(
+      "earlier reference rejected the unseen correction without rev1 fallback",
+    );
+    console.log(JSON.stringify({ full, restricted }));
+  } else if (runSessionExpiryAcceptance) {
     const { saved, runId, proof, fresh } = runSessionExpiryAcceptance;
     const base =
       origin + "/api/v1/strategy/dry-runs/" + encodeURIComponent(runId);

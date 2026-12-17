@@ -329,3 +329,7 @@ Exact signed Chromium → HTTPS → disposable PG17 confirmed the existing synth
 ### Session 169 — P3.7/P3.8: targeted live Workflow monitor session expiry and recovery
 
 Genuine signed browser against local HTTPS/PG17 covers exact saved run snapshot/heartbeat, expiration of one disposable session only, terminal reauthorization resync, scoped live panel clearing and an independent valid same-owner context re-opening the pinned run with a fresh full snapshot. Separately accepted editor details are not the real-time view. No runtime change, operating authentication, all-proxy or all-transport claim. [Session 169](../../.ai-context/phases/phase-03/2026-12-18-169.md).
+
+### Session 170 — P3.1/P3.7: display committed intraday Group and bound the reference revision
+
+Signed browser against disposable actual App/Market PG reads immutable two-member Group v1. Later reference accepts the eligible revised NVDA baseline; earlier reference shows UNKNOWN and leaves just the valid QLD pair rather than selecting an unavailable revision or its predecessor. Positive numeric, complete original pairs, hash, count and weight coverage match the exact reader. Fixture-only, no external transport, permission revision, action or operating claim. [Session 170](../../.ai-context/phases/phase-03/2026-12-18-170.md).
