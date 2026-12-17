@@ -916,3 +916,8 @@
 
 - In committed Mixed history, a `ready` frame and verified historical inputs do not mean every predicate is determinate. A valid first crossing observation can lack a previous value. Open the exact historical frame and expand the pinned child's path to distinguish `UNKNOWN / UNKNOWN` from `FALSE / FALSE`. A fulfillment count alone cannot distinguish the two.
 - The audit view is read-only and the path's evaluated status is not evidence of a true condition. Distinguish a per-event revision from the series generation while reconciling Market provenance. The historical reader checks the exact captured source originals separately from what the browser displays. [Session 177](../../.ai-context/phases/phase-03/2026-12-18-177.md).
+
+## TS-03-178 — A worker's pre-commit result is not a durable Inbox completion
+
+- A condition-only worker can finish its in-transaction evaluation without durably completing that receipt. The independent reader still sees the prior committed execution and existing head lease until its actual database expiry. The next FIFO event cannot overtake the head while the lease is live.
+- When a new legitimate worker takes over, verify the new fence, exact immutable event and matching canonical result; not an immediate forced requeue. The fixture measured abrupt subprocess exit before COMMIT, not a lost database response after it. No real worker host or database outage was exercised. [Session 178](../../.ai-context/phases/phase-03/2026-12-18-178.md).

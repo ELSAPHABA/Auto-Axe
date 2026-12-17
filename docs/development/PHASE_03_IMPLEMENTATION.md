@@ -361,3 +361,7 @@ One signed run showed the parent UNKNOWN route evaluated and both TRUE/FALSE pee
 ### Session 177 — P3.3/P3.5/P3.7: see healthy UNKNOWN and FALSE in exact committed Mixed history
 
 One condition-only run had two ready frames with exact Group and scalar originals. The fixed child crossing lacked a baseline on the first valid input, giving UNKNOWN, then returned FALSE on a distinct valid input. Existing signed historical detail displayed the same child v1 and individual outcomes, rather than inferring truth from a fulfillment count. Source provenance is independently verified in the wire contract and PG, not displayed raw in the UI. No production changes or runtime actions. [Session 177](../../.ai-context/phases/phase-03/2026-12-18-177.md).
+
+### Session 178 — P3.6-B/P3.8: recover ordinary FIFO after a worker exits before commit
+
+An owned test worker evaluated the pending condition-only head in its actual uncommitted transaction, then terminated without COMMIT. Independent PG sessions proved rollback and the intact durable lease. After real database-time expiry, a new ordinary worker reclaimed the exact head, rejected the stale fence and wrote its original canonical result once, before the following event. No product change, new order intent, or simulated broker operation. [Session 178](../../.ai-context/phases/phase-03/2026-12-18-178.md).
