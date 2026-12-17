@@ -5895,6 +5895,7 @@ export interface operations {
             query?: {
                 after?: string;
                 limit?: number;
+                active_only?: boolean;
             };
             header?: never;
             path?: never;

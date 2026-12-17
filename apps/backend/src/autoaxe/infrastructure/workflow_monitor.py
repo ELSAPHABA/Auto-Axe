@@ -51,6 +51,8 @@ def overview(
     auth_version: int,
     after: str,
     limit: int,
+    *,
+    active_only: bool = False,
 ) -> RunOverview:
     store._app(app)
     store._dry(dry)
@@ -114,13 +116,16 @@ def overview(
             WHERE run_id=r.run_id ORDER BY ordinal DESC LIMIT 1
           ) x ON true
           WHERE r.owner_ref=%s
+        ), active AS (
+          SELECT run_id,workflow_id FROM eligible WHERE status IN ('RUNNING','MONITORING','WAITING')
         ), page AS (
-          SELECT * FROM eligible WHERE run_id>%s ORDER BY run_id LIMIT %s
+          SELECT * FROM eligible
+          WHERE run_id>%s AND (NOT %s OR run_id IN (SELECT run_id FROM active))
+          ORDER BY run_id LIMIT %s
         )
         SELECT statement_timestamp(),
-          (SELECT count(DISTINCT workflow_id) FROM eligible
-             WHERE status IN ('RUNNING','MONITORING','WAITING')),
-          (SELECT count(*) FROM eligible WHERE status IN ('RUNNING','MONITORING','WAITING')),
+          (SELECT count(DISTINCT workflow_id) FROM active),
+          (SELECT count(*) FROM active),
           pool.clock_ok,pool.inbox_ok,
           COALESCE((SELECT jsonb_agg(to_jsonb(page) ORDER BY run_id) FROM page),'[]'::jsonb)
         FROM pool""",
@@ -136,6 +141,7 @@ def overview(
             [r[1] for r in imports],
             owner,
             after,
+            active_only,
             limit + 1,
         ),
     ).fetchone()

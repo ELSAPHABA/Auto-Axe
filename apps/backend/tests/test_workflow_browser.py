@@ -40,6 +40,7 @@ from testcontainers.postgres import PostgresContainer
 from autoaxe.domain.equity_price import SOURCE
 from autoaxe.domain.market import Candidate
 from autoaxe.domain.stock_groups import GroupPolicy
+from autoaxe.domain.workflow_calendar import XNYS_VERSION
 from autoaxe.domain.workflow_core import Graph, Truth
 from autoaxe.entrypoints.api import create_app
 from autoaxe.entrypoints.auth import CSRF_COOKIE, SESSION_COOKIE
@@ -260,6 +261,7 @@ def child_browser_progress(enabled):
                     "branch-edges: ",
                     "clipboard-shortcuts: ",
                     "retained-latch: ",
+                    "active-overview: ",
                 )
             )
         ]
@@ -281,6 +283,7 @@ def run_local_workflow_browser(
     branch_edges=False,
     clipboard_shortcuts=False,
     retained_latch=False,
+    active_overview=False,
 ):
     root = Path(__file__).resolve().parents[3]
     web = root / "apps/web"
@@ -319,6 +322,13 @@ def run_local_workflow_browser(
                     "VALUES (%s,'strategy_editor',%s::jsonb),"
                     "(%s,'strategy_editor','[\"workflows:write\"]'::jsonb)",
                     (OTHER, SCOPES, OTHER + "-write-only"),
+                )
+        if active_overview:
+            with psycopg.connect(admin, dbname="autoaxe_app") as c:
+                c.execute(
+                    "INSERT INTO identity.user_grants(subject_ref,role,scopes) "
+                    "VALUES (%s,'strategy_editor',%s::jsonb)",
+                    (OTHER, '["workflows:read"]'),
                 )
         child = child_graph()
         if child_preview or child_drag or child_card or child_name:
@@ -423,6 +433,13 @@ def run_local_workflow_browser(
                     edge("combined", "out"),
                 ],
             }
+        if active_overview:
+            raw = {
+                **child.model_dump(mode="json"),
+                "workflow_id": "active-overview-fixture",
+                "name": "Active overview fixture",
+                "reset_policy": {"calendar_version": XNYS_VERSION},
+            }
         versions = [Graph.model_validate(raw)]
         if comparison:
             # v1 is archived. v2 and v3 differ on one node's setting and position.
@@ -472,6 +489,8 @@ def run_local_workflow_browser(
             assert draft.revision == 1 and not draft.execution_allowed
             expires = datetime.now(UTC) + timedelta(hours=1)
             sid, csrf = create_session(c, OWNER, ISSUER, expires)
+            if active_overview:
+                overview_other, _ = create_session(c, OTHER, ISSUER, expires)
             if validation or comparison or child_preview:
                 other = create_session(c, OTHER, ISSUER, expires)
                 limited = create_session(c, OTHER + "-write-only", ISSUER, expires)
@@ -485,19 +504,23 @@ def run_local_workflow_browser(
             if alignment
             else None
         )
+
+        def import_fixture_run(id_):
+            with psycopg.connect(app) as c:
+                payload = store.reserve_run(
+                    c, OWNER, id_, graph.workflow_id, 1, graph.approval_hash()
+                )
+            with psycopg.connect(dsn("autoaxe_dry_run")) as mode:
+                store.import_run(mode, OWNER, id_, payload)
+            with psycopg.connect(app) as c:
+                store.acknowledge_run(c, OWNER, id_, payload)
+                return store.check_import(c, OWNER, id_)
+
         branch_proof = None
         latch_proof = None
         if run_id:
             # Seed immutable fixture data before the browser observes read-only state.
-            with psycopg.connect(app) as c:
-                payload = store.reserve_run(
-                    c, OWNER, run_id, graph.workflow_id, 1, graph.approval_hash()
-                )
-            with psycopg.connect(dsn("autoaxe_dry_run")) as mode:
-                store.import_run(mode, OWNER, run_id, payload)
-            with psycopg.connect(app) as c:
-                store.acknowledge_run(c, OWNER, run_id, payload)
-                digest = store.check_import(c, OWNER, run_id)
+            digest = import_fixture_run(run_id)
             with psycopg.connect(dsn("autoaxe_dry_run")) as mode:
                 if alignment:
                     assert store.stop_run(mode, OWNER, run_id, digest).stopped
@@ -548,6 +571,50 @@ def run_local_workflow_browser(
                     assert not accepted.new_intents and not accepted.refresh_requests
                     branch_proof = accepted.model_dump(mode="json")
 
+        overview_statuses = (
+            {
+                "a-filter-manual": "MANUAL",
+                "b-filter-monitor": "MONITORING",
+                "c-filter-stopped": "STOPPED",
+                "d-filter-monitor": "MONITORING",
+                "e-filter-pending": "CLOCK_PENDING",
+            }
+            if active_overview
+            else {}
+        )
+        active_ids = [id_ for id_, status in overview_statuses.items() if status == "MONITORING"]
+        if active_overview:
+            # Two genuine Clock ticks on condition-only fixtures, then stop all
+            # workers before browser reads. The pending run is enrolled last.
+            digests = {id_: import_fixture_run(id_) for id_ in overview_statuses}
+            with psycopg.connect(app) as c:
+                grant_row = c.execute(
+                    "SELECT auth_version FROM identity.user_grants WHERE subject_ref=%s", (OWNER,)
+                ).fetchone()
+                assert grant_row is not None
+                auth_version = grant_row[0]
+            mode_dsn = dsn("autoaxe_dry_run")
+            for id_ in active_ids:
+                with psycopg.connect(mode_dsn) as mode:
+                    enrolled = store.enable_clock(mode, OWNER, id_, digests[id_], auth_version)
+                    assert enrolled.status == "active" and enrolled.last_tick is None
+                    lease = store.claim_clock(mode, "overview-fixture-clock")
+                    assert lease is not None and lease.run_id == id_
+                with psycopg.connect(app) as c:
+                    assert store.check_clock_authority(c, lease)
+                with psycopg.connect(mode_dsn) as mode:
+                    ticked = store.consume_clock(mode, lease, authorized=True)
+                    assert ticked.status == "active"
+                    assert ticked.last_tick is not None and ticked.next_due is not None
+            with psycopg.connect(mode_dsn) as mode:
+                stopped_id, pending_id = "c-filter-stopped", "e-filter-pending"
+                assert store.stop_run(mode, OWNER, stopped_id, digests[stopped_id]).stopped
+                pending = store.enable_clock(
+                    mode, OWNER, pending_id, digests[pending_id], auth_version
+                )
+                assert pending.status == "active" and pending.last_tick is None
+                store.worker_pulse(mode, "clock", 60)
+
         def state():
             tables = {
                 "autoaxe_app": (
@@ -585,6 +652,8 @@ def run_local_workflow_browser(
                     "ops.workflow_refresh_admissions",
                 ),
             }
+            if active_overview:
+                tables["autoaxe_dry_run"] += ("workflow.worker_pool",)
             # A signed GET can refresh its session timestamps. The protected
             # grant and every inspected application record must remain unchanged.
             snapshot = {}
@@ -599,7 +668,7 @@ def run_local_workflow_browser(
             return snapshot
 
         before = state()
-        unpinned_fixture = branch_edges or retained_latch
+        unpinned_fixture = branch_edges or retained_latch or active_overview
         assert len(before["control.workflow_references"]) == (
             0 if unpinned_fixture else len(versions)
         )
@@ -607,13 +676,19 @@ def run_local_workflow_browser(
             child_preview or child_name
         )
         assert len(before["control.workflow_draft_child_refs"]) == int(not unpinned_fixture)
-        assert len(before["workflow.runs"]) == int(alignment or branch_edges or retained_latch)
-        assert len(before["workflow.stop_audit"]) == int(alignment)
-        if branch_edges or retained_latch:
-            assert len(before["workflow.evaluations"]) == (2 if retained_latch else 1)
+        assert len(before["workflow.runs"]) == (
+            len(overview_statuses)
+            if active_overview
+            else int(alignment or branch_edges or retained_latch)
+        )
+        assert len(before["workflow.stop_audit"]) == int(alignment or active_overview)
+        if branch_edges or retained_latch or active_overview:
+            assert len(before["workflow.evaluations"]) == (1 if branch_edges else 2)
         assert not before["workflow.intents"] and not before["ops.jobs"]
         acceptance = (
-            "retainedLatchAcceptance"
+            "activeOverviewAcceptance"
+            if active_overview
+            else "retainedLatchAcceptance"
             if retained_latch
             else "clipboardShortcutAcceptance"
             if clipboard_shortcuts
@@ -647,8 +722,45 @@ def run_local_workflow_browser(
                 or branch_edges
                 or clipboard_shortcuts
                 or retained_latch
+                or active_overview
             ),
         ):
+            if active_overview:
+                path = "/api/v1/strategy/dry-runs"
+                with TestClient(create_app(), base_url=origin) as client:
+                    assert client.get(path, params={"active_only": "true"}).status_code == 401
+                    client.cookies.set(SESSION_COOKIE, sid)
+                    assert (
+                        client.get(path, params={"active_only": "not-a-boolean"}).status_code == 422
+                    )
+
+                    def page(**params):
+                        response = client.get(path, params=params)
+                        assert response.status_code == 200
+                        result = response.json()
+                        assert (result["active_definitions"], result["active_runs"]) == (1, 2)
+                        return result
+
+                    all_rows = page()["data"]
+                    assert {r["run_id"]: r["status"] for r in all_rows} == overview_statuses
+                    assert page(active_only="false")["data"] == all_rows
+                    unfiltered_first = page(limit=1)
+                    assert [r["run_id"] for r in unfiltered_first["data"]] == ["a-filter-manual"]
+                    assert unfiltered_first["next_cursor"] == "a-filter-manual"
+                    first = page(limit=1, active_only="true")
+                    assert [r["run_id"] for r in first["data"]] == active_ids[:1]
+                    assert first["next_cursor"] == active_ids[0]
+                    second = page(limit=1, after=first["next_cursor"], active_only="true")
+                    assert [r["run_id"] for r in second["data"]] == active_ids[1:]
+                    assert second["next_cursor"] is None
+                    empty = page(limit=1, after=active_ids[-1], active_only="true")
+                    assert not empty["data"] and empty["next_cursor"] is None
+                    client.cookies.set(SESSION_COOKIE, overview_other)
+                    other_page = client.get(path, params={"active_only": "true", "limit": 1})
+                    assert other_page.status_code == 200
+                    other_data = other_page.json()
+                    assert other_data["active_definitions"] == other_data["active_runs"] == 0
+                    assert not other_data["data"] and other_data["next_cursor"] is None
             result = subprocess.run(
                 ["node", "tests/strategy-real.mjs"],
                 cwd=web,
@@ -671,6 +783,8 @@ def run_local_workflow_browser(
                             "runId": run_id,
                             "branchProof": branch_proof,
                             "latchProof": latch_proof,
+                            "overviewStatuses": overview_statuses,
+                            "activeIds": active_ids,
                             "unpinned": unpinned.model_dump(mode="json") if retirement else None,
                             "childDefinitions": preview_defs,
                         },
@@ -739,6 +853,15 @@ def run_local_workflow_browser(
 def test_real_workflow_clipboard_shortcuts_remain_local_over_https(monkeypatch, tmp_path):
     data, _, _, _ = run_local_workflow_browser(monkeypatch, tmp_path, clipboard_shortcuts=True)
     assert data == {"result": "Real browser workflow clipboard shortcuts remained local"}
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(
+    os.getenv("AUTOAXE_PHASE3_BROWSER") != "1", reason="explicit local browser opt-in"
+)
+def test_real_active_overview_filters_owner_rows_before_pagination(monkeypatch, tmp_path):
+    data, _, _, _ = run_local_workflow_browser(monkeypatch, tmp_path, active_overview=True)
+    assert data == {"result": "Real browser active owner overview remained read-only"}
 
 
 @pytest.mark.integration

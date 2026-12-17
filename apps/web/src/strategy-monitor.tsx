@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Link } from "react-router";
+import { Link, useLocation, useNavigate } from "react-router";
 import {
   type GraphRecord,
   type RunOverview,
@@ -27,6 +27,21 @@ function overview(raw: unknown): RunOverview {
   return v;
 }
 
+function activeOverview(raw: unknown): RunOverview {
+  const v = overview(raw);
+  // A server that ignored the filter must not be mistaken for an active list.
+  if (
+    v.data.some(
+      (run) =>
+        run?.status !== "RUNNING" &&
+        run?.status !== "MONITORING" &&
+        run?.status !== "WAITING",
+    )
+  )
+    throw Error("invalid active run page");
+  return v;
+}
+
 function detail(raw: unknown): RunLiveView {
   const v = raw as RunLiveView;
   if (
@@ -41,10 +56,19 @@ function detail(raw: unknown): RunLiveView {
   return v;
 }
 
-function useRunOverview(after = "", limit = 20) {
-  const q = "?" + new URLSearchParams({ after, limit: String(limit) });
-  return useWorkflowStream("/dry-runs-stream" + q, "/dry-runs" + q, overview);
+function useRunOverview(after = "", limit = 20, activeOnly = false) {
+  const query = new URLSearchParams({ after, limit: String(limit) });
+  if (activeOnly) query.set("active_only", "true");
+  const q = "?" + query;
+  return useWorkflowStream(
+    "/dry-runs-stream" + q,
+    "/dry-runs" + q,
+    activeOnly ? activeOverview : overview,
+  );
 }
+
+const allRunMonitorPath = "/workflows#run-monitor";
+const activeRunMonitorPath = "/workflows?active_only=true#run-monitor";
 
 const connectionLabel: Record<StreamStatus, string> = {
   live: "SSE 연결",
@@ -78,7 +102,7 @@ export function WorkflowCount() {
   const { data, status, asOf, viewAsOf } = useRunOverview("", 1);
   return (
     <Link
-      to="/workflows#run-monitor"
+      to={activeRunMonitorPath}
       className="topbar-pill"
       title={
         data
@@ -101,18 +125,74 @@ export function WorkflowCount() {
   );
 }
 
-export function RunMonitor({
-  onSelect,
-  disabled,
-}: {
+type RunMonitorProps = {
   onSelect: (row: RunSummary) => void;
   disabled: boolean;
-}) {
-  const [after, setAfter] = useState("");
-  const { data, status, asOf, viewAsOf } = useRunOverview(after);
+};
+
+export function RunMonitor(props: RunMonitorProps) {
+  const { search, hash, key } = useLocation();
+  const choices = new URLSearchParams(search).getAll("active_only");
+  const activeOnly = choices.length === 1 && choices[0] === "true";
+  useEffect(() => {
+    if (hash !== "#run-monitor") return;
+    const target = document.getElementById("run-monitor");
+    target?.focus({ preventScroll: true });
+    target?.scrollIntoView?.({ block: "start" });
+  }, [hash, key]);
+  // Make a scope change start at its own first page, not the old cursor.
   return (
-    <section className="panel strategy-stack" id="run-monitor">
-      <h2>DRY_RUN 실행 모니터링</h2>
+    <RunMonitorPage
+      key={activeOnly ? "active" : "all"}
+      {...props}
+      activeOnly={activeOnly}
+    />
+  );
+}
+
+function RunMonitorPage({
+  onSelect,
+  disabled,
+  activeOnly,
+}: RunMonitorProps & { activeOnly: boolean }) {
+  const navigate = useNavigate();
+  const [after, setAfter] = useState("");
+  const { data, status, asOf, viewAsOf } = useRunOverview(
+    after,
+    20,
+    activeOnly,
+  );
+  return (
+    <section
+      className="panel strategy-stack"
+      id="run-monitor"
+      tabIndex={-1}
+      aria-labelledby="run-monitor-title"
+    >
+      <h2 id="run-monitor-title">DRY_RUN 실행 모니터링</h2>
+      <div className="segment-tabs" role="group" aria-label="실행 목록 범위">
+        <button
+          type="button"
+          aria-pressed={activeOnly}
+          onClick={() => {
+            if (!activeOnly) void navigate(activeRunMonitorPath);
+          }}
+        >
+          활성 실행만
+        </button>
+        <button
+          type="button"
+          aria-pressed={!activeOnly}
+          onClick={() => {
+            if (activeOnly) void navigate(allRunMonitorPath);
+          }}
+        >
+          전체 실행
+        </button>
+      </div>
+      {activeOnly && (
+        <small>활성 실행만 표시 · 같은 Workflow의 여러 실행은 각각 표시</small>
+      )}
       <p>
         활성 정의 {data?.active_definitions ?? "—"}개 · 활성 실행{" "}
         {data?.active_runs ?? "—"}개
@@ -146,7 +226,11 @@ export function RunMonitor({
           <RunEvaluationTime row={row} />
         </div>
       ))}
-      {data && !data.data.length && <small>표시할 실행 없음</small>}
+      {data && !data.data.length && (
+        <small>
+          {activeOnly ? "현재 페이지에 활성 실행 없음" : "표시할 실행 없음"}
+        </small>
+      )}
       <div className="strategy-toolbar">
         {after && <button onClick={() => setAfter("")}>첫 페이지</button>}
         {data?.next_cursor && (

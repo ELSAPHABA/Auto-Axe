@@ -4212,3 +4212,201 @@ test("Workflow overview displays only each authorized run state's recorded evalu
     ["GET /workflows", "GET /dry-runs?after=" + cursor + "&limit=20"].sort(),
   );
 });
+
+test("dashboard opens the owner-filtered active Workflow list without changing the selected run", async ({
+  page,
+}) => {
+  const first = "/dry-runs-stream?after=&limit=20";
+  const active = first + "&active_only=true";
+  const activeRest = "/dry-runs?after=&limit=20&active_only=true";
+  const dashboardStream = "/dry-runs-stream?after=&limit=1";
+  const activePage = "/dry-runs-stream?after=run-c&limit=20&active_only=true";
+  const at = "2026-12-01T01:02:03Z";
+  const graph: Graph = {
+    schema_version: 2,
+    workflow_id: "active-parent",
+    workflow_version: 1,
+    name: "활성 증거",
+    mode: "DRY_RUN",
+    fixture_only: true,
+    priority: 50,
+    reset_policy: {
+      business_days: 1,
+      calendar_id: "XNYS",
+      calendar_version: "fixture-1",
+      timezone: "America/New_York",
+    },
+    nodes: [
+      {
+        node_id: "out",
+        node_type: "condition_result",
+        node_schema_version: 1,
+        config: {},
+      },
+    ],
+    edges: [],
+  };
+  const exactRun = "/dry-runs/run-a/detail";
+  const row = (id: string, status: string, workflow = graph.workflow_id) => ({
+    run_id: id,
+    status,
+    workflow_id: workflow,
+    workflow_version: 1,
+    name: graph.name,
+    evaluation_seq: 0,
+    evaluation_at: null,
+    reset_epoch: 0,
+    pending_count: 0,
+    intent_count: 0,
+    next_due: null,
+  });
+  const activeRows = [
+    row("run-a", "RUNNING"),
+    row("run-b", "MONITORING"),
+    row("run-c", "WAITING", "another-workflow"),
+  ];
+  const inactive = row("run-stopped", "STOPPED");
+  const snapshot = (
+    data: ReturnType<typeof row>[],
+    next_cursor: string | null = null,
+  ) => ({
+    mode: "DRY_RUN",
+    active_definitions: 2,
+    active_runs: 3,
+    clock_pool_healthy: false,
+    inbox_pool_healthy: false,
+    data,
+    next_cursor,
+    as_of: at,
+  });
+  const emit = await mockWorkflowFrames(page);
+  const show = (path: string, data: ReturnType<typeof snapshot>) =>
+    expect
+      .poll(() =>
+        emit(path, "workflow.snapshot", {
+          schema_version: 1,
+          mode: "DRY_RUN",
+          sequence: 0,
+          as_of: at,
+          data,
+        }),
+      )
+      .toBe(true);
+  const requests: string[] = [];
+  await page.route("**/api/v1/auth/session", (r) =>
+    r.fulfill({ status: 401, json: {} }),
+  );
+  await page.route("**/api/v1/strategy/**", (r) => {
+    const url = new URL(r.request().url());
+    const path = url.pathname.replace("/api/v1/strategy", "") + url.search;
+    const method = r.request().method();
+    requests.push(method + " " + path);
+    if (method !== "GET") return r.fulfill({ status: 409, json: {} });
+    if (path === "/workflows")
+      return r.fulfill({ json: { data: [], next_cursor: null } });
+    if (path === exactRun)
+      return r.fulfill({
+        json: {
+          definition: { data: graph, approval_hash: "a".repeat(64) },
+          state: {
+            run_id: "run-a",
+            evaluation_seq: 0,
+            reset_epoch: 0,
+            stopped: false,
+            emitted: [],
+            pending: {},
+          },
+          clock: { status: "manual", due_now: false },
+          latest: null,
+        },
+      });
+    if (path === activeRest)
+      return r.fulfill({ json: snapshot([activeRows[1]!]) });
+    return r.fulfill({ status: 403, json: {} });
+  });
+  await page.goto("/");
+  await show(dashboardStream, snapshot([inactive]));
+  await page
+    .getByRole("link", { name: "활성 Workflow 2개 (DRY_RUN)", exact: true })
+    .click();
+  await expect(page).toHaveURL(/\/workflows\?active_only=true#run-monitor$/);
+  const monitor = page.locator("#run-monitor");
+  await expect(monitor).toBeFocused();
+  const activeOnly = monitor.getByRole("button", {
+    name: "활성 실행만",
+    exact: true,
+  });
+  const all = monitor.getByRole("button", { name: "전체 실행", exact: true });
+  const run = (id: string) =>
+    monitor.getByRole("button", {
+      name: graph.name + " v1 · " + id,
+      exact: true,
+    });
+  await expect(activeOnly).toHaveAttribute("aria-pressed", "true");
+  await expect(all).toHaveAttribute("aria-pressed", "false");
+  await show(active, snapshot(activeRows, "run-c"));
+  await expect(
+    monitor.getByText("활성 정의 2개 · 활성 실행 3개"),
+  ).toBeVisible();
+  await expect(run("run-a")).toBeVisible();
+  await expect(run("run-b")).toBeVisible();
+  await expect(run("run-c")).toBeVisible();
+  await expect(run("run-stopped")).toHaveCount(0);
+  expect(requests).toEqual(["GET /workflows"]);
+
+  await run("run-a").click();
+  const editorName = page.getByLabel("Workflow 이름", { exact: true });
+  await expect(editorName).toHaveValue(graph.name);
+  await editorName.fill("남아 있어야 할 로컬 초안");
+  await expect(page.getByLabel("실시간 실행 상태")).toBeVisible();
+
+  await monitor
+    .getByRole("button", { name: "다음 실행 페이지", exact: true })
+    .click();
+  await expect(run("run-a")).toHaveCount(0);
+  await show(activePage, snapshot([]));
+  await expect(monitor.getByText("현재 페이지에 활성 실행 없음")).toBeVisible();
+  await expect(
+    monitor.getByText("활성 정의 2개 · 활성 실행 3개"),
+  ).toBeVisible();
+  await expect(
+    monitor.getByRole("button", { name: "첫 페이지", exact: true }),
+  ).toBeVisible();
+
+  await all.click();
+  await expect(page).toHaveURL(/\/workflows#run-monitor$/);
+  await expect(all).toHaveAttribute("aria-pressed", "true");
+  await expect(
+    monitor.getByRole("button", { name: "첫 페이지", exact: true }),
+  ).toHaveCount(0);
+  await show(first, snapshot([inactive, ...activeRows]));
+  await expect(run("run-stopped")).toBeVisible();
+  await expect(editorName).toHaveValue("남아 있어야 할 로컬 초안");
+  await expect(page.getByLabel("실시간 실행 상태")).toBeVisible();
+  await activeOnly.click();
+  await expect(page).toHaveURL(/\/workflows\?active_only=true#run-monitor$/);
+  await expect(run("run-stopped")).toHaveCount(0);
+  expect(
+    await emit(activePage, "heartbeat", {
+      schema_version: 1,
+      mode: "DRY_RUN",
+      sequence: 0,
+      as_of: at,
+    }),
+  ).toBe(false);
+
+  // Simulate an older server wrongly returning an unfiltered first page.
+  await show(active, snapshot([inactive]));
+  await expect(run("run-stopped")).toHaveCount(0);
+  await expect(monitor.getByText(/REST 조회 \(SSE 미연결\)/)).toBeVisible();
+  await expect(run("run-b")).toBeVisible();
+  await expect(
+    monitor.getByText("활성 정의 2개 · 활성 실행 3개"),
+  ).toBeVisible();
+  await expect(editorName).toHaveValue("남아 있어야 할 로컬 초안");
+  expect(requests).toEqual([
+    "GET /workflows",
+    "GET " + exactRun,
+    "GET " + activeRest,
+  ]);
+});

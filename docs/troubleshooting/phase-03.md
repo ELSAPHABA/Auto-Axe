@@ -758,3 +758,9 @@
 
 - The owner-scoped overview already carries `workflow.runs.evaluation_seq` and `r.state.evaluation_at` from one matched run row. The old row displayed the sequence but omitted its recorded time. Use that row's safe positive sequence and qualified time; an actual zero with explicit null describes no ordinary recorded run evaluation, not absence of a committed history. Malformed/missing evidence has no fabricated timestamp.
 - Do not borrow overview/SSE heartbeat, other run, newest committed history, REST detail, next-due, source, or browser time. Preserve clicked identity and authorization/purge, cursor, statuses and network. A STOPPED row may still show existing recorded history, not active execution. See [Session 146](../../.ai-context/phases/phase-03/2026-12-17-146.md).
+
+
+## TS-03-147 — Apply the authoritative active predicate before keyset pagination
+
+- The dashboard active pill previously opened the all-status owner list. Filtering a page after its keyset LIMIT can hide later active runs behind earlier inactive IDs. Apply the same server status set used for the global active count before page slicing, retaining distinct Workflow definition counts and per-run rows.
+- Preserve owner/import/hash/capacity/auth checks, existing default all list and exact cursor/stream lifecycle, and do not synthesize active status or enumerate all pages in the browser. Active-only is a read-only filter, not permission to start or evaluate. See [Session 147](../../.ai-context/phases/phase-03/2026-12-17-147.md).

@@ -29,6 +29,7 @@ const {
   branchEdgeAcceptance,
   clipboardShortcutAcceptance,
   retainedLatchAcceptance,
+  activeOverviewAcceptance,
 } = JSON.parse(readFileSync(0, "utf8"));
 if (!/^https:\/\/127\.0\.0\.1:\d+$/.test(origin))
   throw Error("fixture origin required");
@@ -39,6 +40,7 @@ function previewStage(label) {
   if (childNameAcceptance) console.error("child-name: " + label);
   if (branchEdgeAcceptance) console.error("branch-edges: " + label);
   if (retainedLatchAcceptance) console.error("retained-latch: " + label);
+  if (activeOverviewAcceptance) console.error("active-overview: " + label);
   if (clipboardShortcutAcceptance)
     console.error("clipboard-shortcuts: " + label);
 }
@@ -69,7 +71,118 @@ try {
       ? route.continue()
       : route.abort(),
   );
-  if (retainedLatchAcceptance) {
+  if (activeOverviewAcceptance) {
+    const { saved, overviewStatuses, activeIds } = activeOverviewAcceptance;
+    const base = origin + "/api/v1/strategy";
+    const overviewUrl = base + "/dry-runs-stream?after=&limit=20";
+    const activeUrl = overviewUrl + "&active_only=true";
+    const knownOverviewReads = new Set(
+      ["/dry-runs", "/dry-runs-stream"].flatMap((path) => [
+        base + path + "?after=&limit=1",
+        base + path + "?after=&limit=20",
+        base + path + "?after=&limit=20&active_only=true",
+      ]),
+    );
+    const foreground = [];
+    const writes = [];
+    page.on("request", (request) => {
+      const url = request.url();
+      if (!url.startsWith(origin + "/api/")) return;
+      if (request.method() !== "GET") writes.push(request.method());
+      else if (url.startsWith(base + "/") && !knownOverviewReads.has(url))
+        foreground.push(url);
+    });
+    const cdp = await context.newCDPSession(page);
+    const streamUrls = new Map();
+    const snapshots = new Map();
+    cdp.on("Network.requestWillBeSent", ({ requestId, request }) => {
+      if (request.url === overviewUrl || request.url === activeUrl)
+        streamUrls.set(requestId, request.url);
+    });
+    cdp.on(
+      "Network.eventSourceMessageReceived",
+      ({ requestId, eventName, data }) => {
+        const url = streamUrls.get(requestId);
+        if (url && eventName === "workflow.snapshot")
+          snapshots.set(url, JSON.parse(data));
+      },
+    );
+    await cdp.send("Network.enable");
+    await page.goto(origin + "/workflows", { waitUntil: "domcontentloaded" });
+    const panel = page.locator("#run-monitor");
+    const row = (id) =>
+      panel.getByRole("button", {
+        name: saved.name + " v1 · " + id,
+        exact: true,
+      });
+    const allIds = Object.keys(overviewStatuses);
+    const activeButtons = page.getByRole("link", {
+      name: "활성 Workflow 1개 (DRY_RUN)",
+      exact: true,
+    });
+    for (const id of allIds) {
+      await expect(row(id)).toBeVisible();
+    }
+    await expect.poll(() => snapshots.has(overviewUrl)).toBe(true);
+    function expectedOverview(frame, ids) {
+      expect(frame).toMatchObject({
+        mode: "DRY_RUN",
+        sequence: 0,
+        data: {
+          active_definitions: 1,
+          active_runs: 2,
+          next_cursor: null,
+        },
+      });
+      expect(frame.data.data.map((entry) => entry.run_id)).toEqual(ids);
+      for (const entry of frame.data.data)
+        expect(entry).toMatchObject({
+          workflow_id: saved.workflow_id,
+          workflow_version: saved.workflow_version,
+          status: overviewStatuses[entry.run_id],
+        });
+    }
+    expectedOverview(snapshots.get(overviewUrl), allIds);
+
+    const activePath = "/workflows?active_only=true#run-monitor";
+    await expect(activeButtons).toHaveAttribute("href", activePath);
+    const activeResponse = page.waitForResponse(activeUrl);
+    await activeButtons.click();
+    await expect(page).toHaveURL(origin + activePath);
+    const response = await activeResponse;
+    expect(response.status()).toBe(200);
+    expect(response.headers()["content-type"]).toMatch(/^text\/event-stream\b/);
+    expect(response.headers()["cache-control"]).toBe("no-store");
+    await expect.poll(() => snapshots.has(activeUrl)).toBe(true);
+    expectedOverview(snapshots.get(activeUrl), activeIds);
+    await expect(
+      panel.getByRole("button", { name: "활성 실행만", exact: true }),
+    ).toHaveAttribute("aria-pressed", "true");
+    await expect(
+      panel.getByText("활성 정의 1개 · 활성 실행 2개", { exact: true }),
+    ).toBeVisible();
+    for (const id of allIds) {
+      if (activeIds.includes(id)) await expect(row(id)).toBeVisible();
+      else await expect(row(id)).toHaveCount(0);
+    }
+    await expect(
+      panel.getByRole("button", { name: "다음 실행 페이지", exact: true }),
+    ).toHaveCount(0);
+    await expect(
+      page.getByLabel("실시간 실행 상태", { exact: true }),
+    ).toHaveCount(0);
+    expect(foreground).toEqual([base + "/workflows"]);
+    expect(writes).toEqual([]);
+    await cdp.detach();
+    previewStage(
+      "exact owner active overview stream filtered before map with no browser writes",
+    );
+    console.log(
+      JSON.stringify({
+        result: "Real browser active owner overview remained read-only",
+      }),
+    );
+  } else if (retainedLatchAcceptance) {
     const { saved, runId, latchProof } = retainedLatchAcceptance;
     const base = origin + "/api/v1/strategy";
     const overviewUrl = base + "/dry-runs-stream?after=&limit=20";

@@ -7,6 +7,7 @@ import {
   screen,
   within,
 } from "@testing-library/react";
+import { MemoryRouter } from "react-router";
 import { afterEach, expect, test, vi } from "vitest";
 import type { GraphRecord, RunLiveView } from "./strategy-api";
 import {
@@ -1470,7 +1471,11 @@ test("run overview binds each evaluation timestamp to only that exact accepted R
   vi.stubGlobal("fetch", fetch);
 
   const select = vi.fn();
-  render(<RunMonitor onSelect={select} disabled={false} />);
+  render(
+    <MemoryRouter>
+      <RunMonitor onSelect={select} disabled={false} />
+    </MemoryRouter>,
+  );
   const button = (id: string) =>
     screen.getByRole("button", {
       name: "Same definition v1 · " + id,
@@ -1506,5 +1511,98 @@ test("run overview binds each evaluation timestamp to only that exact accepted R
   expect(select).toHaveBeenCalledExactlyOnceWith(data[0]);
   expect(fetch.mock.calls.map(([url]) => url)).toEqual([
     "/api/v1/strategy/dry-runs?after=&limit=20",
+  ]);
+});
+
+test("active RunMonitor rejects unfiltered wire rows and uses its own first-page REST query", async () => {
+  vi.stubGlobal("EventSource", undefined);
+  const at = "2026-12-01T01:02:03Z";
+  const row = (id: string, status: string) => ({
+    run_id: id,
+    status,
+    workflow_id: "run-monitor-fixture",
+    workflow_version: 1,
+    name: "Saved",
+    evaluation_seq: 0,
+    evaluation_at: null,
+    reset_epoch: 0,
+    pending_count: 0,
+    intent_count: 0,
+    next_due: null,
+  });
+  const page = (
+    data: ReturnType<typeof row>[],
+    next_cursor: string | null = null,
+  ) => ({
+    mode: "DRY_RUN",
+    as_of: at,
+    active_definitions: 1,
+    active_runs: 2,
+    clock_pool_healthy: false,
+    inbox_pool_healthy: false,
+    data,
+    next_cursor,
+  });
+  const stopped = row("stopped", "STOPPED");
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce({ ok: true, json: async () => page([stopped]) })
+    .mockResolvedValueOnce({
+      ok: true,
+      json: async () => page([stopped], "stopped"),
+    })
+    .mockResolvedValueOnce({
+      ok: true,
+      json: async () => page([row("queued", "QUEUED")]),
+    })
+    .mockResolvedValueOnce({
+      ok: true,
+      json: async () => page([row("waiting", "WAITING")]),
+    });
+  vi.stubGlobal("fetch", fetch);
+
+  const select = vi.fn();
+  render(
+    <MemoryRouter initialEntries={["/workflows?active_only=true#run-monitor"]}>
+      <RunMonitor onSelect={select} disabled={false} />
+    </MemoryRouter>,
+  );
+  const active = () => screen.getByRole("button", { name: "활성 실행만" });
+  const all = () => screen.getByRole("button", { name: "전체 실행" });
+  expect(active()).toHaveAttribute("aria-pressed", "true");
+  expect(
+    await screen.findByText("조회 불가 (인증 또는 저장소 확인 필요)"),
+  ).toBeInTheDocument();
+  expect(
+    screen.queryByRole("button", { name: "Saved v1 · stopped" }),
+  ).not.toBeInTheDocument();
+
+  fireEvent.click(all());
+  expect(all()).toHaveAttribute("aria-pressed", "true");
+  expect(
+    await screen.findByRole("button", { name: "Saved v1 · stopped" }),
+  ).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "다음 실행 페이지" }));
+  expect(
+    await screen.findByRole("button", { name: "Saved v1 · queued" }),
+  ).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "첫 페이지" })).toBeInTheDocument();
+  fireEvent.click(active());
+  expect(
+    screen.queryByRole("button", { name: "Saved v1 · queued" }),
+  ).not.toBeInTheDocument();
+  expect(
+    screen.queryByRole("button", { name: "첫 페이지" }),
+  ).not.toBeInTheDocument();
+  expect(
+    await screen.findByRole("button", { name: "Saved v1 · waiting" }),
+  ).toBeInTheDocument();
+  expect(screen.getByText("활성 정의 1개 · 활성 실행 2개")).toBeInTheDocument();
+  expect(select).not.toHaveBeenCalled();
+  expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+    "/api/v1/strategy/dry-runs?after=&limit=20&active_only=true",
+    "/api/v1/strategy/dry-runs?after=&limit=20",
+    "/api/v1/strategy/dry-runs?after=stopped&limit=20",
+    "/api/v1/strategy/dry-runs?after=&limit=20&active_only=true",
   ]);
 });

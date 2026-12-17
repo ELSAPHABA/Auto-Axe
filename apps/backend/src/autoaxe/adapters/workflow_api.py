@@ -668,18 +668,37 @@ def retire_workflow(
 
 @router.get("/dry-runs", operation_id="listFixtureRuns")
 def list_runs(
-    sid: Sid = None, after: str = Query("", max_length=128), limit: int = Query(20, ge=1, le=50)
+    sid: Sid = None,
+    after: str = Query("", max_length=128),
+    limit: int = Query(20, ge=1, le=50),
+    active_only: bool = False,
 ) -> monitor.RunOverview:
     with authority(sid, "workflows:read", touch=False) as (app, grant):
         with dry() as mode:
-            return monitor.overview(app, mode, grant.subject_ref, grant.auth_version, after, limit)
+            return monitor.overview(
+                app,
+                mode,
+                grant.subject_ref,
+                grant.auth_version,
+                after,
+                limit,
+                active_only=active_only,
+            )
 
 
-def read_overview_view(sid: str | None, after: str, limit: int) -> stream.View:
+def read_overview_view(
+    sid: str | None, after: str, limit: int, *, active_only: bool = False
+) -> stream.View:
     with authority(sid, "workflows:read", touch=False) as (app, grant):
         with dry() as mode:
             overview = monitor.overview(
-                app, mode, grant.subject_ref, grant.auth_version, after, limit
+                app,
+                mode,
+                grant.subject_ref,
+                grant.auth_version,
+                after,
+                limit,
+                active_only=active_only,
             )
         data = overview.model_dump(mode="json")
         as_of = data.pop("as_of")
@@ -692,8 +711,11 @@ async def overview_stream(
     sid: Sid = None,
     after: str = Query("", max_length=128),
     limit: int = Query(20, ge=1, le=50),
+    active_only: bool = False,
 ) -> StreamingResponse:
-    return await stream.open_stream(request, lambda: read_overview_view(sid, after, limit))
+    return await stream.open_stream(
+        request, lambda: read_overview_view(sid, after, limit, active_only=active_only)
+    )
 
 
 @router.post("/dry-runs", operation_id="startFixtureDryRun", dependencies=[BodyCheck])
