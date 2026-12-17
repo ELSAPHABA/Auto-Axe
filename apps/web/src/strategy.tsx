@@ -1139,7 +1139,8 @@ export function WorkflowsPage() {
 
   const [past, setPast] = useState<Graph[]>([]);
   const [future, setFuture] = useState<Graph[]>([]);
-  const [run, setRun] = useState<RunState | null>(null);
+  const [run, setRunState] = useState<RunState | null>(null);
+  const activeRunId = useRef<string | null>(null);
   const [openedRun, setOpenedRun] = useState<
     (SavedWorkflowPin & { run_id: string }) | null
   >(null);
@@ -1269,6 +1270,10 @@ export function WorkflowsPage() {
     setPast((p) => [...p.slice(-49), draft]);
     setFuture([]);
     setDraft(next);
+  }
+  function setRun(next: RunState | null) {
+    activeRunId.current = next?.run_id ?? null;
+    setRunState(next);
   }
   function setRunId(value: string) {
     // Pair the exact field value with a new identity, even across A → B → A.
@@ -1705,7 +1710,26 @@ export function WorkflowsPage() {
     };
     void act(async () => {
       try {
-        await readRunDetail(id, true, request);
+        await readRunDetail(id, request);
+      } finally {
+        runOpening.current = false;
+      }
+    });
+  }
+  function refreshCurrentRun() {
+    if (
+      busy ||
+      runOpening.current ||
+      !run ||
+      !saved ||
+      activeRunId.current !== run.run_id
+    )
+      return;
+    runOpening.current = true;
+    const request = { attempt: runOpenAttempt.current, refresh: saved };
+    void act(async () => {
+      try {
+        await readRunDetail(run.run_id, request);
       } finally {
         runOpening.current = false;
       }
@@ -1713,22 +1737,23 @@ export function WorkflowsPage() {
   }
   async function readRunDetail(
     id: string,
-    reloadDefinition: boolean,
-    opening?: {
-      attempt: number;
-      row?: { workflowId: string; version: number };
-    },
+    opening: { attempt: number } & (
+      | { row?: { workflowId: string; version: number } }
+      | { refresh: GraphRecord }
+    ),
   ) {
     const loadAtRequest = editorLoad.current;
     const revisionAtRequest = draftRevision.current;
     const inputAtRequest = runIdInput.current;
-    const row = opening?.row;
+    const row = "row" in opening ? opening.row : undefined;
+    const refresh = "refresh" in opening ? opening.refresh : null;
     const openingIsCurrent = () =>
-      !opening ||
-      (opening.attempt === runOpenAttempt.current &&
-        loadAtRequest === editorLoad.current &&
-        revisionAtRequest === draftRevision.current &&
-        (row !== undefined || inputAtRequest === runIdInput.current));
+      opening.attempt === runOpenAttempt.current &&
+      loadAtRequest === editorLoad.current &&
+      (refresh
+        ? activeRunId.current === id
+        : revisionAtRequest === draftRevision.current &&
+          (row !== undefined || inputAtRequest === runIdInput.current));
     let detail: RunDetail;
     try {
       detail = await strategyRequest<RunDetail>(
@@ -1742,7 +1767,7 @@ export function WorkflowsPage() {
     if (detail?.state?.run_id !== id) throw Error("실행 ID 확인 불가");
 
     let accepted: typeof openedRun = null;
-    if (row) {
+    if (row || refresh) {
       const definition = detail.definition;
       const pin = {
         workflow_id: definition?.data?.workflow_id,
@@ -1755,25 +1780,25 @@ export function WorkflowsPage() {
         !validSavedWorkflowPin(pin) ||
         pin.approval_hash.length !== 64 ||
         pin.workflow_id !== pin.workflow_id.trim() ||
-        pin.workflow_id !== row.workflowId ||
-        pin.workflow_version !== row.version
+        (row &&
+          (pin.workflow_id !== row.workflowId ||
+            pin.workflow_version !== row.version)) ||
+        (refresh &&
+          (pin.workflow_id !== refresh.data.workflow_id ||
+            pin.workflow_version !== refresh.data.workflow_version ||
+            pin.approval_hash !== refresh.approval_hash))
       )
         throw Error("실행 고정 버전 확인 불가");
-      accepted = { run_id: id, ...pin };
+      if (row) accepted = { run_id: id, ...pin };
     }
-    // A response from before a local load cannot color the new editor.
-    const sameLoad = loadAtRequest === editorLoad.current;
-    if (
-      reloadDefinition ||
-      saved?.approval_hash !== detail.definition.approval_hash
-    ) {
+    if (!refresh) {
       load(detail.definition.data, detail.definition);
       setRunId(id);
       setEvaluation("");
     }
     setRun(detail.state);
     if (accepted) setOpenedRun(accepted);
-    setCanvasRun(sameLoad ? { id, definition: detail.definition } : null);
+    setCanvasRun({ id, definition: refresh ?? detail.definition });
     setCommittedEnrolled(detail.committed_enrolled === true);
     setRunLifecycle({
       reservation_status: detail.reservation_status,
@@ -1784,16 +1809,16 @@ export function WorkflowsPage() {
     if (detail.latest) {
       const latest = detail.latest;
       setHistory((old) =>
-        reloadDefinition
-          ? [latest]
-          : [
+        refresh
+          ? [
               ...old.filter(
                 (r) =>
                   r.state.run_id === id &&
                   r.state.evaluation_seq !== latest.state.evaluation_seq,
               ),
               latest,
-            ].sort((a, b) => a.state.evaluation_seq - b.state.evaluation_seq),
+            ].sort((a, b) => a.state.evaluation_seq - b.state.evaluation_seq)
+          : [latest],
       );
     }
   }
@@ -2717,14 +2742,7 @@ export function WorkflowsPage() {
               >
                 시계 Worker 활성화
               </button>
-              <button
-                disabled={busy}
-                onClick={() =>
-                  void act(async () => {
-                    await readRunDetail(run.run_id, false);
-                  })
-                }
-              >
+              <button disabled={busy || !saved} onClick={refreshCurrentRun}>
                 시계 및 실행 상태 조회
               </button>
             </div>

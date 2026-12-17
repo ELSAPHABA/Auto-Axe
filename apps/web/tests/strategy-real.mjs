@@ -253,8 +253,6 @@ try {
     const name = page.getByLabel("Workflow 이름", { exact: true });
     const monitor = page.getByLabel("실시간 실행 상태", { exact: true });
     const editorError = page.locator(".strategy-error");
-    const fetched = Promise.withResolvers();
-    const release = Promise.withResolvers();
     const liveReads = [];
     page.on("request", (request) => {
       if (
@@ -266,21 +264,26 @@ try {
       )
         liveReads.push(request.url());
     });
-    await page.route(
-      oldUrl,
-      async (route) => {
-        try {
-          const upstream = await route.fetch({ maxRedirects: 0 });
-          fetched.resolve(upstream);
-          await release.promise;
-          await route.fulfill({ response: upstream });
-        } catch (error) {
-          fetched.reject(error);
-          throw error;
-        }
-      },
-      { times: 1 },
-    );
+    async function holdDetail(url) {
+      const fetched = Promise.withResolvers();
+      const release = Promise.withResolvers();
+      await page.route(
+        url,
+        async (route) => {
+          try {
+            const upstream = await route.fetch({ maxRedirects: 0 });
+            fetched.resolve(upstream);
+            await release.promise;
+            await route.fulfill({ response: upstream });
+          } catch (error) {
+            fetched.reject(error);
+            throw error;
+          }
+        },
+        { times: 1 },
+      );
+      return { fetched: fetched.promise, release: release.resolve };
+    }
     async function exportGraph() {
       await page
         .getByRole("button", { name: "JSON 내보내기", exact: true })
@@ -301,6 +304,7 @@ try {
     }
 
     const title = "Keep new draft after the old explicit run lookup";
+    const heldLookup = await holdDetail(oldUrl);
     let oldDelivery;
     let authentic;
     let dirty;
@@ -308,7 +312,7 @@ try {
       await lookupInput.fill(first);
       await lookup.click();
       expectedReads.push(oldUrl);
-      authentic = await actualDetail(await fetched.promise, first);
+      authentic = await actualDetail(await heldLookup.fetched, first);
       await expect(lookup).toBeDisabled();
       await expect(monitor).toHaveCount(0);
       await expect(currentButtons).toHaveCount(0);
@@ -323,7 +327,7 @@ try {
       expect(foreground).toEqual(expectedReads);
       oldDelivery = page.waitForResponse(oldUrl);
     } finally {
-      release.resolve();
+      heldLookup.release();
     }
     expect(await actualDetail(await oldDelivery, first)).toEqual(authentic);
     await expect(lookup).toBeEnabled();
@@ -351,6 +355,84 @@ try {
     await expect(editorError).toHaveCount(0);
     expect(foreground).toEqual(expectedReads);
     expect(writes).toEqual([]);
+
+    const refresh = page.getByRole("button", {
+      name: "시계 및 실행 상태 조회",
+      exact: true,
+    });
+    const clock = page.getByText(/^시계: /);
+    const undo = page.getByRole("button", { name: "실행 취소", exact: true });
+    const redo = page.getByRole("button", { name: "다시 실행", exact: true });
+    const pinnedDirty = {
+      ...saved,
+      name: "Keep same-run draft during clock refresh",
+    };
+    await name.fill(pinnedDirty.name);
+    expect(await exportGraph()).toEqual(pinnedDirty);
+    const refreshDelivery = page.waitForResponse(newUrl);
+    await refresh.click();
+    expectedReads.push(newUrl);
+    const refreshed = await actualDetail(await refreshDelivery, second);
+    expect(refreshed.clock).toMatchObject({
+      status: "active",
+      last_tick: expect.any(String),
+    });
+    await expect(refresh).toBeEnabled();
+    await expect(clock).toContainText("시계: active");
+    await expect(clock).toContainText(refreshed.clock.last_tick);
+    await expect(lookupInput).toHaveValue(second);
+    expect(await exportGraph()).toEqual(pinnedDirty);
+    await undo.click();
+    expect(await exportGraph()).toEqual(saved);
+    await redo.click();
+    expect(await exportGraph()).toEqual(pinnedDirty);
+    await expect(monitor.getByText(/SSE 연결/)).toBeVisible();
+    await expect(currentButtons).toHaveCount(0);
+    expect(foreground).toEqual(expectedReads);
+
+    const heldRefresh = await holdDetail(newUrl);
+    const previousLiveReads = liveReads.length;
+    let staleDelivery;
+    let authenticRefresh;
+    let newDraft;
+    try {
+      await refresh.click();
+      expectedReads.push(newUrl);
+      authenticRefresh = await actualDetail(await heldRefresh.fetched, second);
+      await expect(refresh).toBeDisabled();
+      await page
+        .getByRole("button", { name: "새 Workflow", exact: true })
+        .click();
+      const nextTitle = "Keep a newer canvas after stale clock refresh";
+      await name.fill(nextTitle);
+      newDraft = await exportGraph();
+      expect(newDraft.name).toBe(nextTitle);
+      expect(newDraft.workflow_id).not.toBe(saved.workflow_id);
+      await lookupInput.fill(first);
+      expect(foreground).toEqual(expectedReads);
+      staleDelivery = page.waitForResponse(newUrl);
+    } finally {
+      heldRefresh.release();
+    }
+    expect(await actualDetail(await staleDelivery, second)).toEqual(
+      authenticRefresh,
+    );
+    await expect(lookup).toBeEnabled();
+    await expect(lookupInput).toHaveValue(first);
+    expect(await exportGraph()).toEqual(newDraft);
+    await expect(monitor).toHaveCount(0);
+    await expect(refresh).toHaveCount(0);
+    await expect(clock).toHaveCount(0);
+    await expect(page.getByText(/^실행 이력 \(\d+\)$/)).toHaveCount(0);
+    await expect(currentButtons).toHaveCount(0);
+    await expect(openMarks).toHaveCount(0);
+    await expect(editorError).toHaveCount(0);
+    expect(liveReads).toHaveLength(previousLiveReads);
+    expect(foreground).toEqual(expectedReads);
+    expect(writes).toEqual([]);
+    previewStage(
+      "actual clock detail preserved same-run edits and never restored a stale run",
+    );
     console.log(
       JSON.stringify({
         result: "Real browser active owner overview remained read-only",

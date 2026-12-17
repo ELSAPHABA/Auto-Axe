@@ -2705,13 +2705,20 @@ test("canvas branch directions and path text use only the matching last fixture 
   await page
     .getByRole("button", { name: other.data.name + " v1", exact: true })
     .click();
-  await expect(page.getByLabel("Workflow 이름")).toHaveValue(other.data.name);
+  const editorName = page.getByLabel("Workflow 이름", { exact: true });
+  await expect(editorName).toHaveValue(other.data.name);
+  await editorName.fill("조회 중에 편집한 다른 저장본");
   await waiting();
   finishDetail();
   holdDetail = undefined;
   await expect(
+    page.getByRole("button", { name: "검색", exact: true }),
+  ).toBeEnabled();
+  await expect(
     page.getByText(/canvas-branch-run · MANUAL FIXTURE/),
-  ).toBeVisible();
+  ).toHaveCount(0);
+  await expect(page.getByLabel("실시간 실행 상태")).toHaveCount(0);
+  await expect(editorName).toHaveValue("조회 중에 편집한 다른 저장본");
   await waiting();
   await expect(edge("choice-true")).toHaveClass(/workflow-path-unevaluated/);
 
@@ -5245,5 +5252,218 @@ test("ordinary synthetic indicator shows only exact latest level comparison evid
     "GET /dry-runs/" + runId + "/detail",
     "GET /dry-runs/" + runId + "/detail",
     "GET /dry-runs/" + archiveId + "/detail",
+  ]);
+});
+
+test("current run clock refresh keeps exact saved scope and leaves local edits intact", async ({
+  page,
+}) => {
+  const runId = "clock-refresh-fixture";
+  const exact = "/dry-runs/" + runId + "/detail";
+  const at = "2026-11-27T15:00:00Z";
+  const graph: Graph = {
+    schema_version: 2,
+    workflow_id: "s156-saved-a",
+    workflow_version: 1,
+    name: "현재 실행 고정 정의",
+    mode: "DRY_RUN",
+    fixture_only: true,
+    priority: 50,
+    reset_policy: {
+      business_days: 1,
+      calendar_id: "XNYS",
+      calendar_version: "fixture-1",
+      timezone: "America/New_York",
+    },
+    nodes: [
+      {
+        node_id: "signal",
+        node_type: "indicator",
+        node_schema_version: 1,
+        config: {
+          series_id: "fixture-clock",
+          threshold: "10",
+          unit: "index",
+          trigger: "level",
+          operator: "GTE",
+          freshness_seconds: 60,
+        },
+      },
+      {
+        node_id: "out",
+        node_type: "condition_result",
+        node_schema_version: 1,
+        config: {},
+      },
+    ],
+    edges: [
+      {
+        edge_id: "signal-out",
+        source_node_id: "signal",
+        source_port: "result",
+        target_node_id: "out",
+        target_port: "condition",
+      },
+    ],
+  };
+  const definition = { data: graph, approval_hash: "a".repeat(64) };
+  const other = {
+    data: { ...graph, workflow_id: "s156-saved-b", name: "다른 저장 Workflow" },
+    approval_hash: "b".repeat(64),
+  };
+  const frame = (sequence: number): EvaluationResult => ({
+    state: {
+      run_id: runId,
+      stopped: false,
+      evaluation_seq: sequence,
+      evaluation_at: at,
+      emitted: [],
+      refresh_attempted: [],
+      reset_epoch: 0,
+    },
+    nodes: {},
+    refresh_requests: [],
+    new_intents: [],
+    source_quality_ok: true,
+  });
+  let phase: "open" | "update" | "wrong-pin" | "deny" | "late-deny" = "open";
+  let release: (() => void) | undefined;
+  const requests: string[] = [];
+  await mockWorkflowFrames(page);
+  await page.route("**/api/v1/auth/session", (route) =>
+    route.fulfill({ status: 401, json: {} }),
+  );
+  await page.route("**/api/v1/strategy/**", async (route) => {
+    const request = route.request();
+    const { pathname, search } = new URL(request.url());
+    const path = pathname.replace("/api/v1/strategy", "");
+    requests.push(request.method() + " " + path + search);
+    if (request.method() !== "GET")
+      return route.fulfill({ status: 409, json: {} });
+    if (path === "/workflows")
+      return route.fulfill({
+        json: { data: [definition, other], next_cursor: null },
+      });
+    if (path !== exact) return route.fulfill({ status: 404, json: {} });
+    const issued = phase;
+    if (issued === "update" || issued === "late-deny") {
+      await new Promise<void>((resolve) => {
+        release = resolve;
+      });
+    }
+    if (issued === "deny" || issued === "late-deny")
+      return route.fulfill({
+        status: 403,
+        json: { detail: "private details" },
+      });
+    const latest = frame(issued === "open" ? 1 : 2);
+    return route.fulfill({
+      json: {
+        definition:
+          issued === "wrong-pin"
+            ? {
+                ...definition,
+                data: { ...graph, workflow_version: 2 },
+              }
+            : definition,
+        state: latest.state,
+        latest,
+        clock: { status: issued === "open" ? "manual" : "active" },
+        committed_enrolled: false,
+        reservation_status: "imported",
+        definition_archived: false,
+      },
+    });
+  });
+  await page.goto("/workflows");
+  const rawId = page.getByLabel("실행 ID", { exact: true });
+  const refresh = page.getByRole("button", {
+    name: "시계 및 실행 상태 조회",
+    exact: true,
+  });
+  const editor = page.getByLabel("Workflow 이름", { exact: true });
+  const evaluation = page.getByLabel("합성 평가 입력 JSON", { exact: true });
+  const alert = page.getByRole("alert");
+  const search = page.getByRole("button", { name: "검색", exact: true });
+  const exportGraph = async () => {
+    await page
+      .getByRole("button", { name: "JSON 내보내기", exact: true })
+      .click();
+    return JSON.parse(
+      await page.getByLabel("Workflow JSON 가져오기 / 내보내기").inputValue(),
+    ) as Graph;
+  };
+  async function finish() {
+    await expect.poll(() => !!release).toBe(true);
+    const resume = release!;
+    release = undefined;
+    resume();
+    await expect(search).toBeEnabled();
+  }
+
+  await rawId.fill(runId);
+  await page.getByRole("button", { name: "실행 조회", exact: true }).click();
+  await expect(refresh).toBeEnabled();
+  await expect(page.getByText("실행 이력 (1)", { exact: true })).toBeVisible();
+  phase = "update";
+  await refresh.evaluate((button) => {
+    if (!(button instanceof HTMLButtonElement))
+      throw new Error("expected a native status button");
+    button.click();
+    button.click();
+  });
+  await expect.poll(() => !!release).toBe(true);
+  expect(requests.filter((request) => request === "GET " + exact)).toHaveLength(
+    2,
+  );
+  await editor.fill("시계 상태 조회 도중 적용한 변경");
+  await evaluation.fill('{"draft":"로컬 입력"}');
+  await rawId.fill("다른-ID-입력");
+  const dirty = await exportGraph();
+  await finish();
+  await expect(page.getByText("실행 이력 (2)", { exact: true })).toBeVisible();
+  await expect(page.getByText(/시계: active ·/)).toBeVisible();
+  await expect(
+    page.getByText(/clock-refresh-fixture · WALL CLOCK FIXTURE · 평가 #2/),
+  ).toBeVisible();
+  expect(await exportGraph()).toEqual(dirty);
+  await expect(rawId).toHaveValue("다른-ID-입력");
+  await expect(evaluation).toHaveValue('{"draft":"로컬 입력"}');
+  await expect(
+    page.getByRole("button", { name: "실행 취소", exact: true }),
+  ).toBeEnabled();
+  await expect(
+    page.locator("#run-monitor button[aria-current=true]"),
+  ).toHaveCount(0);
+
+  phase = "wrong-pin";
+  await refresh.click();
+  await expect(alert).toHaveText("실행 고정 버전 확인 불가");
+  expect(await exportGraph()).toEqual(dirty);
+  await expect(page.getByText("실행 이력 (2)", { exact: true })).toBeVisible();
+
+  phase = "deny";
+  await refresh.click();
+  await expect(alert).toHaveText("로그인 또는 전략 권한이 필요합니다.");
+  await expect(alert).not.toContainText("private details");
+
+  phase = "late-deny";
+  await refresh.click();
+  await expect(search).toBeDisabled();
+  await page
+    .getByRole("button", { name: other.data.name + " v1", exact: true })
+    .click();
+  await editor.fill("새로 연 저장본의 미저장 편집");
+  await finish();
+  await expect(editor).toHaveValue("새로 연 저장본의 미저장 편집");
+  await expect(page.getByLabel("실시간 실행 상태")).toHaveCount(0);
+  await expect(page.getByText(/실행 이력 \(/)).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "Stop", exact: true }),
+  ).toBeDisabled();
+  await expect(alert).toHaveCount(0);
+  expect(requests).toEqual([
+    "GET /workflows",
+    ...Array(5).fill("GET " + exact),
   ]);
 });

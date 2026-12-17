@@ -810,3 +810,8 @@
 
 - Released run and archived pinned parent/child versions preserve history, not a session exemption. Previously authorized exact metadata/default/opted ready detail reads do not renew the owner web session.
 - The expired fixture cookie receives normalized 401 without history, before the private replay data path. A fresh same-owner same-grant fixture session reads identical archived content; a separately revoked data grant remains a distinct authenticated 403. No auth behavior change. See [Session 155](../../.ai-context/phases/phase-03/2026-12-17-155.md).
+
+## TS-03-156 — Keep the current run refresh bound to its editor and pin
+
+- Current run status/Clock lookup is not an explicit open. A response from an older editor generation could previously reattach old telemetry and controls after navigation, or trigger a graph reload for a different returned pin. The canvas highlight guard alone did not prevent that.
+- Pin the refresh to the active run and saved Workflow identity/version/hash and check it before handling either result or error. Ignore obsolete success/failure, reject a wrong current pin, and never reload or reset the editor on status refresh. Same-context updates still refresh existing status/history without removing unsaved edits. No route, action or authority changes. See [Session 156](../../.ai-context/phases/phase-03/2026-12-17-156.md).

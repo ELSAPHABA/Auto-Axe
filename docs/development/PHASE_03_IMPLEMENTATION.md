@@ -273,3 +273,7 @@ Disposable PG17 verifies durable canonical FIFO and Group journal visibility fro
 ### Session 155 — P3.5/P3.8: expire a web session without widening an archived historical read
 
 Existing exact Mixed history tests now prove that ordinary authorized no-touch archived/released reads do not renew the web session. A genuinely elapsed idle deadline gives an opaque no-store 401 before private replay; a freshly issued same-owner/same-grant fixture session receives byte-identical history and pins. Distinguish from the separate authorized source-grant 403. Test-only; no browser/in-flight or operating claim. See [Session 155](../../.ai-context/phases/phase-03/2026-12-17-155.md).
+
+### Session 156 — P3.7: constrain current run status refresh to its accepted context
+
+Current-Run Clock/status GET uses the captured saved pin and active run/editor/attempt identity. Ignore stale results and failures, reject wrong returned pins, and update same-run status/history without loading graph or clearing dirty local state. Existing explicit opens, authority, API/Clock and action contracts stay unchanged. See [Session 156](../../.ai-context/phases/phase-03/2026-12-17-156.md).
