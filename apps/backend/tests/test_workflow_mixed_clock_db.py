@@ -495,9 +495,15 @@ def assert_released_mixed_history(
             assert owner.get(ROOT + "/dry-runs/no-such-run/mixed-sequence").status_code == 404
 
         for expected in audit_results:
-            exact = owner.get(run_path + f"/mixed-sequence/{expected.request_id}")
+            path = run_path + f"/mixed-sequence/{expected.request_id}"
+            exact = owner.get(path)
             assert exact.status_code == 200 and exact.headers["Cache-Control"] == "no-store"
             assert exact.json() == expected.model_dump(mode="json")
+            if expected.reason == "clock":
+                # Even an explicit read-side opt-in cannot turn a Clock into condition evidence.
+                opted = owner.get(path, params={"condition_counts": "true"})
+                assert opted.status_code == 200 and opted.headers["Cache-Control"] == "no-store"
+                assert opted.json() == exact.json()
 
     assert reservation() == old_import and polls() == ready_polls
     with psycopg.connect(app) as c:

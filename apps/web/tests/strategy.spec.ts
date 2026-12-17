@@ -2089,6 +2089,7 @@ async function checkReleasedHistory(
             reset_epoch: 0,
             nodes,
             edges: [],
+            ...(mixed ? { condition_counts: { fulfilled: 1, total: 1 } } : {}),
           },
           {
             path: ["due-child"],
@@ -2110,6 +2111,16 @@ async function checkReleasedHistory(
                   }
                 : { result: outcome },
             edges: [],
+            ...(mixed
+              ? {
+                  condition_counts:
+                    ref.ordinal === 4
+                      ? { fulfilled: 1, total: 2 }
+                      : ref.ordinal === 6
+                        ? { fulfilled: 0, total: 1 }
+                        : { fulfilled: 1, total: 1 },
+                }
+              : {}),
           },
         ].slice(0, nested && ref.reason === "ready" ? 2 : 1),
       };
@@ -2175,6 +2186,9 @@ async function checkReleasedHistory(
     await expect(
       monitor.getByRole("group", { name: "직접 호출 감사 노드 집계" }),
     ).toHaveCount(0);
+    await expect(
+      monitor.getByRole("group", { name: "직접 호출 감사 조건식 집계" }),
+    ).toHaveCount(0);
     expect(reads()).toEqual(latestReads);
   }
   await list.click();
@@ -2192,7 +2206,7 @@ async function checkReleasedHistory(
     ...latestReads,
     { method: "GET", path: history + "?limit=10" },
   ];
-  for (const ordinal of [4, 5, 6]) {
+  for (const ordinal of mixed ? [4, 5, 6, 3] : [4, 5, 6]) {
     await select.selectOption(String(ordinal));
     await expect(audit).toHaveCount(0);
     expect(reads()).toEqual(expected);
@@ -2239,6 +2253,17 @@ async function checkReleasedHistory(
     } else {
       await expect(directCount).toHaveCount(0);
     }
+    const conditionCount = audit.getByRole("group", {
+      name: "직접 호출 감사 조건식 집계",
+      exact: true,
+    });
+    if (mixed && (ordinal === 4 || ordinal === 6)) {
+      await expect(conditionCount).toHaveText(
+        ordinal === 4 ? "유효 충족 1 / 조건식 2" : "유효 충족 0 / 조건식 1",
+      );
+    } else {
+      await expect(conditionCount).toHaveCount(0);
+    }
     const blocked = monitor.getByText(
       /갱신 차단 · unsupported_group_transport/,
     );
@@ -2256,7 +2281,11 @@ async function checkReleasedHistory(
     await expect(start).toBeDisabled();
     expected.push({
       method: "GET",
-      path: history + "/" + (ingress ? ordinal : "original-" + ordinal),
+      path:
+        history +
+        "/" +
+        (ingress ? ordinal : "original-" + ordinal) +
+        (mixed && kind === "ready" ? "?condition_counts=true" : ""),
     });
     expect(reads()).toEqual(expected);
   }

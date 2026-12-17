@@ -220,12 +220,42 @@ export function directAuditNodeTotals(entry: Invocation): {
   };
 }
 
+function verifiedDirectConditionCounts(
+  invocation: Invocation,
+  audited: NonNullable<ReturnType<typeof directAuditNodeTotals>>,
+) {
+  const counts = invocation.condition_counts;
+  if (
+    !counts ||
+    typeof counts !== "object" ||
+    Array.isArray(counts) ||
+    !Object.hasOwn(counts, "fulfilled") ||
+    !Object.hasOwn(counts, "total")
+  )
+    return null;
+  const { fulfilled, total } = counts;
+  if (
+    !Number.isSafeInteger(fulfilled) ||
+    !Number.isSafeInteger(total) ||
+    total < 1 ||
+    fulfilled < 0 ||
+    fulfilled > total ||
+    total > audited.nodeCount ||
+    fulfilled > audited.trueCount ||
+    total - fulfilled > audited.nodeCount - audited.trueCount
+  )
+    return null;
+  return { fulfilled, total };
+}
+
 export function PathAudit({
   paths,
   countDirectAuditNodes = false,
+  showDirectConditionCounts = false,
 }: {
   paths?: Invocation[];
   countDirectAuditNodes?: boolean;
+  showDirectConditionCounts?: boolean;
 }) {
   if (!paths?.length) return null;
   const root = paths[0]?.path.length === 0 ? paths[0] : undefined;
@@ -235,10 +265,14 @@ export function PathAudit({
       <small>당시 입력 경로 · 실행 허가 아님</small>
       {paths.map((p) => {
         const totals =
-          countDirectAuditNodes &&
+          (countDirectAuditNodes || showDirectConditionCounts) &&
           root?.nodes &&
           Object.hasOwn(root.nodes, p.path[0] ?? "")
             ? directAuditNodeTotals(p)
+            : null;
+        const conditions =
+          showDirectConditionCounts && totals
+            ? verifiedDirectConditionCounts(p, totals)
             : null;
         return (
           <details key={JSON.stringify(p.path)} open={p.path.length === 0}>
@@ -249,13 +283,22 @@ export function PathAudit({
             <small>
               리셋 주기 {p.reset_epoch} · {p.approval_hash}
             </small>
-            {totals && (
+            {countDirectAuditNodes && totals && (
               <div
                 role="group"
                 aria-label="직접 호출 감사 노드 집계"
                 title="당시 직접 호출에 기록된 노드 결과의 집계이며, 조건 종류별 집계나 실행 허가가 아닙니다."
               >
                 유효 TRUE {totals.trueCount} / 감사 노드 {totals.nodeCount}
+              </div>
+            )}
+            {conditions && (
+              <div
+                role="group"
+                aria-label="직접 호출 감사 조건식 집계"
+                title="검증된 과거 직접 호출의 조건식 결과만 집계합니다. 현재 신호나 실행 허가가 아닙니다."
+              >
+                유효 충족 {conditions.fulfilled} / 조건식 {conditions.total}
               </div>
             )}
             {p.path.length > 0 && (

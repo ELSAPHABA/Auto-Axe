@@ -979,6 +979,29 @@
         "title": "CommittedMonitor",
         "type": "object"
       },
+      "ConditionCounts": {
+        "additionalProperties": false,
+        "properties": {
+          "fulfilled": {
+            "maximum": 100.0,
+            "minimum": 0.0,
+            "title": "Fulfilled",
+            "type": "integer"
+          },
+          "total": {
+            "maximum": 100.0,
+            "minimum": 1.0,
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "fulfilled",
+          "total"
+        ],
+        "title": "ConditionCounts",
+        "type": "object"
+      },
       "ConditionSummary": {
         "additionalProperties": false,
         "properties": {
@@ -6241,6 +6264,16 @@
             "pattern": "^[0-9a-f]{64}$",
             "title": "Approval Hash",
             "type": "string"
+          },
+          "condition_counts": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ConditionCounts"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "edges": {
             "items": {
@@ -15700,6 +15733,16 @@
               "pattern": "^[A-Za-z0-9_.:-]+$",
               "title": "Request Id",
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "condition_counts",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Condition Counts",
+              "type": "boolean"
             }
           },
           {

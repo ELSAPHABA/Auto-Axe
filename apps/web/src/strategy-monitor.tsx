@@ -840,7 +840,8 @@ function GroupHistory({
     "/dry-runs/" + encodeURIComponent(runId) + "/" + lane + "-sequence";
   const label = laneLabel(lane);
   const history = useHistorySelection(listPage, readExact);
-  const { status, result, selected } = history;
+  const { status, result: accepted, selected } = history;
+  const result = accepted?.data;
   // The exact read also checks the verified root and direct child pins.
   // Merely opening latest, a Clock frame, or reading an unbound audit is not this summary.
   const countDirectAuditNodes = !!(
@@ -872,8 +873,13 @@ function GroupHistory({
   async function readExact(selected?: HistoryPage["data"][number]) {
     const target = selected ?? view;
     if (!target.request_id) throw Error("missing evaluation reference");
+    const requestedConditions =
+      lane === "mixed" && !!pinned && selected?.reason === "ready";
     const data = await strategyRequest<GroupResult>(
-      path + "/" + encodeURIComponent(target.request_id),
+      path +
+        "/" +
+        encodeURIComponent(target.request_id) +
+        (requestedConditions ? "?condition_counts=true" : ""),
     );
     if (
       data.run_id !== runId ||
@@ -926,7 +932,7 @@ function GroupHistory({
           )))
     )
       throw Error("invalid group history");
-    return data;
+    return { data, requestedConditions };
   }
   return (
     <>
@@ -982,6 +988,11 @@ function GroupHistory({
           <PathAudit
             paths={result.paths}
             countDirectAuditNodes={countDirectAuditNodes}
+            showDirectConditionCounts={
+              countDirectAuditNodes &&
+              accepted?.requestedConditions === true &&
+              !history.busy
+            }
           />
           {"action_decisions" in result &&
             result.action_decisions &&

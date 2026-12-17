@@ -776,3 +776,9 @@
 
 - Live-view already exposes stored `state.stop_reason`; previously a stopped detail displayed only the generic stopped flag. Only an exact matching pinned/current owner monitor with literal stopped true may show the fixed reason: `operator` for explicit Stop path, `interrupt` for a proven TRUE Stop, otherwise unknown. Do not echo arbitrary reason text or infer a human actor, connection outage, expiry, uncertainty, history, or order cancellation.
 - Existing normal/committed read, auth, transport, history and actions unchanged. No additional detail request or stop trigger. See [Session 149](../../.ai-context/phases/phase-03/2026-12-17-149.md).
+
+
+## TS-03-150 — Use exact child condition expressions, not all audited nodes
+
+- The prior S137 audited tally deliberately counted all effective node results; `InvocationAudit` does not expose kinds, and archived registry lookup is not an authorized historical substitute. Use canonical condition-summary roots over the immutable imported child graph and complete own results of the exact verified direct invocation for the selected ready Mixed GET only.
+- Optional bounded derived counters are presentation-only after existing result integrity and authorization. Missing, unrelated/deeper, unknown/malformed or incomplete continuation does not fabricate a count or use latest Graph/types. A proven 0/M may display; do not mix this with the audited-node tally. No ledger/hash or write-path effect. See [Session 150](../../.ai-context/phases/phase-03/2026-12-17-150.md).

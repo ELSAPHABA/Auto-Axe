@@ -1832,6 +1832,7 @@ def replay(
     capture_group_event: bool = False,
     capture_mixed_event: bool = False,
     capture_multi_group_event: bool = False,
+    include_condition_counts: bool = False,
 ) -> MixedSequenceResult | None:
     if (
         sum(
@@ -2047,6 +2048,7 @@ def replay(
             poll_scope=poll_scope,
             refresh_series=refresh_series,
             initial_enrollment_scope=initial_enrollment_scope,
+            include_condition_counts=include_condition_counts,
         )
 
     waiting: Exception | None = None
@@ -2125,6 +2127,7 @@ def replay_ordinary(
     poll_scope: str | None,
     refresh_series: frozenset[str],
     initial_enrollment_scope: str | None,
+    include_condition_counts: bool = False,
 ) -> MixedSequenceResult | None:
     maximum = history_size(mode, run_id, auth_version)
     if body is not None:
@@ -2317,6 +2320,12 @@ def replay_ordinary(
                         result.nodes,
                         previous_trace,
                         state.reset_epoch,
+                        include_condition_counts=(
+                            include_condition_counts
+                            and not append
+                            and initial_enrollment_scope is None
+                            and frame.reason == "ready"
+                        ),
                     ),
                 }
             )

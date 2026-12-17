@@ -2576,8 +2576,11 @@ try {
     await expect(select).toHaveValue("");
     const paths = monitor.getByRole("region", { name: "과거 평가 경로 감사" });
     const countLabel = { name: "직접 호출 감사 노드 집계", exact: true };
+    const conditionLabel = { name: "직접 호출 감사 조건식 집계", exact: true };
     const counts = monitor.getByRole("group", countLabel);
+    const conditionCounts = monitor.getByRole("group", conditionLabel);
     await expect(counts).toHaveCount(0);
+    await expect(conditionCounts).toHaveCount(0);
     for (const original of originals) {
       const { ordinal, request_id, frame_hash, reason, as_of, frame_kind } =
         original;
@@ -2601,12 +2604,33 @@ try {
       await select.selectOption(String(ordinal));
       await expect(paths).toHaveCount(0);
       await expect(counts).toHaveCount(0);
+      await expect(conditionCounts).toHaveCount(0);
       expect(reads).toEqual(expected);
+      const requestedConditions = mixed && reason === "ready";
       const auditPath =
-        history + "/" + (ingress ? ordinal : encodeURIComponent(request_id));
-      expect(await read(auditPath, "원본 검증 및 상세 조건 조회")).toEqual(
-        original,
+        history +
+        "/" +
+        (ingress ? ordinal : encodeURIComponent(request_id)) +
+        (requestedConditions ? "?condition_counts=true" : "");
+      const exactAudit = await read(auditPath, "원본 검증 및 상세 조건 조회");
+      // The archived v1 child is relative -> short latch -> out:
+      // only the canonical outer latch expression counts, not three audit nodes.
+      const typed = requestedConditions
+        ? { fulfilled: ordinal === 4 ? 1 : 0, total: 1 }
+        : null;
+      expect(
+        exactAudit.paths
+          .filter((p) => Object.hasOwn(p, "condition_counts"))
+          .map(({ path, condition_counts }) => ({ path, condition_counts })),
+      ).toEqual(
+        typed ? [{ path: ["due-child"], condition_counts: typed }] : [],
       );
+      const oldPaths = exactAudit.paths.map((path) => {
+        const old = { ...path };
+        delete old.condition_counts;
+        return old;
+      });
+      expect({ ...exactAudit, paths: oldPaths }).toEqual(original);
       expected.push(auditPath);
       await expect(
         monitor.getByText("선택한 평가 #" + ordinal + " · " + kind),
@@ -2648,8 +2672,21 @@ try {
             "유효 TRUE " + count.true + " / 감사 노드 " + count.total,
           );
         else await expect(direct).toHaveCount(0);
+        const conditionGroup = summary
+          .locator("xpath=..")
+          .getByRole("group", conditionLabel);
+        if (
+          typed &&
+          invocation.path.length === 1 &&
+          invocation.path[0] === "due-child"
+        )
+          await expect(conditionGroup).toHaveText(
+            "유효 충족 " + typed.fulfilled + " / 조건식 " + typed.total,
+          );
+        else await expect(conditionGroup).toHaveCount(0);
       }
       await expect(counts).toHaveCount(wanted.length);
+      await expect(conditionCounts).toHaveCount(typed ? 1 : 0);
       if (mixed && reason === "clock") {
         await expect(
           monitor.getByText(/mixed_clock_child_transition/).first(),

@@ -1327,6 +1327,13 @@ export interface components {
              */
             status: "active" | "blocked" | "stopped" | "authority_changed";
         };
+        /** ConditionCounts */
+        ConditionCounts: {
+            /** Fulfilled */
+            fulfilled: number;
+            /** Total */
+            total: number;
+        };
         /** ConditionSummary */
         ConditionSummary: {
             /**
@@ -3212,6 +3219,7 @@ export interface components {
         InvocationAudit: {
             /** Approval Hash */
             approval_hash: string;
+            condition_counts?: components["schemas"]["ConditionCounts"] | null;
             /** Edges */
             edges: components["schemas"]["EdgeAudit"][];
             /** Nodes */
@@ -6830,7 +6838,9 @@ export interface operations {
     };
     getCommittedMixedSequence: {
         parameters: {
-            query?: never;
+            query?: {
+                condition_counts?: boolean;
+            };
             header?: never;
             path: {
                 run_id: string;

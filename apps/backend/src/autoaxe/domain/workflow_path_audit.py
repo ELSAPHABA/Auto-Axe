@@ -1,8 +1,13 @@
 """Presentation-only, reference-redacted paths derived from verified evaluations."""
 
+from typing import Annotated, Self
+
+from pydantic import Field, model_validator
+
 from autoaxe.domain.stock_groups import Id, Model
-from autoaxe.domain.workflow_core import Graph, Hash, NodeResult, WorkflowConditionNode
+from autoaxe.domain.workflow_core import Graph, Hash, NodeResult, Truth, WorkflowConditionNode
 from autoaxe.domain.workflow_refresh_scope import EdgeStatus, Path, Trace, active_scope
+from autoaxe.domain.workflow_summary import condition_summary
 
 
 class EdgeAudit(Model):
@@ -14,6 +19,17 @@ class EdgeAudit(Model):
     status: EdgeStatus
 
 
+class ConditionCounts(Model):
+    fulfilled: Annotated[int, Field(strict=True, ge=0, le=100)]
+    total: Annotated[int, Field(strict=True, ge=1, le=100)]
+
+    @model_validator(mode="after")
+    def fulfilled_within_total(self) -> Self:
+        if self.fulfilled > self.total:
+            raise ValueError("fulfilled conditions exceed total")
+        return self
+
+
 class InvocationAudit(Model):
     path: tuple[Id, ...]
     workflow_id: Id
@@ -22,6 +38,27 @@ class InvocationAudit(Model):
     reset_epoch: int
     nodes: dict[Id, NodeResult]
     edges: tuple[EdgeAudit, ...]
+    condition_counts: ConditionCounts | None = Field(default=None, exclude_if=lambda v: v is None)
+
+
+def direct_condition_counts(graph: Graph, results: dict[str, NodeResult]) -> ConditionCounts | None:
+    """Count canonical expression rows only from complete typed invocation evidence."""
+    rows = condition_summary(graph)
+    if (
+        not rows
+        or results.keys() != {node.node_id for node in graph.nodes}
+        or any(
+            not isinstance(result, NodeResult)
+            or not isinstance(result.raw, Truth)
+            or not isinstance(result.effective, Truth)
+            for result in results.values()
+        )
+    ):
+        return None
+    return ConditionCounts(
+        fulfilled=sum(results[row.node_id].effective is Truth.TRUE for row in rows),
+        total=len(rows),
+    )
 
 
 def build(
@@ -30,6 +67,8 @@ def build(
     nodes: dict[str, NodeResult],
     trace: Trace,
     epoch: int,
+    *,
+    include_condition_counts: bool = False,
 ) -> tuple[InvocationAudit, ...]:
     edges: dict[tuple[Path, str], EdgeStatus] = {}
     active_scope(graph, workflows, nodes, trace, edge_states=edges)
@@ -54,6 +93,11 @@ def build(
                         status=edges.get((path, e.edge_id), "unevaluated"),
                     )
                     for e in g.edges
+                ),
+                condition_counts=(
+                    direct_condition_counts(g, results)
+                    if include_condition_counts and len(path) == 1
+                    else None
                 ),
             )
         )

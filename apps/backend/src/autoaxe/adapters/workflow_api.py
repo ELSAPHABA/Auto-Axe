@@ -1058,6 +1058,8 @@ def _mixed_sequence_result(
     run_id: str,
     request_id: str,
     body: mixed_preview.MixedPreviewInput | None,
+    *,
+    condition_counts: bool = False,
 ) -> mixed_sequence.MixedSequenceResult:
     with _mixed_connections(app, grant, run_id, writable=body is not None) as (
         mode,
@@ -1073,6 +1075,7 @@ def _mixed_sequence_result(
             grant.auth_version,
             request_id,
             body=body,
+            include_condition_counts=body is None and condition_counts,
         )
         assert result is not None
         return result
@@ -1101,10 +1104,12 @@ def append_mixed_sequence(
     operation_id="getCommittedMixedSequence",
 )
 def get_mixed_sequence(
-    run_id: Id, request_id: Id, sid: Sid = None
+    run_id: Id, request_id: Id, sid: Sid = None, condition_counts: bool = False
 ) -> mixed_sequence.MixedSequenceResult:
     with authority(sid, "workflows:read", touch=False) as (app, grant):
-        return _mixed_sequence_result(app, grant, run_id, request_id, None)
+        return _mixed_sequence_result(
+            app, grant, run_id, request_id, None, condition_counts=condition_counts
+        )
 
 
 @router.post("/dry-runs/{run_id}/market-captures/{request_id}", operation_id="requestMarketCapture")

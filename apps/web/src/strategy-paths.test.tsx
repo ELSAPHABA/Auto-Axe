@@ -295,3 +295,83 @@ test("path summaries are opt-in, exclude deeper/root and require an own direct c
     screen.getAllByRole("group", { name: "직접 호출 감사 노드 집계" }),
   ).toHaveLength(1);
 });
+
+test("verified direct condition totals are optional coherent evidence, separate from all audited nodes", () => {
+  const root: Invocation = {
+    path: [],
+    workflow_id: "root",
+    workflow_version: 1,
+    approval_hash: hash,
+    reset_epoch: 1,
+    nodes: { direct: result("TRUE") },
+    edges: [],
+    condition_counts: { fulfilled: 1, total: 1 },
+  };
+  const direct: Invocation = {
+    ...root,
+    path: ["direct"],
+    workflow_id: "child",
+    nodes: {
+      output: result("TRUE"),
+      missing: result("UNKNOWN"),
+      next: result("FALSE"),
+    },
+    condition_counts: { fulfilled: 1, total: 2 },
+  };
+  const descendant: Invocation = {
+    ...root,
+    workflow_id: "other",
+    path: ["direct", "next"],
+  };
+  const scope = (value: unknown, optedIn = true) => (
+    <PathAudit
+      paths={[
+        root,
+        {
+          ...direct,
+          condition_counts: value as Invocation["condition_counts"],
+        },
+        descendant,
+      ]}
+      countDirectAuditNodes
+      showDirectConditionCounts={optedIn}
+    />
+  );
+  const counted = () =>
+    screen.queryByRole("group", { name: "직접 호출 감사 조건식 집계" });
+  const audited = () =>
+    screen.getByRole("group", { name: "직접 호출 감사 노드 집계" });
+
+  const { rerender } = render(scope(direct.condition_counts, false));
+  fireEvent.click(screen.getByText("direct · child v1", { exact: true }));
+  fireEvent.click(
+    screen.getByText("direct / next · other v1", { exact: true }),
+  );
+  expect(audited()).toHaveTextContent("유효 TRUE 1 / 감사 노드 3");
+  expect(counted()).toBeNull();
+  rerender(scope(direct.condition_counts));
+  expect(counted()).toHaveTextContent("유효 충족 1 / 조건식 2");
+  expect(audited()).toHaveTextContent("유효 TRUE 1 / 감사 노드 3");
+  rerender(scope({ fulfilled: 0, total: 2 }));
+  expect(counted()).toHaveTextContent("유효 충족 0 / 조건식 2");
+  for (const malformed of [
+    undefined,
+    null,
+    [],
+    "1/2",
+    Object.create({ fulfilled: 0, total: 1 }),
+    { fulfilled: 0, total: 0 },
+    { fulfilled: "0", total: 2 },
+    { fulfilled: 0.5, total: 2 },
+    { fulfilled: 0, total: 1.5 },
+    { fulfilled: -1, total: 2 },
+    { fulfilled: 2, total: 1 },
+    { fulfilled: 1, total: 4 },
+    { fulfilled: 2, total: 2 },
+    { fulfilled: 0, total: 3 },
+  ]) {
+    rerender(scope(malformed));
+    expect(counted()).toBeNull();
+    expect(audited()).toHaveTextContent("유효 TRUE 1 / 감사 노드 3");
+  }
+});

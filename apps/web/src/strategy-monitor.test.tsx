@@ -880,7 +880,15 @@ test("mixed list pages backward without replay until the selected row is verifie
     historyBrowser();
   respond(page);
   respond({ ...page, data: [ref(2), ref(1)], next_cursor: null });
-  respond({ ...result, ...ref(2) });
+  respond({
+    ...result,
+    ...ref(2),
+    paths: result.paths.map((row) =>
+      row.path.length === 1
+        ? { ...row, condition_counts: { fulfilled: 0, total: 1 } }
+        : row,
+    ),
+  });
   expect(fetcher).not.toHaveBeenCalled();
   list();
   await select(4);
@@ -896,7 +904,13 @@ test("mixed list pages backward without replay until the selected row is verifie
   expect(
     screen.getByRole("group", { name: "직접 호출 감사 노드 집계" }),
   ).toHaveTextContent("유효 TRUE 0 / 감사 노드 1");
+  expect(
+    screen.getByRole("group", { name: "직접 호출 감사 조건식 집계" }),
+  ).toHaveTextContent("유효 충족 0 / 조건식 1");
   await select(1);
+  expect(
+    screen.queryByRole("group", { name: "직접 호출 감사 조건식 집계" }),
+  ).toBeNull();
   expect(
     screen.queryByRole("group", { name: "직접 호출 감사 노드 집계" }),
   ).toBeNull();
@@ -908,7 +922,7 @@ test("mixed list pages backward without replay until the selected row is verifie
   expect(fetcher.mock.calls.map(([url]) => url)).toEqual([
     base + "?limit=10",
     base + "?limit=10&before=3",
-    base + "/request-2",
+    base + "/request-2?condition_counts=true",
   ]);
   for (const [, options] of fetcher.mock.calls)
     expect(options).toMatchObject({
