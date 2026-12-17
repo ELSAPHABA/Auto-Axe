@@ -5,6 +5,7 @@ import type { components } from "../../../packages/contracts/generated/api";
 import type { Graph, GraphEdge } from "./strategy-api";
 import {
   canvasBranchLabel,
+  canvasEvaluationStamp,
   directAuditNodeTotals,
   edgeStatus,
   PathAudit,
@@ -108,6 +109,62 @@ test("edge presentation distinguishes selected, skipped and unevaluated paths", 
     sameDefinition(graph, { ...graph, presentation: { yes: { x: 1, y: 2 } } }),
   ).toBe(true);
   expect(sameDefinition(graph, { ...graph, edges: [] })).toBe(false);
+});
+
+test("a canvas stamp preserves only a positive exact ordinal and a valid qualified server timestamp", () => {
+  for (const stamp of [
+    "2026-12-17T08:22:36Z",
+    "2024-02-29T23:59:58.123456Z",
+    "0001-01-01T00:00:00Z",
+    "2026-12-17T17:22:36.000001+09:00",
+    "2026-12-17T00:00:00-07:30",
+    "2026-12-17T00:00:00+00:00",
+  ])
+    expect(canvasEvaluationStamp(42, stamp)).toEqual({
+      ordinal: 42,
+      at: stamp,
+    });
+
+  for (const invalid of [
+    null,
+    undefined,
+    1,
+    {},
+    "1",
+    "2026-12-17T08:22:36",
+    "2026-12-17",
+    "2026-12-17 08:22:36Z",
+    "2026-02-29T08:22:36Z",
+    "2100-02-29T08:22:36Z",
+    "2026-04-31T08:22:36Z",
+    "2026-12-17T24:00:00Z",
+    "2026-12-17T23:59:60Z",
+    "0000-01-01T00:00:00Z",
+    "2026-12-17T08:22:36.1234567Z",
+    "2026-12-17T08:22:36+24:00",
+    "2026-12-17T08:22:36+01:60",
+    "2026-12-17T08:22:36-00:00",
+    "2026-12-17T08:22:36Z\n",
+    "2026-12-17T08:22:36Z\u2028",
+  ])
+    expect(canvasEvaluationStamp(1, invalid)).toEqual({ ordinal: 1, at: null });
+
+  for (const invalid of [
+    undefined,
+    null,
+    "1",
+    0,
+    -1,
+    1.5,
+    NaN,
+    Infinity,
+    2 ** 53,
+  ])
+    expect(canvasEvaluationStamp(invalid, "2026-12-17T08:22:36Z")).toBeNull();
+  expect(canvasEvaluationStamp(Number.MAX_SAFE_INTEGER, null)).toEqual({
+    ordinal: Number.MAX_SAFE_INTEGER,
+    at: null,
+  });
 });
 
 test("canvas text keeps source and ordered case names separate from path status", () => {

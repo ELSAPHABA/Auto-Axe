@@ -2366,9 +2366,11 @@ test("canvas branch directions and path text use only the matching last fixture 
     data: { ...graph, workflow_id: "separate-root", name: "다른 합성 분기" },
     approval_hash: "b".repeat(64),
   };
-  const at = "2026-11-27T15:00:00Z";
+  const at = "2026-11-27T15:00:00.123456Z";
+  const nextAt = "2026-11-28T00:00:01.654321+09:00";
+  const runAt = "2026-11-27T15:00:10Z";
   const runId = "canvas-branch-run";
-  const state = {
+  const state: EvaluationResult["state"] = {
     run_id: runId,
     stopped: false,
     evaluation_seq: 1,
@@ -2398,11 +2400,13 @@ test("canvas branch directions and path text use only the matching last fixture 
     down: node("SKIPPED"),
     unconfirmed: node("TRUE"),
   };
-  let latest = {
+  let liveState = { ...state, evaluation_at: runAt };
+  let latest: EvaluationResult = {
     state,
     nodes: activeNodes,
     refresh_requests: [],
     new_intents: [],
+    source_quality_ok: true,
   };
   let stopped = false;
   let detailReads = 0;
@@ -2427,7 +2431,7 @@ test("canvas branch directions and path text use only the matching last fixture 
       if (holdDetail) await holdDetail;
       return route.fulfill({
         json: {
-          state: { ...state, stopped },
+          state: { ...liveState, stopped },
           definition,
           latest,
           clock: { status: "manual" },
@@ -2449,10 +2453,25 @@ test("canvas branch directions and path text use only the matching last fixture 
     page.locator('.react-flow__edge[data-id="' + id + '"]');
   const label = (id: string, expected: string) =>
     expect(edge(id).locator(".react-flow__edge-text")).toHaveText(expected);
+  const legend = page.locator(".workflow-canvas .workflow-path-legend");
+  const shownTime = legend.locator("time");
+  const noStamp = async () => {
+    await expect(legend).not.toContainText(/마지막 합성 평가 #/);
+    await expect(shownTime).toHaveCount(0);
+    await expect(legend).not.toContainText("평가 시각 확인 불가");
+  };
+  const verifyStamp = async (ordinal: number, expectedAt: string) => {
+    await expect(legend).toContainText("마지막 합성 평가 #" + ordinal);
+    await expect(legend).toContainText("서버 평가 시각");
+    await expect(shownTime).toHaveAttribute("datetime", expectedAt);
+    await expect(shownTime).toHaveText(expectedAt);
+    await expect(legend).not.toContainText(runAt);
+  };
   const waiting = async () => {
     await label("choice-true", "TRUE · 미평가 · UNEVALUATED");
     await label("choice-false", "FALSE · 미평가 · UNEVALUATED");
     await label("choice-unknown", "UNKNOWN · 미평가 · UNEVALUATED");
+    await noStamp();
   };
   await waiting();
   const path = edge("choice-true").locator(".react-flow__edge-path");
@@ -2488,6 +2507,7 @@ test("canvas branch directions and path text use only the matching last fixture 
   };
   await openDetail();
   await label("choice-true", "TRUE · 평가 경로");
+  await verifyStamp(1, at);
   await label("choice-false", "FALSE · 미선택 · SKIPPED");
   await label("choice-unknown", "UNKNOWN · 미평가 · UNEVALUATED");
   await expect(edge("choice-true")).toHaveClass(/workflow-path-evaluated/);
@@ -2501,11 +2521,29 @@ test("canvas branch directions and path text use only the matching last fixture 
     "fork-choice → down · FALSE · 미선택 · SKIPPED",
   );
 
+  const undo = page.getByRole("button", { name: "실행 취소", exact: true });
+  const layoutNode = page.locator('.react-flow__node[data-id="sample"]');
+  await layoutNode.focus();
+  await page.keyboard.press("Enter");
+  await expect(layoutNode).toHaveClass(/selected/);
+  const position = await layoutNode.evaluate(
+    (node) => (node as HTMLElement).style.transform,
+  );
+  await page.keyboard.press("ArrowRight");
+  await expect
+    .poll(() =>
+      layoutNode.evaluate((node) => (node as HTMLElement).style.transform),
+    )
+    .not.toBe(position);
+  await verifyStamp(1, at);
+  await undo.click();
+  await verifyStamp(1, at);
+
   await page.getByLabel("Workflow 이름").fill("일치하지 않는 편집본");
   await waiting();
-  const undo = page.getByRole("button", { name: "실행 취소", exact: true });
   await undo.click();
   await label("choice-true", "TRUE · 평가 경로");
+  await verifyStamp(1, at);
   expect(detailReads).toBe(1);
 
   // This refresh is pinned to the old definition even if another saved graph
@@ -2529,20 +2567,36 @@ test("canvas branch directions and path text use only the matching last fixture 
   await waiting();
   await expect(edge("choice-true")).toHaveClass(/workflow-path-unevaluated/);
 
-  latest = { ...latest, nodes: unknownNodes };
+  liveState = { ...liveState, evaluation_seq: 2 };
+  const second = { ...state, evaluation_seq: 2, evaluation_at: nextAt };
+  latest = { ...latest, nodes: unknownNodes, state: second };
   await openDetail();
   await label("choice-unknown", "UNKNOWN · 평가 경로");
   await label("choice-true", "TRUE · 미선택 · SKIPPED");
-  latest = { ...latest, state: { ...state, run_id: "other-run" } };
+  await verifyStamp(2, nextAt);
+  for (const badTime of [null, "2026-02-30T15:00:00Z"]) {
+    latest = { ...latest, state: { ...second, evaluation_at: badTime } };
+    await openDetail();
+    await label("choice-unknown", "UNKNOWN · 평가 경로");
+    await expect(legend).toContainText("마지막 합성 평가 #2");
+    await expect(legend).toContainText("평가 시각 확인 불가");
+    await expect(legend).not.toContainText(runAt);
+    await expect(shownTime).toHaveCount(0);
+  }
+  latest = { ...latest, state: { ...second, run_id: "other-run" } };
   await openDetail();
   await waiting();
-  latest = { ...latest, state: { ...state, evaluation_seq: 0 } };
+  latest = { ...latest, state: { ...second, evaluation_seq: 1 } };
   await openDetail();
   await waiting();
-  latest = { ...latest, state };
+  latest = { ...latest, state: second };
   stopped = true;
   await openDetail();
   await expect(page.getByText(/canvas-branch-run · STOPPED/)).toBeVisible();
+  await waiting();
+  await page
+    .getByRole("button", { name: graph.name + " v1", exact: true })
+    .click();
   await waiting();
 
   await page
@@ -2552,7 +2606,7 @@ test("canvas branch directions and path text use only the matching last fixture 
     await page.getByLabel("Workflow JSON 가져오기 / 내보내기").inputValue(),
   ) as Graph;
   expect(exported).toEqual(graph);
-  expect(detailReads).toBe(6);
+  expect(detailReads).toBe(8);
   expect(writes).toEqual([]);
 });
 

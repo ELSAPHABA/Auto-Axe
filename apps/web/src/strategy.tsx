@@ -59,6 +59,7 @@ import { ServerDrafts } from "./strategy-drafts";
 import { WorkflowValidation } from "./strategy-validation";
 import {
   canvasBranchLabel,
+  canvasEvaluationStamp,
   edgeStatus,
   sameDefinition,
 } from "./strategy-paths";
@@ -1698,7 +1699,7 @@ export function WorkflowsPage() {
       );
     }
   }
-  const canvasResult =
+  const canvasEvaluation =
     saved &&
     run &&
     result &&
@@ -1712,8 +1713,16 @@ export function WorkflowsPage() {
     run.stopped === false &&
     result.state.stopped === false &&
     sameDefinition(draft, saved.data)
-      ? result.nodes
+      ? result
       : undefined;
+  const canvasResult = canvasEvaluation?.nodes;
+  const canvasStamp =
+    canvasEvaluation && canvasResult
+      ? canvasEvaluationStamp(
+          canvasEvaluation.state.evaluation_seq,
+          canvasEvaluation.state.evaluation_at,
+        )
+      : null;
   const flowNodes = useMemo(
     () =>
       draft.nodes.map<CanvasNode>((n, i) => ({
@@ -2128,9 +2137,29 @@ export function WorkflowsPage() {
             }}
           >
             <small className="workflow-path-legend">
-              {canvasResult
-                ? "마지막 합성 평가 · 녹색: 평가 경로 · 점선: 미선택 · 회색: 미평가"
-                : "미평가 · 고정 정의와 일치하는 평가만 표시"}
+              {canvasResult ? (
+                <>
+                  마지막 합성 평가
+                  {canvasStamp && (
+                    <>
+                      {" #" + canvasStamp.ordinal + " · "}
+                      {canvasStamp.at ? (
+                        <>
+                          서버 평가 시각{" "}
+                          <time dateTime={canvasStamp.at}>
+                            {canvasStamp.at}
+                          </time>
+                        </>
+                      ) : (
+                        "평가 시각 확인 불가"
+                      )}
+                    </>
+                  )}
+                  {" · 녹색: 평가 경로 · 점선: 미선택 · 회색: 미평가"}
+                </>
+              ) : (
+                "미평가 · 고정 정의와 일치하는 평가만 표시"
+              )}
               {
                 " · 캔버스에서 Ctrl/Cmd+C 복사 · Ctrl/Cmd+V 붙여넣기 (편집기 내부)"
               }

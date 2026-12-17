@@ -496,7 +496,16 @@ try {
       }
     }
 
+    const legend = canvas.locator(".workflow-path-legend");
+    const stamp = legend.locator("time");
+    async function noCanvasStamp() {
+      await expect(legend).not.toContainText(
+        /마지막 합성 평가|서버 평가 시각|평가 시각 확인 불가/,
+      );
+      await expect(stamp).toHaveCount(0);
+    }
     await assertCanvas(false);
+    await noCanvasStamp();
     expect(reads).toEqual([base + "/workflows"]);
     const loading = page.waitForResponse(detailUrl);
     await page
@@ -511,8 +520,27 @@ try {
     expect(detail.state.stopped).toBe(false);
     expect(detail.latest.state.evaluation_seq).toBe(1);
     expect(detail.latest.nodes.switch.selected_port).toBe("case_2");
+    const evaluationAt = detail.latest.state.evaluation_at;
+    expect(Number.isFinite(Date.parse(evaluationAt))).toBe(true);
+    expect(detail.state.evaluation_at).toBe(evaluationAt);
+    async function checkCanvasStamp() {
+      await expect(legend).toContainText(
+        "마지막 합성 평가 #1 · 서버 평가 시각",
+      );
+      await expect(stamp).toBeVisible();
+      await expect(stamp).toHaveAttribute("datetime", evaluationAt);
+      await expect(stamp).toHaveText(evaluationAt);
+    }
     await assertCanvas(true);
-    previewStage("loaded exact case_2 selection and omitted paths");
+    await checkCanvasStamp();
+    const confirmed = page
+      .getByLabel("실시간 실행 상태", { exact: true })
+      .getByText(/서버 확인 \d{4}-\d{2}-\d{2}T/);
+    await expect(confirmed).toBeVisible();
+    await expect(confirmed).not.toContainText(evaluationAt);
+    previewStage(
+      "matched case_2, ordinal and evaluated time distinct from live confirmation",
+    );
 
     await canvas.locator('.react-flow__node[data-id="a"]').click();
     await page.getByText("고급 설정 JSON", { exact: true }).click();
@@ -525,11 +553,15 @@ try {
       .fill(JSON.stringify(changed));
     await page.getByRole("button", { name: "설정 적용", exact: true }).click();
     await assertCanvas(false);
+    await noCanvasStamp();
     await page.getByRole("button", { name: "실행 취소", exact: true }).click();
     await assertCanvas(true);
+    await checkCanvasStamp();
     expect(reads).toEqual([base + "/workflows", detailUrl]);
     expect(writes).toEqual([]);
-    previewStage("proof reset and undo restored with no extra reads");
+    previewStage(
+      "branch and timestamp proof reset and undo restored with no extra reads",
+    );
     console.log(
       JSON.stringify({
         result: "Real browser branch edge status matched fixture proof",

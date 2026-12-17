@@ -71,6 +71,39 @@ export function edgeStatus(
   return "evaluated";
 }
 
+export function canvasEvaluationStamp(
+  ordinal: unknown,
+  evaluationAt: unknown,
+): { ordinal: number; at: string | null } | null {
+  if (
+    typeof ordinal !== "number" ||
+    !Number.isSafeInteger(ordinal) ||
+    ordinal < 1
+  )
+    return null;
+  const missing = { ordinal, at: null };
+  if (typeof evaluationAt !== "string") return missing;
+  const match =
+    /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.\d{1,6})?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.exec(
+      evaluationAt,
+    );
+  const seconds = match?.[1];
+  if (
+    !seconds ||
+    match?.[0] !== evaluationAt ||
+    seconds.startsWith("0000-") ||
+    evaluationAt.endsWith("-00:00")
+  )
+    return missing;
+
+  // Validate the literal calendar components without applying its zone or reading a clock.
+  const calendar = new Date(seconds + "Z");
+  return Number.isFinite(calendar.getTime()) &&
+    calendar.toISOString().slice(0, 19) === seconds
+    ? { ordinal, at: evaluationAt }
+    : missing;
+}
+
 export function canvasBranchLabel(
   edge: GraphEdge,
   status: ReturnType<typeof edgeStatus>,

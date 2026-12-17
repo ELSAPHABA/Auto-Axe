@@ -734,3 +734,9 @@
 
 - React Flow already exposed its canvas Delete/Backspace path; this adds a separate explicit native inspector selection by existing edge ID and full directional typed endpoints. Occurrence ambiguity, missing/stale edge and active editor gestures must not fall through to a sibling or a node deletion. One local edit leaves complete validation/authorization and save separate.
 - Prior [#269](https://github.com/ELSAPHABA/Auto-Axe/actions/runs/50010723849) proved the old node-drag test passed but the S141 native handle test failed before edge release at its intermediate source CSS assertion. This is not the older #268 assertion or the confirmed Windows Proactor issue. See [Session 142](../../.ai-context/phases/phase-03/2026-12-17-142.md) for exact evidence and the bounded test decision.
+
+
+## TS-03-143 — Distinguish canvas evaluation time from monitor confirmation time
+
+- Colored canvas paths already had a bounded last-synthetic-result proof but the canvas legend did not expose which evaluation ordinal and server-recorded evaluation instant the projection referred to. An envelope `asOf`, source time, Clock observation, or browser time cannot supply that proof.
+- Use only the matching evaluator state's positive ordinal and qualified `evaluation_at`; if the existing run/editor/sequence/definition/stopped gate fails, hide both rather than using a stale or newer value. If the exact evaluation exists but its timestamp is missing or invalid, show that the time is unknown. Layout-only edits and semantic Undo reuse the existing proof as appropriate. No new request, evaluation, backend contract or real-time signal. See [Session 143](../../.ai-context/phases/phase-03/2026-12-17-143.md).
