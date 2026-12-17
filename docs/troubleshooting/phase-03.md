@@ -805,3 +805,8 @@
 
 - In the disposable PG17 test, confirm one real COMMIT returns, then a distinct runtime connection sees the exact persisted FIFO before test code hides completion at the caller boundary. This contrasts with S120 (no commit method) and S121 (method entered but no COMMIT sent). It does not simulate server or driver response loss on the network.
 - The identical missing-writer lookup does not re-consume the stored outcomes, and a healthy same-cut test retry creates one ordinary frame. This does not establish cross-database atomicity, Publisher acknowledgment, production automatic retries or operating acceptance. See [Session 154](../../.ai-context/phases/phase-03/2026-12-17-154.md).
+
+## TS-03-155 — An archived Mixed pin still requires a current web session
+
+- Released run and archived pinned parent/child versions preserve history, not a session exemption. Previously authorized exact metadata/default/opted ready detail reads do not renew the owner web session.
+- The expired fixture cookie receives normalized 401 without history, before the private replay data path. A fresh same-owner same-grant fixture session reads identical archived content; a separately revoked data grant remains a distinct authenticated 403. No auth behavior change. See [Session 155](../../.ai-context/phases/phase-03/2026-12-17-155.md).

@@ -20,6 +20,7 @@ from test_workflow_intraday_market import NOW, REFERENCE, price
 from test_workflow_mixed_preview import definitions, mixed_graph, policy
 from testcontainers.postgres import PostgresContainer
 
+from autoaxe.adapters import workflow_api
 from autoaxe.domain import workflow_mixed_clock as mixed_clock
 from autoaxe.domain import workflow_path_audit as path_audit
 from autoaxe.domain.canonical import canonical_sha256
@@ -40,6 +41,7 @@ from autoaxe.infrastructure import workflow_store as store
 from autoaxe.infrastructure.db_bootstrap import provision
 from autoaxe.infrastructure.market_store import ingest, set_permission
 from autoaxe.infrastructure.sessions import create_session
+from autoaxe.infrastructure.sessions import digest as session_digest
 from autoaxe.infrastructure.workflow_ingress_readiness import RECENT_SECONDS
 from autoaxe.infrastructure.workflow_intraday_market import TTL as PRICE_TTL
 from autoaxe.infrastructure.workflow_mixed_preview import MixedPreviewInput, PinnedPolicy
@@ -327,6 +329,102 @@ def revise_child_during_exact_replay(
         assert exact.json() == before.model_dump(mode="json")
 
 
+def assert_released_history_session_expiry(monkeypatch, *, app, history, selected):
+    assert selected.ordinal == 4 and selected.reason == "ready"
+    expected = selected.model_dump(mode="json")
+    exact = history + "/" + selected.request_id
+    paths = (history + "?before=5&limit=1", exact, exact + "?condition_counts=true")
+
+    def mint():
+        with psycopg.connect(app) as c:
+            return create_session(c, OWNER, ISSUER, store.db_now(c) + timedelta(hours=1))[0]
+
+    def session_state(sid):
+        with psycopg.connect(app) as c:
+            row = c.execute(
+                "SELECT s.created_at,s.last_seen_at,s.idle_expires_at,s.absolute_expires_at,"
+                "s.revoked_at,s.auth_version,g.auth_version,g.role,g.scopes,g.revoked_at "
+                "FROM identity.web_sessions s JOIN identity.user_grants g USING(subject_ref) "
+                "WHERE s.session_hash=%s AND s.subject_ref=%s",
+                (session_digest(sid), OWNER),
+            ).fetchone()
+            assert row is not None
+            return row
+
+    def fetch(viewer, sid, path):
+        response = viewer.get(path)
+        sends_fixture_cookie = f"{SESSION_COOKIE}={sid}" in response.request.headers.get(
+            "Cookie", ""
+        ).split("; ")
+        assert sends_fixture_cookie
+        assert response.headers["Cache-Control"] == "no-store"
+        return response
+
+    def authorized(viewer, sid):
+        responses = [fetch(viewer, sid, path) for path in paths]
+        assert all(response.status_code == 200 for response in responses)
+        return responses
+
+    def unexpected_projection(*args, **kwargs):
+        pytest.fail("idle-expired session reached the private Mixed connection gate")
+
+    with TestClient(create_app(), base_url=ORIGIN) as viewer:
+        sid = mint()
+        viewer.cookies.set(SESSION_COOKIE, sid)
+        baseline = session_state(sid)
+        assert baseline[1] < baseline[2] <= baseline[3]
+        assert baseline[4] is None and baseline[5] == baseline[6] and baseline[9] is None
+        listing, default, opted = authorized(viewer, sid)
+        assert session_state(sid) == baseline
+        fields = {"ordinal", "request_id", "frame_hash", "reason", "as_of"}
+        assert listing.json()["data"] == [{key: expected[key] for key in fields}]
+        assert default.json() == expected
+        typed = opted.json()
+        annotated = [
+            (row["path"], row.pop("condition_counts"))
+            for row in typed["paths"]
+            if "condition_counts" in row
+        ]
+        assert annotated == [(["due-child"], {"fulfilled": 1, "total": 1})]
+        assert typed == expected
+        original_bytes = [response.content for response in (listing, default, opted)]
+
+        # Expire one disposable SID in the DB before the requests. Keep the
+        # absolute lifetime, current grant, and revocation flag unchanged.
+        with psycopg.connect(app) as c:
+            assert c.execute(
+                "UPDATE identity.web_sessions SET idle_expires_at=last_seen_at "
+                "WHERE session_hash=%s AND subject_ref=%s AND revoked_at IS NULL "
+                "RETURNING idle_expires_at<=clock_timestamp(),"
+                "absolute_expires_at>clock_timestamp()",
+                (session_digest(sid), OWNER),
+            ).fetchone() == (True, True)
+        expired_state = (baseline[0], baseline[1], baseline[1], *baseline[3:])
+        assert session_state(sid) == expired_state
+        with monkeypatch.context() as denied:
+            denied.setattr(workflow_api, "_mixed_connections", unexpected_projection)
+            for path in paths:
+                response = fetch(viewer, sid, path)
+                assert response.status_code == 401
+                assert response.json() == {
+                    "error": {
+                        "code": "HTTP_401",
+                        "message": "strategy authority denied",
+                        "reason": "strategy authority denied",
+                        "request_id": response.headers["X-Request-ID"],
+                        "retryable": False,
+                    }
+                }
+        assert session_state(sid) == expired_state
+
+        fresh = mint()
+        viewer.cookies.set(SESSION_COOKIE, fresh)
+        fresh_state = session_state(fresh)
+        assert fresh_state[5:] == baseline[5:]
+        assert [resp.content for resp in authorized(viewer, fresh)] == original_bytes
+        assert session_state(fresh) == fresh_state and session_state(sid) == expired_state
+
+
 def assert_released_mixed_history(
     monkeypatch, *, app, dry, reader, run, graph, child, body, audit_results, worker
 ):
@@ -504,6 +602,10 @@ def assert_released_mixed_history(
                 opted = owner.get(path, params={"condition_counts": "true"})
                 assert opted.status_code == 200 and opted.headers["Cache-Control"] == "no-store"
                 assert opted.json() == exact.json()
+
+        assert_released_history_session_expiry(
+            monkeypatch, app=app, history=history, selected=audit_results[0]
+        )
 
     assert reservation() == old_import and polls() == ready_polls
     with psycopg.connect(app) as c:

@@ -269,3 +269,7 @@ The normal synthetic monitor can present the recorded last evaluated operand bes
 ### Session 154 — P3.8: actual Mode commit with a synthetic caller-completion fault
 
 Disposable PG17 verifies durable canonical FIFO and Group journal visibility from an independent role connection before the test hides successful commit completion from the caller. An identical fixed request and cut did not consume outcomes twice; restoring the separate fixture writer allowed one ordinary frame. No wire-level acknowledgement simulation, API/runtime/DDL change, or LIVE or operational approval. See [Session 154](../../.ai-context/phases/phase-03/2026-12-17-154.md).
+
+### Session 155 — P3.5/P3.8: expire a web session without widening an archived historical read
+
+Existing exact Mixed history tests now prove that ordinary authorized no-touch archived/released reads do not renew the web session. A genuinely elapsed idle deadline gives an opaque no-store 401 before private replay; a freshly issued same-owner/same-grant fixture session receives byte-identical history and pins. Distinguish from the separate authorized source-grant 403. Test-only; no browser/in-flight or operating claim. See [Session 155](../../.ai-context/phases/phase-03/2026-12-17-155.md).
