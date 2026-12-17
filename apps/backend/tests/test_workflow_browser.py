@@ -46,7 +46,7 @@ from autoaxe.domain.market import Candidate
 from autoaxe.domain.stock_groups import GroupPolicy, StockGroup, aggregate
 from autoaxe.domain.types import utc_string
 from autoaxe.domain.workflow_calendar import XNYS_VERSION
-from autoaxe.domain.workflow_core import Graph, Truth
+from autoaxe.domain.workflow_core import Evaluation, Graph, RunState, Truth, evaluate
 from autoaxe.entrypoints.api import create_app
 from autoaxe.entrypoints.auth import CSRF_COOKIE, SESSION_COOKIE
 from autoaxe.entrypoints.workflow_market_ingress_cli import run_once
@@ -267,6 +267,7 @@ def child_browser_progress(enabled):
                     "child-card: ",
                     "child-name: ",
                     "branch-edges: ",
+                    "nested-branch: ",
                     "clipboard-shortcuts: ",
                     "retained-latch: ",
                     "active-overview: ",
@@ -384,6 +385,7 @@ def run_local_workflow_browser(
     child_card=False,
     child_name=False,
     branch_edges=False,
+    nested_branch=False,
     clipboard_shortcuts=False,
     retained_latch=False,
     active_overview=False,
@@ -436,6 +438,8 @@ def run_local_workflow_browser(
                     (OTHER, '["workflows:read"]'),
                 )
         child = child_graph()
+        if nested_branch:
+            nested_parent, child, latest_branch_child = nested_branch_definitions()
         if child_preview or child_drag or child_card or child_name:
             # Different retained v1/v2 body and execution hash, not just a new version number.
             raw_child = child.model_dump(mode="json")
@@ -501,6 +505,8 @@ def run_local_workflow_browser(
                 "out": {"x": 503, "y": 329},
                 latch_id: {"x": 42, "y": 73},
             }
+        if nested_branch:
+            raw = nested_parent.model_dump(mode="json")
         if branch_edges:
             # Reuse the existing ordered CASE fixture: zero Intent nodes, no provider.
             raw = {
@@ -578,6 +584,8 @@ def run_local_workflow_browser(
         )
         with psycopg.connect(app) as c:
             store.save_definition(c, OWNER, child, 0)
+            if nested_branch:
+                store.save_definition(c, OWNER, latest_branch_child, 1)
             if child_preview or child_drag or child_card or child_name:
                 store.save_definition(c, OWNER, later_child, 1)
             if child_preview or child_name:
@@ -616,7 +624,9 @@ def run_local_workflow_browser(
                 limited = create_session(c, OTHER + "-write-only", ISSUER, expires)
 
         run_id = (
-            "existing-retained-latch-run"
+            "existing-nested-branch-run"
+            if nested_branch
+            else "existing-retained-latch-run"
             if retained_latch
             else "existing-branch-board-run"
             if branch_edges
@@ -637,6 +647,7 @@ def run_local_workflow_browser(
                 return store.check_import(c, OWNER, id_)
 
         branch_proof = None
+        nested_branch_proof = None
         latch_proof = None
         if run_id:
             # Seed immutable fixture data before the browser observes read-only state.
@@ -644,6 +655,14 @@ def run_local_workflow_browser(
             with psycopg.connect(dsn("autoaxe_dry_run")) as mode:
                 if alignment:
                     assert store.stop_run(mode, OWNER, run_id, digest).stopped
+                elif nested_branch:
+                    imported, initial = store._run(mode, OWNER, run_id, digest)
+                    assert imported.graph == graph and imported.children == (child,)
+                    ordinary_events = nested_branch_inputs()
+                    committed_branch = [
+                        store.commit_evaluation(mode, OWNER, run_id, digest, event)
+                        for event in ordinary_events
+                    ]
                 elif retained_latch:
                     attained = store.commit_evaluation(
                         mode, OWNER, run_id, digest, switch_inputs(0, Truth.TRUE, Truth.TRUE)
@@ -690,6 +709,32 @@ def run_local_workflow_browser(
                     )
                     assert not accepted.new_intents and not accepted.refresh_requests
                     branch_proof = accepted.model_dump(mode="json")
+            if nested_branch:
+                with psycopg.connect(app) as conn:
+                    assert store.check_import(conn, OWNER, run_id) == digest
+                    assert (
+                        store.get_definition(conn, OWNER, "workflow", child.workflow_id)
+                        == latest_branch_child
+                    )
+                    assert (
+                        store.get_definition(conn, OWNER, "workflow", child.workflow_id, 1) == child
+                    )
+                with psycopg.connect(dsn("autoaxe_dry_run")) as conn:
+                    verify_nested_branch_ordinary(
+                        conn,
+                        run_id,
+                        digest,
+                        initial,
+                        graph,
+                        child,
+                        latest_branch_child,
+                        ordinary_events,
+                        committed_branch,
+                    )
+                nested_branch_proof = {
+                    "parentHash": graph.approval_hash(),
+                    "frames": [result.model_dump(mode="json") for result in committed_branch],
+                }
 
         overview_statuses = (
             {
@@ -774,6 +819,8 @@ def run_local_workflow_browser(
             }
             if active_overview:
                 tables["autoaxe_dry_run"] += ("workflow.worker_pool",)
+            if nested_branch:
+                tables["autoaxe_dry_run"] += ("workflow.observation_refs",)
             # A signed GET can refresh its session timestamps. The protected
             # grant and every inspected application record must remain unchanged.
             snapshot = {}
@@ -802,11 +849,13 @@ def run_local_workflow_browser(
         assert len(before["workflow.runs"]) == (
             len(overview_statuses)
             if active_overview
-            else int(alignment or branch_edges or retained_latch)
+            else int(alignment or branch_edges or retained_latch or nested_branch)
         )
         assert len(before["workflow.stop_audit"]) == int(alignment or active_overview)
-        if branch_edges or retained_latch or active_overview:
+        if branch_edges or retained_latch or active_overview or nested_branch:
             assert len(before["workflow.evaluations"]) == (1 if branch_edges else 2)
+        if nested_branch:
+            assert len(before) == 29 and len(before["workflow.observation_refs"]) == 1
         assert not before["workflow.intents"] and not before["ops.jobs"]
         acceptance = (
             "activeOverviewAcceptance"
@@ -815,6 +864,8 @@ def run_local_workflow_browser(
             if retained_latch
             else "clipboardShortcutAcceptance"
             if clipboard_shortcuts
+            else "nestedBranchAcceptance"
+            if nested_branch
             else "branchEdgeAcceptance"
             if branch_edges
             else "childNameAcceptance"
@@ -849,6 +900,7 @@ def run_local_workflow_browser(
                 or child_card
                 or child_name
                 or branch_edges
+                or nested_branch
                 or clipboard_shortcuts
                 or retained_latch
                 or active_overview
@@ -953,6 +1005,7 @@ def run_local_workflow_browser(
                             ],
                             "runId": run_id,
                             "branchProof": branch_proof,
+                            **({"proof": nested_branch_proof} if nested_branch else {}),
                             "latchProof": latch_proof,
                             "overviewStatuses": overview_statuses,
                             "activeIds": active_ids,
@@ -1073,6 +1126,159 @@ def test_real_run_live_view_purges_expired_owner_over_https(monkeypatch, tmp_pat
     )
     assert data["result"] == "Exact run monitor expired and fresh owner reopened the immutable run"
     assert data["oldConnection"] in {"finished", "canceled"}
+
+
+def nested_branch_definitions():
+    template = child_graph().model_dump(mode="json")
+    child = Graph.model_validate({**template, "name": "Saved child branch input", "risk": {}})
+    latest = Graph.model_validate(
+        {
+            **child.model_dump(mode="json"),
+            "name": "Different latest child branch input",
+            "workflow_version": 2,
+            "nodes": [
+                node("c", "indicator", series_id="signal", unit="index", threshold="-1"),
+                node("out", "condition_result"),
+            ],
+        }
+    )
+    parent = Graph.model_validate(
+        {
+            **child.model_dump(mode="json"),
+            "workflow_id": "nested-branch-proof-fixture",
+            "name": "Pinned child branch fixture",
+            "nodes": [
+                node(
+                    "nested",
+                    "workflow_condition",
+                    workflow_id=child.workflow_id,
+                    workflow_version=1,
+                    approval_hash=child.approval_hash(),
+                ),
+                node("choose", "branch"),
+                node("on-true", "condition_result"),
+                node("on-false", "condition_result"),
+                node("on-unknown", "condition_result"),
+            ],
+            "edges": [
+                edge("nested", "choose"),
+                edge("choose", "on-true", "true"),
+                edge("choose", "on-false", "false"),
+                edge("choose", "on-unknown", "unknown"),
+            ],
+            "presentation": {
+                "nested": {"x": 20, "y": 140},
+                "choose": {"x": 270, "y": 140},
+                "on-true": {"x": 595, "y": 20},
+                "on-false": {"x": 595, "y": 155},
+                "on-unknown": {"x": 595, "y": 290},
+            },
+        }
+    )
+    return parent, child, latest
+
+
+def nested_branch_inputs():
+    events = []
+    for index, value in enumerate((Truth.FALSE, Truth.UNKNOWN)):
+        canonical = switch_inputs(index, value, Truth.UNKNOWN)
+        events.append(
+            canonical.model_copy(
+                update={
+                    "event_id": "s176-child-" + value.value.lower(),
+                    "observations": tuple(
+                        o for o in canonical.observations if o.series_id == "signal"
+                    ),
+                }
+            )
+        )
+    return events
+
+
+def verify_nested_branch_ordinary(
+    conn, run_id, digest, initial, parent, child, latest, events, results
+):
+    imported, current = store._run(conn, OWNER, run_id, digest)
+    assert imported.graph == parent and imported.children == (child,) and not imported.groups
+    assert current == results[-1].state
+    rows = conn.execute(
+        "SELECT event_id,evaluation_seq,input_hash,input,result FROM workflow.evaluations "
+        "WHERE run_id=%s ORDER BY evaluation_seq",
+        (run_id,),
+    ).fetchall()
+    assert len(rows) == len(events) == len(results) == 2
+    original = events[0].observations[0]
+    assert original.value == "0" and not events[1].observations
+    assert conn.execute(
+        "SELECT observation_id,content_hash FROM workflow.observation_refs WHERE run_id=%s",
+        (run_id,),
+    ).fetchall() == [(original.observation_id, canonical_sha256(original.model_dump(mode="json")))]
+    # The counterfactual uses the genuinely saved latest child, not an
+    # alternative persisted run. Import must remain pinned to v1.
+    assert (
+        evaluate(latest, RunState(run_id="s176-latest-control"), events[0]).nodes["out"].effective
+        == Truth.TRUE
+    )
+    prior = initial
+    for index, (row, event, accepted, expected) in enumerate(
+        zip(rows, events, results, (Truth.FALSE, Truth.UNKNOWN), strict=True), 1
+    ):
+        raw = event.model_dump(mode="json")
+        assert row == (
+            event.event_id,
+            index,
+            canonical_sha256(raw),
+            raw,
+            accepted.model_dump(mode="json"),
+        )
+        trace = {}
+        replay = evaluate(
+            imported.graph,
+            prior,
+            Evaluation.model_validate(row[3]),
+            workflows={(child.workflow_id, 1): imported.children[0]},
+            invocation_trace=trace,
+        )
+        # Ordinary evaluations persist the root result plus child state;
+        # this exact-input replay separately checks the child's node results.
+        assert replay == accepted
+        invocation = trace[("nested",)]
+        condition = invocation.nodes["out"]
+        assert condition.raw == condition.effective == expected
+        assert condition.reason == "condition_result"
+        assert invocation.state == accepted.state.children["nested"]
+        assert invocation.state.evaluation_seq == index
+        assert invocation.state.evaluation_at == accepted.state.evaluation_at == event.evaluation_at
+        assert accepted.nodes["nested"] == condition.model_copy(
+            update={"reason": "child:condition_result"}
+        )
+        assert accepted.nodes["choose"].raw == accepted.nodes["choose"].effective == expected
+        assert accepted.nodes["choose"].reason == "branch"
+        assert accepted.nodes["choose"].selected_port is None
+        for port in ("true", "false", "unknown"):
+            assert accepted.nodes["on-" + port].effective == (
+                Truth.TRUE if expected.value.lower() == port else Truth.SKIPPED
+            )
+        assert accepted.source_quality_ok is invocation.source_quality_ok is (index == 1)
+        assert not accepted.new_intents and not accepted.refresh_requests
+        assert (
+            not accepted.state.stopped and not accepted.state.pending and not accepted.state.emitted
+        )
+        if expected == Truth.UNKNOWN:
+            assert invocation.nodes["c"].reason == "invalid_input"
+            assert not condition.input_refs
+        else:
+            assert condition.input_refs == (original.observation_id,)
+        prior = accepted.state
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(
+    os.getenv("AUTOAXE_PHASE3_BROWSER") != "1", reason="explicit local browser opt-in"
+)
+def test_real_pinned_child_branch_distinguishes_unknown_over_https(monkeypatch, tmp_path):
+    data, _, _, _ = run_local_workflow_browser(monkeypatch, tmp_path, nested_branch=True)
+    assert data == {"result": "Real pinned child ordinary branch distinguished UNKNOWN from FALSE"}
 
 
 @pytest.mark.integration

@@ -32,6 +32,7 @@ const {
   childCardAcceptance,
   childNameAcceptance,
   branchEdgeAcceptance,
+  nestedBranchAcceptance,
   clipboardShortcutAcceptance,
   retainedLatchAcceptance,
   activeOverviewAcceptance,
@@ -49,6 +50,7 @@ function previewStage(label) {
   if (childCardAcceptance) console.error("child-card: " + label);
   if (childNameAcceptance) console.error("child-name: " + label);
   if (branchEdgeAcceptance) console.error("branch-edges: " + label);
+  if (nestedBranchAcceptance) console.error("nested-branch: " + label);
   if (retainedLatchAcceptance) console.error("retained-latch: " + label);
   if (activeOverviewAcceptance) console.error("active-overview: " + label);
   if (manualEvaluationReplyAcceptance)
@@ -2114,6 +2116,158 @@ try {
     console.log(
       JSON.stringify({
         result: "Real browser workflow clipboard shortcuts remained local",
+      }),
+    );
+  } else if (nestedBranchAcceptance) {
+    const { saved, runId, proof } = nestedBranchAcceptance;
+    const [knownFalse, unknown] = proof.frames;
+    const base = origin + "/api/v1/strategy";
+    const run = base + "/dry-runs/" + encodeURIComponent(runId);
+    const detailUrl = run + "/detail";
+    const historyUrl = run + "/evaluations";
+    const background = new Set([
+      base + "/dry-runs",
+      base + "/dry-runs-stream",
+      run + "/stream",
+      run + "/live-view",
+    ]);
+    const reads = [];
+    const writes = [];
+    page.on("request", (r) => {
+      const url = r.url();
+      if (!url.startsWith(origin + "/api/")) return;
+      if (r.method() !== "GET") writes.push(r.method());
+      else if (url.startsWith(base + "/") && !background.has(url.split("?")[0]))
+        reads.push(url);
+    });
+    const exact = (url) =>
+      page.waitForResponse(
+        (r) => r.url() === url && r.request().method() === "GET",
+      );
+    const canvas = page.getByRole("region", {
+      name: "Workflow 캔버스",
+      exact: true,
+    });
+    const legend = canvas.locator(".workflow-path-legend");
+    const stamp = legend.locator("time");
+    const pin = saved.nodes.find((n) => n.node_id === "nested").config;
+    function check(response) {
+      expect(response.status()).toBe(200);
+      expect(response.headers()["cache-control"]).toBe("no-store");
+    }
+    async function arms(evaluated) {
+      for (const edge of saved.edges.filter(
+        (e) => e.source_node_id === "choose",
+      )) {
+        const group = canvas.locator(
+          '.react-flow__edge[data-id="' + edge.edge_id + '"]',
+        );
+        const status = !evaluated
+          ? "미평가 · UNEVALUATED"
+          : edge.source_port === "unknown"
+            ? "평가 경로"
+            : "미선택 · SKIPPED";
+        const label = edge.source_port.toUpperCase() + " · " + status;
+        await expect(group.locator(".react-flow__edge-text")).toHaveText(label);
+        await expect(group.locator(".react-flow__edge-text")).toBeVisible();
+        expect(await group.getAttribute("aria-label")).toContain(label);
+      }
+    }
+    async function latestCanvas() {
+      await arms(true);
+      await expect(legend).toContainText(
+        "마지막 합성 평가 #2 · 서버 평가 시각",
+      );
+      await expect(stamp).toHaveAttribute(
+        "datetime",
+        unknown.state.evaluation_at,
+      );
+    }
+    await page.setViewportSize({ width: 1440, height: 1250 });
+    await page.goto(origin + "/workflows", { waitUntil: "domcontentloaded" });
+    await page
+      .getByRole("button", { name: saved.name + " v1", exact: true })
+      .click();
+    await expect(
+      canvas.getByRole("group", { name: "적용된 Workflow 참조", exact: true }),
+    ).toHaveText("고정 v1 · " + pin.workflow_id);
+    await arms(false);
+    await expect(stamp).toHaveCount(0);
+    expect(reads).toEqual([base + "/workflows"]);
+    previewStage("pinned child before any accepted run proof");
+
+    const [opened] = await Promise.all([
+      exact(detailUrl),
+      page
+        .getByRole("button", {
+          name: saved.name + " v1 · " + runId,
+          exact: true,
+        })
+        .click(),
+    ]);
+    check(opened);
+    previewStage("exact parent detail status accepted");
+    const detail = await opened.json();
+    expect(detail.definition).toEqual({
+      data: saved,
+      approval_hash: proof.parentHash,
+    });
+    expect(detail.state).toEqual(unknown.state);
+    expect(detail.latest).toEqual(unknown);
+    expect(detail.committed_enrolled).toBe(false);
+    expect(detail.reservation_status).toBe("imported");
+    expect(detail.latest.nodes.nested).toMatchObject({
+      raw: "UNKNOWN",
+      effective: "UNKNOWN",
+      reason: "child:condition_result",
+      input_refs: [],
+    });
+    expect(detail.latest.nodes.choose).toMatchObject({
+      raw: "UNKNOWN",
+      effective: "UNKNOWN",
+      reason: "branch",
+      selected_port: null,
+    });
+    expect(detail.latest.nodes["on-unknown"].effective).toBe("TRUE");
+    expect(detail.latest.nodes["on-false"].effective).toBe("SKIPPED");
+    expect(detail.latest.nodes["on-true"].effective).toBe("SKIPPED");
+    expect(detail.latest.source_quality_ok).toBe(false);
+    await latestCanvas();
+    expect(reads).toEqual([base + "/workflows", detailUrl]);
+    previewStage("ordinary UNKNOWN proof and named canvas arms accepted");
+
+    const [history] = await Promise.all([
+      exact(historyUrl),
+      page.getByRole("button", { name: "이력 조회", exact: true }).click(),
+    ]);
+    check(history);
+    const historyPage = await history.json();
+    expect(historyPage).toEqual({
+      data: [knownFalse, unknown],
+      next_cursor: null,
+    });
+    expect(historyPage.data[0].nodes.choose).toMatchObject({
+      raw: "FALSE",
+      effective: "FALSE",
+      reason: "branch",
+      selected_port: null,
+    });
+    expect(historyPage.data[0].nodes["on-false"].effective).toBe("TRUE");
+    expect(historyPage.data[0].nodes["on-unknown"].effective).toBe("SKIPPED");
+    expect(historyPage.data[0].source_quality_ok).toBe(true);
+    await expect(
+      page.getByText("실행 이력 (2)", { exact: true }),
+    ).toBeVisible();
+    await latestCanvas();
+    expect(reads).toEqual([base + "/workflows", detailUrl, historyUrl]);
+    expect(writes).toEqual([]);
+    previewStage(
+      "same-run prior FALSE read did not replace current UNKNOWN canvas",
+    );
+    console.log(
+      JSON.stringify({
+        result:
+          "Real pinned child ordinary branch distinguished UNKNOWN from FALSE",
       }),
     );
   } else if (branchEdgeAcceptance) {
@@ -5328,7 +5482,8 @@ try {
     runSessionExpiryAcceptance ||
     workflowImportAcceptance ||
     workflowCycleRepairAcceptance ||
-    workflowDraftConflictAcceptance
+    workflowDraftConflictAcceptance ||
+    nestedBranchAcceptance
   )
     previewStage(
       "assertion or operation failed before browser cleanup: " +
@@ -5340,14 +5495,16 @@ try {
     runSessionExpiryAcceptance ||
     workflowImportAcceptance ||
     workflowCycleRepairAcceptance ||
-    workflowDraftConflictAcceptance
+    workflowDraftConflictAcceptance ||
+    nestedBranchAcceptance
   )
     previewStage("closing native browser");
   await browser.close();
   if (
     workflowImportAcceptance ||
     workflowCycleRepairAcceptance ||
-    workflowDraftConflictAcceptance
+    workflowDraftConflictAcceptance ||
+    nestedBranchAcceptance
   )
     previewStage("native browser closed");
 }

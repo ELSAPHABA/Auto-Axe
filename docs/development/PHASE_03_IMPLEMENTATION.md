@@ -353,3 +353,7 @@ Two normal authenticated tabs for the same test owner opened one registered r1 a
 ### Session 175 — P3.2/P3.5/P3.7: reject closing a newer draft using a stale listed revision
 
 Two legitimate same-owner contexts held r1. After one saved r2 through the normal editor, the other confirmed closing the still-listed r1 and received 409. Its unsaved editor survived both denial and explicit relisting. Real independent App/PG checks confirmed r2 remained open with both exact active pins. No production logic changed; neither simultaneous contending writers nor actual retirement was exercised. [Session 175](../../.ai-context/phases/phase-03/2026-12-18-175.md).
+
+### Session 176 — P3.3/P3.5/P3.7: distinguish a pinned child's UNKNOWN from FALSE
+
+One signed run showed the parent UNKNOWN route evaluated and both TRUE/FALSE peers skipped after an absent child input. Earlier healthy input was recorded as FALSE in the same run. The retained child v1 was used despite latest v2; exact independent PG and replay evidence is separate from what the parent browser renders. No app change, provider, refresh or order intent. [Session 176](../../.ai-context/phases/phase-03/2026-12-18-176.md).

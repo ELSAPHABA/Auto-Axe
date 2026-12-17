@@ -906,3 +906,8 @@
 
 - Closing uses the revision shown in the chosen row. A stale row can return a conflict after another editor commits a newer draft. The outdated row disappears; the loaded draft and its unsaved changes do not silently close or merge.
 - Explicitly list again to inspect the current server revision. This does not replace the current editor. Preserve changes before intentionally reopening or closing anything. In the signed fixture, the r2 draft and exact base/child v1 references survived; no valid current revision was closed. [Session 175](../../.ai-context/phases/phase-03/2026-12-18-175.md).
+
+## TS-03-176 — An evaluated UNKNOWN route need not mean the condition was true
+
+- Ordinary Branch output-path highlighting identifies the route, not a confirmed true input. An invoked child can return UNKNOWN when the input is missing; if the parent has an explicit UNKNOWN route, that route is evaluated and the FALSE/TRUE peers are skipped. A terminal TRUE on the selected path is only a routing token. Bare Branch does not encode a Switch-style selected port.
+- Check the exact approved child version and the current accepted frame before comparing an earlier FALSE in evaluation history. The ordinary browser shows the parent and does not provide standalone nested per-node historical proof; for this fixture the child result was separately rederived from the exact persisted event and pre-state. [Session 176](../../.ai-context/phases/phase-03/2026-12-18-176.md).
