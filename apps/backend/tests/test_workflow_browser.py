@@ -263,6 +263,7 @@ def child_browser_progress(enabled):
                     "clipboard-shortcuts: ",
                     "retained-latch: ",
                     "active-overview: ",
+                    "manual-evaluation-reply: ",
                 )
             )
         ]
@@ -1071,11 +1072,86 @@ def assert_absolute_expiry_browser_ledger(app_dsn, dry_dsn, data):
             ).fetchone() == (0,)
 
 
+def assert_manual_evaluation_reply_ledger(app_dsn, dry_dsn, graphs, data):
+    pinned, other = graphs
+    run_id = data["runId"]
+    first, second = data["snapshots"]
+    with psycopg.connect(app_dsn) as conn:
+        assert conn.execute(
+            "SELECT w.workflow_id,w.owner_ref,w.latest_version,v.version,v.definition,v.checksum "
+            "FROM control.workflows w JOIN control.workflow_versions v USING(workflow_id) "
+            "ORDER BY w.workflow_id"
+        ).fetchall() == [
+            (g.workflow_id, OWNER, 1, 1, g.model_dump(mode="json"), g.approval_hash())
+            for g in (pinned, other)
+        ]
+        [saved] = conn.execute(
+            "SELECT run_id,owner_ref,workflow_id,workflow_version,status,payload,payload_hash "
+            "FROM control.run_imports"
+        ).fetchall()
+    payload = {"graph": pinned.model_dump(mode="json"), "groups": [], "children": []}
+    digest = canonical_sha256(payload)
+    assert saved == (run_id, OWNER, pinned.workflow_id, 1, "imported", payload, digest)
+    with psycopg.connect(dry_dsn) as conn:
+        assert conn.execute(
+            "SELECT run_id,owner_ref,workflow_id,workflow_version,payload_hash,definition,"
+            "state,evaluation_seq,stopped FROM workflow.runs"
+        ).fetchall() == [
+            (run_id, OWNER, pinned.workflow_id, 1, digest, payload, second["state"], 2, False)
+        ]
+        records = conn.execute(
+            "SELECT run_id,event_id,evaluation_seq,input_hash,input,result "
+            "FROM workflow.evaluations ORDER BY evaluation_seq"
+        ).fetchall()
+        refs = []
+        for seq, (record, original) in enumerate(
+            zip(records, (first, second), strict=True), start=1
+        ):
+            row_run, event_id, ordinal, input_hash, body, result = record
+            assert (row_run, event_id, ordinal) == (run_id, f"s165-evaluation-{seq}", seq)
+            assert input_hash == canonical_sha256(body) and body["event_id"] == event_id
+            assert body["evaluation_at"] == result["state"]["evaluation_at"]
+            assert result == original and result["state"]["evaluation_seq"] == seq
+            [observation] = body["observations"]
+            assert observation["observation_id"] == f"s165-observation-{seq}"
+            refs.append((run_id, observation["observation_id"], canonical_sha256(observation)))
+        assert (
+            conn.execute(
+                "SELECT run_id,observation_id,content_hash FROM workflow.observation_refs "
+                "ORDER BY observation_id"
+            ).fetchall()
+            == refs
+        )
+        for table in (
+            "intents",
+            "refresh_generations",
+            "event_inbox",
+            "clock_schedules",
+            "market_captures",
+            "stop_audit",
+        ):
+            assert conn.execute(
+                sql.SQL("SELECT count(*) FROM {}").format(sql.Identifier("workflow", table))
+            ).fetchone() == (0,)
+    # Check the browser projection last so an authentic predecessor RED still
+    # verifies exact committed rows and the explicit A recovery/control.
+    assert data["staleUi"] == {
+        "run": False,
+        "result": False,
+        "monitor": False,
+        "history": False,
+        "clockReads": 0,
+    }
+
+
 @pytest.mark.integration
 @pytest.mark.skipif(
     os.getenv("AUTOAXE_PHASE3_BROWSER") != "1", reason="explicit local browser opt-in"
 )
-@pytest.mark.parametrize("scenario", ["existing", "stateful-editor", "absolute-expiry-editor"])
+@pytest.mark.parametrize(
+    "scenario",
+    ["existing", "stateful-editor", "absolute-expiry-editor", "delayed-manual-evaluation"],
+)
 def test_real_browser_https_roundtrip(monkeypatch, tmp_path, scenario):
     root = Path(__file__).resolve().parents[3]
     web = root / "apps/web"
@@ -1115,6 +1191,53 @@ def test_real_browser_https_roundtrip(monkeypatch, tmp_path, scenario):
             worker = None
             capture_worker = None
             try:
+                if scenario == "delayed-manual-evaluation":
+                    graphs = tuple(
+                        Graph.model_validate(
+                            {
+                                **child_graph().model_dump(mode="json"),
+                                "workflow_id": f"s165-evaluation-{key}",
+                                "name": f"Manual evaluation reply fixture {key.upper()}",
+                            }
+                        )
+                        for key in ("a", "b")
+                    )
+                    with psycopg.connect(app_dsn) as conn:
+                        for graph in graphs:
+                            assert all(n.node_type != "intent" for n in graph.nodes)
+                            store.save_definition(conn, OWNER, graph, 0)
+                    pinned, other = (
+                        {"data": g.model_dump(mode="json"), "approval_hash": g.approval_hash()}
+                        for g in graphs
+                    )
+                    with child_browser_progress(True):
+                        result = subprocess.run(
+                            ["node", "tests/strategy-real.mjs"],
+                            cwd=web,
+                            env={**os.environ, "NODE_EXTRA_CA_CERTS": str(tmp_path / "cert.pem")},
+                            input=json.dumps(
+                                {
+                                    "origin": origin,
+                                    "sid": sid,
+                                    "csrf": csrf,
+                                    "spki": spki,
+                                    "manualEvaluationReplyAcceptance": {
+                                        "pinned": pinned,
+                                        "other": other,
+                                    },
+                                }
+                            ),
+                            capture_output=True,
+                            encoding="utf-8",
+                            errors="replace",
+                            timeout=90,
+                            check=False,
+                        )
+                    assert result.returncode == 0, (result.stderr or "")[:3000]
+                    assert_manual_evaluation_reply_ledger(
+                        app_dsn, dry_dsn, graphs, json.loads(result.stdout)
+                    )
+                    return
                 if scenario != "existing":
                     absolute = scenario == "absolute-expiry-editor"
                     editor_case = "absoluteExpiryEditor" if absolute else "statefulEditor"

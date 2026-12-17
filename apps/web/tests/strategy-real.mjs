@@ -31,6 +31,7 @@ const {
   clipboardShortcutAcceptance,
   retainedLatchAcceptance,
   activeOverviewAcceptance,
+  manualEvaluationReplyAcceptance,
 } = JSON.parse(readFileSync(0, "utf8"));
 if (!/^https:\/\/127\.0\.0\.1:\d+$/.test(origin))
   throw Error("fixture origin required");
@@ -43,6 +44,8 @@ function previewStage(label) {
   if (branchEdgeAcceptance) console.error("branch-edges: " + label);
   if (retainedLatchAcceptance) console.error("retained-latch: " + label);
   if (activeOverviewAcceptance) console.error("active-overview: " + label);
+  if (manualEvaluationReplyAcceptance)
+    console.error("manual-evaluation-reply: " + label);
   if (clipboardShortcutAcceptance)
     console.error("clipboard-shortcuts: " + label);
 }
@@ -73,7 +76,259 @@ try {
       ? route.continue()
       : route.abort(),
   );
-  if (activeOverviewAcceptance) {
+  if (manualEvaluationReplyAcceptance) {
+    const { pinned, other } = manualEvaluationReplyAcceptance;
+    const base = origin + "/api/v1/strategy/dry-runs";
+    const writes = [];
+    const clockReads = [];
+    page.on("request", (request) => {
+      const url = request.url();
+      if (!url.startsWith(origin + "/api/")) return;
+      if (request.method() !== "GET") writes.push([request.method(), url]);
+      else if (url.startsWith(base + "/") && url.endsWith("/clock"))
+        clockReads.push(url);
+    });
+    await page.goto(origin + "/workflows");
+    const savedItem = (record) =>
+      page.getByRole("button", { name: record.data.name + " v1", exact: true });
+    const execution = page
+      .getByRole("heading", { name: "DRY_RUN 실행 및 이력", exact: true })
+      .locator("..");
+    const start = execution.getByRole("button", {
+      name: "합성 실행 시작",
+      exact: true,
+    });
+    const search = page.getByRole("button", { name: "검색", exact: true });
+    const name = page.getByLabel("Workflow 이름", { exact: true });
+    const runInput = execution.getByLabel("실행 ID", { exact: true });
+    const evaluate = execution.getByRole("button", {
+      name: "평가",
+      exact: true,
+    });
+    const evaluation = execution.getByLabel("합성 평가 입력 JSON", {
+      exact: true,
+    });
+    const history = (count) =>
+      execution.getByText("실행 이력 (" + count + ")", { exact: true });
+    const monitor = execution.getByLabel("실시간 실행 상태", { exact: true });
+    const exportDraft = async () => {
+      await page
+        .getByRole("button", { name: "JSON 내보내기", exact: true })
+        .click();
+      return JSON.parse(
+        await page.getByLabel("Workflow JSON 가져오기 / 내보내기").inputValue(),
+      );
+    };
+    const post = (url) =>
+      page.waitForResponse(
+        (response) =>
+          response.url() === url && response.request().method() === "POST",
+      );
+    await savedItem(pinned).click();
+    const [started] = await Promise.all([post(base), start.click()]);
+    expect(started.status()).toBe(200);
+    const initial = await started.json();
+    const runId = initial.run_id;
+    expect(initial).toMatchObject({ evaluation_seq: 0, stopped: false });
+    expect(started.request().postDataJSON()).toEqual({
+      run_id: runId,
+      workflow_id: pinned.data.workflow_id,
+      workflow_version: 1,
+      approval_hash: pinned.approval_hash,
+    });
+    const runUrl = base + "/" + encodeURIComponent(runId);
+    const evalUrl = runUrl + "/evaluate";
+    const clockUrl = runUrl + "/clock";
+    const detailUrl = runUrl + "/detail";
+    const header = (ordinal) =>
+      execution.getByText(
+        "실행 " +
+          runId +
+          " · MANUAL FIXTURE · 평가 #" +
+          ordinal +
+          " · 의도 0개 · 주기 0",
+        { exact: true },
+      );
+    const event = (index, value) => {
+      const t = new Date(
+        Date.parse("2026-11-27T15:00:00Z") + (index - 1) * 1000,
+      ).toISOString();
+      return {
+        event_id: "s165-evaluation-" + index,
+        evaluation_at: t,
+        observations: [
+          {
+            series_id: "signal",
+            observation_id: "s165-observation-" + index,
+            unit: "index",
+            value,
+            source_event_at: t,
+            available_at: t,
+            quality: "fixture",
+          },
+        ],
+        groups: [],
+        refresh: null,
+      };
+    };
+    const prove = async (response, ordinal, truth) => {
+      expect(response.status()).toBe(200);
+      expect(response.headers()["cache-control"]).toBe("no-store");
+      const body = await response.json();
+      expect(body.state).toMatchObject({
+        run_id: runId,
+        evaluation_seq: ordinal,
+        stopped: false,
+        emitted: [],
+      });
+      expect(body).toMatchObject({
+        nodes: {
+          c: { raw: truth, effective: truth },
+          out: { effective: truth },
+        },
+        new_intents: [],
+        refresh_requests: [],
+        source_quality_ok: true,
+      });
+      return body;
+    };
+    const proveDetail = async (response, expected) => {
+      expect(response.status()).toBe(200);
+      expect(response.headers()["cache-control"]).toBe("no-store");
+      expect(await response.json()).toMatchObject({
+        definition: pinned,
+        state: expected.state,
+        latest: expected,
+        clock: { status: "manual" },
+        committed_enrolled: false,
+      });
+    };
+    await expect(header(0)).toBeVisible();
+    const original = event(1, "11");
+    const fetched = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    await page.route(
+      evalUrl,
+      async (route) => {
+        try {
+          expect(route.request().method()).toBe("POST");
+          expect(route.request().postDataJSON()).toEqual(original);
+          const upstream = await route.fetch({ maxRedirects: 0 });
+          fetched.resolve(upstream);
+          await release.promise;
+          await route.fulfill({ response: upstream });
+        } catch (error) {
+          fetched.reject(error);
+          throw error;
+        }
+      },
+      { times: 1 },
+    );
+    let first;
+    let dirty;
+    let delivered;
+    try {
+      await evaluation.fill(JSON.stringify(original));
+      const [, upstream] = await Promise.all([
+        evaluate.click(),
+        fetched.promise,
+      ]);
+      first = await prove(upstream, 1, "TRUE");
+      // A separate authenticated HTTP read opens its own App and Mode
+      // connections while the browser is still waiting for its original POST.
+      await proveDetail(
+        await context.request.get(detailUrl, { maxRedirects: 0 }),
+        first,
+      );
+      await expect(header(0)).toBeVisible();
+      await expect(history(1)).toHaveCount(0);
+      await expect(search).toBeDisabled();
+      expect(clockReads).toEqual([]);
+      previewStage(
+        "original POST committed once on the fresh reader while delivery was held",
+      );
+      await savedItem(other).click();
+      const dirtyTitle = "Local B remains selected after delayed A evaluation";
+      await name.fill(dirtyTitle);
+      dirty = await exportDraft();
+      expect(dirty).toEqual({ ...other.data, name: dirtyTitle });
+      await expect(runInput).toHaveValue("");
+      await expect(header(1)).toHaveCount(0);
+      await expect(monitor).toHaveCount(0);
+      delivered = post(evalUrl);
+    } finally {
+      release.resolve();
+    }
+    expect(await prove(await delivered, 1, "TRUE")).toEqual(first);
+    await expect(search).toBeEnabled();
+    expect(await exportDraft()).toEqual(dirty);
+    await expect(runInput).toHaveValue("");
+    const staleUi = {
+      run: (await header(1).count()) > 0,
+      result:
+        (await execution.locator(":scope > .strategy-metrics").count()) > 0,
+      monitor: (await monitor.count()) > 0,
+      history: (await history(1).count()) > 0,
+      clockReads: clockReads.slice(),
+    };
+    previewStage(
+      "delivery settled with the independently observed editor and clock state",
+    );
+
+    // Reopen A explicitly: the stale UI discard must never delete the commit.
+    await runInput.fill(runId);
+    const [reopened] = await Promise.all([
+      page.waitForResponse(
+        (response) =>
+          response.url() === detailUrl && response.request().method() === "GET",
+      ),
+      execution.getByRole("button", { name: "실행 조회", exact: true }).click(),
+    ]);
+    await proveDetail(reopened, first);
+    await expect(name).toHaveValue(pinned.data.name);
+    await expect(header(1)).toBeVisible();
+    await expect(history(1)).toBeVisible();
+
+    // An ordinary current-context evaluation still updates the existing
+    // result, follows the Clock read and appends once to the local history.
+    const next = event(2, "0");
+    const clockCount = clockReads.length;
+    await evaluation.fill(JSON.stringify(next));
+    const [current, clockWire] = await Promise.all([
+      post(evalUrl),
+      page.waitForResponse(
+        (response) =>
+          response.url() === clockUrl && response.request().method() === "GET",
+      ),
+      evaluate.click(),
+    ]);
+    expect(current.request().postDataJSON()).toEqual(next);
+    const second = await prove(current, 2, "FALSE");
+    expect(clockWire.status()).toBe(200);
+    expect(await clockWire.json()).toMatchObject({ status: "manual" });
+    await expect(header(2)).toBeVisible();
+    const latestHistory = history(2);
+    await expect(latestHistory).toBeVisible();
+    await latestHistory.click();
+    expect(
+      JSON.parse(
+        await latestHistory.locator("..").locator("pre").textContent(),
+      ),
+    ).toEqual([first, second]);
+    expect(clockReads.slice(clockCount)).toEqual([clockUrl]);
+    expect(writes).toEqual([
+      ["POST", base],
+      ["POST", evalUrl],
+      ["POST", evalUrl],
+    ]);
+    console.log(
+      JSON.stringify({
+        runId,
+        snapshots: [first, second],
+        staleUi: { ...staleUi, clockReads: staleUi.clockReads.length },
+      }),
+    );
+  } else if (activeOverviewAcceptance) {
     const { saved, overviewStatuses, activeIds } = activeOverviewAcceptance;
     const base = origin + "/api/v1/strategy";
     const overviewUrl = base + "/dry-runs-stream?after=&limit=20";

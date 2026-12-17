@@ -309,3 +309,7 @@ A single pinned fixture DRY_RUN uses the real owner Inbox and PG17 worker for tw
 ### Session 164 — P3.1–P3.8: map scoped evidence to Phase 3 exit conditions
 
 The [Phase 3 exit evidence crosswalk](PHASE_03_EXIT_EVIDENCE.md) maps normative contract, Workflow and Group acceptance to actual PG/signed checks and narrower pure or mock evidence. Known uncovered combinations and approval/later-phase gates remain open. Next prioritize reproducing a possible late manual evaluation response applying to a different editor, not another equivalent FIFO retry. No product code, authority or exit status change. See [Session 164](../../.ai-context/phases/phase-03/2026-12-17-164.md).
+
+### Session 165 — P3.7: keep a manual evaluation reply with its original editor context
+
+An ordinary manual evaluation response updates the UI only while its original accepted run and editor load are still current; obsolete replies cannot start a Clock read or write into a different editor. If a Clock read already began, its late result/history/error is likewise suppressed. A previously authorized A evaluation is not canceled or rerun and is visible if A is explicitly reopened. Scope is ordinary editor projection, not Refresh/queue/Start behavior or backend authorization. [Session 165](../../.ai-context/phases/phase-03/2026-12-17-165.md) separates real signed and controlled routed evidence.

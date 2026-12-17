@@ -5467,3 +5467,262 @@ test("current run clock refresh keeps exact saved scope and leaves local edits i
     ...Array(5).fill("GET " + exact),
   ]);
 });
+
+for (const stage of [
+  "post-success",
+  "post-denied",
+  "clock",
+  "current",
+] as const) {
+  test(`manual evaluation request association: ${stage}`, async ({ page }) => {
+    const runId = "manual-evaluation-a";
+    const base = "/dry-runs/" + runId;
+    const at = "2026-11-27T15:00:00Z";
+    const data: Graph = {
+      schema_version: 2,
+      workflow_id: "s165-saved-a",
+      workflow_version: 1,
+      name: "합성 평가 요청 저장본",
+      mode: "DRY_RUN",
+      fixture_only: true,
+      priority: 50,
+      reset_policy: {
+        business_days: 1,
+        calendar_id: "XNYS",
+        calendar_version: "fixture-1",
+        timezone: "America/New_York",
+      },
+      nodes: [
+        {
+          node_id: "signal",
+          node_type: "indicator",
+          node_schema_version: 1,
+          config: {
+            series_id: "fixture-s165",
+            threshold: "10",
+            unit: "index",
+            trigger: "level",
+            operator: "GTE",
+            freshness_seconds: 60,
+          },
+        },
+        {
+          node_id: "out",
+          node_type: "condition_result",
+          node_schema_version: 1,
+          config: {},
+        },
+      ],
+      edges: [
+        {
+          edge_id: "signal-out",
+          source_node_id: "signal",
+          source_port: "result",
+          target_node_id: "out",
+          target_port: "condition",
+        },
+      ],
+    };
+    const a = { data, approval_hash: "a".repeat(64) };
+    const b = {
+      data: {
+        ...data,
+        workflow_id: "s165-saved-b",
+        name: "다른 합성 평가 저장본",
+      },
+      approval_hash: "b".repeat(64),
+    };
+    const original: EvaluationResult = {
+      state: {
+        run_id: runId,
+        evaluation_seq: 1,
+        evaluation_at: at,
+        stopped: false,
+        emitted: [],
+        refresh_attempted: [],
+        reset_epoch: 0,
+      },
+      nodes: {},
+      refresh_requests: [],
+      new_intents: [],
+      source_quality_ok: true,
+    };
+    const answer: EvaluationResult = {
+      ...original,
+      state: {
+        ...original.state,
+        evaluation_seq: 2,
+        evaluation_at: "2026-11-27T15:00:01Z",
+      },
+      nodes: {
+        signal: {
+          raw: "TRUE",
+          effective: "TRUE",
+          reason: "evaluated",
+          hits: 0,
+          input_refs: [],
+        },
+      },
+    };
+    let deliver = () => {};
+    let held = false;
+    const gate = new Promise<void>((resolve) => {
+      deliver = resolve;
+    });
+    async function hold() {
+      held = true;
+      await gate;
+    }
+    const requests: string[] = [];
+    const posts: { body: unknown; csrf: string | undefined }[] = [];
+    await mockWorkflowFrames(page);
+    // These are intercepted loopback requests, not a real authenticated session.
+    await page.addInitScript(() => {
+      Object.defineProperty(document, "cookie", {
+        configurable: true,
+        get: () => "__Host-autoaxe-csrf=fixture-test",
+      });
+    });
+    await page.route("**/api/v1/auth/session", (route) =>
+      route.fulfill({ status: 401, json: {} }),
+    );
+    await page.route("**/api/v1/strategy/**", async (route) => {
+      const request = route.request();
+      const { pathname, search } = new URL(request.url());
+      const key =
+        request.method() +
+        " " +
+        pathname.replace("/api/v1/strategy", "") +
+        search;
+      requests.push(key);
+      if (key === "GET /workflows")
+        return route.fulfill({ json: { data: [a, b], next_cursor: null } });
+      if (key === "GET " + base + "/detail")
+        return route.fulfill({
+          json: {
+            definition: a,
+            state: original.state,
+            latest: original,
+            clock: { status: "manual" },
+            committed_enrolled: false,
+            reservation_status: "imported",
+            definition_archived: false,
+          },
+        });
+      if (key === "POST " + base + "/evaluate") {
+        posts.push({
+          body: request.postDataJSON(),
+          csrf: request.headers()["x-csrf-token"],
+        });
+        if (stage !== "clock") await hold();
+        if (stage === "post-denied")
+          return route.fulfill({
+            status: 403,
+            json: { detail: "old request error" },
+          });
+        return route.fulfill({ json: answer });
+      }
+      if (key === "GET " + base + "/clock") {
+        if (stage === "clock") await hold();
+        return route.fulfill({ json: { status: "manual" } });
+      }
+      return route.fulfill({ status: 404, json: {} });
+    });
+
+    await page.goto("/workflows");
+    const execution = page.locator("section").filter({
+      has: page.getByRole("heading", { name: "DRY_RUN 실행 및 이력" }),
+    });
+    const lookup = execution.getByLabel("실행 ID", { exact: true });
+    const evaluation = execution.getByLabel("합성 평가 입력 JSON", {
+      exact: true,
+    });
+    const evaluate = execution.getByRole("button", {
+      name: "평가",
+      exact: true,
+    });
+    const stop = execution.getByRole("button", { name: "Stop", exact: true });
+    const monitor = execution.getByLabel("실시간 실행 상태");
+    const search = page.getByRole("button", { name: "검색", exact: true });
+    const name = page.getByLabel("Workflow 이름", { exact: true });
+    const runLine = (seq: number) =>
+      execution.getByText(
+        `실행 ${runId} · MANUAL FIXTURE · 평가 #${seq} · 의도 0개 · 주기 0`,
+        {
+          exact: true,
+        },
+      );
+    await lookup.fill(runId);
+    await execution
+      .getByRole("button", { name: "실행 조회", exact: true })
+      .click();
+    await expect(runLine(1)).toBeVisible();
+    await expect(
+      execution.getByText("실행 이력 (1)", { exact: true }),
+    ).toBeVisible();
+    await execution
+      .getByRole("button", { name: "합성 이벤트 예제", exact: true })
+      .click();
+    const submitted: unknown = JSON.parse(await evaluation.inputValue());
+    const localInput = '{"draft":"평가 응답 후에도 유지"}';
+    const localName =
+      stage === "current"
+        ? "현재 실행의 로컬 편집"
+        : "새로 연 저장본의 로컬 편집";
+    try {
+      await evaluate.click();
+      await expect.poll(() => held).toBe(true);
+      await expect(search).toBeDisabled();
+      expect(posts).toEqual([{ body: submitted, csrf: "fixture-test" }]);
+      if (stage !== "current") {
+        await page
+          .getByRole("button", { name: b.data.name + " v1", exact: true })
+          .click();
+        await expect(name).toHaveValue(b.data.name);
+        await expect(monitor).toHaveCount(0);
+      }
+      await name.fill(localName);
+      await evaluation.fill(localInput);
+      await lookup.fill("unrelated-lookup");
+    } finally {
+      deliver();
+    }
+    await expect(search).toBeEnabled();
+    await expect(name).toHaveValue(localName);
+    await expect(evaluation).toHaveValue(localInput);
+    await expect(lookup).toHaveValue("unrelated-lookup");
+    await expect(page.locator(".strategy-error")).toHaveCount(0);
+    if (stage === "current") {
+      await expect(runLine(2)).toBeVisible();
+      await expect(
+        execution.getByText("실행 이력 (2)", { exact: true }),
+      ).toBeVisible();
+      await expect(
+        execution.getByText("TRUE / TRUE", { exact: true }),
+      ).toBeVisible();
+      await expect(stop).toBeEnabled();
+    } else {
+      await expect(monitor).toHaveCount(0);
+      await expect(execution.getByText(/실행 이력 \(/)).toHaveCount(0);
+      await expect(
+        execution.getByText("TRUE / TRUE", { exact: true }),
+      ).toHaveCount(0);
+      await expect(evaluate).toBeDisabled();
+      await expect(stop).toBeDisabled();
+      await expect(
+        execution.getByRole("button", {
+          name: "시계 및 실행 상태 조회",
+          exact: true,
+        }),
+      ).toHaveCount(0);
+    }
+    expect(requests).toEqual([
+      "GET /workflows",
+      "GET " + base + "/detail",
+      "POST " + base + "/evaluate",
+      ...(stage === "clock" || stage === "current"
+        ? ["GET " + base + "/clock"]
+        : []),
+    ]);
+  });
+}

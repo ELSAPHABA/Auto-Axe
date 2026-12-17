@@ -1649,29 +1649,45 @@ export function WorkflowsPage() {
     status: "completed" | "failed" = "completed",
   ) {
     if (!run || run.stopped || committedEnrolled || runReadOnly) return;
-    const data = JSON.parse(evaluation) as Evaluation;
-    const answer = await strategyRequest<EvaluationResult>(
-      "/dry-runs/" +
-        enc(run.run_id) +
-        (generation ? "/refresh/" + enc(generation) : "/evaluate"),
-      "POST",
-      generation ? { status, event: { ...data, refresh: null } } : data,
-    );
-    setResult(answer);
-    setRun(answer.state);
-    setClock(
-      await strategyRequest<ClockStatus>(
-        "/dry-runs/" + enc(run.run_id) + "/clock",
-      ),
-    );
-    setHistory((h) =>
-      [
-        ...h.filter(
-          (x) => x.state.evaluation_seq !== answer.state.evaluation_seq,
-        ),
-        answer,
-      ].sort((a, b) => a.state.evaluation_seq - b.state.evaluation_seq),
-    );
+    const targetRunId = run.run_id;
+    // Only load changes the saved pin. Local edits do not supersede this run.
+    const editorAtRequest =
+      generation === undefined ? editorLoad.current : null;
+    const evaluationIsCurrent = () =>
+      editorAtRequest === null ||
+      (editorAtRequest === editorLoad.current &&
+        activeRunId.current === targetRunId);
+    if (!evaluationIsCurrent()) return;
+    try {
+      const data = JSON.parse(evaluation) as Evaluation;
+      const answer = await strategyRequest<EvaluationResult>(
+        "/dry-runs/" +
+          enc(targetRunId) +
+          (generation ? "/refresh/" + enc(generation) : "/evaluate"),
+        "POST",
+        generation ? { status, event: { ...data, refresh: null } } : data,
+      );
+      if (!evaluationIsCurrent()) return;
+      if (editorAtRequest !== null && answer?.state?.run_id !== targetRunId)
+        throw Error("실행 ID 확인 불가");
+      setResult(answer);
+      setRun(answer.state);
+      const nextClock = await strategyRequest<ClockStatus>(
+        "/dry-runs/" + enc(targetRunId) + "/clock",
+      );
+      if (!evaluationIsCurrent()) return;
+      setClock(nextClock);
+      setHistory((h) =>
+        [
+          ...h.filter(
+            (x) => x.state.evaluation_seq !== answer.state.evaluation_seq,
+          ),
+          answer,
+        ].sort((a, b) => a.state.evaluation_seq - b.state.evaluation_seq),
+      );
+    } catch (error) {
+      if (evaluationIsCurrent()) throw error;
+    }
   }
   async function enqueueEvent(
     generation?: string,
