@@ -197,6 +197,7 @@ try {
       await expect(currentButtons).toHaveCount(1);
       await expect(openMarks).toHaveCount(1);
     }
+    const provenPins = new Map();
     async function readExactRow(id) {
       const url = detailPath(id) + "/detail";
       const loading = page.waitForResponse(url);
@@ -207,6 +208,7 @@ try {
       const detail = await response.json();
       expect(detail.state.run_id).toBe(id);
       expect(detail.definition.data).toEqual(saved);
+      provenPins.set(id, detail.definition.approval_hash);
       expectedReads.push(url);
       expect(foreground).toEqual(expectedReads);
       await currentRow(id);
@@ -241,6 +243,114 @@ try {
     previewStage(
       "two exact run details moved the only marker and reopening the graph cleared it",
     );
+
+    // Hold only delivery of a genuine already-authorized same-origin GET.
+    // The server response body, status and headers are passed through unchanged.
+    const oldUrl = detailPath(first) + "/detail";
+    const newUrl = detailPath(second) + "/detail";
+    const lookupInput = page.getByLabel("실행 ID", { exact: true });
+    const lookup = page.getByRole("button", { name: "실행 조회", exact: true });
+    const name = page.getByLabel("Workflow 이름", { exact: true });
+    const monitor = page.getByLabel("실시간 실행 상태", { exact: true });
+    const editorError = page.locator(".strategy-error");
+    const fetched = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    const liveReads = [];
+    page.on("request", (request) => {
+      if (
+        activeIds.some((id) =>
+          ["/stream", "/live-view"].some(
+            (suffix) => request.url() === detailPath(id) + suffix,
+          ),
+        )
+      )
+        liveReads.push(request.url());
+    });
+    await page.route(
+      oldUrl,
+      async (route) => {
+        try {
+          const upstream = await route.fetch({ maxRedirects: 0 });
+          fetched.resolve(upstream);
+          await release.promise;
+          await route.fulfill({ response: upstream });
+        } catch (error) {
+          fetched.reject(error);
+          throw error;
+        }
+      },
+      { times: 1 },
+    );
+    async function exportGraph() {
+      await page
+        .getByRole("button", { name: "JSON 내보내기", exact: true })
+        .click();
+      const json = page.getByLabel("Workflow JSON 가져오기 / 내보내기");
+      return JSON.parse(await json.inputValue());
+    }
+    async function actualDetail(response, id) {
+      expect(response.status()).toBe(200);
+      expect(response.headers()["cache-control"]).toBe("no-store");
+      const detail = await response.json();
+      expect(detail.state.run_id).toBe(id);
+      expect(detail.definition).toMatchObject({
+        data: saved,
+        approval_hash: provenPins.get(id),
+      });
+      return detail;
+    }
+
+    const title = "Keep new draft after the old explicit run lookup";
+    let oldDelivery;
+    let authentic;
+    let dirty;
+    try {
+      await lookupInput.fill(first);
+      await lookup.click();
+      expectedReads.push(oldUrl);
+      authentic = await actualDetail(await fetched.promise, first);
+      await expect(lookup).toBeDisabled();
+      await expect(monitor).toHaveCount(0);
+      await expect(currentButtons).toHaveCount(0);
+      await page
+        .getByRole("button", { name: "새 Workflow", exact: true })
+        .click();
+      await name.fill(title);
+      dirty = await exportGraph();
+      expect(dirty.name).toBe(title);
+      expect(dirty.workflow_id).not.toBe(saved.workflow_id);
+      await lookupInput.fill(second);
+      expect(foreground).toEqual(expectedReads);
+      oldDelivery = page.waitForResponse(oldUrl);
+    } finally {
+      release.resolve();
+    }
+    expect(await actualDetail(await oldDelivery, first)).toEqual(authentic);
+    await expect(lookup).toBeEnabled();
+    await expect(lookupInput).toHaveValue(second);
+    await expect(name).toHaveValue(title);
+    expect(await exportGraph()).toEqual(dirty);
+    await expect(monitor).toHaveCount(0);
+    await expect(currentButtons).toHaveCount(0);
+    await expect(openMarks).toHaveCount(0);
+    await expect(editorError).toHaveCount(0);
+    expect(liveReads).toEqual([]);
+    expect(foreground).toEqual(expectedReads);
+    previewStage(
+      "actual held manual detail settled without replacing the newer dirty editor",
+    );
+
+    const newDelivery = page.waitForResponse(newUrl);
+    await lookup.click();
+    expectedReads.push(newUrl);
+    await actualDetail(await newDelivery, second);
+    await expect(monitor).toBeVisible();
+    await expect(lookupInput).toHaveValue(second);
+    expect(await exportGraph()).toEqual(saved);
+    await expect(currentButtons).toHaveCount(0);
+    await expect(editorError).toHaveCount(0);
+    expect(foreground).toEqual(expectedReads);
+    expect(writes).toEqual([]);
     console.log(
       JSON.stringify({
         result: "Real browser active owner overview remained read-only",

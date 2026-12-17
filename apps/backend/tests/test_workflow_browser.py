@@ -777,6 +777,13 @@ def run_local_workflow_browser(
             result = subprocess.run(
                 ["node", "tests/strategy-real.mjs"],
                 cwd=web,
+                # Node-side route.fetch verifies HTTPS with only this disposable
+                # certificate added; the native browser still checks its exact SPKI.
+                env=(
+                    {**os.environ, "NODE_EXTRA_CA_CERTS": str(tmp_path / "cert.pem")}
+                    if active_overview
+                    else None
+                ),
                 input=json.dumps(
                     {
                         "origin": origin,

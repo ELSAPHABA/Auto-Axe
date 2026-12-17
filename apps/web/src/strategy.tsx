@@ -1143,8 +1143,8 @@ export function WorkflowsPage() {
   const [openedRun, setOpenedRun] = useState<
     (SavedWorkflowPin & { run_id: string }) | null
   >(null);
-  const rowOpenAttempt = useRef(0);
-  const rowOpening = useRef(false);
+  const runOpenAttempt = useRef(0);
+  const runOpening = useRef(false);
   const editorLoad = useRef(0);
   const pointerConnectLoad = useRef<number | null>(null);
   const clickConnectLoad = useRef<number | null>(null);
@@ -1157,7 +1157,8 @@ export function WorkflowsPage() {
     RunDetail,
     "reservation_status" | "definition_archived"
   > | null>(null);
-  const [runId, setRunId] = useState("");
+  const [runId, setRunIdField] = useState("");
+  const runIdInput = useRef({ value: "" });
   const [clock, setClock] = useState<ClockStatus | null>(null);
   const [receipt, setReceipt] = useState<InboxReceipt | null>(null);
   const [evaluation, setEvaluation] = useState("");
@@ -1269,8 +1270,13 @@ export function WorkflowsPage() {
     setFuture([]);
     setDraft(next);
   }
+  function setRunId(value: string) {
+    // Pair the exact field value with a new identity, even across A → B → A.
+    runIdInput.current = { value };
+    setRunIdField(value);
+  }
   function clearOpenedRun() {
-    rowOpenAttempt.current++;
+    runOpenAttempt.current++;
     setOpenedRun(null);
   }
   function load(next: Graph, record: GraphRecord | null) {
@@ -1678,54 +1684,61 @@ export function WorkflowsPage() {
       ),
     );
   }
-  function selectRun(row: RunSummary) {
-    if (busy || rowOpening.current) return;
+  function openRun(id: string, row?: RunSummary) {
+    if (busy || runOpening.current || (!row && !id)) return;
     clearOpenedRun();
-    const id = row.run_id;
     if (
-      typeof id !== "string" ||
-      id !== id.trim() ||
-      !/^[A-Za-z0-9_.:-]{1,128}$/.test(id)
+      row &&
+      (typeof id !== "string" ||
+        id !== id.trim() ||
+        !/^[A-Za-z0-9_.:-]{1,128}$/.test(id))
     ) {
       setError("실행 ID 확인 불가");
       return;
     }
-    rowOpening.current = true;
+    runOpening.current = true;
     const request = {
-      attempt: rowOpenAttempt.current,
-      workflowId: row.workflow_id,
-      version: row.workflow_version,
+      attempt: runOpenAttempt.current,
+      row: row
+        ? { workflowId: row.workflow_id, version: row.workflow_version }
+        : undefined,
     };
     void act(async () => {
       try {
         await readRunDetail(id, true, request);
       } finally {
-        rowOpening.current = false;
+        runOpening.current = false;
       }
     });
   }
   async function readRunDetail(
     id: string,
     reloadDefinition: boolean,
-    row?: { attempt: number; workflowId: string; version: number },
+    opening?: {
+      attempt: number;
+      row?: { workflowId: string; version: number };
+    },
   ) {
     const loadAtRequest = editorLoad.current;
     const revisionAtRequest = draftRevision.current;
-    const rowIsCurrent = () =>
-      !row ||
-      (row.attempt === rowOpenAttempt.current &&
+    const inputAtRequest = runIdInput.current;
+    const row = opening?.row;
+    const openingIsCurrent = () =>
+      !opening ||
+      (opening.attempt === runOpenAttempt.current &&
         loadAtRequest === editorLoad.current &&
-        revisionAtRequest === draftRevision.current);
+        revisionAtRequest === draftRevision.current &&
+        (row !== undefined || inputAtRequest === runIdInput.current));
     let detail: RunDetail;
     try {
       detail = await strategyRequest<RunDetail>(
         "/dry-runs/" + enc(id) + "/detail",
       );
     } catch (error) {
-      if (!rowIsCurrent()) return;
+      if (!openingIsCurrent()) return;
       throw error;
     }
-    if (!rowIsCurrent()) return;
+    if (!openingIsCurrent()) return;
     if (detail?.state?.run_id !== id) throw Error("실행 ID 확인 불가");
 
     let accepted: typeof openedRun = null;
@@ -1854,7 +1867,7 @@ export function WorkflowsPage() {
       <RunMonitor
         disabled={busy}
         openedRun={displayedOpenRun}
-        onSelect={selectRun}
+        onSelect={(row) => openRun(row.run_id, row)}
       />
       <RunReservations
         disabled={busy}
@@ -2591,12 +2604,7 @@ export function WorkflowsPage() {
           />
           <button
             disabled={busy || !runId}
-            onClick={() =>
-              void act(async () => {
-                clearOpenedRun();
-                await readRunDetail(runId, true);
-              })
-            }
+            onClick={() => openRun(runIdInput.current.value)}
           >
             실행 조회
           </button>

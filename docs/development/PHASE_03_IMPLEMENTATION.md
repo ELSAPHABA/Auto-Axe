@@ -257,3 +257,7 @@ Session 11: NVDA(XNAS:NVDA:equity) 및 QLD(ARCX:QLD:etf)의 저장된 공급자 
 ### Session 151 — P3.5/P3.7: owned direct reservations behind retirement locks
 
 The saved-Workflow reference panel can explicitly page the owner's direct, unreleased run reservations across all its versions, including an older pinned version not present in the bounded version matrix. Optional `blocking_workflow_id` on the existing no-touch reservation GET applies the exact Workflow ID, active same-owner registry and unreleased checks before keyset pagination. No new authority, schema migration, payload shape, run action, or retirement predicate. An empty subset does not clear the server advisory or enumerate other references. See [Session 151](../../.ai-context/phases/phase-03/2026-12-17-151.md) and [TS-03-151](../troubleshooting/phase-03.md#ts-03-151--inspect-direct-reservations-without-deciding-retirement).
+
+### Session 152 — P3.7: protect the current editor during an explicit manual run lookup
+
+The typed-ID lookup and overview-row open share an explicit request attempt and existing editor/draft fences. Only the manual open also captures the exact monotonic input identity. Discard stale success/failure before adopting graph, run, monitor or error; retain the original exact current response and row-only proof rules. No change to Clock/detail refresh, backend runtime/authorization, saved graph, or trading behavior. See [Session 152](../../.ai-context/phases/phase-03/2026-12-17-152.md).

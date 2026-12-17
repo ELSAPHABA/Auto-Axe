@@ -788,3 +788,9 @@
 - An unreleased run can hold a direct pin on a Workflow version outside the bounded version list. The absence of a listed blocked version, incoming reference, or draft does not prove the Workflow can be retired. The aggregate `retirement_blocked` advisory and the unchanged authoritative retirement mutation still cover all reference classes.
 - When inspecting a locked saved Workflow, explicitly request the owned, unreleased direct reservations for that exact Workflow ID, across its versions. The filter is applied before keyset pagination, not to the unfiltered results on the client. A no-match result is indistinguishable from a foreign, unknown, or retired target and does not reveal another owner's run IDs.
 - The inspection is read-only and cannot recover, release, start, stop, or retire anything. An empty, invalid or stale result cannot unlock the editor. See [Session 151](../../.ai-context/phases/phase-03/2026-12-17-151.md).
+
+## TS-03-152 — Ignore stale explicit manual run detail responses
+
+- Previously the typed run lookup reused the detail reader but skipped the S148 row-open freshness fence. A delayed valid response could overwrite a newer editor session, unsaved edit or retyped run ID; a late failure could put an unrelated error on the new editor.
+- Explicit manual opens and overview-row opens are serialized and fenced by the editor load and draft revision at request time. Manual opens also track the sequence of changes to the typed ID, so changing it away and back is still a new intent. Discard stale success and failure before applying run/editor state or reporting an error. The read may still finish on the server.
+- A current explicit manual read still opens its exact returned run and does not mark an overview row. The current-run Clock/status refresh, server authorizations, writes, and save behavior are not part of this fix. See [Session 152](../../.ai-context/phases/phase-03/2026-12-17-152.md).

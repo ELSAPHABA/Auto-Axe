@@ -4829,3 +4829,186 @@ test("only a current exact list detail marks a Workflow run row as open", async 
     "GET /dry-runs/run-a/detail",
   ]);
 });
+
+test("manual Workflow run lookup cannot replace later edits or an obsolete typed selection", async ({
+  page,
+}) => {
+  const graph: Graph = {
+    schema_version: 2,
+    workflow_id: "manual-lookup-parent",
+    workflow_version: 1,
+    name: "기존 편집 운용안",
+    mode: "DRY_RUN",
+    fixture_only: true,
+    priority: 50,
+    reset_policy: {
+      business_days: 1,
+      calendar_id: "XNYS",
+      calendar_version: "fixture-1",
+      timezone: "America/New_York",
+    },
+    nodes: [
+      {
+        node_id: "out",
+        node_type: "condition_result",
+        node_schema_version: 1,
+        config: {},
+      },
+    ],
+    edges: [],
+  };
+  const lookupId = "run:manual-a";
+  const lookup = "/dry-runs/" + encodeURIComponent(lookupId) + "/detail";
+  const parent = { data: graph, approval_hash: "a".repeat(64) };
+  const archived = {
+    ...graph,
+    workflow_id: "manual-lookup-archived",
+    workflow_version: 2,
+    name: "정확히 조회한 과거 정의",
+  };
+  const pin = "b".repeat(64);
+  const detail = {
+    definition: { data: archived, approval_hash: pin },
+    state: {
+      run_id: lookupId,
+      stopped: true,
+      evaluation_seq: 0,
+      reset_epoch: 0,
+      emitted: [],
+      pending: {},
+    },
+    clock: { status: "manual", due_now: false },
+    latest: null,
+    reservation_status: "released",
+    definition_archived: true,
+  };
+  const requests: string[] = [];
+  let next: "hold" | "hold-denial" | "denial" | "wrong-id" | "ready" = "hold";
+  let release: (() => void) | undefined;
+  await mockWorkflowFrames(page);
+  await page.route("**/api/v1/auth/session", (route) =>
+    route.fulfill({ status: 401, json: {} }),
+  );
+  await page.route("**/api/v1/strategy/**", async (route) => {
+    const { pathname, search } = new URL(route.request().url());
+    const path = pathname.replace("/api/v1/strategy", "");
+    const method = route.request().method();
+    requests.push(method + " " + path + search);
+    if (method !== "GET") return route.fulfill({ status: 409, json: {} });
+    if (path === "/workflows")
+      return route.fulfill({ json: { data: [parent], next_cursor: null } });
+    if (path !== lookup) return route.fulfill({ status: 403, json: {} });
+    const response = next;
+    if (response === "hold" || response === "hold-denial")
+      await new Promise<void>((resolve) => {
+        release = resolve;
+      });
+    if (response === "hold-denial" || response === "denial")
+      return route.fulfill({ status: 403, json: { detail: "private detail" } });
+    return route.fulfill({
+      json:
+        response === "wrong-id"
+          ? { ...detail, state: { ...detail.state, run_id: "different-run" } }
+          : detail,
+    });
+  });
+  await page.goto("/workflows");
+  const catalog = page.getByRole("button", {
+    name: graph.name + " v1",
+    exact: true,
+  });
+  const editor = page.getByLabel("Workflow 이름", { exact: true });
+  const rawId = page.getByLabel("실행 ID", { exact: true });
+  const read = page.getByRole("button", { name: "실행 조회", exact: true });
+  const search = page.getByRole("button", { name: "검색", exact: true });
+  const alert = page.getByRole("alert");
+  const exportGraph = async () => {
+    await page
+      .getByRole("button", { name: "JSON 내보내기", exact: true })
+      .click();
+    return JSON.parse(
+      await page.getByLabel("Workflow JSON 가져오기 / 내보내기").inputValue(),
+    ) as Graph;
+  };
+  async function finish() {
+    await expect.poll(() => !!release).toBe(true);
+    const resume = release!;
+    release = undefined;
+    resume();
+    await expect(search).toBeEnabled();
+  }
+
+  await catalog.click();
+  await rawId.fill(lookupId);
+  expect(requests).toEqual(["GET /workflows"]);
+  await read.click();
+  await expect(search).toBeDisabled();
+  await editor.fill("조회 중에 적용한 미저장 이름");
+  const dirty = await exportGraph();
+  await finish();
+  await expect(editor).toHaveValue("조회 중에 적용한 미저장 이름");
+  expect(await exportGraph()).toEqual(dirty);
+  await expect(page.getByText("고정 정의 보관됨", { exact: true })).toHaveCount(
+    0,
+  );
+
+  next = "hold-denial";
+  await read.click();
+  await expect(search).toBeDisabled();
+  await catalog.click();
+  await editor.fill("저장본을 다시 열고 만든 편집");
+  await finish();
+  await expect(editor).toHaveValue("저장본을 다시 열고 만든 편집");
+  await expect(rawId).toHaveValue("");
+  await expect(alert).toHaveCount(0);
+
+  next = "hold";
+  await rawId.fill(lookupId);
+  await read.evaluate((button) => {
+    if (!(button instanceof HTMLButtonElement))
+      throw new Error("expected a native lookup button");
+    button.click();
+    button.click();
+  });
+  await expect.poll(() => !!release).toBe(true);
+  expect(
+    requests.filter((request) => request === "GET " + lookup),
+  ).toHaveLength(3);
+  await rawId.fill("newer-id");
+  await rawId.fill(lookupId);
+  await finish();
+  await expect(editor).toHaveValue("저장본을 다시 열고 만든 편집");
+  await expect(rawId).toHaveValue(lookupId);
+  await expect(alert).toHaveCount(0);
+
+  next = "denial";
+  await read.click();
+  await expect(alert).toHaveText("로그인 또는 전략 권한이 필요합니다.");
+  await expect(alert).not.toContainText("private detail");
+  next = "wrong-id";
+  await read.click();
+  await expect(alert).toHaveText("실행 ID 확인 불가");
+  await expect(editor).toHaveValue("저장본을 다시 열고 만든 편집");
+
+  next = "ready";
+  await read.click();
+  await expect(editor).toHaveValue(archived.name);
+  await expect(rawId).toHaveValue(lookupId);
+  await expect(
+    page.getByText("고정 버전 v2 · " + pin, { exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByText("실행 기록 조회 전용", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "합성 실행 시작", exact: true }),
+  ).toBeDisabled();
+  await expect(
+    page.locator("#run-monitor button[aria-current=true]"),
+  ).toHaveCount(0);
+  await expect(alert).toHaveCount(0);
+  expect(requests).toEqual([
+    "GET /workflows",
+    ...Array(6).fill("GET " + lookup),
+  ]);
+});
