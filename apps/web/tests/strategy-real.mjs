@@ -282,7 +282,7 @@ try {
       exact: true,
     });
     await expect(connect).toBeDisabled();
-    async function choosePort(control, value) {
+    async function chooseOption(control, value) {
       await expect(control).toBeFocused();
       const choices = await control
         .locator("option:enabled")
@@ -300,7 +300,7 @@ try {
       [input, "condition"],
     ]) {
       await page.keyboard.press("Tab");
-      await choosePort(control, value);
+      await chooseOption(control, value);
     }
     await page.keyboard.press("Tab");
     await expect(connect).toBeFocused();
@@ -312,7 +312,7 @@ try {
     await expect(undo).toBeDisabled();
 
     await input.focus();
-    await choosePort(input, "activation");
+    await chooseOption(input, "activation");
     await page.keyboard.press("Tab");
     await expect(connect).toBeFocused();
     await page.keyboard.press("Enter");
@@ -343,10 +343,77 @@ try {
     expect(await exportGraph()).toEqual(saved);
     await redo.click();
     expect(await exportGraph()).toEqual(connected);
+    previewStage(
+      "native keyboard added one exact edge; duplicate and ledger were unchanged",
+    );
+
+    await node("out").focus();
+    await page.keyboard.press("Enter");
+    await expect(node("out")).toHaveClass(/\bselected\b/);
+    const disconnector = page.getByRole("region", {
+      name: "편집기 연결 분리",
+      exact: true,
+    });
+    const edgeId = disconnector.getByRole("combobox", {
+      name: "삭제할 연결",
+      exact: true,
+    });
+    const disconnect = disconnector.getByRole("button", {
+      name: "선택한 연결 삭제",
+      exact: true,
+    });
+    const peer = saved.edges.find(
+      (edge) =>
+        edge.source_node_id === "nested" && edge.target_node_id === "hold",
+    );
+    const edgeOption = (edge) =>
+      edgeId.getByRole("option", {
+        name:
+          edge.source_node_id +
+          "/" +
+          edge.source_port +
+          " → " +
+          edge.target_node_id +
+          "/" +
+          edge.target_port +
+          " · 연결 ID " +
+          edge.edge_id,
+        exact: true,
+      });
+    await expect(disconnect).toBeDisabled();
+    await expect(edgeOption(peer)).toHaveAttribute("value", peer.edge_id);
+    await expect(edgeOption(added)).toHaveAttribute("value", added.edge_id);
+
+    await edgeId.focus();
+    await chooseOption(edgeId, added.edge_id);
+    await page.keyboard.press("Tab");
+    await expect(disconnect).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(disconnector.getByRole("status")).toHaveText(
+      "현재 초안에서 선택한 연결을 삭제했습니다.",
+    );
+    await expect(node("out")).toHaveClass(/\bselected\b/);
+    expect(await exportGraph()).toEqual(saved);
+    await expect(edgeOption(added)).toHaveCount(0);
+    await expect(edgeOption(peer)).toHaveAttribute("value", peer.edge_id);
+    await expect(disconnect).toBeDisabled();
+
+    await undo.click();
+    expect(await exportGraph()).toEqual(connected);
+    await expect(edgeOption(added)).toHaveAttribute("value", added.edge_id);
+    await expect(disconnect).toBeDisabled();
+    await undo.click();
+    await expect(undo).toBeDisabled();
+    expect(await exportGraph()).toEqual(saved);
+    await redo.click();
+    expect(await exportGraph()).toEqual(connected);
+    await redo.click();
+    await expect(redo).toBeDisabled();
+    expect(await exportGraph()).toEqual(saved);
     expect(reads).toEqual([base + "/workflows"]);
     expect(writes).toEqual([]);
     previewStage(
-      "native keyboard added one exact edge; duplicate and ledger were unchanged",
+      "native keyboard disconnected only the chosen peer edge and exact history restored it",
     );
     console.log(
       JSON.stringify({

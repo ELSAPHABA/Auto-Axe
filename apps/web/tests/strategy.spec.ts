@@ -3226,19 +3226,177 @@ test("native port gestures keep their own load and still draw valid local connec
       const hit = element.ownerDocument.elementFromPoint(x, y);
       return { x, y, owned: !!hit && element.contains(hit) };
     });
+  const trace = await page.evaluateHandle(() => {
+    const records: {
+      type: string;
+      x: number;
+      y: number;
+      buttons: number;
+      trusted: boolean;
+      nodeId?: string;
+      port?: string;
+    }[] = [];
+    const record = (event: MouseEvent) => {
+      if (event.type === "mousemove" && !event.buttons) return;
+      const handle =
+        event.target instanceof Element
+          ? event.target.closest<HTMLElement>(".react-flow__handle")
+          : null;
+      records.push({
+        type: event.type,
+        x: event.clientX,
+        y: event.clientY,
+        buttons: event.buttons,
+        trusted: event.isTrusted,
+        nodeId: handle?.dataset.nodeid,
+        port: handle?.dataset.handleid,
+      });
+    };
+    const types = ["mousedown", "mousemove", "mouseup"] as const;
+    for (const type of types) document.addEventListener(type, record, true);
+    return {
+      records,
+      dispose: () => {
+        for (const type of types)
+          document.removeEventListener(type, record, true);
+      },
+    };
+  });
+  await origin.hover();
   const start = await center(origin);
   const end = await center(destination);
   expect([start, end], "physical connection handles").toMatchObject([
     { owned: true },
     { owned: true },
   ]);
-  await page.mouse.move(start.x, start.y);
   await page.mouse.down();
-  await page.mouse.move(end.x, end.y, { steps: 8 });
-  await expect(origin).toHaveClass(/connectingfrom/);
-  await page.mouse.up();
+  try {
+    const down = await trace.evaluate(({ records }) =>
+      records.find(({ type }) => type === "mousedown"),
+    );
+    expect(down, "actual native mousedown handle").toMatchObject({
+      nodeId: "predicate",
+      port: "unknown",
+      buttons: 1,
+      trusted: true,
+    });
+    if (!down) throw Error("native connection did not start");
+    await page.mouse.move(
+      down.x + (end.x - down.x) / 8,
+      down.y + (end.y - down.y) / 8,
+    );
+    const firstMove = await trace.evaluate(({ records }) => records);
+    expect(
+      firstMove.some(
+        ({ type, buttons }) => type === "mousemove" && buttons === 1,
+      ),
+    ).toBe(true);
+    await expect(
+      origin,
+      `connection start trace: ${JSON.stringify(firstMove)}`,
+    ).toHaveClass(/connectingfrom/);
+    const liveEnd = await center(destination);
+    expect(
+      liveEnd,
+      "current destination before final pointer moves",
+    ).toMatchObject({ owned: true });
+    await page.mouse.move(liveEnd.x, liveEnd.y, { steps: 7 });
+    const drag = await trace.evaluate(({ records }) => records);
+    await expect(
+      origin,
+      `held connection trace: ${JSON.stringify(drag)}`,
+    ).toHaveClass(/connectingfrom/);
+  } finally {
+    await page.mouse.up();
+  }
+  const up = await trace.evaluate(({ records, dispose }) => {
+    dispose();
+    return records.find(({ type }) => type === "mouseup");
+  });
+  expect(up, "actual native mouseup handle").toMatchObject({
+    nodeId: "choose",
+    port: "case_3",
+    buttons: 0,
+    trusted: true,
+  });
   await expect(page.locator(".react-flow__edge")).toHaveCount(3);
   await undo.click();
+  expect(await exported()).toEqual(graph);
+  expect(requests).toEqual(["GET " + catalog]);
+});
+
+test("the inspector disconnects exactly one existing port edge without selecting a canvas line", async ({
+  page,
+}) => {
+  const { graph, catalog, requests, open, undo, exported, choosePorts } =
+    await portConnectionFixture(page);
+
+  await choosePorts("feed", "result", "choose", "case_2");
+  const connected = await exported();
+  const peer = graph.edges.find((edge) => edge.edge_id === "first-case")!;
+  const chosen = connected.edges.at(-1)!;
+  expect(chosen).toMatchObject({
+    source_node_id: peer.source_node_id,
+    target_node_id: peer.target_node_id,
+    target_port: "case_2",
+  });
+  expect(chosen.edge_id).not.toBe(peer.edge_id);
+
+  const panel = page.getByRole("region", { name: "편집기 연결 분리" });
+  await expect(panel).toBeVisible();
+  const select = panel.getByLabel("삭제할 연결");
+  const remove = panel.getByRole("button", {
+    name: "선택한 연결 삭제",
+    exact: true,
+  });
+  const redo = page.getByRole("button", { name: "다시 실행", exact: true });
+  await expect(select).toHaveValue("");
+  await expect(remove).toBeDisabled();
+  await expect(
+    select.locator('option[value="' + peer.edge_id + '"]'),
+  ).toHaveText("feed/result → choose/case_1 · 연결 ID first-case");
+  await expect(
+    select.locator('option[value="' + chosen.edge_id + '"]'),
+  ).toHaveText("feed/result → choose/case_2 · 연결 ID " + chosen.edge_id);
+
+  await page.locator('.react-flow__node[data-id="predicate"]').focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByText(/선택 1개/)).toBeVisible();
+  await select.focus();
+  await page.keyboard.press("End");
+  await expect(select).toHaveValue(chosen.edge_id);
+  await page.keyboard.press("Tab");
+  await expect(remove).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(panel.getByRole("status")).toHaveText(
+    "현재 초안에서 선택한 연결을 삭제했습니다.",
+  );
+  await expect(page.getByText(/선택 1개/)).toBeVisible();
+  await expect(remove).toBeDisabled();
+  expect(await exported()).toEqual(graph);
+
+  await undo.click();
+  expect(await exported()).toEqual(connected);
+  await expect(select).toHaveValue("");
+  await expect(remove).toBeDisabled();
+  await expect(panel.getByRole("status")).toHaveCount(0);
+  await redo.click();
+  expect(await exported()).toEqual(graph);
+  await expect(remove).toBeDisabled();
+  await expect(panel.getByRole("status")).toHaveCount(0);
+
+  // A changed local draft or fresh load must not rearm the same existing edge ID.
+  await select.selectOption(peer.edge_id);
+  await expect(remove).toBeEnabled();
+  await page.getByLabel("Workflow 이름").fill("다른 편집 상태");
+  await expect(select).toHaveValue("");
+  await undo.click();
+  await expect(remove).toBeDisabled();
+  await select.selectOption(peer.edge_id);
+  await open.click();
+  await expect(select).toHaveValue("");
+  await expect(remove).toBeDisabled();
+  await expect(undo).toBeDisabled();
   expect(await exported()).toEqual(graph);
   expect(requests).toEqual(["GET " + catalog]);
 });

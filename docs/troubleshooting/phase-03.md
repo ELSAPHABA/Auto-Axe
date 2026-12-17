@@ -728,3 +728,9 @@
 - Draft edges previously depended on React Flow's pointer Handle gesture. The new native form uses the same node/port and connection contract and commits one local edge only after explicit submit. Reject duplicate, occupied, cyclic or forbidden Stop ancestry through the same guard. Invalid/stale choices do not mutate the draft, and no server/API permission or complete-graph approval follows.
 - Decompose the prior hosted [#268](https://github.com/ELSAPHABA/Auto-Axe/actions/runs/50006149764) failure separately: presentation unchanged after the named drag step; failure happened before Undo. Native exact predecessor diagnostic demonstrates that a measured node can be outside the viewport and raw coordinates can miss it. It does not identify the historical hosted pointer target and is distinct from the older TS-03-94 visibility/click evidence.
 - Test-only viewport/target preconditions preserve the same real pointer movement and original Undo proof, with no retry/limit/exclusion change. No Windows-only classification. See [Session 141](../../.ai-context/phases/phase-03/2026-12-17-141.md).
+
+
+## TS-03-142 — Disconnect one exact draft edge without canvas hit testing
+
+- React Flow already exposed its canvas Delete/Backspace path; this adds a separate explicit native inspector selection by existing edge ID and full directional typed endpoints. Occurrence ambiguity, missing/stale edge and active editor gestures must not fall through to a sibling or a node deletion. One local edit leaves complete validation/authorization and save separate.
+- Prior [#269](https://github.com/ELSAPHABA/Auto-Axe/actions/runs/50010723849) proved the old node-drag test passed but the S141 native handle test failed before edge release at its intermediate source CSS assertion. This is not the older #268 assertion or the confirmed Windows Proactor issue. See [Session 142](../../.ai-context/phases/phase-03/2026-12-17-142.md) for exact evidence and the bounded test decision.

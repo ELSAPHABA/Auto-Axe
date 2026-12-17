@@ -1,7 +1,10 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
-import type { Graph } from "./strategy-api";
-import { WorkflowPortConnection } from "./strategy-port-connection";
+import type { Graph, GraphEdge } from "./strategy-api";
+import {
+  WorkflowPortConnection,
+  WorkflowPortDisconnection,
+} from "./strategy-port-connection";
 
 afterEach(cleanup);
 
@@ -127,4 +130,84 @@ test("the native connection controls only offer current unambiguous typed ports 
   expect(screen.queryByRole("alert")).toBeNull();
   fireEvent.click(add);
   expect(onConnect).toHaveBeenCalledTimes(1);
+});
+
+test("one-edge disconnection uses exact peer IDs and never rearms on a newer draft revision", () => {
+  const original: GraphEdge = {
+    edge_id: "condition-link",
+    source_node_id: "from",
+    source_port: "result",
+    target_node_id: "to",
+    target_port: "condition",
+  };
+  const activation: GraphEdge = {
+    ...original,
+    edge_id: "activation-link",
+    target_port: "activation",
+  };
+  const peers = [
+    original,
+    activation,
+    { ...original, edge_id: "ambiguous" },
+    { ...activation, edge_id: "ambiguous" },
+    { ...original, edge_id: "" },
+  ];
+  const onDisconnect = vi.fn((edgeId: string) => ({
+    status: "removed" as const,
+    edgeId,
+  }));
+  function widget(edges: GraphEdge[], draftRevision: number, disabled = false) {
+    return (
+      <WorkflowPortDisconnection
+        edges={edges}
+        draftRevision={draftRevision}
+        disabled={disabled}
+        onDisconnect={onDisconnect}
+      />
+    );
+  }
+  const { rerender } = render(widget(peers, 0));
+  const select = screen.getByLabelText<HTMLSelectElement>("삭제할 연결");
+  const remove = screen.getByRole<HTMLButtonElement>("button", {
+    name: "선택한 연결 삭제",
+  });
+  expect([...select.options].map((option) => option.value)).toEqual([
+    "",
+    "condition-link",
+    "activation-link",
+  ]);
+  expect(select.options[1]?.text).toBe(
+    "from/result → to/condition · 연결 ID condition-link",
+  );
+  expect(select.options[2]?.text).toBe(
+    "from/result → to/activation · 연결 ID activation-link",
+  );
+  expect(remove.disabled).toBe(true);
+  fireEvent.change(select, { target: { value: "activation-link" } });
+  fireEvent.keyDown(select, { key: "Enter" });
+  expect(onDisconnect).not.toHaveBeenCalled();
+  fireEvent.click(remove);
+  expect(onDisconnect).toHaveBeenCalledExactlyOnceWith("activation-link");
+
+  rerender(
+    widget(
+      peers.filter((edge) => edge !== activation),
+      1,
+    ),
+  );
+  expect(remove.disabled).toBe(true);
+  expect(screen.getByRole("status").textContent).toBe(
+    "현재 초안에서 선택한 연결을 삭제했습니다.",
+  );
+  rerender(widget(peers, 2));
+  expect(select.value).toBe("");
+  expect(remove.disabled).toBe(true);
+  expect(screen.queryByRole("status")).toBeNull();
+  fireEvent.change(select, { target: { value: "condition-link" } });
+  expect(remove.disabled).toBe(false);
+  rerender(widget(peers, 3, true));
+  expect(select.value).toBe("");
+  expect(remove.disabled).toBe(true);
+  fireEvent.click(remove);
+  expect(onDisconnect).toHaveBeenCalledTimes(1);
 });

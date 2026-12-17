@@ -99,7 +99,9 @@ import {
 import { connectionIssue, workflowPorts } from "./strategy-connections";
 import {
   WorkflowPortConnection,
+  WorkflowPortDisconnection,
   type PortConnectionOutcome,
+  type PortDisconnectionOutcome,
 } from "./strategy-port-connection";
 
 function message(error: unknown): string {
@@ -1453,6 +1455,29 @@ export function WorkflowsPage() {
         edges: draft.edges.filter((e) => !removed.has(e.edge_id)),
       });
   }
+  function hasCurrentPortGesture() {
+    return (
+      pointerConnectLoad.current === editorLoad.current ||
+      clickConnectLoad.current === editorLoad.current
+    );
+  }
+  function disconnect(edgeId: string): PortDisconnectionOutcome {
+    if (canvasGestureLocked() || hasCurrentPortGesture())
+      return {
+        status: "rejected",
+        reason: "진행 중인 편집이 끝난 뒤 다시 시도하세요.",
+      };
+    if (
+      !edgeId.trim() ||
+      draft.edges.filter((edge) => edge.edge_id === edgeId).length !== 1
+    )
+      return {
+        status: "rejected",
+        reason: "현재 초안에 유효한 연결을 선택하세요.",
+      };
+    edit({ ...draft, edges: removeSelection(draft, [], [edgeId]).edges });
+    return { status: "removed", edgeId };
+  }
   function connect(
     c: Connection,
     fromInspector = false,
@@ -1460,7 +1485,7 @@ export function WorkflowsPage() {
     const load = editorLoad.current;
     const gestureLoad = pointerConnectLoad.current ?? clickConnectLoad.current;
     const blocked = fromInspector
-      ? pointerConnectLoad.current === load || clickConnectLoad.current === load
+      ? hasCurrentPortGesture()
       : gestureLoad !== null && gestureLoad !== load;
     if (canvasGestureLocked() || blocked)
       return {
@@ -2206,6 +2231,12 @@ export function WorkflowsPage() {
                 draftRevision={validationRevision}
                 disabled={busy}
                 onConnect={(connection) => connect(connection, true)}
+              />
+              <WorkflowPortDisconnection
+                edges={draft.edges}
+                draftRevision={validationRevision}
+                disabled={busy}
+                onDisconnect={disconnect}
               />
             </details>
             <h3>노드 설정</h3>

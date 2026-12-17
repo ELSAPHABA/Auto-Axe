@@ -145,3 +145,92 @@ export function WorkflowPortConnection({
     </section>
   );
 }
+
+export type PortDisconnectionOutcome =
+  | { status: "removed"; edgeId: string }
+  | { status: "rejected"; reason: string };
+
+export function WorkflowPortDisconnection({
+  edges,
+  draftRevision,
+  disabled,
+  onDisconnect,
+}: {
+  edges: Graph["edges"];
+  draftRevision: number;
+  disabled: boolean;
+  onDisconnect: (edgeId: string) => PortDisconnectionOutcome;
+}) {
+  const [choice, setChoice] = useState<{ id: string; revision: number } | null>(
+    null,
+  );
+  const [feedback, setFeedback] = useState<{
+    outcome: PortDisconnectionOutcome;
+    revision: number;
+  } | null>(null);
+  const counts = new Map<string, number>();
+  for (const edge of edges)
+    counts.set(edge.edge_id, (counts.get(edge.edge_id) ?? 0) + 1);
+  const choices = edges.filter(
+    ({ edge_id }) =>
+      typeof edge_id === "string" &&
+      edge_id.trim() &&
+      counts.get(edge_id) === 1,
+  );
+  const selected =
+    choice?.revision === draftRevision
+      ? choices.find((edge) => edge.edge_id === choice.id)
+      : undefined;
+  const outcome =
+    feedback?.revision === draftRevision ? feedback.outcome : null;
+
+  return (
+    <section aria-label="편집기 연결 분리" className="strategy-stack">
+      <small>선택한 연결 하나만 현재 편집 초안에서 삭제합니다.</small>
+      <label>
+        삭제할 연결
+        <select
+          disabled={disabled || !choices.length}
+          value={selected?.edge_id ?? ""}
+          onChange={(event) => {
+            setChoice({ id: event.target.value, revision: draftRevision });
+            setFeedback(null);
+          }}
+        >
+          <option value="">삭제할 연결 선택</option>
+          {choices.map((edge) => (
+            <option key={edge.edge_id} value={edge.edge_id}>
+              {edge.source_node_id}/{edge.source_port} → {edge.target_node_id}/
+              {edge.target_port} · 연결 ID {edge.edge_id}
+            </option>
+          ))}
+        </select>
+      </label>
+      <button
+        type="button"
+        disabled={disabled || !selected}
+        onClick={() => {
+          if (disabled || !selected) return;
+          const result = onDisconnect(selected.edge_id);
+          if (result.status === "removed") setChoice(null);
+          // The single accepted edit advances the draft revision once.
+          setFeedback({
+            outcome: result,
+            revision: draftRevision + (result.status === "removed" ? 1 : 0),
+          });
+        }}
+      >
+        선택한 연결 삭제
+      </button>
+      {outcome?.status === "removed" &&
+        !edges.some((edge) => edge.edge_id === outcome.edgeId) && (
+          <small role="status">현재 초안에서 선택한 연결을 삭제했습니다.</small>
+        )}
+      {outcome?.status === "rejected" && (
+        <small className="strategy-error" role="alert">
+          {outcome.reason}
+        </small>
+      )}
+    </section>
+  );
+}
