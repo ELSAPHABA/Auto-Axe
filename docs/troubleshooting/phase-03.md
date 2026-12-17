@@ -891,3 +891,8 @@
 
 - The existing local JSON import rejects unsupported workflow envelopes before replacing the applied draft. For recognized editable v2, opening a new unsaved draft doesn't validate graph semantics. An unsupported target port is visible through explicit validation, and explicit save against the server is refused without changing stored versions or runs.
 - Correcting the port can make a new local draft structurally valid without turning it into a saved or runnable version. Check the exact saved pin when returning to the former graph. No general implication for cycle import, external references, new schema, or account/order authority. See [Session 172](../../.ai-context/phases/phase-03/2026-12-18-172.md).
+
+## TS-03-173 — Repair a cycle without importing the Workflow again
+
+- Known permitted handles can still form a topology cycle. A valid-looking JSON envelope can open as a local draft before semantic validation rejects the cycle. Choose the offending link by its exact endpoints and ID in the connection inspector; remove only that link. The graph in the same unsaved draft can then validate normally.
+- Undo restores the prior local graph and invalidates the last validation result; Redo restores the repair. Neither performs a background validation, save or Run. Structural validation is not a version approval. See [Session 173](../../.ai-context/phases/phase-03/2026-12-18-173.md).

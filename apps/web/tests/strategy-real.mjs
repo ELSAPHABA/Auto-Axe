@@ -23,6 +23,7 @@ const {
   alignmentAcceptance,
   validationAcceptance,
   workflowImportAcceptance,
+  workflowCycleRepairAcceptance,
   comparisonAcceptance,
   retirementAcceptance,
   childPreviewAcceptance,
@@ -55,6 +56,8 @@ function previewStage(label) {
     console.error("group-quantitative: " + label);
   if (runSessionExpiryAcceptance) console.error("run-session-expiry: " + label);
   if (workflowImportAcceptance) console.error("workflow-import: " + label);
+  if (workflowCycleRepairAcceptance)
+    console.error("workflow-cycle-repair: " + label);
   if (clipboardShortcutAcceptance)
     console.error("clipboard-shortcuts: " + label);
   if (intradayRevisionAcceptance?.revokePermission)
@@ -3202,6 +3205,179 @@ try {
         result: "Real browser retained workflow comparison remained read-only",
       }),
     );
+  } else if (workflowCycleRepairAcceptance) {
+    const { saved, cycleInput } = workflowCycleRepairAcceptance;
+    const catalogUrl = origin + "/api/v1/strategy/workflows";
+    const validationUrl = catalogUrl + "/validate";
+    const workflowRequests = [];
+    const writes = [];
+    const codes = [];
+    page.on("request", (request) => {
+      const url = request.url();
+      const method = request.method();
+      if (
+        url === catalogUrl ||
+        url.startsWith(catalogUrl + "/") ||
+        url.startsWith(catalogUrl + "?")
+      )
+        workflowRequests.push(method + " " + url.slice(origin.length));
+      if (url.startsWith(origin + "/api/") && !["GET", "HEAD"].includes(method))
+        writes.push(method + " " + url.slice(origin.length));
+    });
+    await page.setViewportSize({ width: 1440, height: 1100 });
+    const json = page.getByLabel("Workflow JSON 가져오기 / 내보내기");
+    const start = page.getByRole("button", {
+      name: "합성 실행 시작",
+      exact: true,
+    });
+    const undo = page.getByRole("button", { name: "실행 취소", exact: true });
+    const redo = page.getByRole("button", { name: "다시 실행", exact: true });
+    const pin = page.getByText("고정 버전 v1 · " + saved.approval_hash, {
+      exact: true,
+    });
+    const original = page.getByRole("button", {
+      name: saved.data.name + " v1",
+      exact: true,
+    });
+    const invalidStatus = page.getByText(
+      "그래프 구조 검증 실패 · 노드 설정과 연결을 확인하세요.",
+      { exact: true },
+    );
+    const validStatus = page.getByText(
+      "그래프 구조 검증 통과 · 참조 확인, 저장 또는 실행 승인과는 별개입니다.",
+      { exact: true },
+    );
+    async function exportGraph() {
+      await page
+        .getByRole("button", { name: "JSON 내보내기", exact: true })
+        .click();
+      return JSON.parse(await json.inputValue());
+    }
+    async function validate(graph, code, status) {
+      previewStage("validation started: " + code);
+      const [response] = await Promise.all([
+        page.waitForResponse(
+          (r) => r.url() === validationUrl && r.request().method() === "POST",
+        ),
+        page.getByRole("button", { name: "검증", exact: true }).click(),
+      ]);
+      expect(response.status()).toBe(200);
+      expect(response.headers()["cache-control"]).toBe("no-store");
+      expect(response.request().postDataJSON()).toEqual({ definition: graph });
+      previewStage("validation status and request accepted: " + code);
+      expect(await response.json()).toEqual({ code });
+      await expect(status).toBeVisible();
+      codes.push(code);
+      previewStage("validation result verified: " + code);
+    }
+
+    previewStage("original catalogue navigation started");
+    const [catalog] = await Promise.all([
+      page.waitForResponse(
+        (r) => r.url() === catalogUrl && r.request().method() === "GET",
+      ),
+      page.goto(origin + "/workflows"),
+    ]);
+    expect(catalog.status()).toBe(200);
+    expect(catalog.headers()["cache-control"]).toBe("no-store");
+    expect(
+      (await catalog.json()).data.find(
+        (row) => row.data.workflow_id === saved.data.workflow_id,
+      ),
+    ).toEqual(saved);
+    await original.click();
+    await expect(pin).toBeVisible();
+    expect(await exportGraph()).toEqual(saved.data);
+    previewStage("original saved graph and pin verified");
+
+    await json.fill(JSON.stringify(cycleInput));
+    await page
+      .getByRole("button", { name: "새 Workflow로 가져오기", exact: true })
+      .click();
+    await expect(pin).toHaveCount(0);
+    await expect(start).toBeDisabled();
+    const cyclic = await exportGraph();
+    expect(cyclic.workflow_id).toMatch(/^workflow-[a-f0-9-]{36}$/);
+    expect(cyclic.workflow_id).not.toBe(cycleInput.workflow_id);
+    expect(cyclic.workflow_id).not.toBe(saved.data.workflow_id);
+    expect(cyclic).toEqual({ ...cycleInput, workflow_id: cyclic.workflow_id });
+    await expect(undo).toBeDisabled();
+    expect(workflowRequests).toEqual(["GET /api/v1/strategy/workflows"]);
+    expect(writes).toEqual([]);
+    await validate(cyclic, "invalid_graph", invalidStatus);
+
+    const back = cycleInput.edges.at(-1);
+    const ports = page
+      .locator("summary")
+      .getByText("포트 연결", { exact: true });
+    await ports.focus();
+    await page.keyboard.press("Enter");
+    const inspector = page.getByRole("region", {
+      name: "편집기 연결 분리",
+      exact: true,
+    });
+    const selection = inspector.getByRole("combobox", {
+      name: "삭제할 연결",
+      exact: true,
+    });
+    const remove = inspector.getByRole("button", {
+      name: "선택한 연결 삭제",
+      exact: true,
+    });
+    const target = selection.getByRole("option", {
+      name: "fork-b/result → signal/activation · 연결 ID " + back.edge_id,
+      exact: true,
+    });
+    await expect(target).toHaveAttribute("value", back.edge_id);
+    await expect(remove).toBeDisabled();
+    await selection.focus();
+    await page.keyboard.press("End");
+    await expect(selection).toHaveValue(back.edge_id);
+    await page.keyboard.press("Tab");
+    await expect(remove).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(inspector.getByRole("status")).toHaveText(
+      "현재 초안에서 선택한 연결을 삭제했습니다.",
+    );
+    await expect(invalidStatus).toHaveCount(0);
+    await expect(target).toHaveCount(0);
+    await expect(remove).toBeDisabled();
+    const repaired = await exportGraph();
+    expect(repaired).toEqual({
+      ...cyclic,
+      edges: cyclic.edges.filter((edge) => edge.edge_id !== back.edge_id),
+    });
+    expect(writes).toEqual(["POST /api/v1/strategy/workflows/validate"]);
+    previewStage("only named feedback edge removed from same draft");
+    await validate(repaired, "valid", validStatus);
+
+    await undo.click();
+    await expect(undo).toBeDisabled();
+    await expect(validStatus).toHaveCount(0);
+    expect(await exportGraph()).toEqual(cyclic);
+    await expect(target).toHaveAttribute("value", back.edge_id);
+    await expect(remove).toBeDisabled();
+    await redo.click();
+    await expect(redo).toBeDisabled();
+    expect(await exportGraph()).toEqual(repaired);
+    await expect(target).toHaveCount(0);
+    await expect(start).toBeDisabled();
+    await expect(original).toBeVisible();
+    expect(workflowRequests).toEqual([
+      "GET /api/v1/strategy/workflows",
+      "POST /api/v1/strategy/workflows/validate",
+      "POST /api/v1/strategy/workflows/validate",
+    ]);
+    expect(writes).toEqual(workflowRequests.slice(1));
+    previewStage("one undo and redo; exact request ledger verified");
+    console.log(
+      JSON.stringify({
+        result: "Real browser repaired a cycle in the same local draft",
+        codes,
+        cyclic,
+        repaired,
+      }),
+    );
   } else if (workflowImportAcceptance) {
     const { saved } = workflowImportAcceptance;
     const strategy = origin + "/api/v1/strategy";
@@ -4853,15 +5029,24 @@ try {
     );
   }
 } catch (error) {
-  if (runSessionExpiryAcceptance || workflowImportAcceptance)
+  if (
+    runSessionExpiryAcceptance ||
+    workflowImportAcceptance ||
+    workflowCycleRepairAcceptance
+  )
     previewStage(
       "assertion or operation failed before browser cleanup: " +
         (error instanceof Error ? error.name : "unknown"),
     );
   throw error;
 } finally {
-  if (runSessionExpiryAcceptance || workflowImportAcceptance)
+  if (
+    runSessionExpiryAcceptance ||
+    workflowImportAcceptance ||
+    workflowCycleRepairAcceptance
+  )
     previewStage("closing native browser");
   await browser.close();
-  if (workflowImportAcceptance) previewStage("native browser closed");
+  if (workflowImportAcceptance || workflowCycleRepairAcceptance)
+    previewStage("native browser closed");
 }

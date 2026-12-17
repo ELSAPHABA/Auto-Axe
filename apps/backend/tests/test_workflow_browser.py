@@ -275,6 +275,7 @@ def child_browser_progress(enabled):
                     "committed-intraday-permission: ",
                     "run-session-expiry: ",
                     "workflow-import: ",
+                    "workflow-cycle-repair: ",
                 )
             )
         ]
@@ -371,6 +372,7 @@ def run_local_workflow_browser(
     alignment=False,
     validation=False,
     workflow_import=False,
+    workflow_cycle_repair=False,
     comparison=False,
     retirement=False,
     child_preview=False,
@@ -820,6 +822,8 @@ def run_local_workflow_browser(
             if retirement
             else "comparisonAcceptance"
             if comparison
+            else "workflowCycleRepairAcceptance"
+            if workflow_cycle_repair
             else "workflowImportAcceptance"
             if workflow_import
             else "validationAcceptance"
@@ -840,6 +844,7 @@ def run_local_workflow_browser(
                 or retained_latch
                 or active_overview
                 or workflow_import
+                or workflow_cycle_repair
             ),
         ):
             if session_expiry:
@@ -925,7 +930,7 @@ def run_local_workflow_browser(
                                     "data": graph.model_dump(mode="json"),
                                     "approval_hash": graph.approval_hash(),
                                 }
-                                if workflow_import
+                                if workflow_import or workflow_cycle_repair
                                 else graph.model_dump(mode="json")
                             ),
                             "pair": [
@@ -943,6 +948,11 @@ def run_local_workflow_browser(
                             "unpinned": unpinned.model_dump(mode="json") if retirement else None,
                             "retirementPin": retirement_pin,
                             "childDefinitions": preview_defs,
+                            **(
+                                {"cycleInput": workflow_cycle_input()}
+                                if workflow_cycle_repair
+                                else {}
+                            ),
                         },
                     }
                 ),
@@ -1176,6 +1186,65 @@ def test_real_workflow_import_validation_over_https(monkeypatch, tmp_path):
         "workflow_id": invalid["workflow_id"],
         "edges": [{**corrected["edges"][0], "target_port": "activation"}],
     }
+
+
+def workflow_cycle_input():
+    # Start with a valid condition-only path. The added activation edge
+    # has an allowed typed port and leaves every node's arity valid.
+    graph = Graph.model_validate(
+        {
+            **child_graph().model_dump(mode="json"),
+            "workflow_id": "cycle-fixture-import-source",
+            "name": "S173 local cycle repair",
+            "nodes": [
+                node(
+                    "signal",
+                    "indicator",
+                    series_id="fixture-repair-signal",
+                    unit="index",
+                    threshold="10",
+                ),
+                node("fork-a", "fork"),
+                node("fork-b", "fork"),
+                node("out", "condition_result"),
+            ],
+            "edges": [edge("signal", "fork-a"), edge("fork-a", "fork-b"), edge("fork-b", "out")],
+            "presentation": {
+                node_id: {"x": 40 + index * 200, "y": 110}
+                for index, node_id in enumerate(("signal", "fork-a", "fork-b", "out"))
+            },
+        }
+    ).model_dump(mode="json")
+    return {
+        **graph,
+        "edges": [
+            *graph["edges"],
+            {**edge("fork-b", "signal", target_port="activation"), "edge_id": "back-cycle"},
+        ],
+    }
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(
+    os.getenv("AUTOAXE_PHASE3_BROWSER") != "1", reason="explicit local browser opt-in"
+)
+def test_real_workflow_cycle_repair_is_local_over_https(monkeypatch, tmp_path):
+    data, original, _, child = run_local_workflow_browser(
+        monkeypatch, tmp_path, workflow_cycle_repair=True
+    )
+    assert data["result"] == "Real browser repaired a cycle in the same local draft"
+    assert data["codes"] == ["invalid_graph", "valid"]
+    cyclic, repaired = data["cyclic"], data["repaired"]
+    with pytest.raises(ValidationError) as invalid:
+        Graph.model_validate(cyclic)
+    [cause] = invalid.value.errors(include_input=False, include_url=False)
+    assert cause["loc"] == () and cause["ctx"]["error"].args == ("graph cycle",)
+    definition = Graph.model_validate(repaired)
+    assert definition.order() == ("signal", "fork-a", "fork-b", "out")
+    assert definition.workflow_version == 1
+    assert definition.workflow_id not in {original.workflow_id, child.workflow_id}
+    assert cyclic == {**workflow_cycle_input(), "workflow_id": definition.workflow_id}
+    assert repaired == {**cyclic, "edges": cyclic["edges"][:-1]}
 
 
 def assert_absolute_expiry_browser_ledger(app_dsn, dry_dsn, data):

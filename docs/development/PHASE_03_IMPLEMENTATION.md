@@ -341,3 +341,7 @@ Real signed Chromium → local HTTPS → App/Market PG17, same unchanged owner, 
 ### Session 172 — P3.2/P3.7: distinguish local JSON envelope from saved graph validation
 
 On the signed existing editor, unsupported schema import preserves the current dirty draft, while typed v2 with an invalid activation target remains a new unsaved draft. Real read-only validation reports `invalid_graph`, explicit invalid save is rejected, and a repaired compatible draft validates without saving or starting. Previously saved exact version and inspected business state remain unchanged. No new validation contract or cycle-import claim. [Session 172](../../.ai-context/phases/phase-03/2026-12-18-172.md).
+
+### Session 173 — P3.2/P3.7: repair a genuinely cyclic import without replacing its draft
+
+Actual signed browser and canonical validation distinguish a benign cycle with legal ports from the corrected graph. Removing the unique feedback connection with the keyboard changes just that edge in the same local draft; Undo/Redo are local and invalidate the previous validation display. No save, Run, new authority, or changed original definition. [Session 173](../../.ai-context/phases/phase-03/2026-12-18-173.md).
