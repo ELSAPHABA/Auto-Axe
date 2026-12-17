@@ -825,3 +825,8 @@
 
 - The normal inbox commits the completion's evaluation even at and after the absolute latch cutoff. That is not a successful refresh/intent: the latch is FALSE and the pending generation is canceled, with no new intent. A separate still-future +60s generation deadline isolates the +10s latch boundary.
 - The matching before-cut control emits one synthetic DRY_RUN-only intent; same-ID identical retry reads the already committed receipt, and changed input conflicts. Event time is fixture time, not PostgreSQL lease time or operational Clock. See [Session 158](../../.ai-context/phases/phase-03/2026-12-17-158.md).
+
+## TS-03-159 — Absolute expiry signed proof; existing relative evaluation wait remains open
+
+- New signed browser test really authors the offset and saves/reopens the exact normalized v1, then verifies fresh in-session cutoff and next reset cycle against actual PG17. This verifies the absolute setting, not the older relative test.
+- Existing S95 relative editor test repeatedly timed out waiting for its second evaluation after reload/manual run lookup. Same timeout on exact unchanged predecessor test files and same product dist. Cause unknown; no Windows-only deferral, assertion change or increased wait. Before any fix, use test-only coarse click/request/response and durable row evidence to locate the failing boundary. See [Session 159](../../.ai-context/phases/phase-03/2026-12-17-159.md).

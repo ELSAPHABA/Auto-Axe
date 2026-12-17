@@ -17,6 +17,7 @@ const {
   archivedGroup,
   archivedIngress,
   statefulEditor,
+  absoluteExpiryEditor,
   templateAcceptance,
   alignmentAcceptance,
   validationAcceptance,
@@ -34,6 +35,7 @@ const {
 if (!/^https:\/\/127\.0\.0\.1:\d+$/.test(origin))
   throw Error("fixture origin required");
 function previewStage(label) {
+  if (absoluteExpiryEditor) console.error("absolute-expiry: " + label);
   if (childPreviewAcceptance) console.error("child-preview: " + label);
   if (childDragAcceptance) console.error("child-drag: " + label);
   if (childCardAcceptance) console.error("child-card: " + label);
@@ -2521,10 +2523,21 @@ try {
         templates: [and, again, latch],
       }),
     );
-  } else if (statefulEditor) {
+  } else if (statefulEditor || absoluteExpiryEditor) {
     // Exercise typed editor -> owner session/CSRF -> immutable save -> actual
     // PG-backed synthetic evaluation, including recovery through a new page.
     await page.setViewportSize({ width: 1440, height: 1100 });
+    const strategy = origin + "/api/v1/strategy";
+    const writes = [];
+    if (absoluteExpiryEditor) {
+      page.on("request", (request) => {
+        if (
+          request.url().startsWith(strategy + "/") &&
+          request.method() !== "GET"
+        )
+          writes.push([request.method(), request.url()]);
+      });
+    }
     await page.goto(origin + "/workflows");
     await page.getByRole("button", { name: "JSON 내보내기" }).click();
     const json = page.getByLabel("Workflow JSON 가져오기 / 내보내기");
@@ -2544,7 +2557,9 @@ try {
     });
     const definition = {
       ...graph,
-      name: "Session95 stateful editor",
+      name: absoluteExpiryEditor
+        ? "Session159 absolute expiry editor"
+        : "Session95 stateful editor",
       nodes: [
         node("raw", "indicator", {
           series_id: "fixture-signal",
@@ -2570,16 +2585,99 @@ try {
     await json.fill(JSON.stringify(definition));
     await page.getByRole("button", { name: "새 Workflow로 가져오기" }).click();
     await page.locator('.react-flow__node[data-id="latch"]').click();
-    await page.getByLabel("필요 달성 횟수").fill("2");
-    await page.getByLabel("유효 기한 (초, 비우면 리셋까지)").fill("5");
+    const absoluteLabel = "절대 만료 시각 (UTC/오프셋)";
+    const absoluteOffset = "2026-11-27T10:00:10-05:00";
+    const absoluteUtc = "2026-11-27T15:00:10Z";
+    const secondsLabel = "유효 기한 (초, 비우면 리셋까지)";
+    const daysLabel = "유효 기한 (영업일)";
+    if (absoluteExpiryEditor) {
+      await page.getByLabel("필요 달성 횟수").fill("1");
+      await expect(page.getByLabel(secondsLabel)).toHaveValue("60");
+      await page.getByLabel(secondsLabel).fill("");
+      await expect(page.getByLabel(daysLabel)).toHaveValue("");
+      await page.getByLabel(absoluteLabel).fill(absoluteOffset);
+      await expect(page.getByLabel(absoluteLabel)).toHaveValue(absoluteOffset);
+      await expect(page.getByLabel("리셋 거래일 수")).toHaveValue("1");
+      await expect(page.getByLabel("기준 캘린더")).toHaveValue(
+        "xnys_regular_2024_2028_reviewed_20261129",
+      );
+    } else {
+      await page.getByLabel("필요 달성 횟수").fill("2");
+      await page.getByLabel("유효 기한 (초, 비우면 리셋까지)").fill("5");
+    }
     await page.getByRole("button", { name: "설정 적용", exact: true }).click();
+    const saveWire = absoluteExpiryEditor
+      ? page.waitForResponse(
+          (r) =>
+            r.request().method() === "PUT" &&
+            r.url().startsWith(strategy + "/workflows/"),
+        )
+      : undefined;
     await page.getByRole("button", { name: "버전 저장", exact: true }).click();
-    await page
-      .getByRole("button", {
-        name: "Session95 stateful editor v1",
-        exact: true,
-      })
-      .waitFor();
+    const catalogItem = page.getByRole("button", {
+      name: definition.name + " v1",
+      exact: true,
+    });
+    await catalogItem.waitFor();
+    let savedGraph;
+    let startPin;
+    if (absoluteExpiryEditor) {
+      const saved = await saveWire;
+      expect(saved.status()).toBe(200);
+      savedGraph = await saved.json();
+      const appliedAbs = {
+        hits: 1,
+        expires_seconds: null,
+        expires_at: absoluteUtc,
+      };
+      const lookupLatch = (data) =>
+        data.nodes.find(({ node_id }) => node_id === "latch").config;
+      expect(saved.request().postDataJSON()).toMatchObject({
+        expected_version: 0,
+        definition: {
+          workflow_id: savedGraph.data.workflow_id,
+          workflow_version: 1,
+        },
+      });
+      expect(lookupLatch(saved.request().postDataJSON().definition)).toEqual({
+        ...appliedAbs,
+        expires_at: absoluteOffset,
+      });
+      expect(lookupLatch(savedGraph.data)).toEqual(appliedAbs);
+      expect(savedGraph.data).toMatchObject({
+        name: definition.name,
+        workflow_version: 1,
+        fixture_only: true,
+        mode: "DRY_RUN",
+        reset_policy: definition.reset_policy,
+        edges: definition.edges,
+      });
+      expect(savedGraph.approval_hash).toMatch(/^[0-9a-f]{64}$/);
+      const catalogRead = page.waitForResponse(
+        (r) =>
+          r.request().method() === "GET" &&
+          new URL(r.url()).pathname === "/api/v1/strategy/workflows",
+      );
+      await page.reload();
+      const catalog = await catalogRead;
+      expect(catalog.status()).toBe(200);
+      expect((await catalog.json()).data).toEqual([savedGraph]);
+      await catalogItem.click();
+      await expect(page.getByLabel("Workflow 이름")).toHaveValue(
+        definition.name,
+      );
+      await page.locator('.react-flow__node[data-id="latch"]').click();
+      await expect(page.getByLabel(absoluteLabel)).toHaveValue(absoluteUtc);
+      await expect(page.getByLabel(secondsLabel)).toHaveValue("");
+      await expect(page.getByLabel(daysLabel)).toHaveValue("");
+      await expect(page.getByLabel("필요 달성 횟수")).toHaveValue("1");
+      startPin = {
+        workflow_id: savedGraph.data.workflow_id,
+        workflow_version: savedGraph.data.workflow_version,
+        approval_hash: savedGraph.approval_hash,
+      };
+      previewStage("immutable v1 saved and reopened from owner catalog");
+    }
     const started = page.waitForResponse(
       (r) =>
         r.request().method() === "POST" &&
@@ -2592,6 +2690,17 @@ try {
     expect(start.ok()).toBeTruthy();
     const run = await start.json();
     const runId = run.run_id;
+    if (absoluteExpiryEditor) {
+      expect(start.request().postDataJSON()).toEqual({
+        ...startPin,
+        run_id: runId,
+      });
+      expect(run).toMatchObject({
+        evaluation_seq: 0,
+        reset_epoch: 0,
+        stopped: false,
+      });
+    }
     const base = Date.parse("2026-11-27T15:00:00Z");
     let ordinal = 0;
     async function step(at, value, observation, sourceAt = at) {
@@ -2628,39 +2737,147 @@ try {
       ).toBeVisible();
       return body;
     }
-    let result = await step(base, "11", "obs-one");
-    expect(result.nodes.continuous.effective).toBe("TRUE");
-    expect(result.nodes.latch.hits).toBe(1);
-    expect(result.nodes.latched.effective).toBe("FALSE");
-    // Reload UI and the actual persisted run before replaying an observation.
-    await page.reload();
-    await page.getByLabel("실행 ID").fill(runId);
-    await page.getByRole("button", { name: "실행 조회", exact: true }).click();
-    await expect(page.getByText(/실행 .*평가 #1/).first()).toBeVisible();
-    result = await step(base + 1000, "11", "obs-one", base);
-    expect(result.nodes.latch.hits).toBe(1);
-    result = await step(base + 2000, "9", "obs-two");
-    expect(result.nodes.continuous.effective).toBe("FALSE");
-    result = await step(base + 3000, "11", "obs-three");
-    expect(result.nodes.latch.hits).toBe(2);
-    expect(result.nodes.latched.effective).toBe("TRUE");
-    result = await step(base + 4000, "9", "obs-four");
-    expect(result.nodes.continuous.effective).toBe("FALSE");
-    expect(result.nodes.latched.effective).toBe("TRUE");
-    result = await step(base + 8000, "9", "obs-five");
-    expect(result.nodes.latch.hits).toBe(0);
-    expect(result.nodes.latched.effective).toBe("FALSE");
-    const priorEpoch = result.state.reset_epoch;
-    result = await step(
-      Date.parse("2026-11-30T15:00:00Z"),
-      "11",
-      "obs-next-session",
-    );
-    expect(result.state.reset_epoch).toBeGreaterThan(priorEpoch);
-    expect(result.nodes.latch.hits).toBe(1);
-    await page.getByRole("button", { name: "Stop", exact: true }).click();
-    await page.getByText(/STOPPED/).waitFor();
-    console.log("Session95 stateful editor HTTPS/PG roundtrip passed");
+    if (absoluteExpiryEditor) {
+      const evaluationSet = [
+        [base, "11", "obs-first", "TRUE", "TRUE", "latched", 1, 0, absoluteUtc],
+        [
+          base + 9999,
+          "9",
+          "obs-before",
+          "FALSE",
+          "TRUE",
+          "latched",
+          1,
+          0,
+          absoluteUtc,
+        ],
+        [
+          base + 10000,
+          "11",
+          "obs-cutoff",
+          "TRUE",
+          "FALSE",
+          "latch_absolute_expired",
+          0,
+          0,
+          null,
+        ],
+        [
+          Date.parse("2026-11-30T15:00:00Z"),
+          "11",
+          "obs-next-session",
+          "TRUE",
+          "FALSE",
+          "latch_absolute_expired",
+          0,
+          1,
+          null,
+        ],
+      ];
+      const evaluations = [];
+      for (const [
+        at,
+        value,
+        observation,
+        raw,
+        effective,
+        reason,
+        hits,
+        epoch,
+        expires,
+      ] of evaluationSet) {
+        const result = await step(at, value, observation);
+        expect(result.source_quality_ok).toBe(true);
+        expect(result.nodes.raw).toMatchObject({ raw, effective: raw, value });
+        expect(result.nodes.continuous.effective).toBe(raw);
+        expect(result.nodes.latch).toMatchObject({
+          raw,
+          effective,
+          reason,
+          hits,
+        });
+        expect(result.nodes.latched.effective).toBe(effective);
+        expect(result.state).toMatchObject({
+          run_id: runId,
+          evaluation_seq: evaluations.length + 1,
+          reset_epoch: epoch,
+          stopped: false,
+          memory: { latch: { hits, expires } },
+          emitted: [],
+        });
+        expect(result.state.pending).toEqual({});
+        expect(Date.parse(result.state.evaluation_at)).toBe(at);
+        expect(result.state.cycle).toEqual(
+          epoch === 0
+            ? {
+                first_open: "2026-11-27T14:30:00Z",
+                last_close: "2026-11-27T18:00:00Z",
+              }
+            : {
+                first_open: "2026-11-30T14:30:00Z",
+                last_close: "2026-11-30T21:00:00Z",
+              },
+        );
+        evaluations.push(result);
+      }
+      await expect(
+        page.getByText(/MANUAL FIXTURE · 평가 #4 · 의도 0개 · 주기 1/),
+      ).toBeVisible();
+      const runPath = strategy + "/dry-runs/" + encodeURIComponent(runId);
+      expect(writes).toEqual([
+        [
+          "PUT",
+          strategy + "/workflows/" + encodeURIComponent(startPin.workflow_id),
+        ],
+        ["POST", strategy + "/dry-runs"],
+        ...evaluationSet.map(() => ["POST", runPath + "/evaluate"]),
+      ]);
+      console.log(
+        JSON.stringify({
+          result:
+            "Real browser absolute expiry editor HTTPS/PG roundtrip passed",
+          savedGraph,
+          runId,
+          evaluations,
+        }),
+      );
+    } else {
+      let result = await step(base, "11", "obs-one");
+      expect(result.nodes.continuous.effective).toBe("TRUE");
+      expect(result.nodes.latch.hits).toBe(1);
+      expect(result.nodes.latched.effective).toBe("FALSE");
+      // Reload UI and the actual persisted run before replaying an observation.
+      await page.reload();
+      await page.getByLabel("실행 ID").fill(runId);
+      await page
+        .getByRole("button", { name: "실행 조회", exact: true })
+        .click();
+      await expect(page.getByText(/실행 .*평가 #1/).first()).toBeVisible();
+      result = await step(base + 1000, "11", "obs-one", base);
+      expect(result.nodes.latch.hits).toBe(1);
+      result = await step(base + 2000, "9", "obs-two");
+      expect(result.nodes.continuous.effective).toBe("FALSE");
+      result = await step(base + 3000, "11", "obs-three");
+      expect(result.nodes.latch.hits).toBe(2);
+      expect(result.nodes.latched.effective).toBe("TRUE");
+      result = await step(base + 4000, "9", "obs-four");
+      expect(result.nodes.continuous.effective).toBe("FALSE");
+      expect(result.nodes.latched.effective).toBe("TRUE");
+      result = await step(base + 8000, "9", "obs-five");
+      expect(result.nodes.latch.hits).toBe(0);
+      expect(result.nodes.latched.effective).toBe("FALSE");
+      const priorEpoch = result.state.reset_epoch;
+      result = await step(
+        Date.parse("2026-11-30T15:00:00Z"),
+        "11",
+        "obs-next-session",
+      );
+      expect(result.state.reset_epoch).toBeGreaterThan(priorEpoch);
+      expect(result.nodes.latch.hits).toBe(1);
+      await page.getByRole("button", { name: "Stop", exact: true }).click();
+      await page.getByText(/STOPPED/).waitFor();
+      console.log("Session95 stateful editor HTTPS/PG roundtrip passed");
+    }
   } else if (archivedMixed || archivedGroup || archivedIngress) {
     const originals = archivedMixed ?? archivedGroup ?? archivedIngress;
     const latest = originals.at(-1);

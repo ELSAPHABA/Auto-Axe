@@ -37,6 +37,7 @@ from test_workflow_switch import definition as switch_definition
 from test_workflow_switch import inputs as switch_inputs
 from testcontainers.postgres import PostgresContainer
 
+from autoaxe.domain.canonical import canonical_sha256
 from autoaxe.domain.equity_price import SOURCE
 from autoaxe.domain.market import Candidate
 from autoaxe.domain.stock_groups import GroupPolicy
@@ -1002,12 +1003,80 @@ def test_real_workflow_validation_is_read_only_over_https(monkeypatch, tmp_path)
     }
 
 
+def assert_absolute_expiry_browser_ledger(app_dsn, dry_dsn, data):
+    assert data["result"] == "Real browser absolute expiry editor HTTPS/PG roundtrip passed"
+    saved = data["savedGraph"]
+    graph = Graph.model_validate(saved["data"])
+    run_id = data["runId"]
+    assert (graph.mode, graph.fixture_only, graph.workflow_version) == ("DRY_RUN", True, 1)
+    assert graph.reset_policy.calendar_version == XNYS_VERSION
+    assert graph.reset_policy.business_days == 1
+    assert [n.node_type for n in graph.nodes] == [
+        "indicator",
+        "latch",
+        "condition_result",
+        "condition_result",
+    ]
+    assert graph.approval_hash() == saved["approval_hash"]
+    with psycopg.connect(app_dsn) as conn:
+        assert conn.execute(
+            "SELECT w.workflow_id,w.owner_ref,w.latest_version,v.version,v.definition,v.checksum "
+            "FROM control.workflows w JOIN control.workflow_versions v USING(workflow_id)"
+        ).fetchall() == [(graph.workflow_id, OWNER, 1, 1, saved["data"], saved["approval_hash"])]
+        imports = conn.execute(
+            "SELECT run_id,owner_ref,workflow_id,workflow_version,status,payload,payload_hash "
+            "FROM control.run_imports"
+        ).fetchall()
+    [(saved_run_id, owner, workflow_id, version, status, payload, digest)] = imports
+    assert (saved_run_id, owner, workflow_id, version, status) == (
+        run_id,
+        OWNER,
+        graph.workflow_id,
+        1,
+        "imported",
+    )
+    assert payload == {"graph": saved["data"], "groups": [], "children": []}
+    assert digest == canonical_sha256(payload)
+    originals = data["evaluations"]
+    assert len(originals) == 4
+    with psycopg.connect(dry_dsn) as conn:
+        assert conn.execute(
+            "SELECT run_id,owner_ref,workflow_id,workflow_version,payload_hash,definition,"
+            "state,evaluation_seq,stopped FROM workflow.runs"
+        ).fetchall() == [
+            (run_id, OWNER, graph.workflow_id, 1, digest, payload, originals[-1]["state"], 4, False)
+        ]
+        records = conn.execute(
+            "SELECT run_id,event_id,evaluation_seq,input_hash,input,result "
+            "FROM workflow.evaluations ORDER BY evaluation_seq"
+        ).fetchall()
+        # Friday originals are the complete previously acknowledged wire results,
+        # reread from durable rows after the actual Monday reset evaluation.
+        for seq, (record, original) in enumerate(zip(records, originals, strict=True), start=1):
+            persisted_run, event_id, ordinal, input_hash, raw, result = record
+            assert (persisted_run, event_id, ordinal) == (run_id, f"editor-event-{seq}", seq)
+            assert raw["event_id"] == event_id and input_hash == canonical_sha256(raw)
+            assert raw["evaluation_at"] == result["state"]["evaluation_at"]
+            assert result == original
+        for table in (
+            "intents",
+            "refresh_generations",
+            "event_inbox",
+            "clock_schedules",
+            "market_captures",
+            "stop_audit",
+        ):
+            assert conn.execute(
+                sql.SQL("SELECT count(*) FROM {}").format(sql.Identifier("workflow", table))
+            ).fetchone() == (0,)
+
+
 @pytest.mark.integration
 @pytest.mark.skipif(
     os.getenv("AUTOAXE_PHASE3_BROWSER") != "1", reason="explicit local browser opt-in"
 )
-@pytest.mark.parametrize("stateful_only", [False, True], ids=["existing", "stateful-editor"])
-def test_real_browser_https_roundtrip(monkeypatch, tmp_path, stateful_only):
+@pytest.mark.parametrize("scenario", ["existing", "stateful-editor", "absolute-expiry-editor"])
+def test_real_browser_https_roundtrip(monkeypatch, tmp_path, scenario):
     root = Path(__file__).resolve().parents[3]
     web = root / "apps/web"
     dist = web / "dist"
@@ -1046,7 +1115,9 @@ def test_real_browser_https_roundtrip(monkeypatch, tmp_path, stateful_only):
             worker = None
             capture_worker = None
             try:
-                if stateful_only:
+                if scenario != "existing":
+                    absolute = scenario == "absolute-expiry-editor"
+                    editor_case = "absoluteExpiryEditor" if absolute else "statefulEditor"
                     result = subprocess.run(
                         ["node", "tests/strategy-real.mjs"],
                         cwd=web,
@@ -1056,7 +1127,7 @@ def test_real_browser_https_roundtrip(monkeypatch, tmp_path, stateful_only):
                                 "sid": sid,
                                 "csrf": csrf,
                                 "spki": spki,
-                                "statefulEditor": True,
+                                editor_case: True,
                             }
                         ),
                         capture_output=True,
@@ -1066,6 +1137,11 @@ def test_real_browser_https_roundtrip(monkeypatch, tmp_path, stateful_only):
                         check=False,
                     )
                     assert result.returncode == 0, (result.stderr or "")[:3000]
+                    if absolute:
+                        assert_absolute_expiry_browser_ledger(
+                            app_dsn, dry_dsn, json.loads(result.stdout)
+                        )
+                        return
                     assert "Session95 stateful editor HTTPS/PG roundtrip passed" in result.stdout
                     with psycopg.connect(app_dsn) as conn:
                         assert conn.execute(

@@ -285,3 +285,7 @@ Existing retirement fixture covers true PG17 contention: selected old v2 archive
 ### Session 158 — P3.4/P3.6: an unexpired queued Refresh cannot extend an absolute latch
 
 Real disposable PostgreSQL inbox and worker prove separate manual synthetic runs immediately before, exactly at and just after the pinned +10s absolute latch cutoff while the Refresh itself is valid until +60s. All receipts and evaluations commit; only the before-cut branch records one local DRY_RUN intent. At/after, latch goes FALSE and Refresh cancels without intent. Exact retries preserve the stored receipt and selected ledger; no runtime or API change. See [Session 158](../../.ai-context/phases/phase-03/2026-12-17-158.md).
+
+### Session 159 — P3.4: author and reopen an absolute cutoff through actual HTTPS editor
+
+A separate signed Chromium/HTTPS/PG17 fixture typed an offset, persisted and reopened exact UTC-normalized v1, evaluated in-session just before and at the absolute boundary, and confirmed it stays expired after the next trading epoch despite fresh true input. No real orders or runtime contract change. Existing S95 relative signed control timed out both on candidate and exact same-product predecessor; cause open and no threshold change. See [Session 159](../../.ai-context/phases/phase-03/2026-12-17-159.md).
