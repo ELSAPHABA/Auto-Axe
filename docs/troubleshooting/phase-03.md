@@ -830,3 +830,8 @@
 
 - New signed browser test really authors the offset and saves/reopens the exact normalized v1, then verifies fresh in-session cutoff and next reset cycle against actual PG17. This verifies the absolute setting, not the older relative test.
 - Existing S95 relative editor test repeatedly timed out waiting for its second evaluation after reload/manual run lookup. Same timeout on exact unchanged predecessor test files and same product dist. Cause unknown; no Windows-only deferral, assertion change or increased wait. Before any fix, use test-only coarse click/request/response and durable row evidence to locate the failing boundary. See [Session 159](../../.ai-context/phases/phase-03/2026-12-17-159.md).
+
+## TS-03-160 — Wait for the actual selected editor after the S95 reload
+
+- Signed native diagnostics showed the old generic `평가 #1` wait can match the aggregate run overview. In a controlled real owner-detail delivery hold, this enabled early form preparation; accepted detail reset the form as designed, then there was no second browser POST and no durable second evaluation. This reproduces a plausible prior timeout mechanism, not the cause of each uninstrumented incident.
+- Test-only wait now binds actual same-run detail 200, saved version/hash and original evaluation #1, then requires the exact selected execution paragraph before typing the second sample. Do not substitute aggregate text, a sleep or a longer deadline. Same build and product, full relative and absolute genuine fixtures resumed passing. See [Session 160](../../.ai-context/phases/phase-03/2026-12-17-160.md).

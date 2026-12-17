@@ -289,3 +289,7 @@ Real disposable PostgreSQL inbox and worker prove separate manual synthetic runs
 ### Session 159 — P3.4: author and reopen an absolute cutoff through actual HTTPS editor
 
 A separate signed Chromium/HTTPS/PG17 fixture typed an offset, persisted and reopened exact UTC-normalized v1, evaluated in-session just before and at the absolute boundary, and confirmed it stays expired after the next trading epoch despite fresh true input. No real orders or runtime contract change. Existing S95 relative signed control timed out both on candidate and exact same-product predecessor; cause open and no threshold change. See [Session 159](../../.ai-context/phases/phase-03/2026-12-17-159.md).
+
+### Session 160 — P3.4: restore reliable signed relative expiry verification after reload
+
+Controlled real native Chromium/HTTPS/PG17 fixture showed that old S95 readiness could match a run-list row before the selected detail was applied. A test-only wait for exact same-run pinned detail and its installed selected execution state removes that race; original relative expiry, resumed duplicate observation, reset, and Stop checks passed, as did the separate absolute test. No product code, auth, or time-limit change. See [Session 160](../../.ai-context/phases/phase-03/2026-12-17-160.md).

@@ -2849,10 +2849,43 @@ try {
       // Reload UI and the actual persisted run before replaying an observation.
       await page.reload();
       await page.getByLabel("실행 ID").fill(runId);
-      await page
-        .getByRole("button", { name: "실행 조회", exact: true })
-        .click();
-      await expect(page.getByText(/실행 .*평가 #1/).first()).toBeVisible();
+      const [detail] = await Promise.all([
+        page.waitForResponse(
+          (r) =>
+            r.request().method() === "GET" &&
+            r.url() ===
+              strategy + "/dry-runs/" + encodeURIComponent(runId) + "/detail",
+        ),
+        page.getByRole("button", { name: "실행 조회", exact: true }).click(),
+      ]);
+      expect(detail.status()).toBe(200);
+      const { workflow_id, workflow_version, approval_hash } = start
+        .request()
+        .postDataJSON();
+      expect(await detail.json()).toMatchObject({
+        definition: {
+          data: {
+            workflow_id,
+            workflow_version,
+            mode: "DRY_RUN",
+            fixture_only: true,
+          },
+          approval_hash,
+        },
+        state: { run_id: runId, evaluation_seq: 1, stopped: false },
+        latest: result,
+      });
+      // The overview's aggregate row can already show #1 while manual detail
+      // is in flight. Wait for the selected form that detail actually installs.
+      const execution = page
+        .getByRole("heading", { name: "DRY_RUN 실행 및 이력", exact: true })
+        .locator("..");
+      await expect(
+        execution.getByText(
+          "실행 " + runId + " · MANUAL FIXTURE · 평가 #1 · 의도 0개 · 주기 0",
+          { exact: true },
+        ),
+      ).toBeVisible();
       result = await step(base + 1000, "11", "obs-one", base);
       expect(result.nodes.latch.hits).toBe(1);
       result = await step(base + 2000, "9", "obs-two");
