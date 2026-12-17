@@ -24,6 +24,7 @@ const {
   childPreviewAcceptance,
   childDragAcceptance,
   childCardAcceptance,
+  childNameAcceptance,
 } = JSON.parse(readFileSync(0, "utf8"));
 if (!/^https:\/\/127\.0\.0\.1:\d+$/.test(origin))
   throw Error("fixture origin required");
@@ -31,6 +32,7 @@ function previewStage(label) {
   if (childPreviewAcceptance) console.error("child-preview: " + label);
   if (childDragAcceptance) console.error("child-drag: " + label);
   if (childCardAcceptance) console.error("child-card: " + label);
+  if (childNameAcceptance) console.error("child-name: " + label);
 }
 previewStage("starting Chromium");
 const browser = await chromium.launch({
@@ -59,7 +61,167 @@ try {
       ? route.continue()
       : route.abort(),
   );
-  if (childCardAcceptance) {
+  if (childNameAcceptance) {
+    const { saved, childDefinitions } = childNameAcceptance;
+    const { pinned, later } = childDefinitions;
+    const list = origin + "/api/v1/strategy/workflows";
+    const reads = [];
+    const writes = [];
+    page.on("request", (request) => {
+      const url = request.url();
+      if (!url.startsWith(origin + "/api/")) return;
+      if (request.method() !== "GET") writes.push(request.method());
+      else if (
+        url === list ||
+        url.startsWith(list + "?") ||
+        url.startsWith(list + "/")
+      )
+        reads.push(url);
+    });
+    await page.setViewportSize({ width: 1440, height: 1200 });
+    const initial = page.waitForResponse(list);
+    await page.goto(origin + "/workflows", { waitUntil: "domcontentloaded" });
+    const catalog = await initial;
+    expect(catalog.status()).toBe(200);
+    const items = (await catalog.json()).data;
+    expect(
+      items.filter((r) => r.data.workflow_id === pinned.data.workflow_id),
+    ).toEqual([later]);
+    await page
+      .getByRole("button", { name: saved.name + " v1", exact: true })
+      .click();
+
+    const name = page.getByLabel("Workflow 이름", { exact: true });
+    await expect(name).toHaveValue(saved.name);
+    let dirty = {
+      ...saved,
+      name: "Keep a dirty parent while inspecting a child name",
+    };
+    await name.fill(dirty.name);
+    const json = page.getByLabel("Workflow JSON 가져오기 / 내보내기");
+    const exportButton = page.getByRole("button", {
+      name: "JSON 내보내기",
+      exact: true,
+    });
+    async function exportGraph() {
+      await exportButton.click();
+      return JSON.parse(await json.inputValue());
+    }
+    const nested = page.locator('.react-flow__node[data-id="nested"]');
+    const out = page.locator('.react-flow__node[data-id="out"]');
+    const badge = nested.getByRole("group", {
+      name: "적용된 Workflow 참조",
+      exact: true,
+    });
+    const preview = page.getByRole("region", {
+      name: "고정 하위 Workflow",
+      exact: true,
+    });
+    const childReads = [];
+
+    function pin(record) {
+      return {
+        workflow_id: record.data.workflow_id,
+        workflow_version: record.data.workflow_version,
+        approval_hash: record.approval_hash,
+      };
+    }
+    function edited(record) {
+      return {
+        ...dirty,
+        nodes: dirty.nodes.map((node) =>
+          node.node_id === "nested" ? { ...node, config: pin(record) } : node,
+        ),
+      };
+    }
+    async function assertCard(record, verified) {
+      const { workflow_version, name, workflow_id } = record.data;
+      await expect(badge).toContainText(
+        "고정 v" + workflow_version + " · " + workflow_id,
+      );
+      expect(await badge.getAttribute("title")).toContain(workflow_id);
+      for (const candidate of [pinned, later]) {
+        const label = badge.getByText(candidate.data.name, { exact: true });
+        if (verified && candidate.data.name === name)
+          await expect(label).toBeVisible();
+        else await expect(label).toHaveCount(0);
+      }
+      if (verified) expect(await badge.getAttribute("title")).toContain(name);
+      await expect(
+        nested.getByText("UNEVALUATED", { exact: true }),
+      ).toBeVisible();
+    }
+    async function verify(record) {
+      const { workflow_id, workflow_version } = record.data;
+      const url =
+        list +
+        "/" +
+        encodeURIComponent(workflow_id) +
+        "?version=" +
+        workflow_version;
+      const pending = page.waitForResponse(url);
+      await preview
+        .getByRole("button", { name: "하위 그래프 조회", exact: true })
+        .click();
+      const response = await pending;
+      childReads.push(url);
+      expect(response.status()).toBe(200);
+      expect(response.headers()["cache-control"]).toBe("no-store");
+      expect(await response.json()).toEqual(record);
+    }
+    async function stage(record) {
+      const config = page.getByLabel("노드 설정 JSON", { exact: true });
+      if (!(await config.isVisible()))
+        await page.getByText("고급 설정 JSON", { exact: true }).click();
+      await config.fill(JSON.stringify(pin(record)));
+    }
+    const apply = page.getByRole("button", { name: "설정 적용", exact: true });
+    const undo = page.getByRole("button", { name: "실행 취소", exact: true });
+
+    await assertCard(pinned, false);
+    await nested.click();
+    await assertCard(pinned, false);
+    expect(reads).toEqual([list]);
+    await verify(pinned);
+    await assertCard(pinned, true);
+    dirty = {
+      ...dirty,
+      name: "Keep a second parent rename after verification",
+    };
+    await name.fill(dirty.name);
+    await assertCard(pinned, true);
+    expect(await exportGraph()).toEqual(dirty);
+    await out.click();
+    await assertCard(pinned, false);
+    await nested.click();
+    await assertCard(pinned, false);
+    expect(reads).toEqual([list, ...childReads]);
+    previewStage("exact v1 name shown, then cleared by selection");
+
+    await verify(pinned);
+    await assertCard(pinned, true);
+    await stage(later);
+    await assertCard(pinned, true);
+    await apply.click();
+    await assertCard(later, false);
+    expect(await exportGraph()).toEqual(edited(later));
+    expect(reads).toEqual([list, ...childReads]);
+    await verify(later);
+    await assertCard(later, true);
+    await undo.click();
+    await assertCard(pinned, false);
+    expect(await exportGraph()).toEqual(dirty);
+    expect(reads).toEqual([list, ...childReads]);
+    previewStage("local repin and undo invalidated the verified names");
+
+    expect(writes).toEqual([]);
+    previewStage("exact name remained transient with no fallback or writes");
+    console.log(
+      JSON.stringify({
+        result: "Real browser verified child name remained transient",
+      }),
+    );
+  } else if (childCardAcceptance) {
     const { saved, childDefinitions } = childCardAcceptance;
     const { pinned, later } = childDefinitions;
     const list = origin + "/api/v1/strategy/workflows";

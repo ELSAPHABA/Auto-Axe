@@ -549,6 +549,168 @@ test("multi-selection copies internal wiring, deletes atomically and undoes move
   });
 });
 
+test("explicit exact child preview names only the current applied WorkflowCondition card", async ({
+  page,
+}) => {
+  const workflows = "/api/v1/strategy/workflows";
+  const childId = "badge:exact-child";
+  const childGet = workflows + "/" + encodeURIComponent(childId) + "?version=1";
+  const pinHash = "a".repeat(64);
+  const newerHash = "b".repeat(64);
+  const originalName = "고정 v1 하위 이름";
+  const fixture: { parent?: Graph; exactChild?: Graph } = {};
+  const calls: string[] = [];
+  let deny = false;
+  let finishDenial!: () => void;
+  const waitingDenial = new Promise<void>((resolve) => {
+    finishDenial = resolve;
+  });
+  await page.setViewportSize({ width: 1440, height: 1100 });
+  await page.route("**/api/v1/auth/session", (route) =>
+    route.fulfill({ status: 401, json: {} }),
+  );
+  await page.route("**/api/v1/strategy/**", async (route) => {
+    const req = route.request();
+    const { pathname, search } = new URL(req.url());
+    if (pathname.startsWith(workflows) || req.method() !== "GET")
+      calls.push(req.method() + " " + pathname + search);
+    if (req.method() !== "GET") return route.fulfill({ status: 403, json: {} });
+    if (pathname + search === childGet && fixture.exactChild) {
+      if (deny) {
+        await waitingDenial;
+        return route.fulfill({ status: 403, json: {} });
+      }
+      return route.fulfill({
+        json: { data: fixture.exactChild, approval_hash: pinHash },
+      });
+    }
+    return route.fulfill({
+      json: {
+        data:
+          pathname === workflows && fixture.parent && fixture.exactChild
+            ? [
+                { data: fixture.parent, approval_hash: "c".repeat(64) },
+                {
+                  data: {
+                    ...fixture.exactChild,
+                    workflow_version: 2,
+                    name: "카드에 나오면 안 되는 최신 이름",
+                  },
+                  approval_hash: newerHash,
+                },
+              ]
+            : [],
+        next_cursor: null,
+      },
+    });
+  });
+  await page.goto("/workflows");
+  const exportButton = page.getByRole("button", {
+    name: "JSON 내보내기",
+    exact: true,
+  });
+  const json = page.getByLabel("Workflow JSON 가져오기 / 내보내기");
+  async function readDraft(): Promise<Graph> {
+    await exportButton.click();
+    return JSON.parse(await json.inputValue()) as Graph;
+  }
+  const initial = await readDraft();
+  const first = initial.nodes[0]!;
+  const output = initial.nodes[1]!;
+  fixture.exactChild = { ...initial, workflow_id: childId, name: originalName };
+  fixture.parent = {
+    ...initial,
+    workflow_id: "name-parent",
+    name: "검증 이름 부모",
+    nodes: [
+      {
+        node_id: first.node_id,
+        node_type: "workflow_condition",
+        node_schema_version: 1,
+        config: {
+          workflow_id: childId,
+          workflow_version: 1,
+          approval_hash: pinHash,
+        },
+      },
+      ...initial.nodes.slice(1),
+    ],
+  };
+  await page.getByRole("button", { name: "검색", exact: true }).click();
+  await page
+    .getByRole("button", { name: "검증 이름 부모 v1", exact: true })
+    .click();
+  await page
+    .getByLabel("Workflow 이름", { exact: true })
+    .fill("미저장 부모 이름");
+  const dirty = await readDraft();
+  const card = page.locator(
+    '.react-flow__node[data-id="' + first.node_id + '"]',
+  );
+  const other = page.locator(
+    '.react-flow__node[data-id="' + output.node_id + '"]',
+  );
+  const badge = card.getByRole("group", {
+    name: "적용된 Workflow 참조",
+    exact: true,
+  });
+  const name = badge.getByText(originalName, { exact: true });
+  const peek = page.getByRole("button", {
+    name: "하위 그래프 조회",
+    exact: true,
+  });
+  calls.length = 0;
+  await card.click();
+  await expect(badge).toHaveText("고정 v1 · " + childId);
+  expect(calls).toEqual([]);
+  await peek.click();
+  await expect(name).toBeVisible();
+  await expect(badge).toContainText("고정 v1 · " + childId);
+  await expect(card.getByText("UNEVALUATED", { exact: true })).toBeVisible();
+  await expect(badge).not.toContainText("카드에 나오면 안 되는 최신 이름");
+  expect(calls).toEqual(["GET " + childGet]);
+
+  const version = page.getByLabel("고정 Workflow 버전", { exact: true });
+  const hash = page.getByLabel("고정 승인 해시", { exact: true });
+  await version.fill("2");
+  await hash.fill(newerHash);
+  await expect(name).toBeVisible();
+  const parentName = page.getByLabel("Workflow 이름", { exact: true });
+  await parentName.fill("부모의 다른 미저장 변경");
+  await expect(name).toBeVisible();
+  await parentName.fill("미저장 부모 이름");
+  expect(await readDraft()).toEqual(dirty);
+  await other.click();
+  await card.click();
+  await expect(badge).toHaveText("고정 v1 · " + childId);
+  await expect(name).toHaveCount(0);
+  expect(calls).toEqual(["GET " + childGet]);
+
+  await peek.click();
+  await expect(name).toBeVisible();
+  deny = true;
+  await peek.click();
+  await expect(name).toHaveCount(0);
+  await expect(badge).toHaveText("고정 v1 · " + childId);
+  finishDenial();
+  const panel = page.getByRole("region", { name: "고정 하위 Workflow" });
+  await expect(panel.getByRole("alert")).toBeVisible();
+  expect(await readDraft()).toEqual(dirty);
+
+  deny = false;
+  await peek.click();
+  await expect(name).toBeVisible();
+  await version.fill("2");
+  await hash.fill(newerHash);
+  await page.getByRole("button", { name: "설정 적용", exact: true }).click();
+  await expect(badge).toHaveText("고정 v2 · " + childId);
+  await expect(name).toHaveCount(0);
+  await page.getByRole("button", { name: "실행 취소", exact: true }).click();
+  await expect(badge).toHaveText("고정 v1 · " + childId);
+  expect(await readDraft()).toEqual(dirty);
+  expect(calls).toEqual(Array(4).fill("GET " + childGet));
+});
+
 test("WorkflowCondition badge follows only the applied pin and uses no read or write", async ({
   page,
 }) => {

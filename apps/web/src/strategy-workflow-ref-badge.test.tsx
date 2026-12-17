@@ -104,3 +104,20 @@ test("non-WorkflowCondition nodes have no saved reference projection", () => {
     }),
   ).toBeUndefined();
 });
+
+test("the transient verified name keeps the fixed ID and version and is hidden without a pin", () => {
+  const name = "🔹".repeat(128);
+  const value = { id: pin.workflow_id, version: 1 };
+  const { rerender } = render(
+    <WorkflowReferenceBadge value={value} name={name} />,
+  );
+  expect(marker()).toHaveTextContent("고정 v1 · " + pin.workflow_id);
+  expect(marker()).toHaveTextContent(name);
+  expect(marker().title).toContain(name);
+  expect(marker().title).toContain(pin.workflow_id);
+  rerender(<WorkflowReferenceBadge value={value} />);
+  expect(marker()).not.toHaveTextContent(name);
+  rerender(<WorkflowReferenceBadge value={null} name={name} />);
+  expect(marker()).toHaveTextContent("고정 참조 미완성");
+  expect(marker()).not.toHaveTextContent(name);
+});

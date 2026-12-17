@@ -168,9 +168,54 @@ test("wrong pin, malformed topology, stale success or denied access never shows 
   ]);
 });
 
+test("publishes a name only after the exact read and clears it during retry and denial", async () => {
+  const publish = vi.fn();
+  render(<WorkflowChildPreview {...parents} pin={pin} onExactName={publish} />);
+  expect(publish).not.toHaveBeenCalled();
+  request.mockResolvedValueOnce(child);
+  fireEvent.click(button());
+  await screen.findByRole("region", { name: "하위 그래프 조회 결과" });
+  expect(publish.mock.calls).toEqual([[null], [child.data.name]]);
+  let reject!: (error: Error) => void;
+  request.mockReturnValueOnce(
+    new Promise<GraphRecord>((_, fail) => {
+      reject = fail;
+    }),
+  );
+  act(() => {
+    button().click();
+    button().click();
+  });
+  expect(publish.mock.calls).toEqual([[null], [child.data.name], [null]]);
+  expect(result()).toBeNull();
+  await act(async () => reject(Error("denied")));
+  expect(screen.getByRole("alert")).toBeVisible();
+  expect(publish.mock.calls).toEqual([[null], [child.data.name], [null]]);
+  request.mockResolvedValueOnce({
+    ...child,
+    approval_hash: pin2.approval_hash,
+  });
+  fireEvent.click(button());
+  await screen.findByRole("alert");
+  expect(publish.mock.calls).toEqual([
+    [null],
+    [child.data.name],
+    [null],
+    [null],
+  ]);
+  expect(request.mock.calls).toEqual([
+    [exact + "1"],
+    [exact + "1"],
+    [exact + "1"],
+  ]);
+});
+
 test("replacing the viewer across A → B → A cannot publish the older request", async () => {
+  const publish = vi.fn();
   let finish!: (value: GraphRecord) => void;
-  const { rerender } = render(<WorkflowChildPreview {...parents} pin={pin} />);
+  const { rerender } = render(
+    <WorkflowChildPreview {...parents} pin={pin} onExactName={publish} />,
+  );
   request.mockReturnValueOnce(
     new Promise<GraphRecord>((resolve) => {
       finish = resolve;
@@ -179,8 +224,12 @@ test("replacing the viewer across A → B → A cannot publish the older request
   fireEvent.click(button());
   expect(button()).toBeDisabled();
   expect(screen.getByRole("status")).toHaveTextContent("조회 중");
-  rerender(<WorkflowChildPreview {...parents} pin={pin2} />);
-  rerender(<WorkflowChildPreview {...parents} pin={pin} />);
+  rerender(
+    <WorkflowChildPreview {...parents} pin={pin2} onExactName={publish} />,
+  );
+  rerender(
+    <WorkflowChildPreview {...parents} pin={pin} onExactName={publish} />,
+  );
   expect(button()).toBeEnabled();
   request.mockRejectedValueOnce(Error("denied"));
   fireEvent.click(button());
@@ -188,6 +237,7 @@ test("replacing the viewer across A → B → A cannot publish the older request
   await act(async () => finish(child));
   expect(result()).toBeNull();
   expect(screen.getByRole("alert")).toBeInTheDocument();
+  expect(publish.mock.calls).toEqual([[null], [null]]);
   expect(request.mock.calls).toEqual([[exact + "1"], [exact + "1"]]);
 });
 

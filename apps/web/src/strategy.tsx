@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useReducer,
   useRef,
@@ -784,6 +785,7 @@ type CanvasNode = Node<
     caseCount?: number;
     selectedPort?: string | null;
     reference?: WorkflowReference | null;
+    referenceName?: string;
   },
   "workflow"
 >;
@@ -822,7 +824,10 @@ function WorkflowBlock({ id, data }: NodeProps<CanvasNode>) {
       <span>{data.result ?? "UNEVALUATED"}</span>
       {data.selectedPort && <span>선택: {data.selectedPort}</span>}
       {data.reference !== undefined && (
-        <WorkflowReferenceBadge value={data.reference} />
+        <WorkflowReferenceBadge
+          value={data.reference}
+          name={data.referenceName}
+        />
       )}
       {!terminalKinds.includes(data.kind) && data.kind !== "switch" && (
         <Handle type="source" position={Position.Right} id="result" />
@@ -1076,6 +1081,42 @@ export function WorkflowsPage() {
   const [mapping, setMapping] = useState("[]");
   const [migration, setMigration] = useState<MigratedDraft | null>(null);
   const [referenceRevision, setReferenceRevision] = useState(0);
+  // A scope belongs to this parent and applied node selection, even across A → B → A.
+  const childNameScope = useMemo(() => {
+    if (
+      selectedNode?.node_type !== "workflow_condition" ||
+      !validSavedWorkflowPin(selectedNode.config) ||
+      selectedNode.config.workflow_id === draft.workflow_id
+    )
+      return null;
+    return {
+      parent: draft.workflow_id,
+      parentVersion: draft.workflow_version,
+      revision: referenceRevision,
+      nodeId: selectedNode.node_id,
+      pin: selectedNode.config,
+    };
+  }, [
+    draft.workflow_id,
+    draft.workflow_version,
+    selectedNode,
+    referenceRevision,
+  ]);
+  const currentChildNameScope = useRef<typeof childNameScope>(null);
+  const [childName, setChildName] = useState<{
+    scope: NonNullable<typeof childNameScope>;
+    name: string;
+  } | null>(null);
+  useLayoutEffect(() => {
+    currentChildNameScope.current = childNameScope;
+    setChildName(null);
+    return () => {
+      currentChildNameScope.current = null;
+    };
+  }, [childNameScope]);
+  const selectedChildName =
+    childName?.scope === childNameScope ? childName.name : undefined;
+
   const [catalogRevision, invalidateCatalog] = useReducer(
     (n: number) => n + 1,
     0,
@@ -1575,13 +1616,16 @@ export function WorkflowsPage() {
           caseCount: n.node_type === "switch" ? n.config.case_count : undefined,
           selectedPort: canvasResult?.[n.node_id]?.selected_port,
           reference: appliedWorkflowReference(draft.workflow_id, n),
+          referenceName: n.node_id === selected ? selectedChildName : undefined,
         },
       })),
     [
       draft.nodes,
       draft.workflow_id,
       draft.presentation,
+      selected,
       selectedIds,
+      selectedChildName,
       canvasResult,
       measured,
     ],
@@ -2072,6 +2116,14 @@ export function WorkflowsPage() {
                 pin={selectedNode.config}
                 parentWorkflowId={draft.workflow_id}
                 disabled={busy}
+                onExactName={(name) => {
+                  if (childNameScope !== currentChildNameScope.current) return;
+                  setChildName(
+                    name && childNameScope
+                      ? { scope: childNameScope, name }
+                      : null,
+                  );
+                }}
               />
             )}
             <label>

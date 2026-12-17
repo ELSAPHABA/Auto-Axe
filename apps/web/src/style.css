@@ -979,7 +979,11 @@ a {
   font-size: 10px;
 }
 .workflow-reference-badge {
+  display: flex;
+  flex-direction: column;
   max-width: 10rem;
+}
+.workflow-reference-badge > * {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

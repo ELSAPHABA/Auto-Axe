@@ -690,3 +690,8 @@
 
 - The previous Workflow Condition canvas card omitted its pin. A badge derives only from the applied node configuration and shows exact ID/version or a fixed incomplete state; unrelated node types are unchanged.
 - Staged text, catalogue names, latest versions and old evaluations provide no replacement value. Existing same-definition evaluation is separate and unchanged. No automatic fetch or edit. See [Session 135](../../.ai-context/phases/phase-03/2026-12-17-135.md).
+
+## TS-03-136 — Keep only the name just verified for the current exact pin
+
+- Previously the exact read already showed the child name in the inspector but not the canvas card. The extra line appears only from the explicit validated result, bound to the current parent and selected applied node, not the latest catalogue.
+- On new read pending, denial or mismatch, selection/re-entry/repin clears the name to ID/version. No export/storage/approval change or new request. Scope no execution counts. See [Session 136](../../.ai-context/phases/phase-03/2026-12-17-136.md).

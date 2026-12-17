@@ -232,7 +232,7 @@ def child_browser_progress(enabled):
         labels = [
             line
             for line in stderr.splitlines()
-            if line.startswith(("child-preview: ", "child-drag: ", "child-card: "))
+            if line.startswith(("child-preview: ", "child-drag: ", "child-card: ", "child-name: "))
         ]
         pytest.fail(f"Chromium timed out after {exc.timeout}s; progress: {labels}")
 
@@ -248,6 +248,7 @@ def run_local_workflow_browser(
     child_preview=False,
     child_drag=False,
     child_card=False,
+    child_name=False,
 ):
     root = Path(__file__).resolve().parents[3]
     web = root / "apps/web"
@@ -288,7 +289,7 @@ def run_local_workflow_browser(
                     (OTHER, SCOPES, OTHER + "-write-only"),
                 )
         child = child_graph()
-        if child_preview or child_drag or child_card:
+        if child_preview or child_drag or child_card or child_name:
             # Different retained v1/v2 body and execution hash, not just a new version number.
             raw_child = child.model_dump(mode="json")
 
@@ -384,9 +385,9 @@ def run_local_workflow_browser(
         )
         with psycopg.connect(app) as c:
             store.save_definition(c, OWNER, child, 0)
-            if child_preview or child_drag or child_card:
+            if child_preview or child_drag or child_card or child_name:
                 store.save_definition(c, OWNER, later_child, 1)
-            if child_preview:
+            if child_preview or child_name:
                 store.save_definition(c, OWNER, archived_child, 0)
                 store.save_definition(c, OWNER, active_sibling, 1)
                 # The retained original child stays pinned; only a separate, unused v1 is archived.
@@ -473,13 +474,15 @@ def run_local_workflow_browser(
         before = state()
         assert len(before["control.workflow_references"]) == len(versions)
         assert len(before["control.workflow_version_archives"]) == int(comparison) + int(
-            child_preview
+            child_preview or child_name
         )
         assert len(before["control.workflow_draft_child_refs"]) == 1
         assert len(before["workflow.runs"]) == len(before["workflow.stop_audit"]) == int(alignment)
         assert not before["workflow.intents"] and not before["ops.jobs"]
         acceptance = (
-            "childCardAcceptance"
+            "childNameAcceptance"
+            if child_name
+            else "childCardAcceptance"
             if child_card
             else "childDragAcceptance"
             if child_drag
@@ -497,7 +500,7 @@ def run_local_workflow_browser(
         )
         with (
             fixture_https(monkeypatch, tmp_path, web / "dist") as (origin, spki),
-            child_browser_progress(child_preview or child_drag or child_card),
+            child_browser_progress(child_preview or child_drag or child_card or child_name),
         ):
             result = subprocess.run(
                 ["node", "tests/strategy-real.mjs"],
@@ -545,15 +548,18 @@ def run_local_workflow_browser(
                         response = client.get(path, params={"version": version})
                         assert response.status_code == expected
                         assert "data" not in response.json()
-            if child_preview:
-                # Separate authority checks; the signed UI never makes these extra reads.
+            if child_preview or child_name:
+                # Verify the archive refusal separately against the same disposable PG,
+                # without spending the browser's existing budget on another editor branch.
                 with TestClient(create_app(), base_url=origin) as client:
                     path = "/api/v1/strategy/workflows/"
-                    for session, workflow_id, status in (
-                        (sid, archived_child.workflow_id, 404),
-                        (other[0], child.workflow_id, 404),
-                        (limited[0], child.workflow_id, 401),
-                    ):
+                    cases = [(sid, archived_child.workflow_id, 404)]
+                    if child_preview:
+                        cases += [
+                            (other[0], child.workflow_id, 404),
+                            (limited[0], child.workflow_id, 401),
+                        ]
+                    for session, workflow_id, status in cases:
                         client.cookies.set(SESSION_COOKIE, session)
                         denied = client.get(path + workflow_id, params={"version": 1})
                         assert denied.status_code == status and "data" not in denied.json()
@@ -575,6 +581,15 @@ def run_local_workflow_browser(
                 )
         assert state() == before
     return data, graph, registered, child
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(
+    os.getenv("AUTOAXE_PHASE3_BROWSER") != "1", reason="explicit local browser opt-in"
+)
+def test_real_verified_child_name_is_transient_over_https(monkeypatch, tmp_path):
+    data, _, _, _ = run_local_workflow_browser(monkeypatch, tmp_path, child_name=True)
+    assert data == {"result": "Real browser verified child name remained transient"}
 
 
 @pytest.mark.integration

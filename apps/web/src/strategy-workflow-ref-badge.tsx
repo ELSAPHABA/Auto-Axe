@@ -16,22 +16,28 @@ export function appliedWorkflowReference(
 
 export function WorkflowReferenceBadge({
   value,
+  name,
 }: {
   value: WorkflowReference | null;
+  name?: string;
 }) {
   const text = value
     ? "고정 v" + value.version + " · " + value.id
     : "고정 참조 미완성";
+  const verifiedName = value && name;
   return (
     <span
       className="workflow-reference-badge"
       role="group"
       aria-label="적용된 Workflow 참조"
       title={
-        text + " · 편집본의 표시이며 참조 권한이나 실행 승인을 뜻하지 않습니다."
+        text +
+        (verifiedName ? " · " + verifiedName : "") +
+        " · 편집본의 표시이며 참조 권한이나 실행 승인을 뜻하지 않습니다."
       }
     >
-      {text}
+      <span>{text}</span>
+      {verifiedName && <bdi>{verifiedName}</bdi>}
     </span>
   );
 }

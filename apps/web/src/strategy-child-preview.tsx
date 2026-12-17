@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import {
   strategyRequest,
   type GraphEdge,
@@ -121,20 +121,37 @@ async function readChild(pin: Pin): Promise<Topology> {
 function PinnedChild({
   pin,
   disabled,
+  onExactName,
 }: {
   pin: Pin | null;
   disabled: boolean;
+  onExactName?: (name: string | null) => void;
 }) {
+  const mounted = useRef(false);
+  const reading = useRef(false);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const [result, setResult] = useState<Topology | "reading" | "error" | null>(
     null,
   );
   async function inspect() {
-    if (!pin || disabled || result === "reading") return;
+    if (!pin || disabled || reading.current) return;
+    reading.current = true;
+    onExactName?.(null);
     setResult("reading");
     try {
-      setResult(await readChild(pin));
+      const next = await readChild(pin);
+      if (!mounted.current) return;
+      setResult(next);
+      onExactName?.(next.name);
     } catch {
-      setResult("error");
+      if (mounted.current) setResult("error");
+    } finally {
+      reading.current = false;
     }
   }
   const versionLabel = pin
@@ -217,10 +234,12 @@ export function WorkflowChildPreview({
   pin,
   parentWorkflowId,
   disabled,
+  onExactName,
 }: {
   pin: Pin;
   parentWorkflowId: string;
   disabled: boolean;
+  onExactName?: (name: string | null) => void;
 }) {
   const applied = usable(pin, parentWorkflowId) ? pin : null;
   return (
@@ -239,6 +258,7 @@ export function WorkflowChildPreview({
         ])}
         pin={applied}
         disabled={disabled}
+        onExactName={onExactName}
       />
     </section>
   );
