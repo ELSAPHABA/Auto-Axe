@@ -24,6 +24,7 @@ const {
   validationAcceptance,
   workflowImportAcceptance,
   workflowCycleRepairAcceptance,
+  workflowDraftConflictAcceptance,
   comparisonAcceptance,
   retirementAcceptance,
   childPreviewAcceptance,
@@ -58,6 +59,8 @@ function previewStage(label) {
   if (workflowImportAcceptance) console.error("workflow-import: " + label);
   if (workflowCycleRepairAcceptance)
     console.error("workflow-cycle-repair: " + label);
+  if (workflowDraftConflictAcceptance)
+    console.error("workflow-draft-conflict: " + label);
   if (clipboardShortcutAcceptance)
     console.error("clipboard-shortcuts: " + label);
   if (intradayRevisionAcceptance?.revokePermission)
@@ -3205,6 +3208,241 @@ try {
         result: "Real browser retained workflow comparison remained read-only",
       }),
     );
+  } else if (workflowDraftConflictAcceptance) {
+    const { registered } = workflowDraftConflictAcceptance;
+    const base = origin + "/api/v1/strategy/workflow-drafts";
+    const listing = base + "?after=&limit=20";
+    const item = base + "/" + encodeURIComponent(registered.draft_id);
+    // Isolate the native network pools, not the signed owner or session.
+    // Both editors still keep their original server draft loaded at once.
+    const staleContext = await browser.newContext();
+    await staleContext.addCookies([
+      {
+        name: "__Host-autoaxe-sid",
+        value: sid,
+        url: origin,
+        secure: true,
+        httpOnly: true,
+      },
+      { name: "__Host-autoaxe-csrf", value: csrf, url: origin, secure: true },
+    ]);
+    const other = await staleContext.newPage();
+    await other.route("**/*", (route) =>
+      route
+        .request()
+        .url()
+        .startsWith(origin + "/")
+        ? route.continue()
+        : route.abort(),
+    );
+    const winnerName = "S174 first editor draft";
+    const loserName = "S174 second editor unsaved draft";
+    const region = (tab) =>
+      tab.getByRole("region", { name: "서버 초안 및 참조", exact: true });
+    const button = (tab, label) =>
+      region(tab).getByRole("button", { name: label, exact: true });
+    const binding = (tab, revision) =>
+      region(tab).getByText(
+        "등록 초안 " + registered.draft_id + " · r" + revision + " · 실행 불허",
+        { exact: true },
+      );
+    const row = (tab, name, revision) =>
+      region(tab).getByText(
+        name + " · r" + revision + " · 기준 v1 · 실행 불허",
+        { exact: true },
+      );
+    const start = (tab) =>
+      tab.getByRole("button", { name: "합성 실행 시작", exact: true });
+    const name = (tab) => tab.getByLabel("Workflow 이름", { exact: true });
+    const streamNames = new Map([
+      [origin + "/api/v1/dashboard/authorized/stream", "authorized-dashboard"],
+      [
+        origin + "/api/v1/strategy/dry-runs-stream?after=&limit=1",
+        "topbar-overview",
+      ],
+      [
+        origin + "/api/v1/strategy/dry-runs-stream?after=&limit=20",
+        "run-monitor",
+      ],
+    ]);
+    function observe(tab, label) {
+      const drafts = [];
+      const writes = [];
+      const seenStreams = new Set();
+      tab.on("response", (response) => {
+        const stream = streamNames.get(response.url());
+        if (stream && !seenStreams.has(stream)) {
+          seenStreams.add(stream);
+          previewStage(
+            label + " " + stream + " response status " + response.status(),
+          );
+        }
+      });
+      tab.on("request", (request) => {
+        const url = request.url();
+        const method = request.method();
+        if (url === listing && method === "GET")
+          previewStage(label + " draft list requested");
+        if (
+          url === base ||
+          url.startsWith(base + "/") ||
+          url.startsWith(base + "?")
+        )
+          drafts.push([method, url]);
+        if (
+          url.startsWith(origin + "/api/") &&
+          !["GET", "HEAD"].includes(method)
+        )
+          writes.push([method, url]);
+      });
+      return { drafts, writes };
+    }
+    const firstTrace = observe(page, "first editor");
+    const staleTrace = observe(other, "second editor");
+    const beforeWrites = [
+      ["GET", listing],
+      ["GET", item],
+    ];
+    const write = ["PUT", item];
+    const refresh = ["GET", listing];
+    const exact = (tab, url, method) =>
+      tab.waitForResponse(
+        (r) => r.url() === url && r.request().method() === method,
+      );
+    function check(response, status) {
+      expect(response.status()).toBe(status);
+      expect(response.headers()["cache-control"]).toBe("no-store");
+    }
+    async function exportGraph(tab) {
+      await tab
+        .getByRole("button", { name: "JSON 내보내기", exact: true })
+        .click();
+      return JSON.parse(
+        await tab.getByLabel("Workflow JSON 가져오기 / 내보내기").inputValue(),
+      );
+    }
+    async function openAndEdit(tab, renamed, label) {
+      await tab.setViewportSize({ width: 1440, height: 1100 });
+      await tab.bringToFront();
+      await tab.goto(origin + "/workflows");
+      previewStage(label + " native page mounted");
+      const [listed] = await Promise.all([
+        exact(tab, listing, "GET"),
+        button(tab, "서버 초안 조회").click(),
+      ]);
+      check(listed, 200);
+      previewStage(label + " initial catalogue response accepted");
+      await expect(row(tab, registered.definition.name, 1)).toBeVisible();
+      const [opened] = await Promise.all([
+        exact(tab, item, "GET"),
+        button(tab, "초안 열기").click(),
+      ]);
+      check(opened, 200);
+      expect(await opened.json()).toEqual(registered);
+      await expect(binding(tab, 1)).toBeVisible();
+      await expect(start(tab)).toBeDisabled();
+      expect(await exportGraph(tab)).toEqual(registered.definition);
+      await name(tab).fill(renamed);
+      const edited = await exportGraph(tab);
+      expect(edited).toEqual({ ...registered.definition, name: renamed });
+      return edited;
+    }
+
+    const first = await openAndEdit(page, winnerName, "first editor");
+    previewStage("first editor accepted r1 and made local edit");
+    const stale = await openAndEdit(other, loserName, "second editor");
+    previewStage(
+      "second editor accepted same r1 and made different local edit",
+    );
+    expect(firstTrace).toEqual({ drafts: beforeWrites, writes: [] });
+    expect(staleTrace).toEqual({ drafts: beforeWrites, writes: [] });
+
+    await page.bringToFront();
+    const [success, refreshed] = await Promise.all([
+      exact(page, item, "PUT"),
+      exact(page, listing, "GET"),
+      button(page, "서버 초안 갱신").click(),
+    ]);
+    check(success, 200);
+    check(refreshed, 200);
+    expect(success.request().postDataJSON()).toEqual({
+      expected_revision: 1,
+      base_version: 1,
+      definition: first,
+    });
+    previewStage("winning PUT and normal list refresh accepted");
+    const winner = await success.json();
+    expect(winner).toEqual({
+      ...registered,
+      revision: 2,
+      definition: first,
+      created_at: expect.any(String),
+      approval_hash: expect.stringMatching(/^[a-f0-9]{64}$/),
+      content_hash: expect.stringMatching(/^[a-f0-9]{64}$/),
+    });
+    expect(winner.content_hash).not.toBe(registered.content_hash);
+    expect(winner.approval_hash).not.toBe(registered.approval_hash);
+    await expect(binding(page, 2)).toBeVisible();
+    await expect(row(page, winnerName, 2)).toBeVisible();
+    await expect(start(page)).toBeDisabled();
+    expect(await exportGraph(page)).toEqual(first);
+
+    await other.bringToFront();
+    await expect(binding(other, 1)).toBeVisible();
+    expect(await exportGraph(other)).toEqual(stale);
+    previewStage("stale editor still on r1 before its explicit update");
+    const [denied] = await Promise.all([
+      exact(other, item, "PUT"),
+      button(other, "서버 초안 갱신").click(),
+    ]);
+    check(denied, 409);
+    expect(denied.headers()["x-request-id"]).toBeTruthy();
+    expect(denied.request().postDataJSON()).toEqual({
+      expected_revision: 1,
+      base_version: 1,
+      definition: stale,
+    });
+    // The editor uses status only; do not re-read the rejected response body.
+    previewStage("stale PUT returned 409 and the exact stale body was sent");
+    await expect(region(other).getByRole("alert")).toHaveText(
+      "버전 충돌 또는 참조 중인 리소스입니다.",
+    );
+    await expect(binding(other, 1)).toBeVisible();
+    await expect(binding(other, 2)).toHaveCount(0);
+    await expect(start(other)).toBeDisabled();
+    expect(await exportGraph(other)).toEqual(stale);
+    expect(staleTrace).toEqual({
+      drafts: [...beforeWrites, write],
+      writes: [write],
+    });
+
+    const [checked] = await Promise.all([
+      exact(other, listing, "GET"),
+      button(other, "서버 초안 조회").click(),
+    ]);
+    check(checked, 200);
+    await expect(row(other, winnerName, 2)).toBeVisible();
+    await expect(binding(other, 1)).toBeVisible();
+    await expect(binding(other, 2)).toHaveCount(0);
+    await expect(name(other)).toHaveValue(loserName);
+    await expect(start(other)).toBeDisabled();
+    expect(await exportGraph(other)).toEqual(stale);
+    const expected = {
+      drafts: [...beforeWrites, write, refresh],
+      writes: [write],
+    };
+    expect(firstTrace).toEqual(expected);
+    expect(staleTrace).toEqual(expected);
+    previewStage(
+      "explicit list saw r2 without replacing the second local draft",
+    );
+    console.log(
+      JSON.stringify({
+        result: "Real two-tab draft CAS preserved both editor states",
+        winner,
+        stale,
+      }),
+    );
   } else if (workflowCycleRepairAcceptance) {
     const { saved, cycleInput } = workflowCycleRepairAcceptance;
     const catalogUrl = origin + "/api/v1/strategy/workflows";
@@ -5032,7 +5270,8 @@ try {
   if (
     runSessionExpiryAcceptance ||
     workflowImportAcceptance ||
-    workflowCycleRepairAcceptance
+    workflowCycleRepairAcceptance ||
+    workflowDraftConflictAcceptance
   )
     previewStage(
       "assertion or operation failed before browser cleanup: " +
@@ -5043,10 +5282,15 @@ try {
   if (
     runSessionExpiryAcceptance ||
     workflowImportAcceptance ||
-    workflowCycleRepairAcceptance
+    workflowCycleRepairAcceptance ||
+    workflowDraftConflictAcceptance
   )
     previewStage("closing native browser");
   await browser.close();
-  if (workflowImportAcceptance || workflowCycleRepairAcceptance)
+  if (
+    workflowImportAcceptance ||
+    workflowCycleRepairAcceptance ||
+    workflowDraftConflictAcceptance
+  )
     previewStage("native browser closed");
 }

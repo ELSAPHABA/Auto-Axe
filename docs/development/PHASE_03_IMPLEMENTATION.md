@@ -345,3 +345,7 @@ On the signed existing editor, unsupported schema import preserves the current d
 ### Session 173 — P3.2/P3.7: repair a genuinely cyclic import without replacing its draft
 
 Actual signed browser and canonical validation distinguish a benign cycle with legal ports from the corrected graph. Removing the unique feedback connection with the keyboard changes just that edge in the same local draft; Undo/Redo are local and invalidate the previous validation display. No save, Run, new authority, or changed original definition. [Session 173](../../.ai-context/phases/phase-03/2026-12-18-173.md).
+
+### Session 174 — P3.2/P3.7: preserve both editor states on a registered draft conflict
+
+Two normal authenticated tabs for the same test owner opened one registered r1 and edited distinct values. The first committed r2; the second got 409 and retained its exact locally edited graph and bound r1, even after explicitly listing current r2. Independent App read confirmed r2 and immutable r1/pins; no deployment, Save to published registry or Run. Sequential stale behavior, not native simultaneous process contention. [Session 174](../../.ai-context/phases/phase-03/2026-12-18-174.md).

@@ -896,3 +896,8 @@
 
 - Known permitted handles can still form a topology cycle. A valid-looking JSON envelope can open as a local draft before semantic validation rejects the cycle. Choose the offending link by its exact endpoints and ID in the connection inspector; remove only that link. The graph in the same unsaved draft can then validate normally.
 - Undo restores the prior local graph and invalidates the last validation result; Redo restores the repair. Neither performs a background validation, save or Run. Structural validation is not a version approval. See [Session 173](../../.ai-context/phases/phase-03/2026-12-18-173.md).
+
+## TS-03-174 — A draft conflict does not replace unsaved edits
+
+- If another editor commits a newer registered draft revision, trying to update from an older revision can return conflict, leaving the current editor at its original bound revision with unsaved edits intact. A list refresh shows the newer server revision, not a silent replacement of the local canvas.
+- Inspect both revisions and retain or reconcile local edits deliberately before choosing to open or update again. Do not treat the UI listing as a merge or approval. This fixture verifies two sequential owner submissions and exact preserved rows; it does not cover all close/publish/permission races. [Session 174](../../.ai-context/phases/phase-03/2026-12-18-174.md).

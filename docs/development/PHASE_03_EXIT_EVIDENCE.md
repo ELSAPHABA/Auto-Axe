@@ -58,3 +58,5 @@
 - S172: [negative signed import and typed graph validation](../../.ai-context/phases/phase-03/2026-12-18-172.md) checks local envelope refusal, local-only semantic-invalid draft, actual signed validation and 422 save refusal, and corrected read-only validation without modifying existing state. Actual negative cycle import, broader node combinations and larger editor lifecycle remain separately scoped.
 
 - S173: [signed benign cycle repair in the same local draft](../../.ai-context/phases/phase-03/2026-12-18-173.md) adds actual keyboard edge isolation/Undo/Redo and canonical failure→success without any save or Run. Existing draft catalog pin preserved; no claim across all cycles, import migrations or authorization.
+
+- S174: [signed two-editor draft conflict](../../.ai-context/phases/phase-03/2026-12-18-174.md) adds native graphical retention across an exact 409 and explicit list refresh, with independent immutable r1/r2 and child-pin checks. Separate from concurrent backend CAS proof, identical exact input retry, full draft lifecycle and local merge/close scope.

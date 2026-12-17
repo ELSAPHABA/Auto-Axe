@@ -276,6 +276,7 @@ def child_browser_progress(enabled):
                     "run-session-expiry: ",
                     "workflow-import: ",
                     "workflow-cycle-repair: ",
+                    "workflow-draft-conflict: ",
                 )
             )
         ]
@@ -373,6 +374,7 @@ def run_local_workflow_browser(
     validation=False,
     workflow_import=False,
     workflow_cycle_repair=False,
+    registered_draft_conflict=False,
     comparison=False,
     retirement=False,
     child_preview=False,
@@ -822,6 +824,8 @@ def run_local_workflow_browser(
             if retirement
             else "comparisonAcceptance"
             if comparison
+            else "workflowDraftConflictAcceptance"
+            if registered_draft_conflict
             else "workflowCycleRepairAcceptance"
             if workflow_cycle_repair
             else "workflowImportAcceptance"
@@ -845,6 +849,7 @@ def run_local_workflow_browser(
                 or active_overview
                 or workflow_import
                 or workflow_cycle_repair
+                or registered_draft_conflict
             ),
         ):
             if session_expiry:
@@ -1008,7 +1013,11 @@ def run_local_workflow_browser(
                     other=other,
                     limited=limited,
                 )
-        assert state() == before
+        after = state()
+        if registered_draft_conflict:
+            assert_draft_conflict_ledger(app, draft, child, before, after, data)
+        else:
+            assert after == before
     return data, graph, registered, child
 
 
@@ -1245,6 +1254,81 @@ def test_real_workflow_cycle_repair_is_local_over_https(monkeypatch, tmp_path):
     assert definition.workflow_id not in {original.workflow_id, child.workflow_id}
     assert cyclic == {**workflow_cycle_input(), "workflow_id": definition.workflow_id}
     assert repaired == {**cyclic, "edges": cyclic["edges"][:-1]}
+
+
+def assert_draft_conflict_ledger(app, original, child, before, after, data):
+    winner = drafts.DraftRecord.model_validate(data["winner"])
+    stale = Graph.model_validate(data["stale"])
+    assert (winner.draft_id, winner.revision, winner.base_version) == (original.draft_id, 2, 1)
+    assert winner.status == "draft" and not winner.execution_allowed
+    assert winner.definition == original.definition.model_copy(
+        update={"name": "S174 first editor draft"}
+    )
+    assert stale == original.definition.model_copy(
+        update={"name": "S174 second editor unsaved draft"}
+    )
+    assert winner.content_hash == canonical_sha256(winner.definition.model_dump(mode="json"))
+    assert winner.approval_hash == winner.definition.approval_hash()
+    assert canonical_sha256(stale.model_dump(mode="json")) != winner.content_hash
+    # Fresh real App runtime reader agrees with the browser's accepted r2.
+    with psycopg.connect(app) as conn:
+        assert drafts.get(conn, OWNER, original.draft_id) == winner
+
+    head = "control.workflow_drafts"
+    revisions = "control.workflow_draft_revisions"
+    pins = "control.workflow_draft_child_refs"
+    changed = {key for key in before if before[key] != after[key]}
+    assert before.keys() == after.keys() and len(before) == 28
+    assert changed == {head, revisions, pins}
+    [(r1_head,)] = before[head]
+    assert r1_head == {
+        "owner_ref": OWNER,
+        "draft_id": original.draft_id,
+        "latest_revision": 1,
+        "closed_at": None,
+    }
+    assert after[head] == [({**r1_head, "latest_revision": 2},)]
+    [(r1,)] = before[revisions]
+    [(retained_r1,), (r2,)] = sorted(after[revisions], key=lambda row: row[0]["revision"])
+    assert retained_r1 == r1
+    assert r1["definition"] == original.definition.model_dump(mode="json")
+    assert (r1["content_hash"], r1["approval_hash"]) == (
+        original.content_hash,
+        original.approval_hash,
+    )
+    assert r2 == {
+        **r1,
+        "revision": 2,
+        "definition": winner.definition.model_dump(mode="json"),
+        "approval_hash": winner.approval_hash,
+        "content_hash": winner.content_hash,
+        "created_at": r2["created_at"],
+    }
+    assert datetime.fromisoformat(r2["created_at"]) == winner.created_at
+    [(original_pin,)] = before[pins]
+    assert original_pin == {
+        "owner_ref": OWNER,
+        "draft_id": original.draft_id,
+        "revision": 1,
+        "node_id": "nested",
+        "child_id": child.workflow_id,
+        "child_version": 1,
+    }
+    assert sorted(after[pins], key=lambda row: row[0]["revision"]) == [
+        (original_pin,),
+        ({**original_pin, "revision": 2},),
+    ]
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(
+    os.getenv("AUTOAXE_PHASE3_BROWSER") != "1", reason="explicit local browser opt-in"
+)
+def test_real_registered_draft_two_tab_conflict_over_https(monkeypatch, tmp_path):
+    data, _, _, _ = run_local_workflow_browser(
+        monkeypatch, tmp_path, registered_draft_conflict=True
+    )
+    assert data["result"] == "Real two-tab draft CAS preserved both editor states"
 
 
 def assert_absolute_expiry_browser_ledger(app_dsn, dry_dsn, data):
