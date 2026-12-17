@@ -218,7 +218,9 @@ def assert_structural_validation_access(monkeypatch, *, app, origin, graph, owne
     assert session_times() == old_times
 
 
-def run_local_workflow_browser(monkeypatch, tmp_path, *, alignment=False, validation=False):
+def run_local_workflow_browser(
+    monkeypatch, tmp_path, *, alignment=False, validation=False, comparison=False
+):
     root = Path(__file__).resolve().parents[3]
     web = root / "apps/web"
     monkeypatch.setenv("AUTOAXE_DISPOSABLE_DB", "true")
@@ -249,7 +251,7 @@ def run_local_workflow_browser(monkeypatch, tmp_path, *, alignment=False, valida
                 "VALUES (%s,'strategy_editor',%s::jsonb)",
                 (OWNER, SCOPES.replace("]", ',"indicators:read"]')),
             )
-        if validation:
+        if validation or comparison:
             with psycopg.connect(admin, dbname="autoaxe_app") as c:
                 c.execute(
                     "INSERT INTO identity.user_grants(subject_ref,role,scopes) "
@@ -280,18 +282,39 @@ def run_local_workflow_browser(monkeypatch, tmp_path, *, alignment=False, valida
                 "out": {"x": 503, "y": 329},
                 "unselected": {"x": 42, "y": 73},
             }
-        graph = Graph.model_validate(raw)
+        versions = [Graph.model_validate(raw)]
+        if comparison:
+            # v1 is archived. v2 and v3 differ on one node's setting and position.
+            # Neither is the latest v4 or the registered draft v5.
+            for version in (2, 3, 4):
+                latch = node("hold", "latch", hits=version, expires_seconds=60)
+                versions.append(
+                    Graph.model_validate(
+                        {
+                            **raw,
+                            "workflow_version": version,
+                            "nodes": [nested, latch, node("out", "condition_result")],
+                            "edges": [edge("nested", "hold"), edge("hold", "out")],
+                            "presentation": {"hold": {"x": version * 100, "y": 90}},
+                        }
+                    )
+                )
+        graph = versions[-1]
+        base = graph.workflow_version
         registered = graph.model_copy(
-            update={"workflow_version": 2, "name": "Existing registered fixture"}
+            update={"workflow_version": base + 1, "name": "Existing registered fixture"}
         )
         with psycopg.connect(app) as c:
             store.save_definition(c, OWNER, child, 0)
-            store.save_definition(c, OWNER, graph, 0)
-            draft = drafts.save(c, OWNER, "existing-template-draft", 0, 1, registered)
+            for previous, definition in enumerate(versions):
+                store.save_definition(c, OWNER, definition, previous)
+            if comparison:
+                store.archive_version(c, OWNER, graph.workflow_id, 1)
+            draft = drafts.save(c, OWNER, "existing-template-draft", 0, base, registered)
             assert draft.revision == 1 and not draft.execution_allowed
             expires = datetime.now(UTC) + timedelta(hours=1)
             sid, csrf = create_session(c, OWNER, ISSUER, expires)
-            if validation:
+            if validation or comparison:
                 other = create_session(c, OTHER, ISSUER, expires)
                 limited = create_session(c, OTHER + "-write-only", ISSUER, expires)
 
@@ -361,12 +384,15 @@ def run_local_workflow_browser(monkeypatch, tmp_path, *, alignment=False, valida
             return snapshot
 
         before = state()
-        assert len(before["control.workflow_references"]) == 1
+        assert len(before["control.workflow_references"]) == len(versions)
+        assert len(before["control.workflow_version_archives"]) == int(comparison)
         assert len(before["control.workflow_draft_child_refs"]) == 1
         assert len(before["workflow.runs"]) == len(before["workflow.stop_audit"]) == int(alignment)
         assert not before["workflow.intents"] and not before["ops.jobs"]
         acceptance = (
-            "validationAcceptance"
+            "comparisonAcceptance"
+            if comparison
+            else "validationAcceptance"
             if validation
             else "alignmentAcceptance"
             if alignment
@@ -385,6 +411,13 @@ def run_local_workflow_browser(monkeypatch, tmp_path, *, alignment=False, valida
                         acceptance: {
                             "registered": draft.model_dump(mode="json"),
                             "saved": graph.model_dump(mode="json"),
+                            "pair": [
+                                {
+                                    "data": g.model_dump(mode="json"),
+                                    "approval_hash": g.approval_hash(),
+                                }
+                                for g in versions[1:3]
+                            ],
                             "runId": run_id,
                         },
                     }
@@ -397,6 +430,19 @@ def run_local_workflow_browser(monkeypatch, tmp_path, *, alignment=False, valida
             )
             assert result.returncode == 0, (result.stderr or "")[:3000]
             data = json.loads(result.stdout)
+            if comparison:
+                # Separate API checks, not part of the browser's two definition reads.
+                path = "/api/v1/strategy/workflows/" + graph.workflow_id
+                with TestClient(create_app(), base_url=origin) as client:
+                    for session, version, expected in (
+                        (sid, 1, 404),  # archived
+                        (other[0], 2, 404),  # not the owner
+                        (limited[0], 3, 401),  # missing read scope
+                    ):
+                        client.cookies.set(SESSION_COOKIE, session)
+                        response = client.get(path, params={"version": version})
+                        assert response.status_code == expected
+                        assert "data" not in response.json()
             if validation:
                 assert_structural_validation_access(
                     monkeypatch,
@@ -409,6 +455,15 @@ def run_local_workflow_browser(monkeypatch, tmp_path, *, alignment=False, valida
                 )
         assert state() == before
     return data, graph, registered, child
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(
+    os.getenv("AUTOAXE_PHASE3_BROWSER") != "1", reason="explicit local browser opt-in"
+)
+def test_real_workflow_comparison_is_read_only_over_https(monkeypatch, tmp_path):
+    data, _, _, _ = run_local_workflow_browser(monkeypatch, tmp_path, comparison=True)
+    assert data == {"result": "Real browser retained workflow comparison remained read-only"}
 
 
 @pytest.mark.integration

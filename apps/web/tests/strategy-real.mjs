@@ -18,6 +18,7 @@ const {
   templateAcceptance,
   alignmentAcceptance,
   validationAcceptance,
+  comparisonAcceptance,
 } = JSON.parse(readFileSync(0, "utf8"));
 if (!/^https:\/\/127\.0\.0\.1:\d+$/.test(origin))
   throw Error("fixture origin required");
@@ -46,7 +47,101 @@ try {
       ? route.continue()
       : route.abort(),
   );
-  if (validationAcceptance) {
+  if (comparisonAcceptance) {
+    const { saved, pair } = comparisonAcceptance;
+    const base = origin + "/api/v1/strategy/workflows/" + saved.workflow_id;
+    const requests = [];
+    const writes = [];
+    page.on("request", (request) => {
+      if (!request.url().startsWith(origin + "/api/")) return;
+      if (request.method() !== "GET") writes.push(request.method());
+      // The dashboard shell independently polls its signed snapshot.
+      if (request.url() !== origin + "/api/v1/dashboard/authorized/snapshot")
+        requests.push(request.url());
+    });
+    await page.setViewportSize({ width: 1440, height: 1100 });
+    await page.goto(origin + "/workflows");
+    await page
+      .getByLabel("Workflow 검색")
+      .locator("..")
+      .getByRole("button", { name: "검색", exact: true })
+      .click();
+    await page
+      .getByRole("button", { name: saved.name + " v4", exact: true })
+      .click();
+    const name = page.getByLabel("Workflow 이름", { exact: true });
+    const json = page.getByLabel("Workflow JSON 가져오기 / 내보내기");
+    async function exportGraph() {
+      await page
+        .getByRole("button", { name: "JSON 내보내기", exact: true })
+        .click();
+      return JSON.parse(await json.inputValue());
+    }
+    await expect(name).toHaveValue(saved.name);
+    expect(await exportGraph()).toEqual(saved);
+    const dirty = { ...saved, name: "Keep this local edit" };
+    await name.fill(dirty.name);
+    expect(await exportGraph()).toEqual(dirty);
+    const start = requests.length;
+    await page.getByRole("button", { name: "참조 및 버전 조회" }).click();
+    await expect(page.getByText(/v1 · ARCHIVED/)).toBeVisible();
+    const compare = page.getByRole("region", { name: "저장 버전 비교" });
+    await expect(compare).toBeVisible();
+    const from = compare.getByLabel("비교 기준 버전");
+    const to = compare.getByLabel("비교 대상 버전");
+    const submit = compare.getByRole("button", {
+      name: "두 버전 비교",
+      exact: true,
+    });
+    const result = page.getByRole("region", { name: "버전 비교 결과" });
+    for (const select of [from, to]) {
+      await expect(select).toHaveValue("");
+      await expect(select.locator('option[value="1"]')).toHaveCount(0);
+    }
+    await from.selectOption("2");
+    await to.selectOption("2");
+    await expect(submit).toBeDisabled();
+    await to.selectOption("3");
+    await expect(submit).toBeEnabled();
+    await expect(result).toHaveCount(0);
+    expect(requests.slice(start)).toEqual([base + "/references"]);
+    const urls = pair.map(
+      ({ data }) => base + "?version=" + data.workflow_version,
+    );
+    const responses = urls.map((url) => page.waitForResponse(url));
+    await submit.click();
+    for (const [i, response] of (await Promise.all(responses)).entries()) {
+      expect(response.status()).toBe(200);
+      expect(await response.json()).toEqual(pair[i]);
+      await expect(result).toContainText(pair[i].approval_hash);
+    }
+    await expect(result).toContainText("v2 → v3");
+    await expect(result.getByRole("heading", { level: 5 })).toHaveText([
+      "실행 정의 변경",
+      "메타데이터 변경 없음",
+      "배치 변경",
+    ]);
+    await expect(result.getByRole("listitem")).toHaveText([
+      "노드 hold 변경 · config.hits",
+      "노드 hold 변경 · x",
+    ]);
+    expect(await exportGraph()).toEqual(dirty);
+    await to.selectOption("4");
+    await expect(result).toHaveCount(0);
+    await page.getByRole("button", { name: "실행 취소", exact: true }).click();
+    expect(await exportGraph()).toEqual(saved);
+    await page.getByRole("button", { name: "다시 실행", exact: true }).click();
+    expect(await exportGraph()).toEqual(dirty);
+    expect(requests.slice(start).sort()).toEqual(
+      [base + "/references", ...urls].sort(),
+    );
+    expect(writes).toEqual([]);
+    console.log(
+      JSON.stringify({
+        result: "Real browser retained workflow comparison remained read-only",
+      }),
+    );
+  } else if (validationAcceptance) {
     const { registered } = validationAcceptance;
     const validationUrl = origin + "/api/v1/strategy/workflows/validate";
     const posts = [];

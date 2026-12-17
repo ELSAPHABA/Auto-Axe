@@ -549,6 +549,125 @@ test("multi-selection copies internal wiring, deletes atomically and undoes move
   });
 });
 
+test("retained version comparison uses only the exact selected GETs and leaves the editor untouched", async ({
+  page,
+}) => {
+  const root = "/api/v1/strategy/workflows";
+  const id = "saved-compare";
+  const hashes = ["a", "b", "c", "d"].map((value) => value.repeat(64));
+  const records: { data: Graph; approval_hash: string }[] = [];
+  const requests: string[] = [];
+  let denied = false;
+  await page.route("**/api/v1/auth/session", (route) =>
+    route.fulfill({ status: 401, json: {} }),
+  );
+  await page.route("**/api/v1/strategy/**", async (route) => {
+    const request = route.request();
+    const { pathname, search } = new URL(request.url());
+    requests.push(request.method() + " " + pathname + search);
+    if (request.method() !== "GET")
+      return route.fulfill({ status: 409, json: {} });
+    if (pathname === root + "/" + id + "/references")
+      return route.fulfill({
+        json: {
+          incoming: [],
+          outgoing: [],
+          truncated: false,
+          versions: hashes.map((approval_hash, index) => ({
+            version: index + 1,
+            approval_hash,
+            archived: index === 0,
+            latest: index === 3,
+            blocked: index === 1,
+            created_at: "2026-11-25T16:00:00Z",
+          })),
+        },
+      });
+    if (pathname === root + "/" + id) {
+      if (search === "?version=2") return route.fulfill({ json: records[1] });
+      if (search === "?version=3" && !denied)
+        return route.fulfill({ json: records[2] });
+      return route.fulfill({
+        status: 403,
+        json: { detail: "private failure" },
+      });
+    }
+    return route.fulfill({
+      json: {
+        data: pathname === root ? records.slice(-1) : [],
+        next_cursor: null,
+      },
+    });
+  });
+  await page.goto("/workflows");
+  const exportButton = page.getByRole("button", { name: "JSON 내보내기" });
+  const json = page.getByLabel("Workflow JSON 가져오기 / 내보내기");
+  await exportButton.click();
+  const base = JSON.parse(await json.inputValue()) as Graph;
+  hashes.forEach((approval_hash, index) => {
+    records.push({
+      approval_hash,
+      data: {
+        ...base,
+        workflow_id: id,
+        workflow_version: index + 1,
+        name: "저장된 예시",
+        priority: 10 + index,
+      },
+    });
+  });
+  await page.getByRole("button", { name: "검색", exact: true }).click();
+  await page.getByRole("button", { name: "저장된 예시 v4" }).click();
+  const name = page.getByLabel("Workflow 이름");
+  await name.fill("아직 저장하지 않은 초안");
+  await exportButton.click();
+  const dirty = await json.inputValue();
+  requests.length = 0;
+  const references = page.getByRole("button", { name: "참조 및 버전 조회" });
+  await references.click();
+  const from = page.getByLabel("비교 기준 버전");
+  const to = page.getByLabel("비교 대상 버전");
+  const compare = page.getByRole("button", { name: "두 버전 비교" });
+  await expect(from).toHaveValue("");
+  await expect(to).toHaveValue("");
+  await expect(from.locator('option[value="1"]')).toHaveCount(0);
+  await from.selectOption("2");
+  await to.selectOption("2");
+  await expect(compare).toBeDisabled();
+  await to.selectOption("3");
+  expect(requests).toEqual(["GET " + root + "/" + id + "/references"]);
+  const expected = [2, 3].map(
+    (v) => "GET " + root + "/" + id + "?version=" + v,
+  );
+  requests.length = 0;
+  await compare.click();
+  const result = page.getByRole("region", { name: "버전 비교 결과" });
+  await expect(result).toContainText("v2 → v3");
+  await expect(result).toContainText("priority");
+  await expect(result).toContainText(hashes[1]!);
+  await expect(result).toContainText(hashes[2]!);
+  expect(requests.sort()).toEqual(expected);
+  await to.selectOption("4");
+  await expect(result).toHaveCount(0);
+  await to.selectOption("3");
+  await expect(result).toHaveCount(0);
+  denied = true;
+  requests.length = 0;
+  await compare.click();
+  const panel = page.getByRole("region", { name: "저장 버전 비교" });
+  await expect(panel.getByRole("alert")).toBeVisible();
+  await expect(panel).not.toContainText("private failure");
+  await expect(result).toHaveCount(0);
+  await expect(name).toHaveValue("아직 저장하지 않은 초안");
+  await expect(page.getByText("고정 버전 v4 · " + hashes[3])).toBeVisible();
+  await exportButton.click();
+  await expect(json).toHaveValue(dirty);
+  expect(requests.sort()).toEqual(expected);
+  await references.click();
+  await expect(from).toHaveValue("");
+  await expect(panel.getByRole("alert")).toHaveCount(0);
+});
+
 test("selected-node alignment edits only presentation and remains undoable", async ({
   page,
 }) => {

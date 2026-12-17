@@ -664,3 +664,9 @@
 - Both predecessor browsers exported an ordinary unfinished draft but had no separate Validate button. The canonical graph's existing input arity error was already produced on save; this release reuses that rule outside persistence and returns only a fixed code.
 - The structural result does not certify references, version/save conflicts or execution. Treat auth/network or malformed responses as unavailable (never raw data or a stale “valid” badge). Editing, undo or another selected draft clears the old result; click again to verify the current draft.
 - A test-only Testing Library matcher option was replaced with an anchored name regex after TypeScript rejected it. Canonical/signed/routed behavior and deadlines were unchanged. See [Session 130](../../.ai-context/phases/phase-03/2026-12-17-130.md).
+
+## TS-03-131 — Compare two exact stored Workflow versions without replacing the editor
+
+- Prior native routed and actual signed predecessor builds had no compare after loading the version list. Added explicit comparison for two retained versions; each requested version and approval digest must match. No latest substitution or write path.
+- Candidate review found a display collision between dotted node IDs and flattened coordinate labels. Per-node layout comparison fixed it without changing stored data. Stale or denied requests show no prior output.
+- First real green attempt counted an unrelated shell dashboard snapshot GET. Isolated that GET from the exact Workflow GET assertion while retaining all non-GET rejection and database checks; same signed test passed. The NTFS preflight produced status 1 before one run, not classified as application or Windows-only failure. See [Session 131](../../.ai-context/phases/phase-03/2026-12-17-131.md).

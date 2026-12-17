@@ -5,6 +5,7 @@ import {
   type ReservationPage,
   type Reservation,
 } from "./strategy-api";
+import { VersionCompare } from "./strategy-version-compare";
 
 const enc = encodeURIComponent;
 const message = (e: unknown) => (e instanceof Error ? e.message : "요청 실패");
@@ -99,6 +100,9 @@ export function WorkflowReferences({
               </button>
             </div>
           ))}
+          {!blocked && (
+            <VersionCompare workflowId={workflowId} versions={view.versions} />
+          )}
           <h4>이 Workflow를 사용하는 Workflow</h4>
           {view.incoming.length === 0 && <small>표시할 참조 없음</small>}
           {view.incoming.map((r, i) => (
