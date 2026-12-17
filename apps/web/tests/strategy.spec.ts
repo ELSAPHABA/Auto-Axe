@@ -549,6 +549,163 @@ test("multi-selection copies internal wiring, deletes atomically and undoes move
   });
 });
 
+test("saved Workflow drag places one exact retained child pin and preserves the parent", async ({
+  page,
+}) => {
+  const workflows = "/api/v1/strategy/workflows";
+  const childId = "drag:source";
+  const childPath = workflows + "/" + encodeURIComponent(childId);
+  const earlier = "a".repeat(64);
+  const newer = "b".repeat(64);
+  const catalog: { data: Graph; approval_hash: string }[] = [];
+  const child: { retained?: Graph } = {};
+  const reads: string[] = [];
+  const writes: string[] = [];
+  await page.setViewportSize({ width: 1440, height: 1100 });
+  await page.route("**/api/v1/auth/session", (route) =>
+    route.fulfill({ status: 401, json: {} }),
+  );
+  await page.route("**/api/v1/strategy/**", (route) => {
+    const req = route.request();
+    const { pathname, search } = new URL(req.url());
+    if (req.method() !== "GET") {
+      writes.push(req.method() + " " + pathname);
+      return route.fulfill({ status: 403, json: {} });
+    }
+    if (pathname === childPath + "/references") {
+      reads.push(pathname + search);
+      return route.fulfill({
+        json: {
+          retirement_blocked: false,
+          truncated: false,
+          incoming: [],
+          outgoing: [],
+          draft_incoming: [],
+          versions: [3, 2, 1].map((version) => ({
+            version,
+            latest: version === 3,
+            archived: version === 1,
+            blocked: version === 2,
+            approval_hash: version === 2 ? earlier : newer,
+            created_at: "2026-12-17T00:00:00Z",
+          })),
+        },
+      });
+    }
+    if (pathname === childPath) {
+      reads.push(pathname + search);
+      if (search === "?version=2" && child.retained)
+        return route.fulfill({
+          json: { data: child.retained, approval_hash: earlier },
+        });
+      return route.fulfill({ status: 404, json: {} });
+    }
+    return route.fulfill({
+      json: { data: pathname === workflows ? catalog : [], next_cursor: null },
+    });
+  });
+  await page.goto("/workflows");
+  const json = page.getByLabel("Workflow JSON 가져오기 / 내보내기");
+  const exportButton = page.getByRole("button", {
+    name: "JSON 내보내기",
+    exact: true,
+  });
+  async function graph(): Promise<Graph> {
+    await exportButton.click();
+    return JSON.parse(await json.inputValue()) as Graph;
+  }
+  const root = {
+    ...(await graph()),
+    workflow_id: "drag-parent",
+    name: "저장 부모",
+  };
+  child.retained = {
+    ...root,
+    workflow_id: childId,
+    workflow_version: 2,
+    name: "고정할 하위",
+  };
+  catalog.push(
+    { data: root, approval_hash: "c".repeat(64) },
+    {
+      data: { ...child.retained, workflow_version: 3, name: "최신 하위" },
+      approval_hash: newer,
+    },
+  );
+  await page.getByRole("button", { name: "검색", exact: true }).click();
+  await page.getByRole("button", { name: "저장 부모 v1", exact: true }).click();
+  await page.getByLabel("Workflow 이름", { exact: true }).fill("미저장 부모");
+  const before = await graph();
+
+  const panel = page.getByRole("region", { name: "저장 Workflow 삽입" });
+  await expect(panel).toBeVisible();
+  const pick = panel.getByRole("combobox", {
+    name: "삽입할 Workflow",
+    exact: true,
+  });
+  await expect(pick.locator('option[value="drag-parent"]')).toHaveCount(0);
+  await pick.selectOption(childId);
+  expect(reads).toEqual([]);
+  await panel
+    .getByRole("button", { name: "삽입 후보 버전 조회", exact: true })
+    .click();
+  const version = panel.getByRole("combobox", {
+    name: "삽입할 저장 버전",
+    exact: true,
+  });
+  await expect(version).toHaveValue("");
+  await expect(version.locator('option[value="1"]')).toHaveCount(0);
+  await version.selectOption("2");
+  expect(reads).toEqual([childPath + "/references"]);
+  await panel
+    .getByRole("button", { name: "삽입 버전 확인", exact: true })
+    .click();
+  const drag = panel.getByText("저장 Workflow를 캔버스로 끌기", {
+    exact: true,
+  });
+  await expect(drag).toHaveAttribute("draggable", "true");
+  expect(await graph()).toEqual(before);
+
+  await drag.dragTo(page.locator(".react-flow__pane"), {
+    targetPosition: { x: 135, y: 100 },
+  });
+  const dropped = await graph();
+  expect(dropped.nodes).toHaveLength(before.nodes.length + 1);
+  const added = dropped.nodes.at(-1)!;
+  expect(added).toEqual({
+    node_type: "workflow_condition",
+    node_schema_version: 1,
+    node_id: expect.any(String),
+    config: {
+      workflow_id: childId,
+      workflow_version: 2,
+      approval_hash: earlier,
+    },
+  });
+  expect(dropped).toEqual({
+    ...before,
+    nodes: [...before.nodes, added],
+    presentation: {
+      ...before.presentation,
+      [added.node_id]: { x: expect.any(Number), y: expect.any(Number) },
+    },
+  });
+  expect(reads).toEqual([childPath + "/references", childPath + "?version=2"]);
+  await page.getByRole("button", { name: "실행 취소", exact: true }).click();
+  expect(await graph()).toEqual(before);
+  await page.getByRole("button", { name: "다시 실행", exact: true }).click();
+  expect(await graph()).toEqual(dropped);
+
+  await panel
+    .getByRole("button", { name: "고정 WorkflowCondition 추가", exact: true })
+    .click();
+  expect((await graph()).nodes).toHaveLength(before.nodes.length + 2);
+  await page.getByRole("button", { name: "실행 취소", exact: true }).click();
+  expect(await graph()).toEqual(dropped);
+  expect(reads).toEqual([childPath + "/references", childPath + "?version=2"]);
+  expect(writes).toEqual([]);
+});
+
 test("pinned child inspector explicitly reads the applied revision without replacing the parent", async ({
   page,
 }) => {

@@ -1,4 +1,11 @@
-import { useEffect, useMemo, useReducer, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+} from "react";
 import {
   Background,
   Controls,
@@ -50,6 +57,16 @@ import { WorkflowValidation } from "./strategy-validation";
 import { edgeStatus, sameDefinition } from "./strategy-paths";
 import { NodeSettings } from "./strategy-node-settings";
 import { WorkflowChildPreview } from "./strategy-child-preview";
+import { SavedWorkflowInsert } from "./strategy-saved-insert";
+import {
+  canDropNodeDrag,
+  startNodeDrag,
+  takeNodeDrag,
+  validSavedWorkflowPin,
+  type ActiveNodeDrag,
+  type NodeDragPayload,
+  type SavedWorkflowPin,
+} from "./strategy-node-drag";
 import { GroupPolicyEditor, policyIssue } from "./strategy-group-policy";
 import {
   groupIssue,
@@ -1050,6 +1067,23 @@ export function WorkflowsPage() {
   const [mapping, setMapping] = useState("[]");
   const [migration, setMigration] = useState<MigratedDraft | null>(null);
   const [referenceRevision, setReferenceRevision] = useState(0);
+  const [catalogRevision, invalidateCatalog] = useReducer(
+    (n: number) => n + 1,
+    0,
+  );
+  const catalogRequest = useRef(0);
+  const [catalogReady, setCatalogReady] = useState(false);
+  const drag = useRef<ActiveNodeDrag | null>(null);
+  const dragContext = JSON.stringify([
+    draft.workflow_id,
+    draft.workflow_version,
+    referenceRevision,
+    catalogRevision,
+  ]);
+  const finishSavedDrag = useCallback(() => {
+    if (drag.current?.payload.kind === "saved") drag.current = null;
+  }, []);
+
   const [past, setPast] = useState<Graph[]>([]);
   const [future, setFuture] = useState<Graph[]>([]);
   const [run, setRun] = useState<RunState | null>(null);
@@ -1104,26 +1138,38 @@ export function WorkflowsPage() {
   }, [currentRunId, receiptId, receiptPending]);
   useEffect(() => {
     let active = true;
+    const request = ++catalogRequest.current;
     strategyRequest<GraphPage>("/workflows")
       .then((p) => {
-        if (active) {
+        if (active && request === catalogRequest.current) {
+          if (!Array.isArray(p?.data))
+            throw Error("저장된 Workflow 목록을 조회할 수 없습니다.");
           setItems(p.data);
           setCursor(p.next_cursor);
+          setCatalogReady(true);
         }
       })
       .catch((e: unknown) => {
-        if (active) setError(message(e));
+        if (active && request === catalogRequest.current) setError(message(e));
       });
     return () => {
       active = false;
     };
   }, []);
   async function list(after = "") {
+    const request = ++catalogRequest.current;
+    invalidateCatalog();
+    setCatalogReady(false);
+    drag.current = null;
     const page = await strategyRequest<GraphPage>(
       "/workflows?" + new URLSearchParams({ search, after }),
     );
+    if (request !== catalogRequest.current) return;
+    if (!Array.isArray(page?.data))
+      throw Error("저장된 Workflow 목록을 조회할 수 없습니다.");
     setItems((old) => (after ? [...old, ...page.data] : page.data));
     setCursor(page.next_cursor);
+    setCatalogReady(true);
   }
   async function act(fn: () => Promise<void>) {
     setBusy(true);
@@ -1321,11 +1367,45 @@ export function WorkflowsPage() {
     copy?: GraphNode,
     position?: { x: number; y: number },
   ) {
+    putNode(
+      copy ? { ...copy, node_id: newId("n") } : createNode(kind),
+      position,
+    );
+  }
+  function insertSaved(
+    pin: SavedWorkflowPin,
+    position?: { x: number; y: number },
+  ) {
+    if (
+      busy ||
+      !validSavedWorkflowPin(pin) ||
+      pin.workflow_id === draft.workflow_id
+    )
+      return;
+    putNode(
+      {
+        node_id: newId("n"),
+        node_type: "workflow_condition",
+        node_schema_version: 1,
+        config: {
+          workflow_id: pin.workflow_id,
+          workflow_version: pin.workflow_version,
+          approval_hash: pin.approval_hash,
+        },
+      },
+      position,
+    );
+  }
+  function beginNodeDrag(transfer: DataTransfer, payload: NodeDragPayload) {
+    if (busy || draft.nodes.length >= 100) return false;
+    drag.current = startNodeDrag(transfer, dragContext, payload);
+    return true;
+  }
+  function putNode(n: GraphNode, position?: { x: number; y: number }) {
     if (draft.nodes.length >= 100) {
       setError("노드는 최대 100개입니다.");
       return;
     }
-    const n = copy ? { ...copy, node_id: newId("n") } : createNode(kind);
     edit({
       ...draft,
       nodes: [...draft.nodes, n],
@@ -1516,7 +1596,12 @@ export function WorkflowsPage() {
           <input
             aria-label="Workflow 검색"
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            disabled={busy}
+            onChange={(e) => {
+              invalidateCatalog();
+              drag.current = null;
+              setSearch(e.target.value);
+            }}
           />
           <button disabled={busy} onClick={() => void act(() => list())}>
             검색
@@ -1670,12 +1755,20 @@ export function WorkflowsPage() {
           </button>
           <span
             className="strategy-drag-source"
-            aria-disabled={!selectedKind}
-            draggable={!!selectedKind}
+            aria-disabled={!selectedKind || busy}
+            draggable={!!selectedKind && !busy}
             onDragStart={(e) => {
-              if (!selectedKind) return;
-              e.dataTransfer.setData("application/autoaxe-node", selectedKind);
-              e.dataTransfer.effectAllowed = "copy";
+              if (
+                !selectedKind ||
+                !beginNodeDrag(e.dataTransfer, {
+                  kind: "palette",
+                  nodeType: selectedKind,
+                })
+              )
+                e.preventDefault();
+            }}
+            onDragEnd={() => {
+              drag.current = null;
             }}
           >
             캔버스로 끌기
@@ -1844,22 +1937,28 @@ export function WorkflowsPage() {
           <div
             className="workflow-canvas"
             onDragOver={(e) => {
-              if (!e.dataTransfer.types.includes("application/autoaxe-node"))
+              if (
+                !flow ||
+                busy ||
+                !canDropNodeDrag(drag.current, e.dataTransfer, dragContext)
+              )
                 return;
               e.preventDefault();
               e.dataTransfer.dropEffect = "copy";
             }}
             onDrop={(e) => {
-              const candidate = e.dataTransfer.getData(
-                "application/autoaxe-node",
-              );
-              if (!flow || !palette.includes(candidate as Kind)) return;
+              const payload = takeNodeDrag(drag, e.dataTransfer, dragContext);
+              if (!payload || !flow || busy) return;
+              const position = flow.screenToFlowPosition({
+                x: e.clientX,
+                y: e.clientY,
+              });
+              if (!Number.isFinite(position.x) || !Number.isFinite(position.y))
+                return;
               e.preventDefault();
-              add(
-                candidate as Kind,
-                undefined,
-                flow.screenToFlowPosition({ x: e.clientX, y: e.clientY }),
-              );
+              if (payload.kind === "saved") insertSaved(payload.pin, position);
+              else if (palette.includes(payload.nodeType))
+                add(payload.nodeType, undefined, position);
             }}
           >
             <small className="workflow-path-legend">
@@ -1912,6 +2011,17 @@ export function WorkflowsPage() {
             </ReactFlow>
           </div>
           <div className="strategy-stack">
+            <SavedWorkflowInsert
+              key={dragContext}
+              items={catalogReady ? items : []}
+              parentId={draft.workflow_id}
+              disabled={busy || draft.nodes.length >= 100}
+              onInsert={insertSaved}
+              onDrag={(transfer, pin) =>
+                beginNodeDrag(transfer, { kind: "saved", pin })
+              }
+              onFinishDrag={finishSavedDrag}
+            />
             <h3>노드 설정</h3>
             <p>{selected ?? "노드 선택"}</p>
             {selectedNode && (

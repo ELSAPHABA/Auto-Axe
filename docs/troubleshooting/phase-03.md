@@ -680,3 +680,8 @@
 
 - The predecessor can pick a reference but has no dedicated child preview. An explicit current-owner read must match the applied ID, exact version and approval hash; ordinary editing text and older or delayed responses cannot select other content on their own.
 - Archive/denied/missing/mismatched reads clear the preview rather than using a newer version. This view renders bounded topology, not raw settings or a proof of dependency authorization. See [Session 133](../../.ai-context/phases/phase-03/2026-12-17-133.md).
+
+## TS-03-134 — Drop one verified saved Workflow pin, not a copied graph
+
+- Prior canvas palette supported dragging a node type, but did not offer a saved Workflow as the source of one fixed reference. There is no new endpoint; explicitly load references and selected exact version under existing authority. Archived, missing, mismatched or stale choices are not inserted.
+- Browser payload carries only a single-use editor gesture token; chosen saved pin is held locally and bound to current context. Drop/keyboard operation is one draft edit, no network mutation, extra edge or graph clone. Canonical save-time policy still applies. See [Session 134](../../.ai-context/phases/phase-03/2026-12-17-134.md).

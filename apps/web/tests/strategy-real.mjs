@@ -1,4 +1,5 @@
 // Explicit local HTTPS/PG acceptance helper; credentials arrive only via stdin.
+/* global URL, document, window */
 import { readFileSync } from "node:fs";
 import console from "node:console";
 import { chromium, expect } from "@playwright/test";
@@ -21,11 +22,13 @@ const {
   comparisonAcceptance,
   retirementAcceptance,
   childPreviewAcceptance,
+  childDragAcceptance,
 } = JSON.parse(readFileSync(0, "utf8"));
 if (!/^https:\/\/127\.0\.0\.1:\d+$/.test(origin))
   throw Error("fixture origin required");
 function previewStage(label) {
   if (childPreviewAcceptance) console.error("child-preview: " + label);
+  if (childDragAcceptance) console.error("child-drag: " + label);
 }
 previewStage("starting Chromium");
 const browser = await chromium.launch({
@@ -54,7 +57,230 @@ try {
       ? route.continue()
       : route.abort(),
   );
-  if (childPreviewAcceptance) {
+  if (childDragAcceptance) {
+    const { saved, childDefinitions } = childDragAcceptance;
+    const { pinned, later } = childDefinitions;
+    const list = origin + "/api/v1/strategy/workflows";
+    const path = list + "/" + encodeURIComponent(pinned.data.workflow_id);
+    const reads = [];
+    const writes = [];
+    page.on("request", (request) => {
+      const url = request.url();
+      if (!url.startsWith(origin + "/api/")) return;
+      if (request.method() !== "GET") writes.push(request.method());
+      else if (
+        url === list ||
+        url.startsWith(list + "?") ||
+        url.startsWith(list + "/")
+      )
+        reads.push(url);
+    });
+    await page.setViewportSize({ width: 1440, height: 1700 });
+    await page.goto(origin + "/workflows", { waitUntil: "domcontentloaded" });
+    await page
+      .getByRole("button", { name: saved.name + " v1", exact: true })
+      .click();
+    const name = page.getByLabel("Workflow 이름", { exact: true });
+    await expect(name).toHaveValue(saved.name);
+    const dirty = { ...saved, name: "Keep a dirty parent while dragging" };
+    await name.fill(dirty.name);
+    const json = page.getByLabel("Workflow JSON 가져오기 / 내보내기");
+    const exportButton = page.getByRole("button", {
+      name: "JSON 내보내기",
+      exact: true,
+    });
+    async function exportGraph() {
+      await exportButton.click();
+      return JSON.parse(await json.inputValue());
+    }
+    async function checkedRead(url, trigger) {
+      const pending = page.waitForResponse(url);
+      await trigger();
+      const response = await pending;
+      expect(response.status()).toBe(200);
+      expect(response.headers()["cache-control"]).toBe("no-store");
+      return response;
+    }
+    previewStage("dirty parent loaded");
+
+    const start = reads.length;
+    const search = page.getByLabel("Workflow 검색", { exact: true });
+    await search.fill(later.data.name);
+    const searched = await checkedRead(
+      (response) =>
+        response.url().startsWith(list + "?") &&
+        new URL(response.url()).searchParams.get("search") === later.data.name,
+      () =>
+        search
+          .locator("..")
+          .getByRole("button", { name: "검색", exact: true })
+          .click(),
+    );
+    expect((await searched.json()).data).toEqual([later]);
+    const zone = page.getByRole("region", { name: "저장 Workflow 삽입" });
+    const source = zone.getByRole("combobox", {
+      name: "삽입할 Workflow",
+      exact: true,
+    });
+    await source.selectOption(later.data.workflow_id);
+    expect(reads.slice(start)).toEqual([searched.url()]);
+    const refs = await checkedRead(path + "/references", () =>
+      zone
+        .getByRole("button", { name: "삽입 후보 버전 조회", exact: true })
+        .click(),
+    );
+    const metadata = await refs.json();
+    expect(metadata.versions).toMatchObject([
+      {
+        version: 2,
+        latest: true,
+        archived: false,
+        approval_hash: later.approval_hash,
+      },
+      {
+        version: 1,
+        latest: false,
+        archived: false,
+        approval_hash: pinned.approval_hash,
+      },
+    ]);
+    const version = zone.getByRole("combobox", {
+      name: "삽입할 저장 버전",
+      exact: true,
+    });
+    await expect(version).toHaveValue("");
+    await version.selectOption("1");
+    await expect(zone.locator('[draggable="true"]')).toHaveCount(0);
+    expect(reads.slice(start)).toEqual([searched.url(), refs.url()]);
+    const exact = await checkedRead(path + "?version=1", () =>
+      zone.getByRole("button", { name: "삽입 버전 확인", exact: true }).click(),
+    );
+    expect(await exact.json()).toEqual(pinned);
+    expect(await exportGraph()).toEqual(dirty);
+    const drag = zone.getByText("저장 Workflow를 캔버스로 끌기", {
+      exact: true,
+    });
+    await expect(drag).toHaveAttribute("draggable", "true");
+    previewStage("retained pin verified");
+
+    const canvas = page.locator(".workflow-canvas");
+    const pane = canvas.locator(".react-flow__pane");
+    const nodes = canvas.locator(".react-flow__node");
+    await expect(nodes).toHaveCount(dirty.nodes.length);
+    const dropPoint = { x: 140, y: 100 };
+    // Keep source and target visible together. Locator dragTo may scroll
+    // between the two, leaving no physical pointer motion on the screen.
+    await drag.scrollIntoViewIfNeeded();
+    await pane.scrollIntoViewIfNeeded();
+    const sourceBox = await drag.boundingBox();
+    const targetBox = await pane.boundingBox();
+    expect(sourceBox && targetBox).toBeTruthy();
+    const from = {
+      x: sourceBox.x + sourceBox.width / 2,
+      y: sourceBox.y + sourceBox.height / 2,
+    };
+    const to = { x: targetBox.x + dropPoint.x, y: targetBox.y + dropPoint.y };
+    previewStage("pointer source/target " + JSON.stringify([from, to]));
+    const hit = await page.evaluate(
+      ([from, to]) => ({
+        source: !!document
+          .elementFromPoint(from.x, from.y)
+          ?.closest(".strategy-drag-source"),
+        canvas: !!document
+          .elementFromPoint(to.x, to.y)
+          ?.closest(".workflow-canvas"),
+      }),
+      [from, to],
+    );
+    expect(hit).toEqual({ source: true, canvas: true });
+    await page.evaluate(() => {
+      window.__fixtureDragEvents = [];
+      for (const name of [
+        "dragstart",
+        "dragenter",
+        "dragover",
+        "drop",
+        "dragend",
+      ]) {
+        document.addEventListener(
+          name,
+          (event) => {
+            if (
+              window.__fixtureDragEvents.length < 16 ||
+              name === "drop" ||
+              name === "dragend"
+            )
+              window.__fixtureDragEvents.push([
+                name,
+                event.clientX,
+                event.clientY,
+              ]);
+          },
+          { capture: true, passive: true },
+        );
+      }
+    });
+    await page.mouse.move(from.x, from.y);
+    await page.mouse.down();
+    await page.mouse.move(from.x - 10, from.y, { steps: 3 });
+    await page.mouse.move(to.x - 2, to.y, { steps: 12 });
+    await page.mouse.move(to.x, to.y);
+    await page.mouse.up();
+    const events = await page.evaluate(() => window.__fixtureDragEvents);
+    previewStage("native event trace " + JSON.stringify(events));
+    expect(events.map(([event]) => event)).toEqual(
+      expect.arrayContaining(["dragstart", "dragover", "drop", "dragend"]),
+    );
+    await expect(nodes).toHaveCount(dirty.nodes.length + 1);
+    previewStage("browser drag inserted one node");
+    const dropped = await exportGraph();
+    const { node_id: newId } = dropped.nodes.at(-1);
+    expect(dirty.nodes.map((node) => node.node_id)).not.toContain(newId);
+    expect(pinned.data.nodes.map((node) => node.node_id)).not.toContain(newId);
+    const placed = dropped.presentation[newId];
+    expect(Number.isFinite(placed.x) && Number.isFinite(placed.y)).toBe(true);
+    expect(dropped).toEqual({
+      ...dirty,
+      nodes: [
+        ...dirty.nodes,
+        {
+          node_id: newId,
+          node_type: "workflow_condition",
+          node_schema_version: 1,
+          config: {
+            workflow_id: pinned.data.workflow_id,
+            workflow_version: pinned.data.workflow_version,
+            approval_hash: pinned.approval_hash,
+          },
+        },
+      ],
+      presentation: { ...dirty.presentation, [newId]: placed },
+    });
+    const rendered = await canvas
+      .locator('.react-flow__node[data-id="' + newId + '"]')
+      .boundingBox();
+    const area = await pane.boundingBox();
+    expect(rendered && area).toBeTruthy();
+    expect(Math.abs(rendered.x - area.x - dropPoint.x)).toBeLessThan(5);
+    expect(Math.abs(rendered.y - area.y - dropPoint.y)).toBeLessThan(5);
+
+    await page.getByRole("button", { name: "실행 취소", exact: true }).click();
+    expect(await exportGraph()).toEqual(dirty);
+    await page.getByRole("button", { name: "다시 실행", exact: true }).click();
+    expect(await exportGraph()).toEqual(dropped);
+    expect(reads.slice(start)).toEqual([
+      searched.url(),
+      refs.url(),
+      exact.url(),
+    ]);
+    expect(writes).toEqual([]);
+    previewStage("pin and single undo step verified");
+    console.log(
+      JSON.stringify({
+        result: "Real browser saved child drag remained local",
+      }),
+    );
+  } else if (childPreviewAcceptance) {
     const { saved, childDefinitions } = childPreviewAcceptance;
     const { pinned, later } = childDefinitions;
     const base = origin + "/api/v1/strategy/workflows/";

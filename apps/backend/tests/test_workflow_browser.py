@@ -219,7 +219,7 @@ def assert_structural_validation_access(monkeypatch, *, app, origin, graph, owne
 
 
 @contextmanager
-def child_preview_progress(enabled):
+def child_browser_progress(enabled):
     """On timed-out local Chromium, record only safe stage labels."""
     try:
         yield
@@ -229,7 +229,11 @@ def child_preview_progress(enabled):
         stderr = exc.stderr or ""
         if isinstance(stderr, bytes):
             stderr = stderr.decode("utf-8", errors="replace")
-        labels = [line for line in stderr.splitlines() if line.startswith("child-preview: ")]
+        labels = [
+            line
+            for line in stderr.splitlines()
+            if line.startswith(("child-preview: ", "child-drag: "))
+        ]
         pytest.fail(f"Chromium timed out after {exc.timeout}s; progress: {labels}")
 
 
@@ -242,6 +246,7 @@ def run_local_workflow_browser(
     comparison=False,
     retirement=False,
     child_preview=False,
+    child_drag=False,
 ):
     root = Path(__file__).resolve().parents[3]
     web = root / "apps/web"
@@ -282,7 +287,7 @@ def run_local_workflow_browser(
                     (OTHER, SCOPES, OTHER + "-write-only"),
                 )
         child = child_graph()
-        if child_preview:
+        if child_preview or child_drag:
             # Different retained v1/v2 body and execution hash, not just a new version number.
             raw_child = child.model_dump(mode="json")
 
@@ -378,8 +383,9 @@ def run_local_workflow_browser(
         )
         with psycopg.connect(app) as c:
             store.save_definition(c, OWNER, child, 0)
-            if child_preview:
+            if child_preview or child_drag:
                 store.save_definition(c, OWNER, later_child, 1)
+            if child_preview:
                 store.save_definition(c, OWNER, archived_child, 0)
                 store.save_definition(c, OWNER, active_sibling, 1)
                 # The retained original child stays pinned; only a separate, unused v1 is archived.
@@ -472,7 +478,9 @@ def run_local_workflow_browser(
         assert len(before["workflow.runs"]) == len(before["workflow.stop_audit"]) == int(alignment)
         assert not before["workflow.intents"] and not before["ops.jobs"]
         acceptance = (
-            "childPreviewAcceptance"
+            "childDragAcceptance"
+            if child_drag
+            else "childPreviewAcceptance"
             if child_preview
             else "retirementAcceptance"
             if retirement
@@ -486,7 +494,7 @@ def run_local_workflow_browser(
         )
         with (
             fixture_https(monkeypatch, tmp_path, web / "dist") as (origin, spki),
-            child_preview_progress(child_preview),
+            child_browser_progress(child_preview or child_drag),
         ):
             result = subprocess.run(
                 ["node", "tests/strategy-real.mjs"],
@@ -564,6 +572,15 @@ def run_local_workflow_browser(
                 )
         assert state() == before
     return data, graph, registered, child
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(
+    os.getenv("AUTOAXE_PHASE3_BROWSER") != "1", reason="explicit local browser opt-in"
+)
+def test_real_saved_child_drag_remains_local_over_https(monkeypatch, tmp_path):
+    data, _, _, _ = run_local_workflow_browser(monkeypatch, tmp_path, child_drag=True)
+    assert data == {"result": "Real browser saved child drag remained local"}
 
 
 @pytest.mark.integration
