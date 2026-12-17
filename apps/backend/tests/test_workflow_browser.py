@@ -33,12 +33,14 @@ from test_workflow_intraday_market import NOW, REFERENCE, group
 from test_workflow_market_ingress import market_graph
 from test_workflow_mixed_preview import definitions as mixed_definitions
 from test_workflow_mixed_preview import mixed_graph
+from test_workflow_switch import definition as switch_definition
+from test_workflow_switch import inputs as switch_inputs
 from testcontainers.postgres import PostgresContainer
 
 from autoaxe.domain.equity_price import SOURCE
 from autoaxe.domain.market import Candidate
 from autoaxe.domain.stock_groups import GroupPolicy
-from autoaxe.domain.workflow_core import Graph
+from autoaxe.domain.workflow_core import Graph, Truth
 from autoaxe.entrypoints.api import create_app
 from autoaxe.entrypoints.auth import CSRF_COOKIE, SESSION_COOKIE
 from autoaxe.entrypoints.workflow_market_ingress_cli import run_once
@@ -249,7 +251,15 @@ def child_browser_progress(enabled):
         labels = [
             line
             for line in stderr.splitlines()
-            if line.startswith(("child-preview: ", "child-drag: ", "child-card: ", "child-name: "))
+            if line.startswith(
+                (
+                    "child-preview: ",
+                    "child-drag: ",
+                    "child-card: ",
+                    "child-name: ",
+                    "branch-edges: ",
+                )
+            )
         ]
         pytest.fail(f"Chromium timed out after {exc.timeout}s; progress: {labels}")
 
@@ -266,6 +276,7 @@ def run_local_workflow_browser(
     child_drag=False,
     child_card=False,
     child_name=False,
+    branch_edges=False,
 ):
     root = Path(__file__).resolve().parents[3]
     web = root / "apps/web"
@@ -370,6 +381,22 @@ def run_local_workflow_browser(
                 "out": {"x": 503, "y": 329},
                 "unselected": {"x": 42, "y": 73},
             }
+        if branch_edges:
+            # Reuse the existing ordered CASE fixture: zero Intent nodes, no provider.
+            raw = {
+                **switch_definition(),
+                "workflow_id": "existing-branch-board-fixture",
+                "name": "Existing branch board fixture",
+                "presentation": {
+                    "a": {"x": 20, "y": 115},
+                    "b": {"x": 20, "y": 295},
+                    "switch": {"x": 310, "y": 205},
+                    "one": {"x": 660, "y": 0},
+                    "two": {"x": 660, "y": 140},
+                    "default": {"x": 660, "y": 280},
+                    "uncertain": {"x": 660, "y": 420},
+                },
+            }
         versions = [Graph.model_validate(raw)]
         if comparison:
             # v1 is archived. v2 and v3 differ on one node's setting and position.
@@ -423,9 +450,16 @@ def run_local_workflow_browser(
                 other = create_session(c, OTHER, ISSUER, expires)
                 limited = create_session(c, OTHER + "-write-only", ISSUER, expires)
 
-        run_id = "existing-alignment-run" if alignment else None
+        run_id = (
+            "existing-branch-board-run"
+            if branch_edges
+            else "existing-alignment-run"
+            if alignment
+            else None
+        )
+        branch_proof = None
         if run_id:
-            # Import and durably stop the fixture; the browser only inspects this run.
+            # Seed immutable fixture data before the browser observes read-only state.
             with psycopg.connect(app) as c:
                 payload = store.reserve_run(
                     c, OWNER, run_id, graph.workflow_id, 1, graph.approval_hash()
@@ -436,7 +470,21 @@ def run_local_workflow_browser(
                 store.acknowledge_run(c, OWNER, run_id, payload)
                 digest = store.check_import(c, OWNER, run_id)
             with psycopg.connect(dsn("autoaxe_dry_run")) as mode:
-                assert store.stop_run(mode, OWNER, run_id, digest).stopped
+                if alignment:
+                    assert store.stop_run(mode, OWNER, run_id, digest).stopped
+                else:
+                    accepted = store.commit_evaluation(
+                        mode, OWNER, run_id, digest, switch_inputs(0, Truth.FALSE, Truth.TRUE)
+                    )
+                    assert accepted.state.evaluation_seq == 1 and not accepted.state.stopped
+                    assert accepted.nodes["switch"].selected_port == "case_2"
+                    assert accepted.nodes["two"].effective == Truth.TRUE
+                    assert all(
+                        accepted.nodes[k].effective == Truth.SKIPPED
+                        for k in ("one", "default", "uncertain")
+                    )
+                    assert not accepted.new_intents and not accepted.refresh_requests
+                    branch_proof = accepted.model_dump(mode="json")
 
         def state():
             tables = {
@@ -489,15 +537,20 @@ def run_local_workflow_browser(
             return snapshot
 
         before = state()
-        assert len(before["control.workflow_references"]) == len(versions)
+        assert len(before["control.workflow_references"]) == (0 if branch_edges else len(versions))
         assert len(before["control.workflow_version_archives"]) == int(comparison) + int(
             child_preview or child_name
         )
-        assert len(before["control.workflow_draft_child_refs"]) == 1
-        assert len(before["workflow.runs"]) == len(before["workflow.stop_audit"]) == int(alignment)
+        assert len(before["control.workflow_draft_child_refs"]) == int(not branch_edges)
+        assert len(before["workflow.runs"]) == int(alignment or branch_edges)
+        assert len(before["workflow.stop_audit"]) == int(alignment)
+        if branch_edges:
+            assert len(before["workflow.evaluations"]) == 1
         assert not before["workflow.intents"] and not before["ops.jobs"]
         acceptance = (
-            "childNameAcceptance"
+            "branchEdgeAcceptance"
+            if branch_edges
+            else "childNameAcceptance"
             if child_name
             else "childCardAcceptance"
             if child_card
@@ -517,7 +570,9 @@ def run_local_workflow_browser(
         )
         with (
             fixture_https(monkeypatch, tmp_path, web / "dist") as (origin, spki),
-            child_browser_progress(child_preview or child_drag or child_card or child_name),
+            child_browser_progress(
+                child_preview or child_drag or child_card or child_name or branch_edges
+            ),
         ):
             result = subprocess.run(
                 ["node", "tests/strategy-real.mjs"],
@@ -539,6 +594,7 @@ def run_local_workflow_browser(
                                 for g in versions[1:3]
                             ],
                             "runId": run_id,
+                            "branchProof": branch_proof,
                             "unpinned": unpinned.model_dump(mode="json") if retirement else None,
                             "childDefinitions": preview_defs,
                         },
@@ -598,6 +654,15 @@ def run_local_workflow_browser(
                 )
         assert state() == before
     return data, graph, registered, child
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(
+    os.getenv("AUTOAXE_PHASE3_BROWSER") != "1", reason="explicit local browser opt-in"
+)
+def test_real_branch_edge_proof_is_read_only_over_https(monkeypatch, tmp_path):
+    data, _, _, _ = run_local_workflow_browser(monkeypatch, tmp_path, branch_edges=True)
+    assert data == {"result": "Real browser branch edge status matched fixture proof"}
 
 
 @pytest.mark.integration

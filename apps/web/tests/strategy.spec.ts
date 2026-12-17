@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import type {
   DraftRecord,
+  EvaluationResult,
   Graph,
   GroupRecord,
   StockGroup,
@@ -2269,3 +2270,269 @@ async function checkReleasedHistory(
     ),
   ).toEqual([]);
 }
+
+test("canvas branch directions and path text use only the matching last fixture result", async ({
+  page,
+}) => {
+  const out = (id: string): Graph["nodes"][number] => ({
+    node_id: id,
+    node_type: "condition_result",
+    node_schema_version: 1,
+    config: {},
+  });
+  const graph: Graph = {
+    schema_version: 2,
+    workflow_id: "canvas-branch-root",
+    workflow_version: 1,
+    name: "합성 분기 표시",
+    mode: "DRY_RUN",
+    fixture_only: true,
+    priority: 50,
+    reset_policy: {
+      business_days: 1,
+      calendar_id: "XNYS",
+      calendar_version: "fixture-1",
+      timezone: "America/New_York",
+    },
+    nodes: [
+      {
+        node_id: "sample",
+        node_type: "indicator",
+        node_schema_version: 1,
+        config: {
+          series_id: "fixture-branch-signal",
+          unit: "index",
+          threshold: "10",
+          operator: "GTE",
+          trigger: "level",
+          freshness_seconds: 60,
+        },
+      },
+      {
+        node_id: "fork-choice",
+        node_type: "branch",
+        node_schema_version: 1,
+        config: {},
+      },
+      out("up"),
+      out("down"),
+      out("unconfirmed"),
+    ],
+    edges: [
+      {
+        edge_id: "input-branch",
+        source_node_id: "sample",
+        source_port: "result",
+        target_node_id: "fork-choice",
+        target_port: "condition",
+      },
+      ...(["true", "false", "unknown"] as const).map((port, index) => ({
+        edge_id: "choice-" + port,
+        source_node_id: "fork-choice",
+        source_port: port,
+        target_node_id: ["up", "down", "unconfirmed"][index]!,
+        target_port: "condition" as const,
+      })),
+    ],
+    presentation: {
+      sample: { x: 45, y: 180 },
+      "fork-choice": { x: 300, y: 180 },
+      up: { x: 570, y: 40 },
+      down: { x: 570, y: 180 },
+      unconfirmed: { x: 570, y: 320 },
+    },
+  };
+  const definition = { data: graph, approval_hash: "e".repeat(64) };
+  const other = {
+    data: { ...graph, workflow_id: "separate-root", name: "다른 합성 분기" },
+    approval_hash: "b".repeat(64),
+  };
+  const at = "2026-11-27T15:00:00Z";
+  const runId = "canvas-branch-run";
+  const state = {
+    run_id: runId,
+    stopped: false,
+    evaluation_seq: 1,
+    evaluation_at: at,
+    emitted: [],
+    refresh_attempted: [],
+    reset_epoch: 0,
+  };
+  const node = (effective: EvaluationResult["nodes"][string]["effective"]) => ({
+    raw: effective,
+    effective,
+    reason: "fixture",
+    hits: 0,
+    input_refs: [],
+  });
+  const activeNodes: EvaluationResult["nodes"] = {
+    sample: node("TRUE"),
+    "fork-choice": node("TRUE"),
+    up: node("TRUE"),
+    down: node("SKIPPED"),
+    unconfirmed: node("UNEVALUATED"),
+  };
+  const unknownNodes: EvaluationResult["nodes"] = {
+    sample: node("UNKNOWN"),
+    "fork-choice": node("UNKNOWN"),
+    up: node("SKIPPED"),
+    down: node("SKIPPED"),
+    unconfirmed: node("TRUE"),
+  };
+  let latest = {
+    state,
+    nodes: activeNodes,
+    refresh_requests: [],
+    new_intents: [],
+  };
+  let stopped = false;
+  let detailReads = 0;
+  let holdDetail: Promise<void> | undefined;
+  const writes: string[] = [];
+  await page.setViewportSize({ width: 1440, height: 1100 });
+  await page.addInitScript(() => {
+    Object.defineProperty(window, "EventSource", { value: undefined });
+  });
+  await page.route("**/api/v1/auth/session", (route) =>
+    route.fulfill({ status: 401, json: {} }),
+  );
+  await page.route("**/api/v1/strategy/**", async (route) => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    if (request.method() !== "GET") {
+      writes.push(request.method() + " " + path);
+      return route.fulfill({ status: 409, json: {} });
+    }
+    if (path.endsWith("/dry-runs/" + runId + "/detail")) {
+      detailReads++;
+      if (holdDetail) await holdDetail;
+      return route.fulfill({
+        json: {
+          state: { ...state, stopped },
+          definition,
+          latest,
+          clock: { status: "manual" },
+          committed_enrolled: false,
+        },
+      });
+    }
+    if (path.endsWith("/workflows"))
+      return route.fulfill({
+        json: { data: [definition, other], next_cursor: null },
+      });
+    return route.fulfill({ status: 404, json: {} });
+  });
+  await page.goto("/workflows");
+  await page
+    .getByRole("button", { name: graph.name + " v1", exact: true })
+    .click();
+  const edge = (id: string) =>
+    page.locator('.react-flow__edge[data-id="' + id + '"]');
+  const label = (id: string, expected: string) =>
+    expect(edge(id).locator(".react-flow__edge-text")).toHaveText(expected);
+  const waiting = async () => {
+    await label("choice-true", "TRUE · 미평가 · UNEVALUATED");
+    await label("choice-false", "FALSE · 미평가 · UNEVALUATED");
+    await label("choice-unknown", "UNKNOWN · 미평가 · UNEVALUATED");
+  };
+  await waiting();
+  const path = edge("choice-true").locator(".react-flow__edge-path");
+  await expect(path).toHaveAttribute("marker-end", /^url\(/);
+  await expect(
+    edge("input-branch").locator(".react-flow__edge-path"),
+  ).toHaveAttribute("marker-end", /^url\(/);
+  await expect(path).not.toHaveAttribute("marker-start", /url\(/);
+  const marker = await path.evaluate((target) => {
+    const id = target.getAttribute("marker-end")?.match(/#([^'")]+)/)?.[1];
+    const marker = id && document.getElementById(id);
+    return marker
+      ? [
+          marker.localName,
+          marker.getAttribute("orient"),
+          marker.querySelector("polyline")?.getAttribute("class"),
+        ]
+      : [];
+  });
+  expect(marker).toEqual(["marker", "auto-start-reverse", "arrowclosed"]);
+  await expect(
+    edge("input-branch").locator(".react-flow__edge-text"),
+  ).toHaveCount(0);
+  expect(detailReads).toBe(0);
+
+  const view = page.getByRole("button", { name: "실행 조회", exact: true });
+  const openDetail = async () => {
+    const expected = detailReads + 1;
+    await page.getByLabel("실행 ID").fill(runId);
+    await view.click();
+    await expect.poll(() => detailReads).toBe(expected);
+    await expect(view).toBeEnabled();
+  };
+  await openDetail();
+  await label("choice-true", "TRUE · 평가 경로");
+  await label("choice-false", "FALSE · 미선택 · SKIPPED");
+  await label("choice-unknown", "UNKNOWN · 미평가 · UNEVALUATED");
+  await expect(edge("choice-true")).toHaveClass(/workflow-path-evaluated/);
+  await expect(edge("choice-false")).toHaveClass(/workflow-path-skipped/);
+  await expect(edge("choice-true")).toHaveAttribute(
+    "aria-label",
+    "fork-choice → up · TRUE · 평가 경로",
+  );
+  await expect(edge("choice-false")).toHaveAttribute(
+    "aria-label",
+    "fork-choice → down · FALSE · 미선택 · SKIPPED",
+  );
+
+  await page.getByLabel("Workflow 이름").fill("일치하지 않는 편집본");
+  await waiting();
+  const undo = page.getByRole("button", { name: "실행 취소", exact: true });
+  await undo.click();
+  await label("choice-true", "TRUE · 평가 경로");
+  expect(detailReads).toBe(1);
+
+  // This refresh is pinned to the old definition even if another saved graph
+  // with the same canvas node IDs is opened before the reply.
+  let finishDetail!: () => void;
+  holdDetail = new Promise<void>((resolve) => {
+    finishDetail = resolve;
+  });
+  await page.getByRole("button", { name: "시계 및 실행 상태 조회" }).click();
+  await expect.poll(() => detailReads).toBe(2);
+  await page
+    .getByRole("button", { name: other.data.name + " v1", exact: true })
+    .click();
+  await expect(page.getByLabel("Workflow 이름")).toHaveValue(other.data.name);
+  await waiting();
+  finishDetail();
+  holdDetail = undefined;
+  await expect(
+    page.getByText(/canvas-branch-run · MANUAL FIXTURE/),
+  ).toBeVisible();
+  await waiting();
+  await expect(edge("choice-true")).toHaveClass(/workflow-path-unevaluated/);
+
+  latest = { ...latest, nodes: unknownNodes };
+  await openDetail();
+  await label("choice-unknown", "UNKNOWN · 평가 경로");
+  await label("choice-true", "TRUE · 미선택 · SKIPPED");
+  latest = { ...latest, state: { ...state, run_id: "other-run" } };
+  await openDetail();
+  await waiting();
+  latest = { ...latest, state: { ...state, evaluation_seq: 0 } };
+  await openDetail();
+  await waiting();
+  latest = { ...latest, state };
+  stopped = true;
+  await openDetail();
+  await expect(page.getByText(/canvas-branch-run · STOPPED/)).toBeVisible();
+  await waiting();
+
+  await page
+    .getByRole("button", { name: "JSON 내보내기", exact: true })
+    .click();
+  const exported = JSON.parse(
+    await page.getByLabel("Workflow JSON 가져오기 / 내보내기").inputValue(),
+  ) as Graph;
+  expect(exported).toEqual(graph);
+  expect(detailReads).toBe(6);
+  expect(writes).toEqual([]);
+});

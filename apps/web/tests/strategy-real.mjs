@@ -26,6 +26,7 @@ const {
   childDragAcceptance,
   childCardAcceptance,
   childNameAcceptance,
+  branchEdgeAcceptance,
 } = JSON.parse(readFileSync(0, "utf8"));
 if (!/^https:\/\/127\.0\.0\.1:\d+$/.test(origin))
   throw Error("fixture origin required");
@@ -34,6 +35,7 @@ function previewStage(label) {
   if (childDragAcceptance) console.error("child-drag: " + label);
   if (childCardAcceptance) console.error("child-card: " + label);
   if (childNameAcceptance) console.error("child-name: " + label);
+  if (branchEdgeAcceptance) console.error("branch-edges: " + label);
 }
 previewStage("starting Chromium");
 const browser = await chromium.launch({
@@ -62,7 +64,122 @@ try {
       ? route.continue()
       : route.abort(),
   );
-  if (childNameAcceptance) {
+  if (branchEdgeAcceptance) {
+    const { saved, runId, branchProof } = branchEdgeAcceptance;
+    const base = origin + "/api/v1/strategy";
+    const runPath = base + "/dry-runs/" + encodeURIComponent(runId);
+    const detailUrl = runPath + "/detail";
+    const writes = [];
+    const reads = [];
+    const background = new Set([
+      base + "/dry-runs",
+      base + "/dry-runs-stream",
+      runPath + "/stream",
+      runPath + "/live-view",
+    ]);
+    page.on("request", (request) => {
+      const url = request.url();
+      if (!url.startsWith(origin + "/api/")) return;
+      if (request.method() !== "GET") writes.push(request.method());
+      else if (url.startsWith(base + "/") && !background.has(url.split("?")[0]))
+        reads.push(url);
+    });
+    await page.setViewportSize({ width: 1440, height: 1250 });
+    await page.goto(origin + "/workflows", { waitUntil: "domcontentloaded" });
+    await page
+      .getByRole("button", { name: saved.name + " v1", exact: true })
+      .click();
+    const canvas = page.locator(".workflow-canvas");
+    const labels = {
+      case_1: "case_1",
+      case_2: "case_2",
+      default: "default",
+      unknown: "UNKNOWN",
+    };
+    async function assertCanvas(verified) {
+      for (const definition of saved.edges) {
+        const edge = canvas.locator(
+          '.react-flow__edge[data-id="' + definition.edge_id + '"]',
+        );
+        const path = edge.locator("path.react-flow__edge-path");
+        await expect(path).toBeVisible();
+        const marker = await path.evaluate((line) => {
+          const ref = line.getAttribute("marker-end")?.match(/#([^'")]+)/)?.[1];
+          const svg = ref ? document.getElementById(ref) : null;
+          return {
+            marker: svg?.tagName,
+            orient: svg?.getAttribute("orient"),
+            shape: !!svg?.querySelector("path, polyline, polygon"),
+            applied: globalThis.getComputedStyle(line).markerEnd !== "none",
+          };
+        });
+        expect(marker).toMatchObject({
+          marker: "marker",
+          shape: true,
+          applied: true,
+        });
+        expect(["auto", "auto-start-reverse"]).toContain(marker.orient);
+        const inbound = definition.target_node_id === "switch";
+        if (!inbound && definition.source_node_id !== "switch") continue;
+        const port = inbound ? definition.target_port : definition.source_port;
+        // CASE 1 was evaluated FALSE before CASE 2 was selected; both inputs were examined.
+        const picked =
+          inbound || port === branchProof.nodes.switch.selected_port;
+        const status = !verified
+          ? "미평가 · UNEVALUATED"
+          : picked
+            ? "평가 경로"
+            : "미선택 · SKIPPED";
+        const label = labels[port] + " · " + status;
+        await expect(edge.locator(".react-flow__edge-text")).toHaveText(label);
+        await expect(edge.locator(".react-flow__edge-text")).toBeVisible();
+        const aria = await edge.getAttribute("aria-label");
+        expect(aria).toContain(definition.source_node_id);
+        expect(aria).toContain(definition.target_node_id);
+        expect(aria).toContain(label);
+      }
+    }
+
+    await assertCanvas(false);
+    expect(reads).toEqual([base + "/workflows"]);
+    const loading = page.waitForResponse(detailUrl);
+    await page
+      .getByRole("button", { name: saved.name + " v1 · " + runId, exact: true })
+      .click();
+    const response = await loading;
+    expect(response.status()).toBe(200);
+    expect(response.headers()["cache-control"]).toBe("no-store");
+    const detail = await response.json();
+    expect(detail.definition.data).toEqual(saved);
+    expect(detail.latest).toEqual(branchProof);
+    expect(detail.state.stopped).toBe(false);
+    expect(detail.latest.state.evaluation_seq).toBe(1);
+    expect(detail.latest.nodes.switch.selected_port).toBe("case_2");
+    await assertCanvas(true);
+    previewStage("loaded exact case_2 selection and omitted paths");
+
+    await canvas.locator('.react-flow__node[data-id="a"]').click();
+    await page.getByText("고급 설정 JSON", { exact: true }).click();
+    const changed = {
+      ...saved.nodes.find((n) => n.node_id === "a").config,
+      threshold: "99",
+    };
+    await page
+      .getByLabel("노드 설정 JSON", { exact: true })
+      .fill(JSON.stringify(changed));
+    await page.getByRole("button", { name: "설정 적용", exact: true }).click();
+    await assertCanvas(false);
+    await page.getByRole("button", { name: "실행 취소", exact: true }).click();
+    await assertCanvas(true);
+    expect(reads).toEqual([base + "/workflows", detailUrl]);
+    expect(writes).toEqual([]);
+    previewStage("proof reset and undo restored with no extra reads");
+    console.log(
+      JSON.stringify({
+        result: "Real browser branch edge status matched fixture proof",
+      }),
+    );
+  } else if (childNameAcceptance) {
     const { saved, childDefinitions } = childNameAcceptance;
     const { pinned, later } = childDefinitions;
     const list = origin + "/api/v1/strategy/workflows";

@@ -4,6 +4,7 @@ import { afterEach, expect, test } from "vitest";
 import type { components } from "../../../packages/contracts/generated/api";
 import type { Graph, GraphEdge } from "./strategy-api";
 import {
+  canvasBranchLabel,
   directAuditNodeTotals,
   edgeStatus,
   PathAudit,
@@ -107,6 +108,54 @@ test("edge presentation distinguishes selected, skipped and unevaluated paths", 
     sameDefinition(graph, { ...graph, presentation: { yes: { x: 1, y: 2 } } }),
   ).toBe(true);
   expect(sameDefinition(graph, { ...graph, edges: [] })).toBe(false);
+});
+
+test("canvas text keeps source and ordered case names separate from path status", () => {
+  const base: GraphEdge = {
+    edge_id: "link",
+    source_node_id: "constructor",
+    source_port: "unknown",
+    target_node_id: "switch",
+    target_port: "case_2",
+  };
+  expect(canvasBranchLabel(base, "evaluated")).toBe(
+    "UNKNOWN → case_2 · 평가 경로",
+  );
+  expect(canvasBranchLabel({ ...base, source_port: "result" }, "skipped")).toBe(
+    "case_2 · 미선택 · SKIPPED",
+  );
+  expect(
+    canvasBranchLabel(
+      { ...base, source_port: "default", target_port: "condition" },
+      "unevaluated",
+    ),
+  ).toBe("default · 미평가 · UNEVALUATED");
+  expect(
+    canvasBranchLabel(
+      { ...base, source_port: "result", target_port: "condition" },
+      "evaluated",
+    ),
+  ).toBeUndefined();
+
+  const graph = {
+    nodes: [
+      { node_id: "constructor", node_type: "branch" },
+      { node_id: "switch", node_type: "switch" },
+    ],
+    edges: [base],
+    presentation: {},
+  } as Graph;
+  const nodes = { switch: result("TRUE", "case_2") };
+  expect(edgeStatus(graph, base, nodes)).toBe("unevaluated");
+  expect(
+    edgeStatus(graph, base, { ...nodes, constructor: result("UNKNOWN") }),
+  ).toBe("evaluated");
+  expect(
+    edgeStatus(graph, base, {
+      ...nodes,
+      constructor: result("CORRUPT" as Result["effective"]),
+    }),
+  ).toBe("unevaluated");
 });
 
 test("direct audit totals use every recorded state and only effective TRUE, without guessing kinds", () => {

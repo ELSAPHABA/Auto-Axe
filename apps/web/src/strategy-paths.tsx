@@ -18,8 +18,12 @@ export function edgeStatus(
   edge: GraphEdge,
   nodes?: Record<string, Result>,
 ) {
-  const src = nodes?.[edge.source_node_id];
-  const dst = nodes?.[edge.target_node_id];
+  function nodeResult(id: string) {
+    const result = nodes && Object.hasOwn(nodes, id) ? nodes[id] : undefined;
+    return result && truth.includes(result.effective) ? result : undefined;
+  }
+  const src = nodeResult(edge.source_node_id);
+  const dst = nodeResult(edge.target_node_id);
   if (
     !src ||
     !dst ||
@@ -30,7 +34,7 @@ export function edgeStatus(
   if (src.effective === "SKIPPED" || dst.effective === "SKIPPED")
     return "skipped";
   function output(e: GraphEdge) {
-    const r = nodes?.[e.source_node_id];
+    const r = nodeResult(e.source_node_id);
     if (!r || r.effective === "UNEVALUATED") return "UNEVALUATED";
     if (r.effective === "SKIPPED") return "SKIPPED";
     const kind = graph.nodes.find(
@@ -65,6 +69,33 @@ export function edgeStatus(
     if (earlier.some((e) => output(e) !== "FALSE")) return "skipped";
   }
   return "evaluated";
+}
+
+export function canvasBranchLabel(
+  edge: GraphEdge,
+  status: ReturnType<typeof edgeStatus>,
+) {
+  const port = edge.source_port;
+  const source =
+    port === "result"
+      ? ""
+      : port === "true" || port === "false" || port === "unknown"
+        ? port.toUpperCase()
+        : port;
+  const branch = [
+    source,
+    edge.target_port.startsWith("case_") ? edge.target_port : "",
+  ]
+    .filter(Boolean)
+    .join(" → ");
+  if (!branch) return undefined;
+  const outcome =
+    status === "evaluated"
+      ? "평가 경로"
+      : status === "skipped"
+        ? "미선택 · SKIPPED"
+        : "미평가 · UNEVALUATED";
+  return branch + " · " + outcome;
 }
 
 export function validPaths(

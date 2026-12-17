@@ -700,3 +700,10 @@
 
 - Exact Mixed path audit contains pinned invocation identity and NodeResults without node kinds. A TRUE record may be a logic/terminal node; do not describe the tally as a condition-only count or use parent `hits`/current child state as a substitute.
 - Show only a nonempty direct invocation after explicitly selecting ready historical Mixed metadata and verifying its exact replay and pins. Count effective TRUE/all audited results; no summary for root, deeper or missing/invalid/no-proof. The existing lane and authority checks are unchanged; no fetch, save, replay invocation or execution is added by rendering the tally. See [Session 137](../../.ai-context/phases/phase-03/2026-12-17-137.md).
+
+
+## TS-03-138 — Distinguish skipped branches, unevaluated branches, and an UNKNOWN route
+
+- Canvas branch edges had distinct color/line styling and port names, but no destination arrow or per-edge status text. The predecessor browser accepted the rendered edge and failed on the missing status text; this was not an OS-specific shutdown issue.
+- Retain the existing synthetic canvas edge projection, and gate it by accepted exact evaluation/definition identity. An evaluated UNKNOWN port is different from no evidence; a stopped run, semantic edit, or late response for a different graph must not supply its predecessor's labels. Switching the displayed graph and later switching back must not resurrect an unaccepted response.
+- Arrow/labels are display only, not Graph state, an audit, a condition tally or order permission. No API/authorization/runtime changes. See [Session 138](../../.ai-context/phases/phase-03/2026-12-17-138.md).

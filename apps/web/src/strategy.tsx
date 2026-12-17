@@ -11,6 +11,7 @@ import {
   Background,
   Controls,
   Handle,
+  MarkerType,
   MiniMap,
   Position,
   ReactFlow,
@@ -55,7 +56,11 @@ import {
 } from "./strategy-group-market";
 import { ServerDrafts } from "./strategy-drafts";
 import { WorkflowValidation } from "./strategy-validation";
-import { edgeStatus, sameDefinition } from "./strategy-paths";
+import {
+  canvasBranchLabel,
+  edgeStatus,
+  sameDefinition,
+} from "./strategy-paths";
 import { NodeSettings } from "./strategy-node-settings";
 import { WorkflowChildPreview } from "./strategy-child-preview";
 import {
@@ -1137,6 +1142,11 @@ export function WorkflowsPage() {
   const [past, setPast] = useState<Graph[]>([]);
   const [future, setFuture] = useState<Graph[]>([]);
   const [run, setRun] = useState<RunState | null>(null);
+  const editorLoad = useRef(0);
+  const [canvasRun, setCanvasRun] = useState<{
+    id: string;
+    definition: GraphRecord;
+  } | null>(null);
   const [committedEnrolled, setCommittedEnrolled] = useState(false);
   const [runLifecycle, setRunLifecycle] = useState<Pick<
     RunDetail,
@@ -1243,6 +1253,8 @@ export function WorkflowsPage() {
     setDraft(next);
   }
   function load(next: Graph, record: GraphRecord | null) {
+    editorLoad.current++;
+    setCanvasRun(null);
     setMeasured(new Map());
     setDraft(next);
     setSaved(record);
@@ -1556,10 +1568,13 @@ export function WorkflowsPage() {
     await readRunDetail(row.run_id, true);
   }
   async function readRunDetail(id: string, reloadDefinition: boolean) {
+    const loadAtRequest = editorLoad.current;
     const detail = await strategyRequest<RunDetail>(
       "/dry-runs/" + enc(id) + "/detail",
     );
     if (detail.state.run_id !== id) throw Error("실행 ID 확인 불가");
+    // A response from before a local load cannot color the new editor.
+    const sameLoad = loadAtRequest === editorLoad.current;
     if (
       reloadDefinition ||
       saved?.approval_hash !== detail.definition.approval_hash
@@ -1569,6 +1584,7 @@ export function WorkflowsPage() {
       setEvaluation("");
     }
     setRun(detail.state);
+    setCanvasRun(sameLoad ? { id, definition: detail.definition } : null);
     setCommittedEnrolled(detail.committed_enrolled === true);
     setRunLifecycle({
       reservation_status: detail.reservation_status,
@@ -1596,8 +1612,15 @@ export function WorkflowsPage() {
     saved &&
     run &&
     result &&
+    canvasRun?.id === run.run_id &&
+    canvasRun.definition.approval_hash === saved.approval_hash &&
+    canvasRun.definition.data.workflow_id === saved.data.workflow_id &&
+    canvasRun.definition.data.workflow_version ===
+      saved.data.workflow_version &&
     run.run_id === result.state.run_id &&
-    !run.stopped &&
+    run.evaluation_seq === result.state.evaluation_seq &&
+    run.stopped === false &&
+    result.state.stopped === false &&
     sameDefinition(draft, saved.data)
       ? result.nodes
       : undefined;
@@ -2029,25 +2052,30 @@ export function WorkflowsPage() {
             </small>
             <ReactFlow<CanvasNode>
               nodes={flowNodes}
-              edges={draft.edges.map((e) => ({
-                id: e.edge_id,
-                source: e.source_node_id,
-                target: e.target_node_id,
-                sourceHandle: e.source_port,
-                targetHandle: e.target_port,
-                label:
-                  [
-                    e.source_port === "result" ? "" : e.source_port,
-                    e.target_port.startsWith("case_") ? e.target_port : "",
-                  ]
-                    .filter(Boolean)
-                    .join(" → ") || undefined,
-                className:
-                  "workflow-path-" + edgeStatus(draft, e, canvasResult),
-                animated:
-                  edgeStatus(draft, e, canvasResult) === "evaluated" &&
-                  e.source_port !== "result",
-              }))}
+              edges={draft.edges.map((e) => {
+                const status = edgeStatus(draft, e, canvasResult);
+                const label = canvasBranchLabel(e, status);
+                return {
+                  id: e.edge_id,
+                  source: e.source_node_id,
+                  target: e.target_node_id,
+                  sourceHandle: e.source_port,
+                  targetHandle: e.target_port,
+                  markerEnd: {
+                    type: MarkerType.ArrowClosed,
+                    color: status === "evaluated" ? "#47ad8e" : "#64748b",
+                  },
+                  label,
+                  ariaLabel:
+                    e.source_node_id +
+                    " → " +
+                    e.target_node_id +
+                    (label ? " · " + label : ""),
+                  className: "workflow-path-" + status,
+                  animated:
+                    status === "evaluated" && e.source_port !== "result",
+                };
+              })}
               nodeTypes={nodeTypes}
               onInit={setFlow}
               onNodesChange={onNodesChange}
@@ -2283,6 +2311,7 @@ export function WorkflowsPage() {
                 // A reservation may already be pinned even if import fails.
                 setReferenceRevision((n) => n + 1);
                 const id = newId("run");
+                const loadAtRequest = editorLoad.current;
                 setRunId(id);
                 const value = await strategyRequest<RunState>(
                   "/dry-runs",
@@ -2295,6 +2324,11 @@ export function WorkflowsPage() {
                   },
                 );
                 setRun(value);
+                setCanvasRun(
+                  loadAtRequest === editorLoad.current && value.run_id === id
+                    ? { id, definition: saved }
+                    : null,
+                );
                 setCommittedEnrolled(false);
                 setRunLifecycle(null);
                 setClock(null);

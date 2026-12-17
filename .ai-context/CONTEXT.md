@@ -1,5 +1,7 @@
 # Auto-Axe operational context — authoritative re-entry handoff
 
+> [Current handoff](LATEST.md) links the newest authorized session and exact verification evidence. Development sections below preserve earlier decisions; they are not the current Git or CI status.
+
 ## 현재 적용: Dot 서브에이전트 기본 4개 (Session 103, 2026-12-16)
 
 - 사용자의 최신 지시: 별도 지정이 없으면 Dot 내장 서브에이전트 4개로 진행한다(전담 오케스트레이터 1개와 일반 3개). 기본값일 때 매번 묻지 않고, 새 요청에 별도 지정한 값이 우선한다. 과거의 실제 투입 수와 일회성 지정은 기본값이 아니다. 모델·역할·실패 대응·독립 검증 규칙은 [AGENTS.md](../AGENTS.md#dot-에이전트-작업-절차-사용자-승인-2026-12-16)에 따른다.
