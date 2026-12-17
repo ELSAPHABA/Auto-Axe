@@ -23,7 +23,8 @@ button {
 }
 button:focus-visible,
 a:focus-visible,
-input:focus-visible {
+input:focus-visible,
+.workflow-canvas:focus-visible {
   outline: 2px solid #79aaff;
   outline-offset: 3px;
 }

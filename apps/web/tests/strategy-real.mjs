@@ -27,6 +27,7 @@ const {
   childCardAcceptance,
   childNameAcceptance,
   branchEdgeAcceptance,
+  clipboardShortcutAcceptance,
 } = JSON.parse(readFileSync(0, "utf8"));
 if (!/^https:\/\/127\.0\.0\.1:\d+$/.test(origin))
   throw Error("fixture origin required");
@@ -36,6 +37,8 @@ function previewStage(label) {
   if (childCardAcceptance) console.error("child-card: " + label);
   if (childNameAcceptance) console.error("child-name: " + label);
   if (branchEdgeAcceptance) console.error("branch-edges: " + label);
+  if (clipboardShortcutAcceptance)
+    console.error("clipboard-shortcuts: " + label);
 }
 previewStage("starting Chromium");
 const browser = await chromium.launch({
@@ -64,7 +67,172 @@ try {
       ? route.continue()
       : route.abort(),
   );
-  if (branchEdgeAcceptance) {
+  if (clipboardShortcutAcceptance) {
+    const { saved } = clipboardShortcutAcceptance;
+    const base = origin + "/api/v1/strategy";
+    const overview = new Set(
+      ["/dry-runs", "/dry-runs-stream"].flatMap((path) =>
+        [1, 20].map((limit) => base + path + "?after=&limit=" + limit),
+      ),
+    );
+    const reads = [];
+    const writes = [];
+    page.on("request", (request) => {
+      const url = request.url();
+      if (!url.startsWith(origin + "/api/")) return;
+      if (request.method() !== "GET") writes.push(request.method());
+      else if (url.startsWith(base + "/") && !overview.has(url))
+        reads.push(url);
+    });
+    await page.setViewportSize({ width: 1440, height: 1250 });
+    await page.goto(origin + "/workflows", { waitUntil: "domcontentloaded" });
+    const open = page.getByRole("button", {
+      name: saved.name + " v1",
+      exact: true,
+    });
+    await open.click();
+    const name = page.getByLabel("Workflow 이름", { exact: true });
+    await expect(name).toHaveValue(saved.name);
+    const canvas = page.getByRole("region", {
+      name: "Workflow 캔버스",
+      exact: true,
+    });
+    const node = (id) =>
+      canvas.locator('.react-flow__node[data-id="' + id + '"]');
+    const copy = page.getByRole("button", { name: "선택 복사", exact: true });
+    const paste = page.getByRole("button", { name: "붙여넣기", exact: true });
+    const undo = page.getByRole("button", { name: "실행 취소", exact: true });
+    const redo = page.getByRole("button", { name: "다시 실행", exact: true });
+    const exportButton = page.getByRole("button", {
+      name: "JSON 내보내기",
+      exact: true,
+    });
+    const json = page.getByLabel("Workflow JSON 가져오기 / 내보내기");
+    async function exportGraph() {
+      await exportButton.click();
+      return JSON.parse(await json.inputValue());
+    }
+    // Observe bubbling after the app's handlers, then suppress native clipboard
+    // actions in this window regardless of the test outcome. No contents accessed.
+    await name.evaluate((field) => {
+      window.addEventListener("keydown", (event) => {
+        const key = event.key.toLowerCase();
+        if ((!event.ctrlKey && !event.metaKey) || (key !== "c" && key !== "v"))
+          return;
+        if (event.target === field)
+          field.dataset.fixtureClipboardHandoff =
+            (field.dataset.fixtureClipboardHandoff ?? "") +
+            key +
+            ":" +
+            event.isTrusted +
+            ":" +
+            event.defaultPrevented +
+            ";";
+        event.preventDefault();
+      });
+    });
+    await expect(copy).toBeDisabled();
+    await expect(paste).toBeDisabled();
+    await expect(undo).toBeDisabled();
+    expect(await exportGraph()).toEqual(saved);
+    const dirty = { ...saved, name: "Unsaved clipboard shortcut fixture" };
+    await name.fill(dirty.name);
+    await node("hold").click();
+    await node("nested").click({ modifiers: ["Control"] });
+    await expect(page.getByText(/선택 2개$/)).toBeVisible();
+    await expect(copy).toBeEnabled();
+    await canvas.focus();
+    await expect(canvas).toBeFocused();
+    await page.keyboard.press("Control+c");
+    await expect(paste).toBeEnabled();
+    expect(await exportGraph()).toEqual(dirty);
+
+    // Pasting with an armed private selection while typing must not edit the graph.
+    await name.press("Control+v");
+    await name.press("Control+c");
+    await expect(name).toHaveAttribute(
+      "data-fixture-clipboard-handoff",
+      "v:true:false;c:true:false;",
+    );
+    expect(await exportGraph()).toEqual(dirty);
+    previewStage("copied local selection; field kept native chord handoff");
+
+    await canvas.focus();
+    await page.keyboard.press("Control+v");
+    await expect(canvas.locator(".react-flow__node")).toHaveCount(5);
+    const pasted = await exportGraph();
+    const duplicates = pasted.nodes.slice(dirty.nodes.length);
+    const source = dirty.nodes.filter((entry) =>
+      ["nested", "hold"].includes(entry.node_id),
+    );
+    expect(duplicates).toHaveLength(2);
+    const remap = new Map();
+    for (const [index, original] of source.entries()) {
+      const copyId = duplicates[index].node_id;
+      remap.set(original.node_id, copyId);
+      await expect(node(copyId)).toHaveClass(/\bselected\b/);
+    }
+    const originalEdge = dirty.edges.find(
+      (entry) => entry.target_node_id === "hold",
+    );
+    const copiedEdge = pasted.edges.at(-1);
+    expect(
+      new Set([
+        ...pasted.nodes.map((entry) => entry.node_id),
+        ...pasted.edges.map((entry) => entry.edge_id),
+      ]).size,
+    ).toBe(pasted.nodes.length + pasted.edges.length);
+    expect(pasted).toEqual({
+      ...dirty,
+      nodes: [
+        ...dirty.nodes,
+        ...source.map((entry) => ({
+          ...entry,
+          node_id: remap.get(entry.node_id),
+        })),
+      ],
+      edges: [
+        ...dirty.edges,
+        {
+          ...originalEdge,
+          edge_id: copiedEdge.edge_id,
+          source_node_id: remap.get("nested"),
+          target_node_id: remap.get("hold"),
+        },
+      ],
+      presentation: {
+        ...dirty.presentation,
+        ...Object.fromEntries(
+          source.map(({ node_id }) => {
+            const { x, y } = dirty.presentation[node_id];
+            return [remap.get(node_id), { x: x + 30, y: y + 30 }];
+          }),
+        ),
+      },
+    });
+    await undo.click();
+    expect(await exportGraph()).toEqual(dirty);
+    await redo.click();
+    expect(await exportGraph()).toEqual(pasted);
+    await undo.click();
+    await undo.click();
+    await expect(undo).toBeDisabled();
+    expect(await exportGraph()).toEqual(saved);
+    await open.click();
+    await expect(paste).toBeDisabled();
+    await expect(redo).toBeDisabled();
+    expect(await exportGraph()).toEqual(saved);
+    expect(reads).toEqual([base + "/workflows"]);
+    expect(writes).toEqual([]);
+    previewStage(
+      "verified exact graph, one paste history step, and editor load reset",
+    );
+    console.log(
+      JSON.stringify({
+        result: "Real browser workflow clipboard shortcuts remained local",
+      }),
+    );
+  } else if (branchEdgeAcceptance) {
     const { saved, runId, branchProof } = branchEdgeAcceptance;
     const base = origin + "/api/v1/strategy";
     const runPath = base + "/dry-runs/" + encodeURIComponent(runId);

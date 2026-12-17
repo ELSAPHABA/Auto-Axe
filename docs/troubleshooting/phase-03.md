@@ -707,3 +707,10 @@
 - Canvas branch edges had distinct color/line styling and port names, but no destination arrow or per-edge status text. The predecessor browser accepted the rendered edge and failed on the missing status text; this was not an OS-specific shutdown issue.
 - Retain the existing synthetic canvas edge projection, and gate it by accepted exact evaluation/definition identity. An evaluated UNKNOWN port is different from no evidence; a stopped run, semantic edit, or late response for a different graph must not supply its predecessor's labels. Switching the displayed graph and later switching back must not resurrect an unaccepted response.
 - Arrow/labels are display only, not Graph state, an audit, a condition tally or order permission. No API/authorization/runtime changes. See [Session 138](../../.ai-context/phases/phase-03/2026-12-17-138.md).
+
+
+## TS-03-139 — Keep canvas copy/paste shortcuts local to the editor
+
+- Toolbar copy/paste already existed, with fresh IDs, internal edges, graph limits and one Undo. On the exact predecessor, the same copy/paste keys on a canvas selection did not invoke these commands. Do not replace the shared graph helpers or use document/global keyboard interception to fill the gap.
+- Honor only an eligible, focused canvas key event and leave editable/interactive elements, native text selection, IME, modifier variants, repeats and other active gestures alone. Reuse the editor’s in-memory clipboard and load reset; there is no system clipboard access, cross-definition paste, automatic save, grant, or evaluation.
+- The retained graph validation and authority boundaries are unchanged. See [Session 139](../../.ai-context/phases/phase-03/2026-12-17-139.md).

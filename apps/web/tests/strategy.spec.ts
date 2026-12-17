@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import type {
   DraftRecord,
   EvaluationResult,
@@ -2535,4 +2535,252 @@ test("canvas branch directions and path text use only the matching last fixture 
   expect(exported).toEqual(graph);
   expect(detailReads).toBe(6);
   expect(writes).toEqual([]);
+});
+
+test("keyboard copy and paste is scoped to the focused local Workflow canvas", async ({
+  page,
+}) => {
+  const childConfig = {
+    workflow_id: "clipboard-child",
+    workflow_version: 3,
+    approval_hash: "a".repeat(64),
+  };
+  const graph: Graph = {
+    schema_version: 2,
+    workflow_id: "keyboard-parent",
+    workflow_version: 1,
+    name: "키보드 복사 대상",
+    mode: "DRY_RUN",
+    fixture_only: true,
+    priority: 50,
+    reset_policy: {
+      business_days: 1,
+      calendar_id: "XNYS",
+      calendar_version: "fixture-1",
+      timezone: "America/New_York",
+    },
+    nodes: [
+      {
+        node_id: "pinned",
+        node_type: "workflow_condition",
+        node_schema_version: 1,
+        config: childConfig,
+      },
+      {
+        node_id: "keep",
+        node_type: "latch",
+        node_schema_version: 1,
+        config: { hits: 2, expires_seconds: 60 },
+      },
+      {
+        node_id: "unselected",
+        node_type: "condition_result",
+        node_schema_version: 1,
+        config: {},
+      },
+    ],
+    edges: [
+      {
+        edge_id: "internal",
+        source_node_id: "pinned",
+        source_port: "result",
+        target_node_id: "keep",
+        target_port: "condition",
+      },
+      {
+        edge_id: "external",
+        source_node_id: "keep",
+        source_port: "result",
+        target_node_id: "unselected",
+        target_port: "condition",
+      },
+    ],
+    presentation: {
+      pinned: { x: 72, y: 127 },
+      keep: { x: 320, y: 210 },
+      unselected: { x: 580, y: 127 },
+    },
+  };
+  const catalog = "/api/v1/strategy/workflows";
+  const requests: string[] = [];
+  await page.setViewportSize({ width: 1440, height: 1100 });
+  await page.addInitScript(() => {
+    Object.defineProperty(window, "EventSource", { value: undefined });
+    // Native browser defaults cannot read or replace the host clipboard in this fixture.
+    document.addEventListener("copy", (event) => event.preventDefault());
+    document.addEventListener("paste", (event) => event.preventDefault());
+    Object.defineProperty(navigator, "clipboard", {
+      get() {
+        throw new Error("Workflow canvas must not access the system clipboard");
+      },
+    });
+  });
+  await page.route("**/api/v1/auth/session", (route) =>
+    route.fulfill({ status: 401, json: {} }),
+  );
+  await page.route("**/api/v1/strategy/**", (route) => {
+    const { pathname: path, search } = new URL(route.request().url());
+    const method = route.request().method();
+    // These monitor polls already run when the page mounts, before a canvas action.
+    if (
+      method === "GET" &&
+      path === "/api/v1/strategy/dry-runs" &&
+      ["?after=&limit=1", "?after=&limit=20"].includes(search)
+    )
+      return route.fulfill({
+        json: {
+          mode: "DRY_RUN",
+          active_definitions: 0,
+          active_runs: 0,
+          data: [],
+          next_cursor: null,
+        },
+      });
+    requests.push(method + " " + path + search);
+    return method === "GET" && path === catalog
+      ? route.fulfill({
+          json: {
+            data: [{ data: graph, approval_hash: "b".repeat(64) }],
+            next_cursor: null,
+          },
+        })
+      : route.fulfill({ status: 404, json: {} });
+  });
+  await page.goto("/workflows");
+  const open = page.getByRole("button", {
+    name: graph.name + " v1",
+    exact: true,
+  });
+  await open.click();
+  const node = (id: string) =>
+    page.locator('.react-flow__node[data-id="' + id + '"]');
+  const paste = page.getByRole("button", { name: "붙여넣기", exact: true });
+  const undo = page.getByRole("button", { name: "실행 취소", exact: true });
+  const all = page.locator(".react-flow__node");
+  const canvas = page.getByRole("region", { name: "Workflow 캔버스" });
+  const shortcut = (
+    target: Locator,
+    key: string,
+    options: Pick<
+      KeyboardEventInit,
+      "ctrlKey" | "metaKey" | "altKey" | "shiftKey" | "repeat" | "isComposing"
+    > = {},
+  ) =>
+    target.evaluate(
+      (el, init) => el.dispatchEvent(new KeyboardEvent("keydown", init)),
+      { key, ctrlKey: true, bubbles: true, cancelable: true, ...options },
+    );
+  await expect(all).toHaveCount(3);
+  await expect(paste).toBeDisabled();
+  await node("pinned").click();
+  await node("keep").click({ modifiers: ["Control"] });
+  await expect(page.getByText(/선택 2개/)).toBeVisible();
+  await node("keep").focus();
+  await shortcut(node("keep"), "c");
+  await expect(paste).toBeEnabled();
+  await expect(undo).toBeDisabled();
+
+  const name = page.getByLabel("Workflow 이름");
+  await name.focus();
+  expect(await shortcut(name, "v")).toBe(true);
+  await expect(name).toHaveValue(graph.name);
+  await expect(all).toHaveCount(3);
+  await page.getByRole("button", { name: "서버 초안 조회" }).focus();
+  await page.keyboard.press("Tab");
+  await expect(canvas).toBeFocused();
+  await expect(canvas.getByText(/Ctrl\/Cmd\+C 복사/)).toBeVisible();
+  await expect(canvas).toHaveAttribute(
+    "aria-keyshortcuts",
+    /Control\+C Meta\+C/,
+  );
+  await page.keyboard.press("Tab");
+  await expect(canvas).not.toBeFocused();
+  await canvas.focus();
+  for (const ignored of [
+    { repeat: true },
+    { isComposing: true },
+    { shiftKey: true },
+    { altKey: true },
+    { metaKey: true },
+    { ctrlKey: false },
+  ])
+    expect(await shortcut(canvas, "v", ignored)).toBe(true);
+  await expect(all).toHaveCount(3);
+  await canvas.evaluate((target) => {
+    const range = target.ownerDocument.createRange();
+    range.selectNodeContents(target.querySelector(".workflow-path-legend")!);
+    const selection = target.ownerDocument.getSelection();
+    selection?.removeAllRanges();
+    selection?.addRange(range);
+  });
+  expect(await shortcut(canvas, "c")).toBe(true);
+  expect(await shortcut(canvas, "v")).toBe(true);
+  expect(
+    await canvas.evaluate((target) => {
+      const selection = target.ownerDocument.getSelection();
+      const nativeTextStillSelected = selection?.isCollapsed === false;
+      selection?.removeAllRanges();
+      return nativeTextStillSelected;
+    }),
+  ).toBe(true);
+  await page.keyboard.press("Control+c");
+  await page.keyboard.press("Control+v");
+  await expect(all).toHaveCount(5);
+
+  async function exported(): Promise<Graph> {
+    await page
+      .getByRole("button", { name: "JSON 내보내기", exact: true })
+      .click();
+    return JSON.parse(
+      await page.getByLabel("Workflow JSON 가져오기 / 내보내기").inputValue(),
+    ) as Graph;
+  }
+  const after = await exported();
+  const nested = after.nodes[3]!;
+  const held = after.nodes[4]!;
+  expect(after.nodes.slice(0, 3)).toEqual(graph.nodes);
+  expect(after.nodes.slice(3)).toEqual([
+    { ...graph.nodes[0], node_id: nested.node_id },
+    { ...graph.nodes[1], node_id: held.node_id },
+  ]);
+  const link = after.edges[2]!;
+  expect(
+    new Set([
+      ...after.nodes.map((n) => n.node_id),
+      ...after.edges.map((e) => e.edge_id),
+    ]).size,
+  ).toBe(8);
+  expect(after.edges).toEqual([
+    ...graph.edges,
+    {
+      ...graph.edges[0],
+      edge_id: link.edge_id,
+      source_node_id: nested.node_id,
+      target_node_id: held.node_id,
+    },
+  ]);
+  expect(after.presentation).toEqual({
+    ...graph.presentation,
+    [nested.node_id]: { x: 102, y: 157 },
+    [held.node_id]: { x: 350, y: 240 },
+  });
+  await undo.click();
+  await expect(undo).toBeDisabled();
+  await expect(all).toHaveCount(3);
+  expect(await exported()).toEqual(graph);
+  await canvas.focus();
+  await page.keyboard.press("Meta+v");
+  await expect(all).toHaveCount(5);
+  await undo.click();
+  await expect(all).toHaveCount(3);
+
+  // Reopening the same stored definition starts a new local clipboard scope.
+  await open.click();
+  await expect(paste).toBeDisabled();
+  await canvas.focus();
+  expect(await shortcut(canvas, "v", { metaKey: true, ctrlKey: false })).toBe(
+    true,
+  );
+  await expect(all).toHaveCount(3);
+  expect(requests).toEqual(["GET " + catalog]);
 });

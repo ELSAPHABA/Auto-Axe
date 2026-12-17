@@ -69,6 +69,7 @@ import {
   type WorkflowReference,
 } from "./strategy-workflow-ref-badge";
 import { SavedWorkflowInsert } from "./strategy-saved-insert";
+import { canvasClipboardAction } from "./strategy-canvas-shortcuts";
 import {
   canDropNodeDrag,
   startNodeDrag,
@@ -1309,11 +1310,22 @@ export function WorkflowsPage() {
     const next = alignSelection(draft, selectedIds, axis);
     if (next !== draft) edit(next);
   }
+  function clipboardLocked() {
+    return (
+      busy ||
+      dragBefore.current !== null ||
+      drag.current?.context === dragContext
+    );
+  }
   function copyNodes() {
-    if (selectedIds.length) setClipboard(captureSelection(draft, selectedIds));
+    if (clipboardLocked() || !selectedIds.length) return false;
+    const selection = captureSelection(draft, selectedIds);
+    if (!selection.nodes.length) return false;
+    setClipboard(selection);
+    return true;
   }
   function pasteNodes() {
-    if (!clipboard) return;
+    if (clipboardLocked() || !clipboard?.nodes.length) return false;
     try {
       const next = pasteSelection(draft, clipboard, newId);
       edit(next.graph);
@@ -1327,6 +1339,7 @@ export function WorkflowsPage() {
     } catch (e) {
       setError(message(e));
     }
+    return true;
   }
   function onNodesChange(changes: NodeChange<CanvasNode>[]) {
     const removed = changes.filter((c) => c.type === "remove").map((c) => c.id);
@@ -1912,10 +1925,13 @@ export function WorkflowsPage() {
           >
             위쪽 정렬
           </button>
-          <button disabled={!selectedIds.length} onClick={copyNodes}>
+          <button disabled={busy || !selectedIds.length} onClick={copyNodes}>
             선택 복사
           </button>
-          <button disabled={!clipboard?.nodes.length} onClick={pasteNodes}>
+          <button
+            disabled={busy || !clipboard?.nodes.length}
+            onClick={pasteNodes}
+          >
             붙여넣기
           </button>
           <label>
@@ -2020,6 +2036,15 @@ export function WorkflowsPage() {
         <div className="workflow-editor">
           <div
             className="workflow-canvas"
+            role="region"
+            aria-label="Workflow 캔버스"
+            aria-keyshortcuts="Control+C Meta+C Control+V Meta+V"
+            tabIndex={0}
+            onKeyDown={(event) => {
+              const action = canvasClipboardAction(event);
+              if (action && (action === "copy" ? copyNodes() : pasteNodes()))
+                event.preventDefault();
+            }}
             onDragOver={(e) => {
               if (
                 !flow ||
@@ -2049,6 +2074,9 @@ export function WorkflowsPage() {
               {canvasResult
                 ? "마지막 합성 평가 · 녹색: 평가 경로 · 점선: 미선택 · 회색: 미평가"
                 : "미평가 · 고정 정의와 일치하는 평가만 표시"}
+              {
+                " · 캔버스에서 Ctrl/Cmd+C 복사 · Ctrl/Cmd+V 붙여넣기 (편집기 내부)"
+              }
             </small>
             <ReactFlow<CanvasNode>
               nodes={flowNodes}

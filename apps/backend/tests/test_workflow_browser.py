@@ -258,6 +258,7 @@ def child_browser_progress(enabled):
                     "child-card: ",
                     "child-name: ",
                     "branch-edges: ",
+                    "clipboard-shortcuts: ",
                 )
             )
         ]
@@ -277,6 +278,7 @@ def run_local_workflow_browser(
     child_card=False,
     child_name=False,
     branch_edges=False,
+    clipboard_shortcuts=False,
 ):
     root = Path(__file__).resolve().parents[3]
     web = root / "apps/web"
@@ -373,13 +375,14 @@ def run_local_workflow_browser(
             "nodes": [nested, node("out", "condition_result")],
             "edges": [edge("nested", "out")],
         }
-        if alignment:
-            raw["nodes"].append(node("unselected", "latch", hits=1, expires_seconds=60))
-            raw["edges"] = [edge("nested", "unselected"), edge("unselected", "out")]
+        if alignment or clipboard_shortcuts:
+            latch_id = "unselected" if alignment else "hold"
+            raw["nodes"].append(node(latch_id, "latch", hits=1, expires_seconds=60))
+            raw["edges"] = [edge("nested", latch_id), edge(latch_id, "out")]
             raw["presentation"] = {
                 "nested": {"x": 249, "y": 217},
                 "out": {"x": 503, "y": 329},
-                "unselected": {"x": 42, "y": 73},
+                latch_id: {"x": 42, "y": 73},
             }
         if branch_edges:
             # Reuse the existing ordered CASE fixture: zero Intent nodes, no provider.
@@ -548,7 +551,9 @@ def run_local_workflow_browser(
             assert len(before["workflow.evaluations"]) == 1
         assert not before["workflow.intents"] and not before["ops.jobs"]
         acceptance = (
-            "branchEdgeAcceptance"
+            "clipboardShortcutAcceptance"
+            if clipboard_shortcuts
+            else "branchEdgeAcceptance"
             if branch_edges
             else "childNameAcceptance"
             if child_name
@@ -571,7 +576,12 @@ def run_local_workflow_browser(
         with (
             fixture_https(monkeypatch, tmp_path, web / "dist") as (origin, spki),
             child_browser_progress(
-                child_preview or child_drag or child_card or child_name or branch_edges
+                child_preview
+                or child_drag
+                or child_card
+                or child_name
+                or branch_edges
+                or clipboard_shortcuts
             ),
         ):
             result = subprocess.run(
@@ -654,6 +664,15 @@ def run_local_workflow_browser(
                 )
         assert state() == before
     return data, graph, registered, child
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(
+    os.getenv("AUTOAXE_PHASE3_BROWSER") != "1", reason="explicit local browser opt-in"
+)
+def test_real_workflow_clipboard_shortcuts_remain_local_over_https(monkeypatch, tmp_path):
+    data, _, _, _ = run_local_workflow_browser(monkeypatch, tmp_path, clipboard_shortcuts=True)
+    assert data == {"result": "Real browser workflow clipboard shortcuts remained local"}
 
 
 @pytest.mark.integration
