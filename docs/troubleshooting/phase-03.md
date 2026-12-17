@@ -845,3 +845,9 @@
 
 - When a fresh valid queued Refresh completion carries TRUE independent Stop before its deadline, the processing receipt and evaluation commit but the Refresh cancels and no intent is created. A later already queued item is canceled without evaluation.
 - Do not infer an action from the head receipt alone. Compare the durable Stop audit, generation outcome and intent ledger. The exact clear-Stop control and idempotent retries are separate proof. See [Session 162](../../.ai-context/phases/phase-03/2026-12-17-162.md).
+
+## TS-03-163 — An old Refresh receipt is not evidence that a newer generation completed
+
+- On the ordinary synthetic Inbox path, an exact completed event is idempotent by run, event ID and acknowledged canonical body. The returned old receipt does not advance the run, consume a newer pending/queued completion, or create another intent.
+- A new event addressed to an already-staged older generation conflicts at the immutable Refresh snapshot; an already committed event ID with a different generation conflicts earlier at Inbox event idempotency. Neither says that the current generation failed. Check generation, activation, receipt ordinal, and original hashes before interpreting an HTTP success or conflict.
+- The rejected new ID remains available to the legitimate generation, which queues and commits once. This is a real serialized PG fixture, not a proof of simultaneous independent connections racing the command, crash recovery across two activations, or real external orders. See [Session 163](../../.ai-context/phases/phase-03/2026-12-17-163.md).

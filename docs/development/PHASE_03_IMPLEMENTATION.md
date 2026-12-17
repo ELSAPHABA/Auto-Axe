@@ -301,3 +301,7 @@ Authenticated ordinary synthetic PG17 evaluates a pinned nested v1 business latc
 ### Session 162 — P3.6/P3.8: independent Stop wins inside a valid queued completion
 
 Two equivalent fixture runs on real disposable PG17 differ only in the independent Halt input at the same valid, fresh Refresh completion cut. Stop TRUE commits the head evaluation/receipt, cancels the generation and queued suffix, and writes no new DRY_RUN Intent; the clear control writes one local Intent, no external order. Exact duplicates are stable. Existing FIFO/absolute cases retained. See [Session 162](../../.ai-context/phases/phase-03/2026-12-17-162.md).
+
+### Session 163 — P3.4/P3.6: fence an old queued Refresh from renewed activation
+
+A single pinned fixture DRY_RUN uses the real owner Inbox and PG17 worker for two root activations in one reset epoch. An exact old completion returns its original receipt even with the newer one queued; a fresh event addressed to the old immutable snapshot and an existing old event ID carried under the new generation get distinct conflicts. The same fresh event succeeds under the correct generation and yields a second, distinct local-only intent. No runtime/API/authority change or concurrent crash/restart claim. See [Session 163](../../.ai-context/phases/phase-03/2026-12-17-163.md).

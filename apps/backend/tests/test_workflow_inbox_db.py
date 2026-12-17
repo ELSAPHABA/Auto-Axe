@@ -406,9 +406,253 @@ def assert_queued_refresh_interrupt_precedence(owner, app, dry):
     }
 
 
+def assert_inbox_activation_generation_fence(owner, app, dry):
+    graph = activation_graph().model_copy(update={"workflow_id": "inbox-generation-fence"})
+    saved = owner.put(
+        ROOT + "/workflows/" + graph.workflow_id,
+        json={"expected_version": 0, "definition": graph.model_dump(mode="json")},
+    )
+    assert saved.status_code == 200 and saved.json()["approval_hash"] == graph.approval_hash()
+    run_id = "inbox-activation-generations"
+    url = ROOT + "/dry-runs/" + run_id
+    start = owner.post(
+        ROOT + "/dry-runs",
+        json={
+            "run_id": run_id,
+            "workflow_id": graph.workflow_id,
+            "workflow_version": 1,
+            "approval_hash": graph.approval_hash(),
+        },
+    )
+    assert start.status_code == 200 and start.json()["evaluation_seq"] == 0
+
+    def durable():
+        tables = (
+            "runs",
+            "event_inbox",
+            "refresh_generations",
+            "refresh_snapshots",
+            "evaluations",
+            "intents",
+            "observation_refs",
+            "stop_audit",
+            "clock_schedules",
+        )
+        with psycopg.connect(dry) as c:
+            return {
+                table: [
+                    row[0]
+                    for row in c.execute(
+                        sql.SQL(
+                            "SELECT to_jsonb(rec) FROM {} rec WHERE run_id=%s "
+                            "ORDER BY to_jsonb(rec)"
+                        ).format(sql.Identifier("workflow", table)),
+                        (run_id,),
+                    ).fetchall()
+                ]
+                for table in tables
+            }
+
+    def endpoint(generation):
+        return url + "/inbox-refresh/" + generation
+
+    inputs, queued = [], []
+
+    def queue(raw, generation=None):
+        acknowledged = raw
+        if generation is None:
+            r = owner.post(url + "/inbox", json=raw)
+        else:
+            ack = {"generation": generation, "status": "completed"}
+            r = owner.post(endpoint(generation), json={"status": ack["status"], "event": raw})
+            acknowledged = {**raw, "refresh": ack}
+        assert r.status_code == 200, r.json()
+        q = r.json()
+        assert (q["ordinal"], q["status"], q["evaluation_seq"]) == (len(inputs) + 1, "queued", None)
+        inputs.append(acknowledged)
+        queued.append(q)
+
+    def take(seq):
+        assert run_once(app, dry, "generation-fence-worker") == "committed"
+        raw = inputs[seq - 1]
+        response = owner.get(url + "/inbox/" + raw["event_id"])
+        assert response.status_code == 200, response.json()
+        receipt = response.json()
+        assert receipt == {
+            **queued[seq - 1],
+            "status": "committed",
+            "evaluation_seq": seq,
+            "finished_at": receipt["finished_at"],
+        }
+        assert receipt["finished_at"] is not None
+        with psycopg.connect(dry) as c:
+            record = c.execute(
+                "SELECT event_id,input_hash,input,result FROM workflow.evaluations "
+                "WHERE run_id=%s AND evaluation_seq=%s",
+                (run_id, seq),
+            ).fetchone()
+        assert record is not None
+        assert record[:3] == (raw["event_id"], canonical_sha256(raw), raw)
+        result = record[3]
+        assert result["source_quality_ok"] is True
+        assert result["nodes"]["stop"]["effective"] == "FALSE"
+        state = result["state"]
+        assert state["reset_epoch"] == 0 and state["evaluation_seq"] == seq and not state["stopped"]
+        return result, receipt
+
+    queue(event(0).model_dump(mode="json"))
+    first, _ = take(1)
+    [req1] = first["refresh_requests"]
+    g1 = req1["generation"]
+    a1 = req1["activation_id"]
+    assert a1 and req1["action_ordinal"] == 0
+    assert first["state"]["pending"]["intent"] == req1
+
+    e1 = event(1).model_dump(mode="json")
+    body1 = {"status": "completed", "event": e1}
+    queue(e1, g1)
+    complete1, receipt1 = take(2)
+    [intent1] = complete1["new_intents"]
+    assert (intent1["activation_id"], intent1["refresh_generation"]) == (a1, g1)
+    assert not complete1["state"]["pending"]
+
+    queue(event(2, signal="0").model_dump(mode="json"))
+    low, _ = take(3)
+    assert low["nodes"]["c"]["effective"] == "FALSE"
+    assert low["state"]["action_activations"]["intent"]["armed"]
+    assert low["state"]["action_activations"]["intent"]["activation_id"] == a1
+    assert not low["refresh_requests"] and not low["new_intents"]
+
+    queue(event(3).model_dump(mode="json"))
+    high, _ = take(4)
+    assert high["nodes"]["c"]["effective"] == "TRUE"
+    [req2] = high["refresh_requests"]
+    g2 = req2["generation"]
+    a2 = req2["activation_id"]
+    assert g1 != g2 and a2 and a1 != a2 and req2["action_ordinal"] == 0
+    assert high["state"]["pending"]["intent"] == req2
+    assert high["state"]["emitted"] == [intent1] and not high["new_intents"]
+
+    future = event(4)
+    assert future.evaluation_at == NOW + timedelta(seconds=4)
+    assert all(
+        future.evaluation_at < datetime.fromisoformat(r["deadline_at"]) for r in (req1, req2)
+    )
+    assert all(
+        o.source_event_at == o.available_at == future.evaluation_at for o in future.observations
+    )
+    e4 = future.model_dump(mode="json")
+    body2 = {"status": "completed", "event": e4}
+    pending = durable()
+    old_g1 = owner.post(endpoint(g1), json=body2)
+    assert old_g1.status_code == 409
+    assert old_g1.json()["error"]["reason"] == "refresh snapshot idempotency mismatch"
+    assert durable() == pending
+
+    # The identical new event is admissible for its own generation, at the
+    # next unspent FIFO ordinal. Old receipts do not alter this queued work.
+    queue(e4, g2)
+    staged = durable()
+    assert {t for t in staged if staged[t] != pending[t]} == {"event_inbox", "refresh_snapshots"}
+    assert {r["ordinal"] for r in staged["event_inbox"]} == {1, 2, 3, 4, 5}
+    snapshots = {r["generation"]: r for r in staged["refresh_snapshots"]}
+    assert set(snapshots) == {g1, g2}
+    assert pending["refresh_snapshots"] == [snapshots[g1]]
+    for gen, raw in ((g1, inputs[1]), (g2, inputs[4])):
+        assert snapshots[gen]["event_id"] == raw["event_id"]
+        assert snapshots[gen]["input"] == raw and snapshots[gen]["input_hash"] == canonical_sha256(
+            raw
+        )
+    job = next(r for r in staged["event_inbox"] if r["ordinal"] == 5)
+    assert job["status"] == "queued" and job["evaluation_seq"] is None
+    assert (
+        job["input"] == snapshots[g2]["input"] and job["input_hash"] == snapshots[g2]["input_hash"]
+    )
+
+    retry1 = owner.post(endpoint(g1), json=body1)
+    assert retry1.status_code == 200 and retry1.json() == receipt1
+    assert durable() == staged
+    wrong_id = owner.post(endpoint(g2), json=body1)
+    assert wrong_id.status_code == 409
+    assert wrong_id.json()["error"]["reason"] == "inbox event idempotency mismatch"
+    assert durable() == staged
+
+    complete2, receipt2 = take(5)
+    [intent2] = complete2["new_intents"]
+    assert (intent2["activation_id"], intent2["refresh_generation"]) == (a2, g2)
+    assert intent1["intent_id"] != intent2["intent_id"]
+    assert complete2["state"]["emitted"] == [intent1, intent2]
+    assert not complete2["state"]["pending"] and not complete2["refresh_requests"]
+    final = durable()
+    assert final["runs"][0]["definition"]["graph"] == graph.model_dump(mode="json")
+    assert final["runs"][0]["state"] == complete2["state"]
+    assert final["refresh_snapshots"] == staged["refresh_snapshots"]
+    assert final["stop_audit"] == final["clock_schedules"] == []
+    records = {r["evaluation_seq"]: r for r in final["evaluations"]}
+    assert set(records) == {1, 2, 3, 4, 5}
+    assert all(records[r["evaluation_seq"]] == r for r in pending["evaluations"])
+    inbox_rows = {r["ordinal"]: r for r in final["event_inbox"]}
+    assert set(inbox_rows) == {1, 2, 3, 4, 5}
+    assert all(inbox_rows[r["ordinal"]] == r for r in pending["event_inbox"])
+    for seq, raw in enumerate(inputs, 1):
+        assert inbox_rows[seq]["event_id"] == records[seq]["event_id"] == raw["event_id"]
+        assert inbox_rows[seq]["input"] == records[seq]["input"] == raw
+        assert inbox_rows[seq]["input_hash"] == records[seq]["input_hash"] == canonical_sha256(raw)
+        assert (inbox_rows[seq]["status"], inbox_rows[seq]["evaluation_seq"]) == ("committed", seq)
+    prior_generations = {r["generation"]: r for r in staged["refresh_generations"]}
+    assert {r["generation"]: r for r in final["refresh_generations"]} == {
+        g1: prior_generations[g1],
+        g2: {
+            **prior_generations[g2],
+            "status": "completed",
+            "finished_seq": 5,
+            "reason": "dry_run_intent",
+        },
+    }
+    assert (
+        prior_generations[g1]["status"] == "completed"
+        and prior_generations[g1]["finished_seq"] == 2
+    )
+    assert prior_generations[g2]["status"] == "pending"
+    intent_rows = {r["evaluation_seq"]: r for r in final["intents"]}
+    assert set(intent_rows) == {2, 5}
+    for seq, intent in ((2, intent1), (5, intent2)):
+        assert intent["mode"] == "DRY_RUN" and intent["external_order_allowed"] is False
+        assert intent["action_ordinal"] == intent["reset_epoch"] == 0
+        identity = canonical_sha256(
+            [
+                "DRY_RUN",
+                None,
+                graph.workflow_id,
+                graph.workflow_version,
+                run_id,
+                0,
+                intent["activation_id"],
+                "intent",
+                0,
+            ]
+        )
+        stored = intent_rows[seq]
+        assert stored["intent_id"] == intent["intent_id"] == identity
+        assert (stored["activation_id"], stored["action_ordinal"]) == (intent["activation_id"], 0)
+        assert stored["payload"] == intent and stored["payload_hash"] == canonical_sha256(intent)
+    assert intent_rows[2] == pending["intents"][0]
+    for gen, body, receipt_ in ((g1, body1, receipt1), (g2, body2, receipt2)):
+        replay = owner.post(endpoint(gen), json=body)
+        assert replay.status_code == 200 and replay.json() == receipt_
+    assert run_once(app, dry, "generation-fence-idle") == "idle"
+    assert durable() == final
+
+
 @pytest.mark.integration
 @pytest.mark.parametrize(
-    "scenario", ["fifo_recovery", "absolute_expiry_completion", "refresh_interrupt_precedence"]
+    "scenario",
+    [
+        "fifo_recovery",
+        "absolute_expiry_completion",
+        "refresh_interrupt_precedence",
+        "activation_generation_fence",
+    ],
 )
 def test_inbox_fifo_recovery_and_refresh(monkeypatch, scenario):
     monkeypatch.setenv("AUTOAXE_DISPOSABLE_DB", "true")
@@ -458,6 +702,9 @@ def test_inbox_fifo_recovery_and_refresh(monkeypatch, scenario):
                 return
             if scenario == "refresh_interrupt_precedence":
                 assert_queued_refresh_interrupt_precedence(owner, app, dry)
+                return
+            if scenario == "activation_generation_fence":
+                assert_inbox_activation_generation_fence(owner, app, dry)
                 return
             graph = Graph.model_validate(graph_data())
             assert (
