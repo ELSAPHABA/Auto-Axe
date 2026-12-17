@@ -911,3 +911,8 @@
 
 - Ordinary Branch output-path highlighting identifies the route, not a confirmed true input. An invoked child can return UNKNOWN when the input is missing; if the parent has an explicit UNKNOWN route, that route is evaluated and the FALSE/TRUE peers are skipped. A terminal TRUE on the selected path is only a routing token. Bare Branch does not encode a Switch-style selected port.
 - Check the exact approved child version and the current accepted frame before comparing an earlier FALSE in evaluation history. The ordinary browser shows the parent and does not provide standalone nested per-node historical proof; for this fixture the child result was separately rederived from the exact persisted event and pre-state. [Session 176](../../.ai-context/phases/phase-03/2026-12-18-176.md).
+
+## TS-03-177 — Healthy source status can coexist with a child UNKNOWN
+
+- In committed Mixed history, a `ready` frame and verified historical inputs do not mean every predicate is determinate. A valid first crossing observation can lack a previous value. Open the exact historical frame and expand the pinned child's path to distinguish `UNKNOWN / UNKNOWN` from `FALSE / FALSE`. A fulfillment count alone cannot distinguish the two.
+- The audit view is read-only and the path's evaluated status is not evidence of a true condition. Distinguish a per-event revision from the series generation while reconciling Market provenance. The historical reader checks the exact captured source originals separately from what the browser displays. [Session 177](../../.ai-context/phases/phase-03/2026-12-18-177.md).

@@ -15,6 +15,7 @@ const {
   mixedRun,
   archivedMixed,
   mixedDirectAuditCounts,
+  mixedReadyChildAcceptance,
   archivedGroup,
   archivedIngress,
   statefulEditor,
@@ -51,6 +52,7 @@ function previewStage(label) {
   if (childNameAcceptance) console.error("child-name: " + label);
   if (branchEdgeAcceptance) console.error("branch-edges: " + label);
   if (nestedBranchAcceptance) console.error("nested-branch: " + label);
+  if (mixedReadyChildAcceptance) console.error("mixed-ready-child: " + label);
   if (retainedLatchAcceptance) console.error("retained-latch: " + label);
   if (activeOverviewAcceptance) console.error("active-overview: " + label);
   if (manualEvaluationReplyAcceptance)
@@ -4810,6 +4812,208 @@ try {
       await page.getByText(/STOPPED/).waitFor();
       console.log("Session95 stateful editor HTTPS/PG roundtrip passed");
     }
+  } else if (mixedReadyChildAcceptance) {
+    const { parent, child, proofs } = mixedReadyChildAcceptance;
+    const [, latest] = proofs;
+    const base = origin + "/api/v1/strategy";
+    const run = base + "/dry-runs/" + encodeURIComponent(latest.run_id);
+    const detail = run + "/detail";
+    const history = run + "/mixed-sequence";
+    const listUrl = history + "?limit=10";
+    const writes = [];
+    const reads = [];
+    const background = new Set([
+      base + "/dry-runs",
+      base + "/dry-runs-stream",
+      run + "/stream",
+      run + "/live-view",
+    ]);
+    page.on("request", (r) => {
+      const url = r.url();
+      if (!url.startsWith(origin + "/api/")) return;
+      if (r.method() !== "GET") writes.push(r.method());
+      else if (url.startsWith(base + "/") && !background.has(url.split("?")[0]))
+        reads.push(url);
+    });
+    const exact = (url) =>
+      page.waitForResponse(
+        (r) => r.url() === url && r.request().method() === "GET",
+      );
+    const monitor = page.getByRole("region", {
+      name: "확정 혼합 조건 모니터링",
+      exact: true,
+    });
+    const top = (id) =>
+      monitor
+        .locator(".strategy-metrics")
+        .getByText(id, { exact: true })
+        .first()
+        .locator("..");
+    function checked(response) {
+      expect(response.status()).toBe(200);
+      expect(response.headers()["cache-control"]).toBe("no-store");
+    }
+    async function read(url, button) {
+      const [response] = await Promise.all([
+        exact(url),
+        monitor.getByRole("button", { name: button, exact: true }).click(),
+      ]);
+      checked(response);
+      return response.json();
+    }
+
+    await page.setViewportSize({ width: 1440, height: 1200 });
+    await page.goto(origin + "/workflows", { waitUntil: "domcontentloaded" });
+    const [selectedRun] = await Promise.all([
+      exact(detail),
+      page
+        .getByRole("button", {
+          name: parent.data.name + " v1 · " + latest.run_id,
+          exact: true,
+        })
+        .click(),
+    ]);
+    checked(selectedRun);
+    const runData = await selectedRun.json();
+    expect(runData.definition).toEqual(parent);
+    expect(runData.state).toMatchObject({
+      run_id: latest.run_id,
+      evaluation_seq: 0,
+      stopped: false,
+    });
+    expect(runData.latest).toBeNull();
+    expect(runData.committed_enrolled).toBe(true);
+    await expect(
+      monitor.getByText(
+        "등록 상태 manual · 혼합 평가 #2 · ready · Checkpoint #0",
+        { exact: true },
+      ),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "평가", exact: true }),
+    ).toHaveCount(0);
+    expect(reads).toEqual([base + "/workflows", detail]);
+    previewStage("exact run pin and separate manual Mixed lane accepted");
+
+    const listed = await read(listUrl, "혼합 평가 목록 조회");
+    expect(listed).toEqual({
+      run_id: latest.run_id,
+      workflow_id: parent.data.workflow_id,
+      workflow_version: 1,
+      approval_hash: parent.approval_hash,
+      data: [...proofs]
+        .reverse()
+        .map(({ ordinal, request_id, frame_hash, reason, as_of }) => ({
+          ordinal,
+          request_id,
+          frame_hash,
+          reason,
+          as_of,
+        })),
+      next_cursor: null,
+    });
+    const selector = monitor.getByLabel("과거 혼합 평가", { exact: true });
+    const pathAudit = monitor.getByRole("region", {
+      name: "과거 평가 경로 감사",
+      exact: true,
+    });
+    await expect(selector).toHaveValue("");
+    const expectedReads = [base + "/workflows", detail, listUrl];
+    for (const [index, proof] of proofs.entries()) {
+      const truth = index === 0 ? "UNKNOWN" : "FALSE";
+      await selector.selectOption(String(proof.ordinal));
+      expect(reads).toEqual(expectedReads);
+      await expect(pathAudit).toHaveCount(0);
+      const url =
+        history +
+        "/" +
+        encodeURIComponent(proof.request_id) +
+        "?condition_counts=true";
+      const actual = await read(url, "원본 검증 및 상세 조건 조회");
+      expectedReads.push(url);
+      expect(actual).toEqual(proof);
+      expect(actual).toMatchObject({
+        ordinal: index + 1,
+        reason: "ready",
+        source_quality_ok: true,
+        execution_allowed: false,
+      });
+      expect(actual.action_decisions).toBeUndefined();
+      expect(actual.paths).toHaveLength(2);
+      const [root, invocation] = actual.paths;
+      expect(root).toMatchObject({
+        path: [],
+        workflow_version: 1,
+        approval_hash: parent.approval_hash,
+      });
+      expect(invocation).toMatchObject({
+        path: ["nested"],
+        workflow_id: child.workflow_id,
+        workflow_version: 1,
+        approval_hash: child.approval_hash,
+      });
+      expect(invocation.nodes["cross-source"]).toMatchObject({
+        raw: truth,
+        effective: truth,
+        reason: "evaluated",
+        value: null,
+      });
+      expect(invocation.nodes["child-out"]).toMatchObject({
+        raw: truth,
+        effective: truth,
+        value: null,
+      });
+      expect(actual.nodes.nested).toMatchObject({
+        raw: truth,
+        effective: truth,
+        reason: "child:condition_result",
+        value: null,
+      });
+      expect(actual.nodes.group.effective).toBe("TRUE");
+      await expect(
+        monitor.getByText("선택한 평가 #" + proof.ordinal + " · ready", {
+          exact: false,
+        }),
+      ).toBeVisible();
+      await expect(
+        monitor.getByText("과거 평가 원본 재생 · 당시 입력 품질 확인", {
+          exact: true,
+        }),
+      ).toBeVisible();
+      await expect(top("nested").locator("strong")).toHaveText(
+        truth + " / " + truth,
+      );
+      await expect(top("group").locator("strong")).toHaveText("TRUE / TRUE");
+      const summary = pathAudit.getByText(
+        "nested · " + child.workflow_id + " v1",
+        { exact: true },
+      );
+      await summary.click();
+      const path = summary.locator("..");
+      await expect(
+        path.getByText(
+          "리셋 주기 " + invocation.reset_epoch + " · " + child.approval_hash,
+          {
+            exact: true,
+          },
+        ),
+      ).toBeVisible();
+      for (const id of ["cross-source", "child-out"])
+        await expect(
+          path.getByText(id, { exact: true }).locator("..").locator("strong"),
+        ).toHaveText(truth + " / " + truth);
+      previewStage(
+        "exact healthy history and direct child truth accepted: " + truth,
+      );
+    }
+    expect(reads).toEqual(expectedReads);
+    expect(writes).toEqual([]);
+    console.log(
+      JSON.stringify({
+        result:
+          "Real committed Mixed history distinguishes healthy child UNKNOWN and FALSE",
+      }),
+    );
   } else if (archivedMixed || archivedGroup || archivedIngress) {
     const originals = archivedMixed ?? archivedGroup ?? archivedIngress;
     const latest = originals.at(-1);
@@ -5483,7 +5687,8 @@ try {
     workflowImportAcceptance ||
     workflowCycleRepairAcceptance ||
     workflowDraftConflictAcceptance ||
-    nestedBranchAcceptance
+    nestedBranchAcceptance ||
+    mixedReadyChildAcceptance
   )
     previewStage(
       "assertion or operation failed before browser cleanup: " +
@@ -5496,7 +5701,8 @@ try {
     workflowImportAcceptance ||
     workflowCycleRepairAcceptance ||
     workflowDraftConflictAcceptance ||
-    nestedBranchAcceptance
+    nestedBranchAcceptance ||
+    mixedReadyChildAcceptance
   )
     previewStage("closing native browser");
   await browser.close();
@@ -5504,7 +5710,8 @@ try {
     workflowImportAcceptance ||
     workflowCycleRepairAcceptance ||
     workflowDraftConflictAcceptance ||
-    nestedBranchAcceptance
+    nestedBranchAcceptance ||
+    mixedReadyChildAcceptance
   )
     previewStage("native browser closed");
 }

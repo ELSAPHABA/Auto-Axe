@@ -268,6 +268,7 @@ def child_browser_progress(enabled):
                     "child-name: ",
                     "branch-edges: ",
                     "nested-branch: ",
+                    "mixed-ready-child: ",
                     "clipboard-shortcuts: ",
                     "retained-latch: ",
                     "active-overview: ",
@@ -2228,6 +2229,391 @@ def assert_quantitative_group_browser(web, app_dsn, dry_dsn, signed):
     assert protected_state() == baseline
 
 
+def mixed_ready_child_definitions():
+    definition = mixed_definitions()[0]
+    policy = GroupPolicy(
+        as_of=NOW,
+        reference_at=REFERENCE,
+        session_id="2026-11-25",
+        max_age_seconds=10,
+        max_skew_seconds=5,
+    )
+    template = {
+        **child_graph().model_dump(mode="json"),
+        "risk": {},
+        "reset_policy": {"calendar_version": XNYS_VERSION},
+    }
+    child = Graph.model_validate(
+        {
+            **template,
+            "workflow_id": "s177-committed-scalar-child",
+            "name": "Committed crossing child",
+            "nodes": [
+                node(
+                    "cross-source",
+                    "indicator",
+                    series_id="UST_10Y",
+                    unit="percent",
+                    threshold="4",
+                    trigger="cross_up",
+                ),
+                node("child-out", "condition_result"),
+            ],
+            "edges": [edge("cross-source", "child-out")],
+        }
+    )
+    parent = Graph.model_validate(
+        {
+            **template,
+            "workflow_id": "s177-committed-ready-parent",
+            "name": "Committed healthy child comparison",
+            "nodes": [
+                node(
+                    "group",
+                    "group_condition",
+                    group_id=definition.group_id,
+                    group_version=1,
+                    group_checksum=definition.checksum(),
+                    policy_checksum=policy.checksum(),
+                    metric="GROUP_AVG_RETURN",
+                    threshold="1",
+                ),
+                node(
+                    "nested",
+                    "workflow_condition",
+                    workflow_id=child.workflow_id,
+                    workflow_version=1,
+                    approval_hash=child.approval_hash(),
+                ),
+                node("both", "logic", operator="AND"),
+                node("out", "condition_result"),
+            ],
+            "edges": [edge("group", "both"), edge("nested", "both"), edge("both", "out")],
+        }
+    )
+    return parent, child, definition, policy
+
+
+def assert_mixed_ready_child_browser(monkeypatch, web, app, dry, admin, writer, reader, signed):
+    parent, child, definition, policy = mixed_ready_child_definitions()
+    member = definition.members[0].instrument_id
+    body = MixedPreviewInput(
+        policies=(PinnedPolicy(group_id=definition.group_id, version=1, policy=policy),)
+    )
+    run_id = "s177-committed-ready-child"
+    with psycopg.connect(app) as conn:
+        auth = conn.execute(
+            "SELECT auth_version FROM identity.user_grants WHERE subject_ref=%s", (OWNER,)
+        ).fetchone()[0]
+        for item in (definition, child, parent):
+            store.save_definition(conn, OWNER, item, 0)
+        payload = store.reserve_run(
+            conn, OWNER, run_id, parent.workflow_id, 1, parent.approval_hash()
+        )
+    with psycopg.connect(dry) as conn:
+        store.import_run(conn, OWNER, run_id, payload)
+    with psycopg.connect(app) as conn:
+        store.acknowledge_run(conn, OWNER, run_id, payload)
+        digest = store.check_import(conn, OWNER, run_id)
+    with psycopg.connect(admin, dbname="autoaxe_market") as conn:
+        for source in (SOURCE, "yfinance"):
+            # The existing internal scalar-use gate is on this disposable DB only.
+            set_permission(
+                conn,
+                source,
+                approved=True,
+                evidence="disposable-mixed-ready-child",
+                fetch=True,
+                storage=True,
+                trading=source == "yfinance",
+            )
+
+    simulated = NOW
+    actual_snapshot = ingress.market_snapshot
+
+    def fixture_snapshot(conn):
+        actual_snapshot(conn)  # Preserve the real read role, isolation and deadlines.
+        return simulated
+
+    def write(item):
+        with psycopg.connect(writer) as conn:
+            obs, revision, added = ingest(conn, item)
+            assert added
+            saved = conn.execute(
+                "SELECT series_version,revision FROM market.observations WHERE observation_id=%s",
+                (obs,),
+            ).fetchone()
+            assert saved is not None and saved[1] == revision == 1
+            version = saved[0]
+            conn.execute(
+                "INSERT INTO ops.collector_health(series_id,status,reason,checked_at) "
+                "VALUES (%s,'healthy','fixture',%s) ON CONFLICT(series_id) "
+                "DO UPDATE SET status='healthy',checked_at=excluded.checked_at",
+                (item.series_id, simulated),
+            )
+        committed_at = item.available_at + timedelta(milliseconds=1)
+        with psycopg.connect(admin, dbname="autoaxe_market") as conn:
+            assert (
+                conn.execute(
+                    "UPDATE market.observations SET ingested_at=%s WHERE observation_id=%s",
+                    (committed_at, obs),
+                ).rowcount
+                == 1
+            )
+            if item.series_id == "UST_10Y":
+                assert (
+                    conn.execute(
+                        "UPDATE ops.outbox SET envelope=jsonb_set("
+                        "envelope,'{committed_at}',to_jsonb(%s::text)) "
+                        "WHERE aggregate_id=%s AND envelope->'payload'->>'observation_id'=%s",
+                        (committed_at.isoformat(), item.series_id, obs),
+                    ).rowcount
+                    == 1
+                )
+        return item, obs, version, revision, committed_at
+
+    def frames():
+        with psycopg.connect(dry) as conn:
+            return conn.execute(
+                "SELECT ordinal,request_id,auth_version,as_of,frame,frame_hash,result_hash "
+                "FROM workflow.committed_mixed_history WHERE run_id=%s ORDER BY ordinal",
+                (run_id,),
+            ).fetchall()
+
+    relations = {
+        "autoaxe_app": (
+            "identity.user_grants",
+            "control.workflows",
+            "control.workflow_versions",
+            "control.workflow_references",
+            "control.group_references",
+            "control.stock_groups",
+            "control.stock_group_versions",
+            "control.run_imports",
+        ),
+        "autoaxe_dry_run": (
+            "workflow.runs",
+            "workflow.committed_mixed_history",
+            "workflow.committed_mixed_anchors",
+            "workflow.committed_mixed_workers",
+            "workflow.committed_mixed_polls",
+            "workflow.committed_mixed_refresh",
+            "workflow.committed_mixed_action_attempts",
+            "workflow.evaluations",
+            "workflow.intents",
+            "workflow.stop_audit",
+        ),
+        "autoaxe_market": (
+            "catalog.source_registry",
+            "catalog.permission_versions",
+            "market.series_versions",
+            "market.source_events",
+            "market.observations",
+            "market.latest_observations",
+            "ops.collector_health",
+            "ops.outbox",
+            "ops.jobs",
+            "ops.workflow_refresh_admissions",
+        ),
+    }
+
+    def protected_state():
+        result = {}
+        for database, names in relations.items():
+            with psycopg.connect(admin, dbname=database) as conn:
+                for name in names:
+                    result[name] = conn.execute(
+                        sql.SQL(
+                            "SELECT to_jsonb(r) FROM {} AS r ORDER BY to_jsonb(r)::text"
+                        ).format(sql.Identifier(*name.split(".")))
+                    ).fetchall()
+        return result
+
+    def exact_ref(ref, saved):
+        candidate, oid, version, revision, ingested_at = saved
+        assert (ref.observation_id, ref.series_id, ref.series_version, ref.revision) == (
+            oid,
+            candidate.series_id,
+            version,
+            revision,
+        )
+        assert (ref.source_event_at, ref.available_at, ref.ingested_at) == (
+            candidate.source_event_at,
+            candidate.available_at,
+            ingested_at,
+        )
+        with psycopg.connect(admin, dbname="autoaxe_market") as conn:
+            assert conn.execute(
+                "SELECT value::text,quality,permission_version,mapping_version "
+                "FROM market.observations "
+                "WHERE observation_id=%s",
+                (oid,),
+            ).fetchone() == (candidate.value, "valid", ref.permission_version, ref.mapping_version)
+            if candidate.series_id == "UST_10Y":
+                [event] = conn.execute(
+                    "SELECT event_id::text,envelope FROM market.workflow_observation_events "
+                    "WHERE series_id=%s AND series_version=%s",
+                    (candidate.series_id, version),
+                ).fetchall()
+                assert (ref.event_id, ref.envelope_hash) == (
+                    event[0],
+                    canonical_sha256(
+                        ingress.ObservationEvent.model_validate(event[1]).model_dump(mode="json")
+                    ),
+                )
+                assert conn.execute(
+                    "SELECT payload_hash FROM market.source_events WHERE observation_id=%s",
+                    (oid,),
+                ).fetchone() == (ref.payload_hash,)
+
+    baseline = write(price("NVDA", "100", REFERENCE - timedelta(seconds=2)))
+    evidence = []
+    audits = []
+    receipts = []
+    with monkeypatch.context() as clock:
+        clock.setattr(ingress, "market_snapshot", fixture_snapshot)
+        for index, (scalar_value, market_price) in enumerate((("4.2", "102"), ("3.8", "103")), 1):
+            simulated = NOW + timedelta(seconds=index - 1)
+            at = simulated - timedelta(milliseconds=100)
+            scalar = write(Candidate("UST_10Y", f"s177-original-{index}", scalar_value, at, at, at))
+            current = write(price("NVDA", market_price, at))
+            request_id = f"s177-mixed-ready-{index}"
+            with psycopg.connect(dry) as mode, psycopg.connect(reader) as market:
+                appended = mixed_sequence.replay(
+                    mode, market, OWNER, run_id, digest, auth, request_id, body=body
+                )
+                assert appended and appended.ordinal == index and appended.reason == "ready"
+                assert appended.source_quality_ok and not appended.action_decisions
+            history = frames()
+            assert len(history) == index and history[:-1] == receipts
+            receipts = history
+            evidence.append((scalar, current))
+
+        for index, (row, originals, truth) in enumerate(
+            zip(receipts, evidence, (Truth.UNKNOWN, Truth.FALSE), strict=True), 1
+        ):
+            scalar, current = originals
+            ordinal, request_id, authority_version, as_of, raw, frame_hash, result_hash = row
+            frame = mixed_sequence.Frame.model_validate(raw)
+            assert (frame.run_id, frame.request_id, frame.ordinal, frame.approval_hash) == (
+                run_id,
+                request_id,
+                index,
+                parent.approval_hash(),
+            )
+            assert (ordinal, authority_version, as_of) == (
+                index,
+                auth,
+                NOW + timedelta(seconds=index - 1),
+            )
+            assert as_of == frame.as_of and frame_hash == canonical_sha256(
+                frame.model_dump(mode="json")
+            )
+            assert frame.reason == "ready" and not frame.discontinuity
+            assert set(frame.scalars) == {"UST_10Y"} and len(frame.groups) == 1
+            exact_ref(frame.scalars["UST_10Y"], scalar)
+            [group_frame] = frame.groups
+            assert group_frame.group_checksum == definition.checksum()
+            assert group_frame.policy.checksum() == policy.checksum()
+            assert set(group_frame.pairs) == {member}
+            pair = group_frame.pairs[member]
+            exact_ref(pair.baseline, baseline)
+            exact_ref(pair.current, current)
+            with psycopg.connect(dry) as mode, psycopg.connect(reader) as market:
+                imported, fixture = store._run(mode, OWNER, run_id, digest)
+                assert imported == payload and imported.children == (child,)
+                assert fixture.evaluation_seq == 0 and not fixture.stopped
+                audit = mixed_sequence.replay(
+                    mode,
+                    market,
+                    OWNER,
+                    run_id,
+                    digest,
+                    auth,
+                    request_id,
+                    include_condition_counts=True,
+                )
+                assert audit is not None
+            assert (audit.frame_hash, audit.result_hash, audit.as_of) == (
+                frame_hash,
+                result_hash,
+                as_of,
+            )
+            assert (
+                audit.source_quality_ok
+                and not audit.execution_allowed
+                and not audit.action_decisions
+            )
+            root, invocation = audit.paths
+            assert (root.path, root.approval_hash) == ((), parent.approval_hash())
+            assert (
+                invocation.path,
+                invocation.workflow_id,
+                invocation.workflow_version,
+                invocation.approval_hash,
+            ) == (
+                ("nested",),
+                child.workflow_id,
+                1,
+                child.approval_hash(),
+            )
+            source = invocation.nodes["cross-source"]
+            terminal = invocation.nodes["child-out"]
+            caller = audit.nodes["nested"]
+            assert source.reason == "evaluated" and terminal.reason == "condition_result"
+            assert caller.reason == "child:condition_result"
+            for result in (source, terminal, caller, audit.nodes["out"]):
+                assert result.raw == result.effective == truth and result.value is None
+            assert all(result.input_refs == (scalar[1],) for result in (source, terminal, caller))
+            assert set(audit.nodes["out"].input_refs) == {scalar[1], baseline[1], current[1]}
+            assert audit.nodes["group"].effective == Truth.TRUE
+            assert set(audit.nodes["group"].input_refs) == {baseline[1], current[1]}
+            assert len(invocation.edges) == 1 and invocation.edges[0].status == "evaluated"
+            audits.append(audit.model_dump(mode="json"))
+
+        assert evidence[1][0][2] == evidence[0][0][2] + 1
+        assert evidence[1][0][1] != evidence[0][0][1]
+        before = protected_state()
+        assert len(before) == 28
+        assert not any(
+            rows
+            for name, rows in before.items()
+            if name.startswith("workflow.")
+            and name not in {"workflow.runs", "workflow.committed_mixed_history"}
+        )
+        with child_browser_progress(True):
+            result = subprocess.run(
+                ["node", "tests/strategy-real.mjs"],
+                cwd=web,
+                input=json.dumps(
+                    {
+                        **signed,
+                        "mixedReadyChildAcceptance": {
+                            "parent": {
+                                "data": parent.model_dump(mode="json"),
+                                "approval_hash": parent.approval_hash(),
+                            },
+                            "child": {
+                                "workflow_id": child.workflow_id,
+                                "approval_hash": child.approval_hash(),
+                            },
+                            "proofs": audits,
+                        },
+                    }
+                ),
+                capture_output=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=45,
+                check=False,
+            )
+        assert result.returncode == 0, (result.stderr or "")[:3000]
+        assert json.loads(result.stdout) == {
+            "result": "Real committed Mixed history distinguishes healthy child UNKNOWN and FALSE"
+        }
+        assert protected_state() == before and frames() == receipts
+
+
 @pytest.mark.integration
 @pytest.mark.skipif(
     os.getenv("AUTOAXE_PHASE3_BROWSER") != "1", reason="explicit local browser opt-in"
@@ -2242,6 +2628,7 @@ def assert_quantitative_group_browser(web, app_dsn, dry_dsn, signed):
         "group-quantitative",
         "committed-intraday-revision",
         "committed-intraday-permission",
+        "committed-mixed-ready-child",
     ],
 )
 def test_real_browser_https_roundtrip(monkeypatch, tmp_path, scenario):
@@ -2295,6 +2682,18 @@ def test_real_browser_https_roundtrip(monkeypatch, tmp_path, scenario):
                         dsn("autoaxe_market", "read"),
                         {"origin": origin, "spki": spki, "sid": sid, "csrf": csrf},
                         revoke_permission=scenario == "committed-intraday-permission",
+                    )
+                    return
+                if scenario == "committed-mixed-ready-child":
+                    assert_mixed_ready_child_browser(
+                        monkeypatch,
+                        web,
+                        app_dsn,
+                        dry_dsn,
+                        admin,
+                        dsn("autoaxe_market"),
+                        dsn("autoaxe_market", "read"),
+                        {"origin": origin, "spki": spki, "sid": sid, "csrf": csrf},
                     )
                     return
                 if scenario == "group-quantitative":

@@ -357,3 +357,7 @@ Two legitimate same-owner contexts held r1. After one saved r2 through the norma
 ### Session 176 — P3.3/P3.5/P3.7: distinguish a pinned child's UNKNOWN from FALSE
 
 One signed run showed the parent UNKNOWN route evaluated and both TRUE/FALSE peers skipped after an absent child input. Earlier healthy input was recorded as FALSE in the same run. The retained child v1 was used despite latest v2; exact independent PG and replay evidence is separate from what the parent browser renders. No app change, provider, refresh or order intent. [Session 176](../../.ai-context/phases/phase-03/2026-12-18-176.md).
+
+### Session 177 — P3.3/P3.5/P3.7: see healthy UNKNOWN and FALSE in exact committed Mixed history
+
+One condition-only run had two ready frames with exact Group and scalar originals. The fixed child crossing lacked a baseline on the first valid input, giving UNKNOWN, then returned FALSE on a distinct valid input. Existing signed historical detail displayed the same child v1 and individual outcomes, rather than inferring truth from a fulfillment count. Source provenance is independently verified in the wire contract and PG, not displayed raw in the UI. No production changes or runtime actions. [Session 177](../../.ai-context/phases/phase-03/2026-12-18-177.md).
