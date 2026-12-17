@@ -313,3 +313,7 @@ The [Phase 3 exit evidence crosswalk](PHASE_03_EXIT_EVIDENCE.md) maps normative 
 ### Session 165 — P3.7: keep a manual evaluation reply with its original editor context
 
 An ordinary manual evaluation response updates the UI only while its original accepted run and editor load are still current; obsolete replies cannot start a Clock read or write into a different editor. If a Clock read already began, its late result/history/error is likewise suppressed. A previously authorized A evaluation is not canceled or rerun and is visible if A is explicitly reopened. Scope is ordinary editor projection, not Refresh/queue/Start behavior or backend authorization. [Session 165](../../.ai-context/phases/phase-03/2026-12-17-165.md) separates real signed and controlled routed evidence.
+
+### Session 166 — P3.3/P3.4: avoid consuming an already-observed EDGE before its Sequence stage
+
+Two direct scalar-indicator fixture runs on real PG17 differ by B trigger (cross-up versus LEVEL). Neither can skip A; after A, an exact still-current B may satisfy LEVEL at its eligible evaluation, but an already-observed crossing cannot advance EDGE. A new low-to-high crossing then completes EDGE. Check durable stage-source hashes rather than the diagnostic union of input refs. No runtime change, no newly available historical input/cutoff or Fork/Join claim. [Session 166](../../.ai-context/phases/phase-03/2026-12-17-166.md).

@@ -856,3 +856,8 @@
 
 - If a manually submitted synthetic evaluation completes after switching workflows, the original run may have committed even though nothing appears on the newly opened workflow. Explicitly reopen the original run to view its saved evaluation. Do not infer the original request failed, was canceled or needs resubmission.
 - Distinguish the POST reply from a subsequent Clock request. The current editor and run must still match before applying either result or its error/history. Changing editors does not modify the original saved run or authorize a rerun. This covers ordinary manual evaluation only; Refresh/Inbox semantics and separate start/other action lanes are unchanged. See [Session 165](../../.ai-context/phases/phase-03/2026-12-17-165.md).
+
+## TS-03-166 — Sequence stage is not the same as the truth of a later source
+
+- An early B crossing may appear TRUE in its own diagnostics even while the Sequence has not accepted A. Sequence consumes one eligible stage per evaluation. The union of input refs is not a consumed-stage witness; check saved stage/reason and the exact stage-source hash.
+- A fresh-enough retained LEVEL can remain TRUE on the later evaluation, while the exact already-observed EDGE pulse cannot be reused. Only a genuine subsequent crossing advances the EDGE example. An exact retry returns its historical response without rewinding durable state. Newly available earlier-time, held/latch, relay and other graph configurations are separate; this is no broad contract change. [Session 166](../../.ai-context/phases/phase-03/2026-12-17-166.md).
