@@ -349,3 +349,7 @@ Actual signed browser and canonical validation distinguish a benign cycle with l
 ### Session 174 — P3.2/P3.7: preserve both editor states on a registered draft conflict
 
 Two normal authenticated tabs for the same test owner opened one registered r1 and edited distinct values. The first committed r2; the second got 409 and retained its exact locally edited graph and bound r1, even after explicitly listing current r2. Independent App read confirmed r2 and immutable r1/pins; no deployment, Save to published registry or Run. Sequential stale behavior, not native simultaneous process contention. [Session 174](../../.ai-context/phases/phase-03/2026-12-18-174.md).
+
+### Session 175 — P3.2/P3.5/P3.7: reject closing a newer draft using a stale listed revision
+
+Two legitimate same-owner contexts held r1. After one saved r2 through the normal editor, the other confirmed closing the still-listed r1 and received 409. Its unsaved editor survived both denial and explicit relisting. Real independent App/PG checks confirmed r2 remained open with both exact active pins. No production logic changed; neither simultaneous contending writers nor actual retirement was exercised. [Session 175](../../.ai-context/phases/phase-03/2026-12-18-175.md).

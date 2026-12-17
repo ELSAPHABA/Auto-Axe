@@ -3209,7 +3209,7 @@ try {
       }),
     );
   } else if (workflowDraftConflictAcceptance) {
-    const { registered } = workflowDraftConflictAcceptance;
+    const { registered, staleClose = false } = workflowDraftConflictAcceptance;
     const base = origin + "/api/v1/strategy/workflow-drafts";
     const listing = base + "?after=&limit=20";
     const item = base + "/" + encodeURIComponent(registered.draft_id);
@@ -3235,8 +3235,9 @@ try {
         ? route.continue()
         : route.abort(),
     );
-    const winnerName = "S174 first editor draft";
-    const loserName = "S174 second editor unsaved draft";
+    const label = staleClose ? "S175" : "S174";
+    const winnerName = label + " first editor draft";
+    const loserName = label + " second editor unsaved draft";
     const region = (tab) =>
       tab.getByRole("region", { name: "서버 초안 및 참조", exact: true });
     const button = (tab, label) =>
@@ -3305,6 +3306,10 @@ try {
     ];
     const write = ["PUT", item];
     const refresh = ["GET", listing];
+    const staleReads = staleClose ? [...beforeWrites, refresh] : beforeWrites;
+    const deniedWrite = staleClose
+      ? ["DELETE", item + "?expected_revision=1"]
+      : write;
     const exact = (tab, url, method) =>
       tab.waitForResponse(
         (r) => r.url() === url && r.request().method() === method,
@@ -3355,7 +3360,20 @@ try {
       "second editor accepted same r1 and made different local edit",
     );
     expect(firstTrace).toEqual({ drafts: beforeWrites, writes: [] });
-    expect(staleTrace).toEqual({ drafts: beforeWrites, writes: [] });
+    if (staleClose) {
+      // Opening the draft can remount the inspector. Explicitly retain the
+      // old listed r1 after that open; the row, not the binding, drives Close.
+      const [oldListing] = await Promise.all([
+        exact(other, listing, "GET"),
+        button(other, "서버 초안 조회").click(),
+      ]);
+      check(oldListing, 200);
+      await expect(row(other, registered.definition.name, 1)).toBeVisible();
+      previewStage(
+        "second editor explicitly listed r1 before the first update",
+      );
+    }
+    expect(staleTrace).toEqual({ drafts: staleReads, writes: [] });
 
     await page.bringToFront();
     const [success, refreshed] = await Promise.all([
@@ -3390,20 +3408,53 @@ try {
     await other.bringToFront();
     await expect(binding(other, 1)).toBeVisible();
     expect(await exportGraph(other)).toEqual(stale);
-    previewStage("stale editor still on r1 before its explicit update");
+    async function closeListedR1() {
+      const oldRow = row(other, registered.definition.name, 1);
+      await expect(oldRow).toBeVisible();
+      const confirmation = other.waitForEvent("dialog").then(async (dialog) => {
+        if (
+          dialog.type() !== "confirm" ||
+          dialog.message() !==
+            "서버 초안을 닫고 현재 참조 잠금을 해제합니까? 이전 기록은 보존됩니다."
+        ) {
+          await dialog.dismiss();
+          throw Error("unexpected draft close confirmation");
+        }
+        await dialog.accept();
+        previewStage("confirmed exact stale r1 row close");
+      });
+      await Promise.all([
+        confirmation,
+        oldRow
+          .locator("..")
+          .getByRole("button", { name: "초안 닫기", exact: true })
+          .click(),
+      ]);
+    }
+    previewStage(
+      "stale editor still bound to r1 before its explicit " + deniedWrite[0],
+    );
     const [denied] = await Promise.all([
-      exact(other, item, "PUT"),
-      button(other, "서버 초안 갱신").click(),
+      exact(other, deniedWrite[1], deniedWrite[0]),
+      staleClose ? closeListedR1() : button(other, "서버 초안 갱신").click(),
     ]);
     check(denied, 409);
     expect(denied.headers()["x-request-id"]).toBeTruthy();
-    expect(denied.request().postDataJSON()).toEqual({
-      expected_revision: 1,
-      base_version: 1,
-      definition: stale,
-    });
+    if (staleClose) {
+      expect(denied.request().postData()).toBeNull();
+    } else {
+      expect(denied.request().postDataJSON()).toEqual({
+        expected_revision: 1,
+        base_version: 1,
+        definition: stale,
+      });
+    }
     // The editor uses status only; do not re-read the rejected response body.
-    previewStage("stale PUT returned 409 and the exact stale body was sent");
+    previewStage(
+      "stale " +
+        deniedWrite[0] +
+        " returned 409 for the exact original revision",
+    );
     await expect(region(other).getByRole("alert")).toHaveText(
       "버전 충돌 또는 참조 중인 리소스입니다.",
     );
@@ -3411,9 +3462,11 @@ try {
     await expect(binding(other, 2)).toHaveCount(0);
     await expect(start(other)).toBeDisabled();
     expect(await exportGraph(other)).toEqual(stale);
+    if (staleClose)
+      await expect(row(other, registered.definition.name, 1)).toHaveCount(0);
     expect(staleTrace).toEqual({
-      drafts: [...beforeWrites, write],
-      writes: [write],
+      drafts: [...staleReads, deniedWrite],
+      writes: [deniedWrite],
     });
 
     const [checked] = await Promise.all([
@@ -3427,18 +3480,22 @@ try {
     await expect(name(other)).toHaveValue(loserName);
     await expect(start(other)).toBeDisabled();
     expect(await exportGraph(other)).toEqual(stale);
-    const expected = {
+    expect(firstTrace).toEqual({
       drafts: [...beforeWrites, write, refresh],
       writes: [write],
-    };
-    expect(firstTrace).toEqual(expected);
-    expect(staleTrace).toEqual(expected);
+    });
+    expect(staleTrace).toEqual({
+      drafts: [...staleReads, deniedWrite, refresh],
+      writes: [deniedWrite],
+    });
     previewStage(
       "explicit list saw r2 without replacing the second local draft",
     );
     console.log(
       JSON.stringify({
-        result: "Real two-tab draft CAS preserved both editor states",
+        result: staleClose
+          ? "Real stale draft close left the current draft and local edits intact"
+          : "Real two-tab draft CAS preserved both editor states",
         winner,
         stale,
       }),

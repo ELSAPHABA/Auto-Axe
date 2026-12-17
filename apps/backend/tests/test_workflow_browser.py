@@ -54,6 +54,7 @@ from autoaxe.entrypoints.workflow_mixed_clock_cli import run_once as mixed_once
 from autoaxe.infrastructure import workflow_drafts as drafts
 from autoaxe.infrastructure import workflow_group_sequence as group_sequence
 from autoaxe.infrastructure import workflow_intraday_market as intraday_market
+from autoaxe.infrastructure import workflow_lifecycle as lifecycle
 from autoaxe.infrastructure import workflow_market_ingress as ingress
 from autoaxe.infrastructure import workflow_mixed_sequence as mixed_sequence
 from autoaxe.infrastructure import workflow_store as store
@@ -375,6 +376,7 @@ def run_local_workflow_browser(
     workflow_import=False,
     workflow_cycle_repair=False,
     registered_draft_conflict=False,
+    registered_draft_stale_close=False,
     comparison=False,
     retirement=False,
     child_preview=False,
@@ -786,6 +788,9 @@ def run_local_workflow_browser(
             return snapshot
 
         before = state()
+        if registered_draft_stale_close:
+            with psycopg.connect(app) as conn:
+                assert_fixture_draft_reference_view(conn, draft, graph, child)
         unpinned_fixture = branch_edges or retained_latch or active_overview
         assert len(before["control.workflow_references"]) == (
             0 if unpinned_fixture else len(versions)
@@ -825,7 +830,7 @@ def run_local_workflow_browser(
             else "comparisonAcceptance"
             if comparison
             else "workflowDraftConflictAcceptance"
-            if registered_draft_conflict
+            if registered_draft_conflict or registered_draft_stale_close
             else "workflowCycleRepairAcceptance"
             if workflow_cycle_repair
             else "workflowImportAcceptance"
@@ -850,6 +855,7 @@ def run_local_workflow_browser(
                 or workflow_import
                 or workflow_cycle_repair
                 or registered_draft_conflict
+                or registered_draft_stale_close
             ),
         ):
             if session_expiry:
@@ -958,6 +964,7 @@ def run_local_workflow_browser(
                                 if workflow_cycle_repair
                                 else {}
                             ),
+                            **({"staleClose": True} if registered_draft_stale_close else {}),
                         },
                     }
                 ),
@@ -1014,8 +1021,16 @@ def run_local_workflow_browser(
                     limited=limited,
                 )
         after = state()
-        if registered_draft_conflict:
-            assert_draft_conflict_ledger(app, draft, child, before, after, data)
+        if registered_draft_conflict or registered_draft_stale_close:
+            assert_draft_conflict_ledger(
+                app,
+                draft,
+                child,
+                before,
+                after,
+                data,
+                stale_close_base=graph if registered_draft_stale_close else None,
+            )
         else:
             assert after == before
     return data, graph, registered, child
@@ -1256,16 +1271,38 @@ def test_real_workflow_cycle_repair_is_local_over_https(monkeypatch, tmp_path):
     assert repaired == {**cyclic, "edges": cyclic["edges"][:-1]}
 
 
-def assert_draft_conflict_ledger(app, original, child, before, after, data):
+def assert_fixture_draft_reference_view(conn, draft, deployed, child):
+    for target, node_id in ((deployed, None), (child, "nested")):
+        view = lifecycle.reference_view(conn, OWNER, target.workflow_id)
+        assert not view.truncated and view.retirement_blocked
+        [version] = view.versions
+        assert (version.version, version.approval_hash) == (1, target.approval_hash())
+        assert version.latest and not version.archived and version.blocked
+        assert view.draft_incoming == [
+            lifecycle.DraftReference(
+                draft_id=draft.draft_id,
+                revision=draft.revision,
+                workflow_id=draft.definition.workflow_id,
+                workflow_name=draft.definition.name,
+                node_id=node_id,
+                target_version=1,
+            )
+        ]
+
+
+def assert_draft_conflict_ledger(
+    app, original, child, before, after, data, *, stale_close_base=None
+):
+    session = "S175" if stale_close_base is not None else "S174"
     winner = drafts.DraftRecord.model_validate(data["winner"])
     stale = Graph.model_validate(data["stale"])
     assert (winner.draft_id, winner.revision, winner.base_version) == (original.draft_id, 2, 1)
     assert winner.status == "draft" and not winner.execution_allowed
     assert winner.definition == original.definition.model_copy(
-        update={"name": "S174 first editor draft"}
+        update={"name": session + " first editor draft"}
     )
     assert stale == original.definition.model_copy(
-        update={"name": "S174 second editor unsaved draft"}
+        update={"name": session + " second editor unsaved draft"}
     )
     assert winner.content_hash == canonical_sha256(winner.definition.model_dump(mode="json"))
     assert winner.approval_hash == winner.definition.approval_hash()
@@ -1273,6 +1310,8 @@ def assert_draft_conflict_ledger(app, original, child, before, after, data):
     # Fresh real App runtime reader agrees with the browser's accepted r2.
     with psycopg.connect(app) as conn:
         assert drafts.get(conn, OWNER, original.draft_id) == winner
+        if stale_close_base is not None:
+            assert_fixture_draft_reference_view(conn, winner, stale_close_base, child)
 
     head = "control.workflow_drafts"
     revisions = "control.workflow_draft_revisions"
@@ -1329,6 +1368,17 @@ def test_real_registered_draft_two_tab_conflict_over_https(monkeypatch, tmp_path
         monkeypatch, tmp_path, registered_draft_conflict=True
     )
     assert data["result"] == "Real two-tab draft CAS preserved both editor states"
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(
+    os.getenv("AUTOAXE_PHASE3_BROWSER") != "1", reason="explicit local browser opt-in"
+)
+def test_real_registered_draft_stale_close_preserves_active_pins_over_https(monkeypatch, tmp_path):
+    data, _, _, _ = run_local_workflow_browser(
+        monkeypatch, tmp_path, registered_draft_stale_close=True
+    )
+    assert data["result"] == "Real stale draft close left the current draft and local edits intact"
 
 
 def assert_absolute_expiry_browser_ledger(app_dsn, dry_dsn, data):

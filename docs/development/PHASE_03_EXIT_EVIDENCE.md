@@ -60,3 +60,5 @@
 - S173: [signed benign cycle repair in the same local draft](../../.ai-context/phases/phase-03/2026-12-18-173.md) adds actual keyboard edge isolation/Undo/Redo and canonical failure→success without any save or Run. Existing draft catalog pin preserved; no claim across all cycles, import migrations or authorization.
 
 - S174: [signed two-editor draft conflict](../../.ai-context/phases/phase-03/2026-12-18-174.md) adds native graphical retention across an exact 409 and explicit list refresh, with independent immutable r1/r2 and child-pin checks. Separate from concurrent backend CAS proof, identical exact input retry, full draft lifecycle and local merge/close scope.
+
+- S175: [signed stale registered draft close](../../.ai-context/phases/phase-03/2026-12-18-175.md) adds actual close-dialog/409 evidence distinct from S174's stale PUT. The continued r2 draft retains its exact base-v1 and child-v1 pins in the independent App read, and the stale editor keeps its local graph. No allowed close of current r2, broader retirement/concurrency or runtime evidence.

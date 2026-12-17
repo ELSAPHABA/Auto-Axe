@@ -901,3 +901,8 @@
 
 - If another editor commits a newer registered draft revision, trying to update from an older revision can return conflict, leaving the current editor at its original bound revision with unsaved edits intact. A list refresh shows the newer server revision, not a silent replacement of the local canvas.
 - Inspect both revisions and retain or reconcile local edits deliberately before choosing to open or update again. Do not treat the UI listing as a merge or approval. This fixture verifies two sequential owner submissions and exact preserved rows; it does not cover all close/publish/permission races. [Session 174](../../.ai-context/phases/phase-03/2026-12-18-174.md).
+
+## TS-03-175 — Closing an outdated listed draft can return a version conflict
+
+- Closing uses the revision shown in the chosen row. A stale row can return a conflict after another editor commits a newer draft. The outdated row disappears; the loaded draft and its unsaved changes do not silently close or merge.
+- Explicitly list again to inspect the current server revision. This does not replace the current editor. Preserve changes before intentionally reopening or closing anything. In the signed fixture, the r2 draft and exact base/child v1 references survived; no valid current revision was closed. [Session 175](../../.ai-context/phases/phase-03/2026-12-18-175.md).
