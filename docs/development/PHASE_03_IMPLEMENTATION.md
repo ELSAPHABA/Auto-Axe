@@ -305,3 +305,7 @@ Two equivalent fixture runs on real disposable PG17 differ only in the independe
 ### Session 163 — P3.4/P3.6: fence an old queued Refresh from renewed activation
 
 A single pinned fixture DRY_RUN uses the real owner Inbox and PG17 worker for two root activations in one reset epoch. An exact old completion returns its original receipt even with the newer one queued; a fresh event addressed to the old immutable snapshot and an existing old event ID carried under the new generation get distinct conflicts. The same fresh event succeeds under the correct generation and yields a second, distinct local-only intent. No runtime/API/authority change or concurrent crash/restart claim. See [Session 163](../../.ai-context/phases/phase-03/2026-12-17-163.md).
+
+### Session 164 — P3.1–P3.8: map scoped evidence to Phase 3 exit conditions
+
+The [Phase 3 exit evidence crosswalk](PHASE_03_EXIT_EVIDENCE.md) maps normative contract, Workflow and Group acceptance to actual PG/signed checks and narrower pure or mock evidence. Known uncovered combinations and approval/later-phase gates remain open. Next prioritize reproducing a possible late manual evaluation response applying to a different editor, not another equivalent FIFO retry. No product code, authority or exit status change. See [Session 164](../../.ai-context/phases/phase-03/2026-12-17-164.md).
