@@ -721,3 +721,10 @@
 - The existing toolbar had real editor history, but the focused canvas had no history shortcuts. Exact S139 predecessor RED preserved the pasted subgraph after Ctrl+Z. Independent mounted reproduction also found the old toolbar could consume history mid-drag or during an ordinary pending read, mixing an in-progress edit with previously committed local history.
 - Route scoped key events into the same history commands as the toolbar. Empty stacks, active edits/drag, the editor’s busy state, fields, text selections, IME/repeat and unhandled modifiers stay native or no-op. When a handled history operation deletes the focused canvas wrapper, move focus to the existing canvas without changing its viewport. No graph/clipboard algorithm, API or stored drafts change.
 - [Session 140](../../.ai-context/phases/phase-03/2026-12-17-140.md) records exact cases, retry observations and residual limits.
+
+
+## TS-03-141 — Add typed connections without pointer drag; keep the existing drag test honest
+
+- Draft edges previously depended on React Flow's pointer Handle gesture. The new native form uses the same node/port and connection contract and commits one local edge only after explicit submit. Reject duplicate, occupied, cyclic or forbidden Stop ancestry through the same guard. Invalid/stale choices do not mutate the draft, and no server/API permission or complete-graph approval follows.
+- Decompose the prior hosted [#268](https://github.com/ELSAPHABA/Auto-Axe/actions/runs/50006149764) failure separately: presentation unchanged after the named drag step; failure happened before Undo. Native exact predecessor diagnostic demonstrates that a measured node can be outside the viewport and raw coordinates can miss it. It does not identify the historical hosted pointer target and is distinct from the older TS-03-94 visibility/click evidence.
+- Test-only viewport/target preconditions preserve the same real pointer movement and original Undo proof, with no retry/limit/exclusion change. No Windows-only classification. See [Session 141](../../.ai-context/phases/phase-03/2026-12-17-141.md).

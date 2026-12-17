@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import type { Graph, GraphEdge, GraphNode } from "./strategy-api";
-import { connectionIssue } from "./strategy-connections";
+import { connectionIssue, workflowPorts } from "./strategy-connections";
 
 const node = (
   node_id: string,
@@ -108,4 +108,38 @@ test("independent Stop checks traverse upstream paths even when added in reverse
       edge("logic", "stop"),
     ),
   ).toBeNull();
+});
+
+test("shared port descriptions use the same strict case and kind bounds as the connection guard", () => {
+  expect(workflowPorts("indicator")).toEqual({
+    inputs: ["activation"],
+    outputs: ["result"],
+  });
+  expect(workflowPorts("workflow_condition")).toEqual({
+    inputs: ["activation"],
+    outputs: ["result"],
+  });
+  expect(workflowPorts("branch")).toEqual({
+    inputs: ["condition"],
+    outputs: ["result", "true", "false", "unknown"],
+  });
+  expect(workflowPorts("latch")).toEqual({
+    inputs: ["condition", "activation"],
+    outputs: ["result"],
+  });
+  expect(workflowPorts("stop")).toEqual({ inputs: ["condition"], outputs: [] });
+  expect(workflowPorts("condition_result")).toEqual({
+    inputs: ["condition"],
+    outputs: [],
+  });
+  expect(workflowPorts("switch", 2)).toEqual({
+    inputs: ["case_1", "case_2"],
+    outputs: ["case_1", "case_2", "default", "unknown"],
+  });
+  expect(workflowPorts("switch", 8).inputs).toHaveLength(8);
+  for (const invalid of [undefined, NaN, -1, 1, 2.5, 9])
+    expect(workflowPorts("switch", invalid)).toEqual({
+      inputs: [],
+      outputs: ["default", "unknown"],
+    });
 });

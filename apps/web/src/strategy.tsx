@@ -96,12 +96,11 @@ import {
   replaceConfig,
   type DraftSelection,
 } from "./strategy-draft-edit";
+import { connectionIssue, workflowPorts } from "./strategy-connections";
 import {
-  activationKinds,
-  connectionIssue,
-  sourceKinds,
-  terminalKinds,
-} from "./strategy-connections";
+  WorkflowPortConnection,
+  type PortConnectionOutcome,
+} from "./strategy-port-connection";
 
 function message(error: unknown): string {
   return error instanceof Error ? error.message : "요청 실패";
@@ -787,7 +786,7 @@ export function GroupsPage() {
 type CanvasNode = Node<
   {
     title: string;
-    kind: string;
+    kind: GraphNode["node_type"];
     result?: string;
     caseCount?: number;
     selectedPort?: string | null;
@@ -798,10 +797,8 @@ type CanvasNode = Node<
 >;
 function WorkflowBlock({ id, data }: NodeProps<CanvasNode>) {
   const updateInternals = useUpdateNodeInternals();
-  const caseCount = Math.max(
-    2,
-    Math.min(8, Math.floor(Number(data.caseCount) || 2)),
-  );
+  const { inputs, outputs } = workflowPorts(data.kind, data.caseCount);
+  const caseCount = inputs.length;
   useEffect(() => {
     if (data.kind === "switch") updateInternals(id);
   }, [id, data.kind, caseCount, updateInternals]);
@@ -820,10 +817,10 @@ function WorkflowBlock({ id, data }: NodeProps<CanvasNode>) {
                 : "")
       }
     >
-      {!sourceKinds.includes(data.kind) && data.kind !== "switch" && (
+      {inputs.includes("condition") && (
         <Handle type="target" position={Position.Left} id="condition" />
       )}
-      {activationKinds.includes(data.kind) && (
+      {inputs.includes("activation") && (
         <Handle type="target" position={Position.Top} id="activation" />
       )}
       <small>{data.kind}</small>
@@ -836,41 +833,36 @@ function WorkflowBlock({ id, data }: NodeProps<CanvasNode>) {
           name={data.referenceName}
         />
       )}
-      {!terminalKinds.includes(data.kind) && data.kind !== "switch" && (
+      {outputs.includes("result") && (
         <Handle type="source" position={Position.Right} id="result" />
       )}
       {data.kind === "branch" &&
-        (["true", "false", "unknown"] as const).map((id, i) => (
+        outputs
+          .filter((port) => port !== "result")
+          .map((id, i) => (
+            <Handle
+              key={id}
+              type="source"
+              position={Position.Bottom}
+              id={id}
+              style={{ left: (i + 1) * 25 + "%" }}
+            />
+          ))}
+      {data.kind === "switch" &&
+        inputs.map((id, i) => (
           <Handle
-            key={id}
-            type="source"
-            position={Position.Bottom}
+            key={"in-" + id}
+            type="target"
+            position={Position.Left}
             id={id}
-            style={{ left: (i + 1) * 25 + "%" }}
+            style={{
+              top: ((i + 1) * 100) / (caseCount + 1) + "%",
+            }}
+            title={"입력 " + id}
           />
         ))}
       {data.kind === "switch" &&
-        Array.from({ length: caseCount }, (_, i) => {
-          const id = "case_" + (i + 1);
-          return (
-            <Handle
-              key={"in-" + id}
-              type="target"
-              position={Position.Left}
-              id={id}
-              style={{
-                top: ((i + 1) * 100) / (caseCount + 1) + "%",
-              }}
-              title={"입력 " + id}
-            />
-          );
-        })}
-      {data.kind === "switch" &&
-        [
-          ...Array.from({ length: caseCount }, (_, i) => "case_" + (i + 1)),
-          "default",
-          "unknown",
-        ].map((id, i, ports) => (
+        outputs.map((id, i, ports) => (
           <Handle
             key={"out-" + id}
             type="source"
@@ -1145,6 +1137,8 @@ export function WorkflowsPage() {
   const [future, setFuture] = useState<Graph[]>([]);
   const [run, setRun] = useState<RunState | null>(null);
   const editorLoad = useRef(0);
+  const pointerConnectLoad = useRef<number | null>(null);
+  const clickConnectLoad = useRef<number | null>(null);
   const [canvasRun, setCanvasRun] = useState<{
     id: string;
     definition: GraphRecord;
@@ -1459,8 +1453,27 @@ export function WorkflowsPage() {
         edges: draft.edges.filter((e) => !removed.has(e.edge_id)),
       });
   }
-  function connect(c: Connection) {
-    if (!c.source || !c.target) return;
+  function connect(
+    c: Connection,
+    fromInspector = false,
+  ): PortConnectionOutcome {
+    const load = editorLoad.current;
+    const gestureLoad = pointerConnectLoad.current ?? clickConnectLoad.current;
+    const blocked = fromInspector
+      ? pointerConnectLoad.current === load || clickConnectLoad.current === load
+      : gestureLoad !== null && gestureLoad !== load;
+    if (canvasGestureLocked() || blocked)
+      return {
+        status: "rejected",
+        reason: "진행 중인 편집이 끝난 뒤 다시 시도하세요.",
+      };
+    if (!c.source || !c.target)
+      return { status: "rejected", reason: "연결할 노드가 유효하지 않습니다." };
+    if (fromInspector && (!c.sourceHandle || !c.targetHandle))
+      return {
+        status: "rejected",
+        reason: "출력 포트와 입력 포트를 선택하세요.",
+      };
     const source = c.sourceHandle ?? "result",
       target = c.targetHandle ?? "condition";
     const edge: GraphEdge = {
@@ -1471,12 +1484,10 @@ export function WorkflowsPage() {
       target_port: target as GraphEdge["target_port"],
     };
     const issue = connectionIssue(draft, edge);
-    if (issue) {
-      setError(issue);
-      return;
-    }
+    if (issue) return { status: "rejected", reason: issue };
     setError("");
     edit({ ...draft, edges: [...draft.edges, edge] });
+    return { status: "added", edgeId: edge.edge_id };
   }
   function add(
     kind: Kind,
@@ -2132,7 +2143,22 @@ export function WorkflowsPage() {
               onInit={setFlow}
               onNodesChange={onNodesChange}
               onEdgesChange={onEdgesChange}
-              onConnect={connect}
+              onConnectStart={() => {
+                pointerConnectLoad.current = editorLoad.current;
+              }}
+              onConnectEnd={() => {
+                pointerConnectLoad.current = null;
+              }}
+              onClickConnectStart={() => {
+                clickConnectLoad.current = editorLoad.current;
+              }}
+              onClickConnectEnd={() => {
+                clickConnectLoad.current = null;
+              }}
+              onConnect={(connection) => {
+                const outcome = connect(connection);
+                if (outcome.status === "rejected") setError(outcome.reason);
+              }}
               onBeforeDelete={async ({ nodes, edges }) => {
                 removeNodes(
                   nodes.map((n) => n.id),
@@ -2163,6 +2189,25 @@ export function WorkflowsPage() {
               }
               onFinishDrag={finishSavedDrag}
             />
+            <details>
+              <summary>포트 연결</summary>
+              <WorkflowPortConnection
+                key={JSON.stringify([
+                  draft.workflow_id,
+                  draft.workflow_version,
+                  referenceRevision,
+                  draft.nodes.map((node) => [
+                    node.node_id,
+                    node.node_type,
+                    node.node_type === "switch" ? node.config.case_count : null,
+                  ]),
+                ])}
+                definition={draft}
+                draftRevision={validationRevision}
+                disabled={busy}
+                onConnect={(connection) => connect(connection, true)}
+              />
+            </details>
             <h3>노드 설정</h3>
             <p>{selected ?? "노드 선택"}</p>
             {selectedNode && (

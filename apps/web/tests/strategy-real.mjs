@@ -258,10 +258,95 @@ try {
     await expect(undo).toBeDisabled();
     await expect(redo).toBeDisabled();
     expect(await exportGraph()).toEqual(saved);
+    previewStage(
+      "verified exact graph, shared toolbar/keyboard history, and load reset",
+    );
+
+    const ports = page.locator("summary").filter({ hasText: /^포트 연결$/ });
+    await ports.focus();
+    await expect(ports).toBeFocused();
+    await page.keyboard.press("Enter");
+    const inspector = page.getByRole("region", {
+      name: "편집기 포트 연결",
+      exact: true,
+    });
+    await expect(inspector).toBeVisible();
+    const field = (name) =>
+      inspector.getByRole("combobox", { name, exact: true });
+    const from = field("출발 노드");
+    const output = field("출력 포트");
+    const to = field("도착 노드");
+    const input = field("입력 포트");
+    const connect = inspector.getByRole("button", {
+      name: "연결 추가",
+      exact: true,
+    });
+    await expect(connect).toBeDisabled();
+    async function choosePort(control, value) {
+      await expect(control).toBeFocused();
+      const choices = await control
+        .locator("option:enabled")
+        .evaluateAll((options) => options.map((option) => option.value));
+      const index = choices.indexOf(value);
+      expect(index).toBeGreaterThanOrEqual(0);
+      await page.keyboard.press("Home");
+      for (let i = 0; i < index; i++) await page.keyboard.press("ArrowDown");
+      await expect(control).toHaveValue(value);
+    }
+    for (const [control, value] of [
+      [from, "nested"],
+      [output, "result"],
+      [to, "hold"],
+      [input, "condition"],
+    ]) {
+      await page.keyboard.press("Tab");
+      await choosePort(control, value);
+    }
+    await page.keyboard.press("Tab");
+    await expect(connect).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(inspector.getByRole("alert")).toHaveText(
+      "이미 존재하는 연결입니다.",
+    );
+    expect(await exportGraph()).toEqual(saved);
+    await expect(undo).toBeDisabled();
+
+    await input.focus();
+    await choosePort(input, "activation");
+    await page.keyboard.press("Tab");
+    await expect(connect).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(inspector.getByRole("status")).toHaveText(
+      "현재 초안에 연결을 추가했습니다.",
+    );
+    const connected = await exportGraph();
+    const added = connected.edges.at(-1);
+    expect(added.edge_id).toEqual(expect.any(String));
+    expect(saved.edges.some((edge) => edge.edge_id === added.edge_id)).toBe(
+      false,
+    );
+    expect(connected).toEqual({
+      ...saved,
+      edges: [
+        ...saved.edges,
+        {
+          edge_id: added.edge_id,
+          source_node_id: "nested",
+          source_port: "result",
+          target_node_id: "hold",
+          target_port: "activation",
+        },
+      ],
+    });
+    await undo.click();
+    await expect(undo).toBeDisabled();
+    expect(await exportGraph()).toEqual(saved);
+    await redo.click();
+    expect(await exportGraph()).toEqual(connected);
     expect(reads).toEqual([base + "/workflows"]);
     expect(writes).toEqual([]);
     previewStage(
-      "verified exact graph, shared toolbar/keyboard history, and load reset",
+      "native keyboard added one exact edge; duplicate and ledger were unchanged",
     );
     console.log(
       JSON.stringify({

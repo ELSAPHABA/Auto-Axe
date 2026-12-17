@@ -1,4 +1,4 @@
-import type { Graph, GraphEdge } from "./strategy-api";
+import type { Graph, GraphEdge, GraphNode } from "./strategy-api";
 
 export const sourceKinds = [
   "indicator",
@@ -24,10 +24,44 @@ const stopForbiddenKinds = [
   "controlled_loop",
 ];
 
-function cases(count: number) {
-  return Number.isInteger(count) && count >= 2 && count <= 8
-    ? Array.from({ length: count }, (_, i) => `case_${i + 1}`)
+const casePorts = [
+  "case_1",
+  "case_2",
+  "case_3",
+  "case_4",
+  "case_5",
+  "case_6",
+  "case_7",
+  "case_8",
+] as const;
+
+function cases(count?: number) {
+  return typeof count === "number" &&
+    Number.isInteger(count) &&
+    count >= 2 &&
+    count <= casePorts.length
+    ? casePorts.slice(0, count)
     : [];
+}
+
+export function workflowPorts(
+  kind: GraphNode["node_type"],
+  caseCount?: number,
+): {
+  inputs: GraphEdge["target_port"][];
+  outputs: GraphEdge["source_port"][];
+} {
+  if (kind === "switch") {
+    const inputs = cases(caseCount);
+    return { inputs, outputs: [...inputs, "default", "unknown"] };
+  }
+  const inputs: GraphEdge["target_port"][] = [];
+  const outputs: GraphEdge["source_port"][] = [];
+  if (!sourceKinds.includes(kind)) inputs.push("condition");
+  if (activationKinds.includes(kind)) inputs.push("activation");
+  if (!terminalKinds.includes(kind)) outputs.push("result");
+  if (kind === "branch") outputs.push("true", "false", "unknown");
+  return { inputs, outputs };
 }
 
 /** Incremental editor guard; the backend still validates the complete graph. */
@@ -58,7 +92,7 @@ export function connectionIssue(graph: Graph, edge: GraphEdge): string | null {
     return "출력 포트가 노드 유형과 호환되지 않습니다.";
   }
   if (dst.node_type === "switch") {
-    if (!cases(dst.config.case_count).includes(input))
+    if (!cases(dst.config.case_count).some((port) => port === input))
       return "Switch 입력 포트가 유효하지 않습니다.";
   } else if (input === "activation") {
     if (!activationKinds.includes(dst.node_type))

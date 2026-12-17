@@ -534,15 +534,33 @@ test("multi-selection copies internal wiring, deletes atomically and undoes move
   });
   await test.step("drag node and undo its presentation change", async () => {
     const first = nodes.nth(0);
-    const box = await first.boundingBox();
-    if (!box) throw Error("node bounding box missing");
-    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-    await page.mouse.down();
-    await page.mouse.move(
-      box.x + box.width / 2 + 35,
-      box.y + box.height / 2 + 70,
-      { steps: 8 },
+    // The JSON export control may have scrolled the measured node out of reach.
+    await first.evaluate((node) =>
+      node.scrollIntoView({ block: "center", inline: "nearest" }),
     );
+    const start = await first.evaluate((node) => {
+      const rect = node.getBoundingClientRect();
+      const x = rect.x + rect.width / 2;
+      const y = rect.y + rect.height / 2;
+      const doc = node.ownerDocument;
+      const origin = doc.elementFromPoint(x, y);
+      const destination = doc.elementFromPoint(x + 35, y + 70);
+      const canvas = node.closest(".workflow-canvas");
+      return {
+        x,
+        y,
+        ownsOrigin: !!origin && node.contains(origin),
+        endsInCanvas:
+          !!canvas && destination?.closest(".workflow-canvas") === canvas,
+      };
+    });
+    expect(start, "physical drag geometry").toMatchObject({
+      ownsOrigin: true,
+      endsInCanvas: true,
+    });
+    await page.mouse.move(start.x, start.y);
+    await page.mouse.down();
+    await page.mouse.move(start.x + 35, start.y + 70, { steps: 8 });
     await page.mouse.up();
     const moved = await readDraft();
     expect(moved.presentation).not.toEqual(original.presentation);
@@ -2860,5 +2878,367 @@ test("keyboard copy, paste and history stay in the focused local Workflow canvas
     true,
   );
   await expect(all).toHaveCount(3);
+  expect(requests).toEqual(["GET " + catalog]);
+});
+
+async function portConnectionFixture(page: Page) {
+  const graph: Graph = {
+    schema_version: 2,
+    workflow_id: "keyboard-port-root",
+    workflow_version: 1,
+    name: "포트 편집 예제",
+    mode: "DRY_RUN",
+    fixture_only: true,
+    priority: 50,
+    reset_policy: {
+      business_days: 1,
+      calendar_id: "XNYS",
+      calendar_version: "fixture-1",
+      timezone: "America/New_York",
+    },
+    nodes: [
+      {
+        node_id: "feed",
+        node_type: "indicator",
+        node_schema_version: 1,
+        config: {
+          series_id: "fixture-port-feed",
+          unit: "index",
+          threshold: "10",
+          operator: "GTE",
+          trigger: "level",
+          freshness_seconds: 60,
+        },
+      },
+      {
+        node_id: "predicate",
+        node_type: "branch",
+        node_schema_version: 1,
+        config: {},
+      },
+      {
+        node_id: "choose",
+        node_type: "switch",
+        node_schema_version: 1,
+        config: { case_count: 3 },
+      },
+      {
+        node_id: "safety-stop",
+        node_type: "stop",
+        node_schema_version: 1,
+        config: {},
+      },
+      {
+        node_id: "out",
+        node_type: "condition_result",
+        node_schema_version: 1,
+        config: {},
+      },
+    ],
+    edges: [
+      {
+        edge_id: "feed-branch",
+        source_node_id: "feed",
+        source_port: "result",
+        target_node_id: "predicate",
+        target_port: "condition",
+      },
+      {
+        edge_id: "first-case",
+        source_node_id: "feed",
+        source_port: "result",
+        target_node_id: "choose",
+        target_port: "case_1",
+      },
+    ],
+    presentation: {
+      feed: { x: 67, y: 100 },
+      predicate: { x: 275, y: 240 },
+      choose: { x: 520, y: 130 },
+      "safety-stop": { x: 760, y: 240 },
+      out: { x: 760, y: 50 },
+    },
+  };
+  const catalog = "/api/v1/strategy/workflows";
+  const requests: string[] = [];
+  await page.setViewportSize({ width: 1440, height: 1100 });
+  await page.addInitScript(() => {
+    Object.defineProperty(window, "EventSource", { value: undefined });
+  });
+  await page.route("**/api/v1/auth/session", (route) =>
+    route.fulfill({ status: 401, json: {} }),
+  );
+  await page.route("**/api/v1/strategy/**", (route) => {
+    const { pathname, search } = new URL(route.request().url());
+    const method = route.request().method();
+    if (
+      method === "GET" &&
+      pathname === "/api/v1/strategy/dry-runs" &&
+      ["?after=&limit=1", "?after=&limit=20"].includes(search)
+    )
+      return route.fulfill({
+        json: {
+          mode: "DRY_RUN",
+          data: [],
+          active_definitions: 0,
+          active_runs: 0,
+          next_cursor: null,
+        },
+      });
+    requests.push(method + " " + pathname + search);
+    return method === "GET" && pathname === catalog
+      ? route.fulfill({
+          json: {
+            data: [{ data: graph, approval_hash: "b".repeat(64) }],
+            next_cursor: null,
+          },
+        })
+      : route.fulfill({ status: 404, json: {} });
+  });
+  await page.goto("/workflows");
+  const open = page.getByRole("button", {
+    name: graph.name + " v1",
+    exact: true,
+  });
+  await open.click();
+  const disclosure = page.getByText("포트 연결", { exact: true });
+  await expect(disclosure).toBeVisible();
+  await disclosure.focus();
+  await page.keyboard.press("Enter");
+  const panel = page.getByRole("region", { name: "편집기 포트 연결" });
+  const from = panel.getByLabel("출발 노드");
+  const output = panel.getByLabel("출력 포트");
+  const to = panel.getByLabel("도착 노드");
+  const input = panel.getByLabel("입력 포트");
+  const add = panel.getByRole("button", { name: "연결 추가", exact: true });
+  const undo = page.getByRole("button", { name: "실행 취소", exact: true });
+  async function exported(): Promise<Graph> {
+    await page
+      .getByRole("button", { name: "JSON 내보내기", exact: true })
+      .click();
+    return JSON.parse(
+      await page.getByLabel("Workflow JSON 가져오기 / 내보내기").inputValue(),
+    ) as Graph;
+  }
+  async function choosePorts(
+    source: string,
+    port: string,
+    target: string,
+    destination: string,
+  ) {
+    await from.selectOption(source);
+    await output.selectOption(port);
+    await to.selectOption(target);
+    await input.selectOption(destination);
+    await add.click();
+  }
+  return {
+    graph,
+    catalog,
+    requests,
+    open,
+    panel,
+    from,
+    output,
+    to,
+    input,
+    add,
+    undo,
+    exported,
+    choosePorts,
+  };
+}
+
+test("explicit keyboard port connection edits only the current local Workflow draft", async ({
+  page,
+}) => {
+  const {
+    graph,
+    catalog,
+    requests,
+    open,
+    panel,
+    from,
+    output,
+    to,
+    input,
+    add,
+    undo,
+    exported,
+    choosePorts,
+  } = await portConnectionFixture(page);
+  await expect(add).toBeDisabled();
+  await expect(from.locator('option[value="out"]')).toHaveCount(0);
+  await expect(output).toBeDisabled();
+  await expect(input).toBeDisabled();
+  await page.keyboard.press("Tab");
+  await expect(from).toBeFocused();
+  await from.selectOption("predicate");
+  await page.keyboard.press("Tab");
+  await expect(output).toBeFocused();
+  await output.selectOption("true");
+  await page.keyboard.press("Tab");
+  await expect(to).toBeFocused();
+  await to.selectOption("choose");
+  await page.keyboard.press("Tab");
+  await expect(input).toBeFocused();
+  await expect(
+    input.getByRole("option", { name: "activation", exact: true }),
+  ).toHaveCount(0);
+  await input.selectOption("case_2");
+  await expect(undo).toBeDisabled();
+  await page.keyboard.press("Tab");
+  await expect(add).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(panel.getByRole("status")).toHaveText(
+    "현재 초안에 연결을 추가했습니다.",
+  );
+
+  const connected = await exported();
+  expect(connected.edges).toHaveLength(3);
+  const added = connected.edges.at(-1)!;
+  expect(graph.edges.some((edge) => edge.edge_id === added.edge_id)).toBe(
+    false,
+  );
+  expect(connected).toEqual({
+    ...graph,
+    edges: [
+      ...graph.edges,
+      {
+        edge_id: added.edge_id,
+        source_node_id: "predicate",
+        target_node_id: "choose",
+        source_port: "true",
+        target_port: "case_2",
+      },
+    ],
+  });
+  await expect(
+    page.locator('.react-flow__edge[data-id="' + added.edge_id + '"]'),
+  ).toHaveAttribute("aria-label", /predicate → choose · TRUE → case_2/);
+  await add.click();
+  await expect(panel.getByRole("alert")).toHaveText(
+    "이미 존재하는 연결입니다.",
+  );
+
+  await choosePorts("feed", "result", "choose", "case_2");
+  await expect(panel.getByRole("alert")).toHaveText(
+    "이미 연결된 단일 입력 포트입니다.",
+  );
+  await choosePorts("choose", "default", "feed", "activation");
+  await expect(panel.getByRole("alert")).toHaveText(
+    "순환 연결은 허용되지 않습니다.",
+  );
+  await choosePorts("predicate", "false", "safety-stop", "condition");
+  await expect(panel.getByRole("alert")).toHaveText(
+    "중단 경로는 실행 분기·활성화 연결과 독립적이어야 합니다.",
+  );
+  expect(await exported()).toEqual(connected);
+  await undo.click();
+  await expect(undo).toBeDisabled();
+  await expect(panel.getByRole("alert")).toHaveCount(0);
+  expect(await exported()).toEqual(graph);
+  await page.getByRole("button", { name: "다시 실행", exact: true }).click();
+  expect(await exported()).toEqual(connected);
+  await expect(panel.getByRole("alert")).toHaveCount(0);
+
+  await from.selectOption("predicate");
+  await output.selectOption("unknown");
+  await to.selectOption("choose");
+  await input.selectOption("case_3");
+  const switchNode = page.locator('.react-flow__node[data-id="choose"]');
+  await switchNode.focus();
+  await page.keyboard.press("Enter");
+  await page.getByLabel("분기 수").fill("2");
+  await page.getByRole("button", { name: "설정 적용", exact: true }).click();
+  await expect(add).toBeDisabled();
+  await to.selectOption("choose");
+  await expect(
+    input.getByRole("option", { name: "case_3", exact: true }),
+  ).toHaveCount(0);
+  await expect(input).toHaveValue("");
+  await undo.click();
+  await to.selectOption("choose");
+  await expect(
+    input.getByRole("option", { name: "case_3", exact: true }),
+  ).toHaveCount(1);
+  await expect(add).toBeDisabled();
+
+  await from.selectOption("predicate");
+  await output.selectOption("unknown");
+  await input.selectOption("case_3");
+  await expect(add).toBeEnabled();
+  await open.click();
+  await expect(from).toHaveValue("");
+  await expect(to).toHaveValue("");
+  await expect(add).toBeDisabled();
+  expect(await exported()).toEqual(graph);
+
+  expect(requests).toEqual(["GET " + catalog]);
+});
+
+test("native port gestures keep their own load and still draw valid local connections", async ({
+  page,
+}) => {
+  const { graph, catalog, requests, open, panel, undo, exported, choosePorts } =
+    await portConnectionFixture(page);
+  const origin = page.locator(
+    '.react-flow__handle.source[data-nodeid="predicate"][data-handleid="unknown"]',
+  );
+  const destination = page.locator(
+    '.react-flow__handle.target[data-nodeid="choose"][data-handleid="case_3"]',
+  );
+  const fit = page.locator(".react-flow__controls-fitview");
+  await fit.click();
+  await origin.click();
+  await expect(origin).toHaveClass(/clickconnecting/);
+  await choosePorts("predicate", "unknown", "choose", "case_3");
+  await expect(panel.getByRole("alert")).toHaveText(
+    "진행 중인 편집이 끝난 뒤 다시 시도하세요.",
+  );
+  expect(await exported()).toEqual(graph);
+  await open.click();
+  await fit.click();
+  await expect(origin).toHaveClass(/clickconnecting/);
+  await destination.click();
+  await expect(
+    page
+      .getByRole("alert")
+      .filter({ hasText: "진행 중인 편집이 끝난 뒤 다시 시도하세요." }),
+  ).toBeVisible();
+  expect(await exported()).toEqual(graph);
+
+  // A fresh click-to-click gesture and a physical handle drag both remain valid.
+  await origin.click();
+  await destination.click();
+  await expect(page.locator(".react-flow__edge")).toHaveCount(3);
+  await undo.click();
+  await expect(page.locator(".react-flow__edge")).toHaveCount(2);
+  await fit.click();
+  await origin.evaluate((element) =>
+    element.scrollIntoView({ block: "center", inline: "nearest" }),
+  );
+  const center = (locator: Locator) =>
+    locator.evaluate((element) => {
+      const box = element.getBoundingClientRect();
+      const x = box.x + box.width / 2;
+      const y = box.y + box.height / 2;
+      const hit = element.ownerDocument.elementFromPoint(x, y);
+      return { x, y, owned: !!hit && element.contains(hit) };
+    });
+  const start = await center(origin);
+  const end = await center(destination);
+  expect([start, end], "physical connection handles").toMatchObject([
+    { owned: true },
+    { owned: true },
+  ]);
+  await page.mouse.move(start.x, start.y);
+  await page.mouse.down();
+  await page.mouse.move(end.x, end.y, { steps: 8 });
+  await expect(origin).toHaveClass(/connectingfrom/);
+  await page.mouse.up();
+  await expect(page.locator(".react-flow__edge")).toHaveCount(3);
+  await undo.click();
+  expect(await exported()).toEqual(graph);
   expect(requests).toEqual(["GET " + catalog]);
 });
