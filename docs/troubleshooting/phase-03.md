@@ -714,3 +714,10 @@
 - Toolbar copy/paste already existed, with fresh IDs, internal edges, graph limits and one Undo. On the exact predecessor, the same copy/paste keys on a canvas selection did not invoke these commands. Do not replace the shared graph helpers or use document/global keyboard interception to fill the gap.
 - Honor only an eligible, focused canvas key event and leave editable/interactive elements, native text selection, IME, modifier variants, repeats and other active gestures alone. Reuse the editor’s in-memory clipboard and load reset; there is no system clipboard access, cross-definition paste, automatic save, grant, or evaluation.
 - The retained graph validation and authority boundaries are unchanged. See [Session 139](../../.ai-context/phases/phase-03/2026-12-17-139.md).
+
+
+## TS-03-140 — Share guarded local Undo/Redo between keyboard and toolbar
+
+- The existing toolbar had real editor history, but the focused canvas had no history shortcuts. Exact S139 predecessor RED preserved the pasted subgraph after Ctrl+Z. Independent mounted reproduction also found the old toolbar could consume history mid-drag or during an ordinary pending read, mixing an in-progress edit with previously committed local history.
+- Route scoped key events into the same history commands as the toolbar. Empty stacks, active edits/drag, the editor’s busy state, fields, text selections, IME/repeat and unhandled modifiers stay native or no-op. When a handled history operation deletes the focused canvas wrapper, move focus to the existing canvas without changing its viewport. No graph/clipboard algorithm, API or stored drafts change.
+- [Session 140](../../.ai-context/phases/phase-03/2026-12-17-140.md) records exact cases, retry observations and residual limits.

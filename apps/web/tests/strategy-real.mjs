@@ -112,14 +112,16 @@ try {
       await exportButton.click();
       return JSON.parse(await json.inputValue());
     }
-    // Observe bubbling after the app's handlers, then suppress native clipboard
-    // actions in this window regardless of the test outcome. No contents accessed.
+    // Observe handoff after the app handlers, then suppress native clipboard
+    // and field history defaults in the disposable window. No contents accessed.
     await name.evaluate((field) => {
       window.addEventListener("keydown", (event) => {
         const key = event.key.toLowerCase();
-        if ((!event.ctrlKey && !event.metaKey) || (key !== "c" && key !== "v"))
-          return;
-        if (event.target === field)
+        if (!event.ctrlKey && !event.metaKey) return;
+        const clipboardChord = key === "c" || key === "v";
+        const inField = event.target === field;
+        const historyChord = inField && (key === "z" || key === "y");
+        if (inField && clipboardChord)
           field.dataset.fixtureClipboardHandoff =
             (field.dataset.fixtureClipboardHandoff ?? "") +
             key +
@@ -128,7 +130,17 @@ try {
             ":" +
             event.defaultPrevented +
             ";";
-        event.preventDefault();
+        if (historyChord)
+          field.dataset.fixtureHistoryHandoff =
+            (field.dataset.fixtureHistoryHandoff ?? "") +
+            (event.shiftKey ? "shift+" : "") +
+            key +
+            ":" +
+            event.isTrusted +
+            ":" +
+            event.defaultPrevented +
+            ";";
+        if (clipboardChord || historyChord) event.preventDefault();
       });
     });
     await expect(copy).toBeDisabled();
@@ -210,22 +222,46 @@ try {
         ),
       },
     });
+    async function canvasHistory(chord) {
+      await canvas.focus();
+      await expect(canvas).toBeFocused();
+      await page.keyboard.press(chord);
+    }
+    await canvasHistory("Control+z");
+    expect(await exportGraph()).toEqual(dirty);
+    await expect(page.getByText(/선택 0개$/)).toBeVisible();
+    await expect(undo).toBeEnabled();
+    await expect(redo).toBeEnabled();
+    // Both graph history directions are available while the text field owns the keys.
+    await name.press("Control+z");
+    await name.press("Control+Shift+z");
+    await name.press("Control+y");
+    await expect(name).toHaveAttribute(
+      "data-fixture-history-handoff",
+      "z:true:false;shift+z:true:false;y:true:false;",
+    );
+    expect(await exportGraph()).toEqual(dirty);
+    await canvasHistory("Control+Shift+z");
+    expect(await exportGraph()).toEqual(pasted);
+    await expect(canvas.locator(".react-flow__node.selected")).toHaveCount(0);
+    await expect(redo).toBeDisabled();
     await undo.click();
     expect(await exportGraph()).toEqual(dirty);
-    await redo.click();
+    await canvasHistory("Control+y");
     expect(await exportGraph()).toEqual(pasted);
-    await undo.click();
-    await undo.click();
+    await canvasHistory("Control+z");
+    await canvasHistory("Control+z");
     await expect(undo).toBeDisabled();
     expect(await exportGraph()).toEqual(saved);
     await open.click();
     await expect(paste).toBeDisabled();
+    await expect(undo).toBeDisabled();
     await expect(redo).toBeDisabled();
     expect(await exportGraph()).toEqual(saved);
     expect(reads).toEqual([base + "/workflows"]);
     expect(writes).toEqual([]);
     previewStage(
-      "verified exact graph, one paste history step, and editor load reset",
+      "verified exact graph, shared toolbar/keyboard history, and load reset",
     );
     console.log(
       JSON.stringify({

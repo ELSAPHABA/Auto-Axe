@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, test } from "vitest";
-import { canvasClipboardAction } from "./strategy-canvas-shortcuts";
+import { canvasShortcutAction } from "./strategy-canvas-shortcuts";
 
 afterEach(() => {
   document.getSelection()?.removeAllRanges();
@@ -8,7 +8,7 @@ afterEach(() => {
 });
 
 function mount() {
-  const actions: ReturnType<typeof canvasClipboardAction>[] = [];
+  const actions: ReturnType<typeof canvasShortcutAction>[] = [];
   render(
     <>
       <input aria-label="Draft name" />
@@ -17,7 +17,7 @@ function mount() {
         role="region"
         tabIndex={0}
         onKeyDown={(event) => {
-          actions.push(canvasClipboardAction(event));
+          actions.push(canvasShortcutAction(event));
         }}
       >
         <div data-testid="node" className="react-flow__node" tabIndex={0}>
@@ -91,6 +91,50 @@ test("a shortcut ignores native text selection, composition, repeats, other modi
   selection.addRange(range);
   fireEvent.keyDown(canvas, { key: "c", ctrlKey: true });
   fireEvent.keyDown(canvas, { key: "v", metaKey: true });
+  fireEvent.keyDown(canvas, { key: "z", ctrlKey: true });
+  fireEvent.keyDown(canvas, { key: "z", metaKey: true, shiftKey: true });
   expect(selection.isCollapsed).toBe(false);
-  expect(actions).toEqual(Array(10).fill(null));
+  expect(actions).toEqual(Array(12).fill(null));
+});
+
+test("canvas history accepts only the supported Control and Meta undo and redo chords", () => {
+  const { canvas, actions } = mount();
+  canvas.focus();
+  for (const keydown of [
+    { key: "z", ctrlKey: true },
+    { key: "Z", metaKey: true },
+    { key: "Z", ctrlKey: true, shiftKey: true },
+    { key: "Z", metaKey: true, shiftKey: true },
+    { key: "Y", ctrlKey: true },
+    { key: "y", metaKey: true },
+    { key: "y", ctrlKey: true, shiftKey: true },
+    { key: "z", ctrlKey: true, metaKey: true },
+    { key: "z", ctrlKey: true, altKey: true },
+    { key: "z", ctrlKey: true, repeat: true },
+    { key: "z", ctrlKey: true, isComposing: true },
+    { key: "z" },
+  ])
+    fireEvent.keyDown(canvas, keydown);
+  const field = screen.getByRole("textbox", { name: "Canvas input" });
+  field.focus();
+  fireEvent.keyDown(field, { key: "z", ctrlKey: true });
+  const node = screen.getByTestId("node");
+  node.focus();
+  fireEvent.keyDown(node, { key: "z", ctrlKey: true });
+  expect(actions).toEqual([
+    "undo",
+    "undo",
+    "redo",
+    "redo",
+    "redo",
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    "undo",
+  ]);
 });

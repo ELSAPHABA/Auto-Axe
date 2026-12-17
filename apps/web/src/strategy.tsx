@@ -6,6 +6,7 @@ import {
   useReducer,
   useRef,
   useState,
+  type KeyboardEvent,
 } from "react";
 import {
   Background,
@@ -69,7 +70,7 @@ import {
   type WorkflowReference,
 } from "./strategy-workflow-ref-badge";
 import { SavedWorkflowInsert } from "./strategy-saved-insert";
-import { canvasClipboardAction } from "./strategy-canvas-shortcuts";
+import { canvasShortcutAction } from "./strategy-canvas-shortcuts";
 import {
   canDropNodeDrag,
   startNodeDrag,
@@ -1310,7 +1311,7 @@ export function WorkflowsPage() {
     const next = alignSelection(draft, selectedIds, axis);
     if (next !== draft) edit(next);
   }
-  function clipboardLocked() {
+  function canvasGestureLocked() {
     return (
       busy ||
       dragBefore.current !== null ||
@@ -1318,14 +1319,14 @@ export function WorkflowsPage() {
     );
   }
   function copyNodes() {
-    if (clipboardLocked() || !selectedIds.length) return false;
+    if (canvasGestureLocked() || !selectedIds.length) return false;
     const selection = captureSelection(draft, selectedIds);
     if (!selection.nodes.length) return false;
     setClipboard(selection);
     return true;
   }
   function pasteNodes() {
-    if (clipboardLocked() || !clipboard?.nodes.length) return false;
+    if (canvasGestureLocked() || !clipboard?.nodes.length) return false;
     try {
       const next = pasteSelection(draft, clipboard, newId);
       edit(next.graph);
@@ -1340,6 +1341,46 @@ export function WorkflowsPage() {
       setError(message(e));
     }
     return true;
+  }
+  function moveDraftHistory(direction: "undo" | "redo") {
+    if (canvasGestureLocked()) return;
+    const undo = direction === "undo";
+    const next = undo ? past.at(-1) : future[0];
+    if (!next) return;
+    if (undo) {
+      setFuture((f) => [draft, ...f]);
+      setPast((p) => p.slice(0, -1));
+    } else {
+      setPast((p) => [...p, draft]);
+      setFuture((f) => f.slice(1));
+    }
+    setDraft(next);
+    pick(null);
+    return next;
+  }
+  function onCanvasKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+    const action = canvasShortcutAction(event);
+    if (!action) return;
+    if (action === "copy" || action === "paste") {
+      if (action === "copy" ? copyNodes() : pasteNodes())
+        event.preventDefault();
+      return;
+    }
+    const next = moveDraftHistory(action);
+    if (!next) return;
+    event.preventDefault();
+
+    const target = event.target;
+    if (!(target instanceof Element)) return;
+    const id = target.getAttribute("data-id");
+    if (
+      id &&
+      ((target.matches(".react-flow__node") &&
+        !next.nodes.some((node) => node.node_id === id)) ||
+        (target.matches(".react-flow__edge") &&
+          !next.edges.some((edge) => edge.edge_id === id)))
+    )
+      event.currentTarget.focus({ preventScroll: true });
   }
   function onNodesChange(changes: NodeChange<CanvasNode>[]) {
     const removed = changes.filter((c) => c.type === "remove").map((c) => c.id);
@@ -1871,30 +1912,14 @@ export function WorkflowsPage() {
             캔버스로 끌기
           </span>
           <button
-            disabled={!past.length}
-            onClick={() => {
-              const prev = past.at(-1);
-              if (prev) {
-                setFuture((f) => [draft, ...f]);
-                setDraft(prev);
-                setPast((p) => p.slice(0, -1));
-                pick(null);
-              }
-            }}
+            disabled={busy || !past.length}
+            onClick={() => moveDraftHistory("undo")}
           >
             실행 취소
           </button>
           <button
-            disabled={!future.length}
-            onClick={() => {
-              const next = future[0];
-              if (next) {
-                setPast((p) => [...p, draft]);
-                setDraft(next);
-                setFuture((f) => f.slice(1));
-                pick(null);
-              }
-            }}
+            disabled={busy || !future.length}
+            onClick={() => moveDraftHistory("redo")}
           >
             다시 실행
           </button>
@@ -2038,13 +2063,9 @@ export function WorkflowsPage() {
             className="workflow-canvas"
             role="region"
             aria-label="Workflow 캔버스"
-            aria-keyshortcuts="Control+C Meta+C Control+V Meta+V"
+            aria-keyshortcuts="Control+C Meta+C Control+V Meta+V Control+Z Meta+Z Control+Shift+Z Meta+Shift+Z Control+Y"
             tabIndex={0}
-            onKeyDown={(event) => {
-              const action = canvasClipboardAction(event);
-              if (action && (action === "copy" ? copyNodes() : pasteNodes()))
-                event.preventDefault();
-            }}
+            onKeyDown={onCanvasKeyDown}
             onDragOver={(e) => {
               if (
                 !flow ||
@@ -2076,6 +2097,9 @@ export function WorkflowsPage() {
                 : "미평가 · 고정 정의와 일치하는 평가만 표시"}
               {
                 " · 캔버스에서 Ctrl/Cmd+C 복사 · Ctrl/Cmd+V 붙여넣기 (편집기 내부)"
+              }
+              {
+                " · Ctrl/Cmd+Z 실행 취소 · Ctrl/Cmd+Shift+Z 또는 Ctrl+Y 다시 적용"
               }
             </small>
             <ReactFlow<CanvasNode>

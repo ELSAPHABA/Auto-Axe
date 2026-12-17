@@ -378,7 +378,8 @@ test("workflow validation is explicit, structural and bound to the current appli
   await expect(verify).toBeDisabled();
   await expect(page.getByText(/그래프 구조 검증 중/)).toBeVisible();
   await page.getByLabel("Workflow 이름").fill("검증 도중 수정");
-  await page.getByRole("button", { name: "실행 취소", exact: true }).click();
+  await page.getByRole("region", { name: "Workflow 캔버스" }).focus();
+  await page.keyboard.press("Control+z");
   expect(await exported()).toEqual(corrected);
   resume();
   await (await delayed).finished();
@@ -2537,7 +2538,7 @@ test("canvas branch directions and path text use only the matching last fixture 
   expect(writes).toEqual([]);
 });
 
-test("keyboard copy and paste is scoped to the focused local Workflow canvas", async ({
+test("keyboard copy, paste and history stay in the focused local Workflow canvas", async ({
   page,
 }) => {
   const childConfig = {
@@ -2656,6 +2657,7 @@ test("keyboard copy and paste is scoped to the focused local Workflow canvas", a
     page.locator('.react-flow__node[data-id="' + id + '"]');
   const paste = page.getByRole("button", { name: "붙여넣기", exact: true });
   const undo = page.getByRole("button", { name: "실행 취소", exact: true });
+  const redo = page.getByRole("button", { name: "다시 실행", exact: true });
   const all = page.locator(".react-flow__node");
   const canvas = page.getByRole("region", { name: "Workflow 캔버스" });
   const shortcut = (
@@ -2764,20 +2766,96 @@ test("keyboard copy and paste is scoped to the focused local Workflow canvas", a
     [nested.node_id]: { x: 102, y: 157 },
     [held.node_id]: { x: 350, y: 240 },
   });
-  await undo.click();
+  await name.focus();
+  expect(await shortcut(name, "z")).toBe(true);
+  await expect(all).toHaveCount(5);
+  await canvas.focus();
+  expect(
+    await canvas.evaluate((target) => {
+      const doc = target.ownerDocument;
+      const range = doc.createRange();
+      range.selectNodeContents(target.querySelector(".workflow-path-legend")!);
+      const selection = doc.getSelection();
+      selection?.removeAllRanges();
+      selection?.addRange(range);
+      const allowed = target.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "z",
+          ctrlKey: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+      const selected = selection?.isCollapsed === false;
+      selection?.removeAllRanges();
+      return [allowed, selected];
+    }),
+  ).toEqual([true, true]);
+  await expect(all).toHaveCount(5);
+
+  // The shortcut removes the very node that is focused; the next chord needs no refocus.
+  await node(nested.node_id).focus();
+  await expect(node(nested.node_id)).toBeFocused();
+  await page.keyboard.press("Control+z");
+  await expect(all).toHaveCount(3);
+  await expect(canvas).toBeFocused();
+  await expect(page.getByText(/선택 0개/)).toBeVisible();
   await expect(undo).toBeDisabled();
+  await expect(redo).toBeEnabled();
+  expect(await shortcut(canvas, "z")).toBe(true);
+  expect(await shortcut(canvas, "y", { ctrlKey: false, metaKey: true })).toBe(
+    true,
+  );
+  await page.keyboard.press("Control+y");
+  await expect(all).toHaveCount(5);
+  await expect(redo).toBeDisabled();
+  expect(await shortcut(canvas, "y")).toBe(true);
+  expect(await exported()).toEqual(after);
+
+  const clonedEdge = page.locator(
+    '.react-flow__edge[data-id="' + link.edge_id + '"]',
+  );
+  await clonedEdge.focus();
+  await expect(clonedEdge).toBeFocused();
+  await page.keyboard.press("Meta+z");
+  await expect(all).toHaveCount(3);
+  await expect(canvas).toBeFocused();
+  await page.keyboard.press("Meta+Shift+z");
+  await expect(all).toHaveCount(5);
+  expect(await exported()).toEqual(after);
+  await expect(canvas).toHaveAttribute(
+    "aria-keyshortcuts",
+    /Control\+Z Meta\+Z Control\+Shift\+Z Meta\+Shift\+Z Control\+Y/,
+  );
+
+  // Surviving wrappers retain focus across a history jump.
+  await node("keep").focus();
+  await page.keyboard.press("Control+z");
+  await expect(all).toHaveCount(3);
+  await expect(node("keep")).toBeFocused();
+  await page.keyboard.press("Control+Shift+z");
+  await expect(node("keep")).toBeFocused();
+  expect(await exported()).toEqual(after);
+
+  await undo.click();
   await expect(all).toHaveCount(3);
   expect(await exported()).toEqual(graph);
   await canvas.focus();
   await page.keyboard.press("Meta+v");
   await expect(all).toHaveCount(5);
+  await expect(redo).toBeDisabled();
   await undo.click();
   await expect(all).toHaveCount(3);
+  await expect(redo).toBeEnabled();
 
   // Reopening the same stored definition starts a new local clipboard scope.
   await open.click();
   await expect(paste).toBeDisabled();
+  await expect(undo).toBeDisabled();
+  await expect(redo).toBeDisabled();
   await canvas.focus();
+  expect(await shortcut(canvas, "z")).toBe(true);
+  expect(await shortcut(canvas, "y")).toBe(true);
   expect(await shortcut(canvas, "v", { metaKey: true, ctrlKey: false })).toBe(
     true,
   );

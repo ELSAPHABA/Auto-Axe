@@ -1,19 +1,24 @@
 import type { KeyboardEvent } from "react";
 
-export function canvasClipboardAction(
+export function canvasShortcutAction(
   event: KeyboardEvent<HTMLDivElement>,
-): "copy" | "paste" | null {
+): "copy" | "paste" | "undo" | "redo" | null {
   if (
     event.defaultPrevented ||
     event.nativeEvent.isComposing ||
     event.repeat ||
     event.altKey ||
-    event.shiftKey ||
     event.ctrlKey === event.metaKey
   )
     return null;
   const key = event.key.toLowerCase();
-  if (key !== "c" && key !== "v") return null;
+  let action: "copy" | "paste" | "undo" | "redo";
+  if (key === "z") action = event.shiftKey ? "redo" : "undo";
+  else if (event.shiftKey) return null;
+  else if (key === "c") action = "copy";
+  else if (key === "v") action = "paste";
+  else if (key === "y" && event.ctrlKey) action = "redo";
+  else return null;
 
   const { currentTarget: canvas, target } = event;
   if (
@@ -28,5 +33,5 @@ export function canvasClipboardAction(
     canvas.ownerDocument.getSelection()?.isCollapsed === false
   )
     return null;
-  return key === "c" ? "copy" : "paste";
+  return action;
 }
