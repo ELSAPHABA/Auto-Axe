@@ -44,3 +44,5 @@
 - S165: [일반 수동 평가 응답 표시](../../.ai-context/phases/phase-03/2026-12-17-165.md)는 기존 A 실행에 귀속된다. 인증된 실제 합성 평가 한 번의 커밋과 다른 B 편집기의 표시 불변을 별도로 대조한다. 늦은 Clock 및 오류 분기는 별도 routed/모의 통제다. 이 행의 `/evaluate` 범위만 보강했고, `/refresh`, `/inbox`·기타 액션, 실제 SSE 복구와 운영 권한은 아직 같은 증거로 처리할 수 없다. 다음은 Sequence 선행 활성화와 LEVEL/EDGE 증거를 대조한다.
 
 - S166: direct existing Sequence contract has real PostgreSQL evidence for an already-observed B crossing before A versus valid retained LEVEL. Exact source-stage hashes and retry readback are separate from displayed B truth. [Session 166](../../.ai-context/phases/phase-03/2026-12-17-166.md) does not close late first availability/source occurrence, general child/latch relay, Fork/Join or provider/operational gates.
+
+- S167: [Fork → Join ALL/ANY](../../.ai-context/phases/phase-03/2026-12-17-167.md) adds actual condition-only selected-path evidence, including all-skipped versus all-unevaluated and selected UNKNOWN behavior. This closes only the scoped ordinary fixture composition, not physical parallelism, general action multiplicity, full signed editing or externally gated paths. Prioritize signed Group quantitative coverage next.

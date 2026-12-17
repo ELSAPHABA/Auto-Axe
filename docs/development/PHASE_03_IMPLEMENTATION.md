@@ -317,3 +317,7 @@ An ordinary manual evaluation response updates the UI only while its original ac
 ### Session 166 — P3.3/P3.4: avoid consuming an already-observed EDGE before its Sequence stage
 
 Two direct scalar-indicator fixture runs on real PG17 differ by B trigger (cross-up versus LEVEL). Neither can skip A; after A, an exact still-current B may satisfy LEVEL at its eligible evaluation, but an already-observed crossing cannot advance EDGE. A new low-to-high crossing then completes EDGE. Check durable stage-source hashes rather than the diagnostic union of input refs. No runtime change, no newly available historical input/cutoff or Fork/Join claim. [Session 166](../../.ai-context/phases/phase-03/2026-12-17-166.md).
+
+### Session 167 — P3.3/P3.8: evaluate both selected Fork paths and JOIN ALL/ANY
+
+Real PG17 condition-only fixture 2 pinned graphs × 5 ordinary cuts retains false-gate SKIPPED, unknown-gate UNEVALUATED, and different ALL/ANY results with selected FALSE/missing data. Both true contributes exactly one joined condition result in one evaluation; exact retries preserve existing ledgers. This is normal topological evaluation, not parallel workers, action multiplicity or a distinct signed editor claim. [Session 167](../../.ai-context/phases/phase-03/2026-12-17-167.md).
