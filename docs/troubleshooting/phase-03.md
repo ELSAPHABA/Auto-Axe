@@ -815,3 +815,8 @@
 
 - Current run status/Clock lookup is not an explicit open. A response from an older editor generation could previously reattach old telemetry and controls after navigation, or trigger a graph reload for a different returned pin. The canvas highlight guard alone did not prevent that.
 - Pin the refresh to the active run and saved Workflow identity/version/hash and check it before handling either result or error. Ignore obsolete success/failure, reject a wrong current pin, and never reload or reset the editor on status refresh. Same-context updates still refresh existing status/history without removing unsaved edits. No route, action or authority changes. See [Session 156](../../.ai-context/phases/phase-03/2026-12-17-156.md).
+
+## TS-03-157 — A provisional release cannot unlock the exact archived version
+
+- The fixture observes a competing exact-version archive waiting on the real registry advisory lock of an uncommitted release. A separate reader still sees the imported run's pin. When release rolls back the waiter returns Conflict; a subsequent owner archive request returns 409.
+- A normal committed release followed by archive is a separate successful control. It adds only the release and archive markers, preserves the actual stopped run's history, and does not affect the current v101 definition in the fixture. See [Session 157](../../.ai-context/phases/phase-03/2026-12-17-157.md).

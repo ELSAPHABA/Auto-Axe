@@ -1,19 +1,23 @@
 """Disposable PostgreSQL coverage for the complete Workflow retirement advisory."""
 
 import secrets
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from time import monotonic, sleep
 
 import psycopg
 import pytest
 from fastapi.testclient import TestClient
 from psycopg import sql
-from test_workflow_core import child_graph
+from psycopg.pq import TransactionStatus
+from test_workflow_core import child_graph, event
 from test_workflow_db import IMAGE, ISSUER, ORIGIN, OTHER, OWNER, ROOT, SCOPES
 from testcontainers.postgres import PostgresContainer
 
 from autoaxe.entrypoints.api import create_app
 from autoaxe.entrypoints.auth import CSRF_COOKIE, SESSION_COOKIE
+from autoaxe.infrastructure import workflow_lifecycle as lifecycle
 from autoaxe.infrastructure import workflow_store as store
 from autoaxe.infrastructure.db_bootstrap import provision
 from autoaxe.infrastructure.sessions import create_session
@@ -139,7 +143,7 @@ def test_complete_retirement_advisory_includes_unlisted_pins(monkeypatch):
             assert response.status_code == 200 and response.headers["Cache-Control"] == "no-store"
             return response.json()
 
-        def seed_stopped_import(viewer, id_):
+        def seed_stopped_import(viewer, id_, *, record_evaluation=False):
             definition = graph.model_copy(update={"workflow_version": 2})
             response = viewer.post(
                 ROOT + "/dry-runs",
@@ -151,11 +155,100 @@ def test_complete_retirement_advisory_includes_unlisted_pins(monkeypatch):
                 },
             )
             assert response.status_code == 200
+            if record_evaluation:
+                sample = event(0)
+                sample = sample.model_copy(
+                    update={
+                        "observations": tuple(
+                            o for o in sample.observations if o.series_id == "signal"
+                        )
+                    }
+                )
+                evaluated = viewer.post(
+                    ROOT + f"/dry-runs/{id_}/evaluate", json=sample.model_dump(mode="json")
+                )
+                assert evaluated.status_code == 200
+                receipt = evaluated.json()
+                assert receipt["state"]["evaluation_seq"] == 1
+                assert receipt["nodes"]["out"]["effective"] == "TRUE"
+                assert not receipt["new_intents"] and not receipt["refresh_requests"]
             assert viewer.post(ROOT + f"/dry-runs/{id_}/stop").status_code == 200
 
         def release_pin(viewer, id_, status):
             response = viewer.post(reservation_path + f"/{id_}/release")
             assert response.status_code == 200 and response.json()["status"] == status
+
+        archive_denial = "latest or referenced workflow version cannot be archived"
+
+        def roll_back_release_with_archive_waiter(viewer, pinned_page, before):
+            definition = graph.model_copy(update={"workflow_version": 2})
+            with (
+                psycopg.connect(app) as holder,
+                psycopg.connect(app) as waiter,
+                psycopg.connect(app, autocommit=True) as observer,
+            ):
+                reservation, payload = lifecycle.lock_reservation(holder, OWNER, imported_id)
+                assert reservation.status == "imported" and payload.graph == definition
+                with psycopg.connect(mode) as mode_check:
+                    provisional = lifecycle.release_locked(
+                        holder, mode_check, OWNER, reservation, payload
+                    )
+                assert holder.info.transaction_status == TransactionStatus.INTRANS
+                assert provisional.status == "released" and provisional.released_at is not None
+                assert holder.execute(
+                    "SELECT disposition,released_at FROM control.run_reference_releases "
+                    "WHERE run_id=%s",
+                    (imported_id,),
+                ).fetchone() == ("released", provisional.released_at)
+                # Fresh owner GET does not take the registry lock and sees only the committed pin.
+                assert pins(viewer) == pinned_page
+                assert snapshot() == before
+
+                holder_pid, waiter_pid = holder.info.backend_pid, waiter.info.backend_pid
+                assert holder_pid != waiter_pid
+                # Mirror the existing API's statement guard on this test-owned connection.
+                waiter.execute("SET LOCAL statement_timeout='5s'")
+                with ThreadPoolExecutor(max_workers=1) as executor:
+                    competing = executor.submit(
+                        store.archive_version, waiter, OWNER, graph.workflow_id, 2
+                    )
+                    try:
+                        deadline = monotonic() + 4
+                        while monotonic() < deadline:
+                            pending = observer.execute(
+                                "SELECT EXISTS(SELECT 1 FROM pg_locks w JOIN pg_locks h ON "
+                                "(w.database,w.classid,w.objid,w.objsubid)="
+                                "(h.database,h.classid,h.objid,h.objsubid) "
+                                "WHERE w.pid=%s AND h.pid=%s AND w.locktype='advisory' "
+                                "AND h.locktype='advisory' AND NOT w.granted AND h.granted "
+                                "AND h.pid=ANY(pg_blocking_pids(w.pid)))",
+                                (waiter_pid, holder_pid),
+                            ).fetchone()
+                            if pending == (True,):
+                                break
+                            assert not competing.done(), "archive completed before release rollback"
+                            sleep(0.02)
+                        else:
+                            pytest.fail(
+                                "did not observe the real archive waiting on the release lock"
+                            )
+                        assert not competing.done()
+                    finally:
+                        holder.rollback()
+                    with pytest.raises(store.Conflict, match=archive_denial):
+                        competing.result(timeout=5)
+                    waiter.rollback()
+                assert holder.info.transaction_status == TransactionStatus.IDLE
+
+        def history_view(viewer):
+            result = []
+            for suffix in ("/detail", "/evaluations"):
+                response = viewer.get(ROOT + "/dry-runs/" + imported_id + suffix)
+                assert (
+                    response.status_code == 200 and response.headers["Cache-Control"] == "no-store"
+                )
+                result.append(response.json())
+            return result
 
         with client(OWNER) as owner, client(OTHER) as other, client(limited) as write_only:
             # Earlier unrelated and already released rows must not consume a filtered page.
@@ -206,7 +299,7 @@ def test_complete_retirement_advisory_includes_unlisted_pins(monkeypatch):
             assert view["retirement_blocked"] is True
             assert snapshot() == pinned
 
-            seed_stopped_import(owner, imported_id)
+            seed_stopped_import(owner, imported_id, record_evaluation=True)
             listed = snapshot()
             default = owner.get(reservation_path)
             assert default.status_code == 200 and default.headers["Cache-Control"] == "no-store"
@@ -229,11 +322,70 @@ def test_complete_retirement_advisory_includes_unlisted_pins(monkeypatch):
 
             # Separately authorized fixture release; the new GET never changes a reservation.
             release_pin(owner, run_id, "abandoned")
-            assert pins(owner) == {"data": rows[3:], "next_cursor": None}
+            imported_page = {"data": rows[3:], "next_cursor": None}
+            assert pins(owner) == imported_page
             assert owner.get(refs).json()["retirement_blocked"] is True
+            before_rollback = snapshot()
+            original_detail, original_history = history_view(owner)
+            definition = graph.model_copy(update={"workflow_version": 2})
+            assert original_detail["definition"] == {
+                "data": definition.model_dump(mode="json"),
+                "approval_hash": definition.approval_hash(),
+            }
+            assert original_detail["reservation_status"] == "imported"
+            assert original_detail["definition_archived"] is False
+            assert original_detail["state"]["stopped"] is True
+            assert original_detail["state"]["run_id"] == imported_id
+            assert len(original_history["data"]) == 1
+            assert original_history["data"][0]["state"]["evaluation_seq"] == 1
+            assert original_history["data"][0] == original_detail["latest"]
+
+            archive = path + "/versions/2"
+            roll_back_release_with_archive_waiter(owner, imported_page, before_rollback)
+            assert pins(owner) == imported_page
+            blocked = owner.delete(archive)
+            assert (
+                blocked.status_code == 409 and blocked.json()["error"]["reason"] == archive_denial
+            )
+            assert owner.get(path, params={"version": 2}).json() == original_detail["definition"]
+            assert history_view(owner) == [original_detail, original_history]
+            assert snapshot() == before_rollback
+
             release_pin(owner, imported_id, "released")
-            cleared = snapshot()
+            released = snapshot()
+            tombstones = "control.run_reference_releases"
+            assert {table for table in released if released[table] != before_rollback[table]} == {
+                tombstones
+            }
+            new_tombstones = [
+                row[0] for row in released[tombstones] if row not in before_rollback[tombstones]
+            ]
+            assert len(released[tombstones]) == len(before_rollback[tombstones]) + 1
+            assert len(new_tombstones) == 1
+            assert (new_tombstones[0]["run_id"], new_tombstones[0]["disposition"]) == (
+                imported_id,
+                "released",
+            )
             assert pins(owner) == empty
+            assert owner.delete(archive).status_code == 204
+            assert owner.get(path, params={"version": 2}).status_code == 404
+            latest = graph.model_copy(update={"workflow_version": 101})
+            latest_response = owner.get(path)
+            assert latest_response.status_code == 200
+            assert latest_response.json() == {
+                "data": latest.model_dump(mode="json"),
+                "approval_hash": latest.approval_hash(),
+            }
+            assert history_view(owner) == [
+                {**original_detail, "reservation_status": "released", "definition_archived": True},
+                original_history,
+            ]
+            cleared = snapshot()
+            archives = "control.workflow_version_archives"
+            assert {table for table in cleared if cleared[table] != released[table]} == {archives}
+            assert [
+                (row[0]["workflow_id"], row[0]["workflow_version"]) for row in cleared[archives]
+            ] == [(graph.workflow_id, 2)]
             assert owner.get(refs).json()["retirement_blocked"] is False
             stale = owner.delete(path, params={"expected_version": 100})
             assert stale.status_code == 409

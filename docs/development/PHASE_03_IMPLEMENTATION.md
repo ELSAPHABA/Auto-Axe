@@ -277,3 +277,7 @@ Existing exact Mixed history tests now prove that ordinary authorized no-touch a
 ### Session 156 — P3.7: constrain current run status refresh to its accepted context
 
 Current-Run Clock/status GET uses the captured saved pin and active run/editor/attempt identity. Ignore stale results and failures, reject wrong returned pins, and update same-run status/history without loading graph or clearing dirty local state. Existing explicit opens, authority, API/Clock and action contracts stay unchanged. See [Session 156](../../.ai-context/phases/phase-03/2026-12-17-156.md).
+
+### Session 157 — P3.5/P3.8: prove run-release rollback preserves the exact version lock
+
+Existing retirement fixture covers true PG17 contention: selected old v2 archive waits on the exact uncommitted release holder; after rollback archive remains denied and read-only history unchanged. In a separate sequential normal release/archival pair, the expected markers are appended and the current version and stopped historical evaluation still read identically. No runtime or acceptance policy change. See [Session 157](../../.ai-context/phases/phase-03/2026-12-17-157.md).
