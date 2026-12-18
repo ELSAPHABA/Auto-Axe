@@ -986,3 +986,8 @@
 
 - Inspect the origin timestamp against the effective reset cycle and calendar separately from earliest availability and TTL. Raw audited input and its stored hash do not establish a consumed observation or a new latch hit.
 - [Session 191](../../.ai-context/phases/phase-03/2026-12-18-191.md) provides a matched synthetic control and exact historical retries on isolated PG17, not live delivery or external venue behavior.
+
+## TS-03-192 — A retained Latch does not prove a continuous Wait stayed active
+
+- Compare both the pinned reset-cycle identity and the Wait's start time. Regular-session closure can restart the continuous timer inside the same reset epoch even when legitimate earned Latch state is retained.
+- [Session 192](../../.ai-context/phases/phase-03/2026-12-18-192.md) checks isolated ordinary persisted evidence, not execution uptime of the operating Clock job.

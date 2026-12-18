@@ -1050,3 +1050,197 @@ def test_prior_cycle_observation_first_available_at_new_open_is_audit_only(seque
         retry = client.post(path + "/evaluate", json=body)
         assert retry.status_code == 200 and retry.json() == original
     assert sequence_ledger(app, dry) == durable
+
+
+@pytest.mark.integration
+def test_multiday_latch_survives_close_but_continuous_wait_restarts(sequence_owner):
+    """An unexpired latch does not carry its downstream Wait through closure."""
+    client, app, dry = sequence_owner
+    ttl, wait_seconds = 86_400, 30
+    graph = Graph.model_validate(
+        {
+            "workflow_id": "held-across-session-close",
+            "workflow_version": 1,
+            "name": "Latch and regular-session Wait",
+            "reset_policy": {"business_days": 5, "calendar_version": XNYS_VERSION},
+            "nodes": [
+                node(
+                    "level",
+                    "indicator",
+                    series_id="signal",
+                    unit="index",
+                    threshold="10",
+                    freshness_seconds=ttl,
+                ),
+                node("hold", "latch", hits=1, expires_seconds=ttl),
+                node("wait", "wait", seconds=wait_seconds),
+                node("out", "condition_result"),
+            ],
+            "edges": [edge("level", "hold"), edge("hold", "wait"), edge("wait", "out")],
+        }
+    )
+    record = {"data": graph.model_dump(mode="json"), "approval_hash": graph.approval_hash()}
+    saved = client.put(
+        ROOT + "/workflows/" + graph.workflow_id,
+        json={"expected_version": 0, "definition": record["data"]},
+    )
+    assert saved.status_code == 200 and saved.json() == record
+    close = datetime(2026, 11, 30, 21, tzinfo=UTC)
+    opened = datetime(2026, 12, 1, 14, 30, tzinfo=UTC)
+    seeded = close - timedelta(seconds=40)
+    due = opened + timedelta(seconds=wait_seconds)
+    expires = seeded + timedelta(seconds=ttl)
+    cycle = {"first_open": "2026-11-30T14:30:00Z", "last_close": "2026-12-04T21:00:00Z"}
+    assert seeded < close < opened < due < expires
+
+    def frame(label, at, value):
+        return Evaluation(
+            event_id=label,
+            evaluation_at=at,
+            observations=(
+                Observation(
+                    series_id="signal",
+                    observation_id="original-" + label,
+                    unit="index",
+                    value=value,
+                    source_event_at=at,
+                    available_at=at,
+                    quality="fixture",
+                ),
+            ),
+        )
+
+    initial = frame("seed", seeded, "11")
+    preclose = frame("before-close", close - timedelta(milliseconds=1), "9")
+    # The prior sample's scalar TTL alone would still allow it at reopen.
+    assert fresh(preclose.observations[0], opened, "index", ttl)
+    boundary = Evaluation(event_id="exact-close", evaluation_at=close)
+    next_session = (
+        frame("reopen", opened, "9"),
+        frame("before-wait-due", due - timedelta(milliseconds=1), "9"),
+        frame("wait-due", due, "9"),
+    )
+    expected = {
+        "seed": (seeded, "FALSE"),
+        "before-close": (seeded, "TRUE"),
+        "reopen": (opened, "FALSE"),
+        "before-wait-due": (opened, "FALSE"),
+        "wait-due": (opened, "TRUE"),
+    }
+    payload = {"graph": record["data"], "children": [], "groups": []}
+    digest = canonical_sha256(payload)
+    original_hit = canonical_sha256([initial.observations[0].observation_id])
+    mark = canonical_sha256(["series", "signal"])
+    imports, runs, evaluations, observations, replays = [], [], [], [], []
+    for run_id, boundary_frames in (
+        ("held-wait-catch-up", ()),
+        ("held-wait-exact-close", (boundary,)),
+    ):
+        started = client.post(
+            ROOT + "/dry-runs",
+            json={
+                "run_id": run_id,
+                "workflow_id": graph.workflow_id,
+                "workflow_version": 1,
+                "approval_hash": record["approval_hash"],
+            },
+        )
+        assert started.status_code == 200 and started.json()["evaluation_seq"] == 0
+        path = ROOT + "/dry-runs/" + run_id
+        originals, refs = [], {}
+        for ordinal, item in enumerate((initial, preclose, *boundary_frames, *next_session), 1):
+            raw = item.model_dump(mode="json")
+            response = client.post(path + "/evaluate", json=raw)
+            assert response.status_code == 200, response.json()
+            result = response.json()
+            state, nodes = result["state"], result["nodes"]
+            assert (state["run_id"], state["evaluation_seq"], state["evaluation_at"]) == (
+                run_id,
+                ordinal,
+                raw["evaluation_at"],
+            )
+            assert (state["reset_epoch"], state["cycle"]) == (0, cycle)
+            assert not state["stopped"] and not state["pending"] and not state["emitted"]
+            assert result["refresh_requests"] == result["new_intents"] == []
+            hold = state["memory"]["hold"]
+            assert (hold["hits"], hold["armed"], hold["last_ref"]) == (
+                1,
+                item != initial,
+                original_hit,
+            )
+            assert datetime.fromisoformat(hold["expires"]) == expires
+            if ordinal > 2:
+                assert hold == originals[1]["state"]["memory"]["hold"]
+
+            if item == boundary:
+                for key in ("memory", "watermarks"):
+                    assert state[key] == originals[-1]["state"][key]
+                assert not result["source_quality_ok"]
+                assert {(n["raw"], n["effective"], n["reason"]) for n in nodes.values()} == {
+                    ("UNEVALUATED", "UNEVALUATED", "outside_regular_session")
+                }
+                assert all(not n["input_refs"] for n in nodes.values())
+            else:
+                sample = raw["observations"][0]
+                id_ = sample["observation_id"]
+                raw_truth = "TRUE" if item == initial else "FALSE"
+                assert (nodes["level"]["raw"], nodes["level"]["effective"]) == (
+                    raw_truth,
+                    raw_truth,
+                )
+                assert (
+                    nodes["hold"]["raw"],
+                    nodes["hold"]["effective"],
+                    nodes["hold"]["hits"],
+                ) == (
+                    raw_truth,
+                    "TRUE",
+                    1,
+                )
+                since, output = expected[item.event_id]
+                assert datetime.fromisoformat(state["memory"]["wait"]["since"]) == since
+                assert (
+                    nodes["wait"]["raw"],
+                    nodes["wait"]["effective"],
+                    nodes["wait"]["reason"],
+                ) == (
+                    "TRUE",
+                    output,
+                    "wait",
+                )
+                assert nodes["out"]["effective"] == output
+                assert result["source_quality_ok"]
+                assert all(n["input_refs"] == [id_] for n in nodes.values())
+                assert state["watermarks"] == {mark: [sample["source_event_at"], id_]}
+                refs[id_] = canonical_sha256(sample)
+            originals.append(result)
+            evaluations.append((run_id, item.event_id, ordinal, canonical_sha256(raw), raw, result))
+            if item not in (initial, next_session[-1]):
+                replays.append((path, raw, result))
+        detail = client.get(path + "/detail")
+        assert detail.status_code == 200 and detail.json()["clock"]["status"] == "manual"
+        history = client.get(path + "/evaluations")
+        assert history.status_code == 200 and history.json() == {
+            "data": originals,
+            "next_cursor": None,
+        }
+        imports.append((run_id, OWNER, graph.workflow_id, 1, "imported", payload, digest))
+        runs.append(
+            (run_id, OWNER, graph.workflow_id, 1, digest, payload, state, len(originals), False)
+        )
+        observations.extend((run_id, id_, hash_) for id_, hash_ in sorted(refs.items()))
+
+    durable = (
+        [(graph.workflow_id, OWNER, 1)],
+        [(graph.workflow_id, 1, record["approval_hash"], record["data"])],
+        imports,
+        runs,
+        evaluations,
+        observations,
+        (0, 0, 0, 0, 0),
+    )
+    assert sequence_ledger(app, dry) == durable
+    for path, body, original in replays:
+        retry = client.post(path + "/evaluate", json=body)
+        assert retry.status_code == 200 and retry.json() == original
+    assert sequence_ledger(app, dry) == durable

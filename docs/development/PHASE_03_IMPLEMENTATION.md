@@ -417,3 +417,7 @@ Two local condition-only runs start with a partial Sequence and qualified prereq
 ### Session 191 — P3.4: audit-only prior-cycle input at the next open
 
 An otherwise fresh prior-cycle original first available at the new regular open remains recorded for audit without qualifying the current latch. An eligible original with the same value at the same cut qualifies; exact late history remains unchanged. [Session 191](../../.ai-context/phases/phase-03/2026-12-18-191.md).
+
+### Session 192 — P3.4: continuous Wait restarts even when a Latch survives a closing gap
+
+An earned explicit unexpired Latch remains within its valid five-session cycle, but elapsed time in a closed session is not continuous Wait time. The ordinary reopened Wait takes a new full interval. [Session 192](../../.ai-context/phases/phase-03/2026-12-18-192.md).
