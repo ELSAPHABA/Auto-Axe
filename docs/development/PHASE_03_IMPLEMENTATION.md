@@ -401,3 +401,7 @@ A local test writer commits both next originals between the existing scalar and 
 ### Session 187 — P3.3/P3.8: merge ordinary Scalar Ingress in persistent receipt order
 
 Two synthetic series are published and received in intentionally different orders. Three exact frames follow actual Mode receipt timestamps. The middle frame preserves the earlier 5Y reference, with 5Y advancing only on its own subsequent receipt. [Session 187](../../.ai-context/phases/phase-03/2026-12-18-187.md).
+
+### Session 188 — P3.3/P3.6: stored fresh original can still be ineligible for Mixed evaluation
+
+Local PG17 compares a healthy ready scalar, a subsequent latest numeric scalar whose own `automated_trading_allowed` metadata is explicitly false, and a separately eligible original. The incomplete middle frame does not consume the denied or prior scalar. Independent history verifies original frame hashes without weakening the approved source rights. [Session 188](../../.ai-context/phases/phase-03/2026-12-18-188.md).

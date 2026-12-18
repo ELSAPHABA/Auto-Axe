@@ -966,3 +966,8 @@
 
 - Check the durable receipt order and exact original ID/hash for each point. A newer Market head must not replace an earlier already accepted reference before its own Mode receipt. An out-of-session result or input-quality label is not a fresh evaluated trading condition.
 - [Session 187](../../.ai-context/phases/phase-03/2026-12-18-187.md) checks ordinary two-series synthetic intake and exact history/retry, not broader Publisher losslessness or external transport.
+
+## TS-03-188 — Healthy storage does not make every original eligible
+
+- Check the individual original’s approval/quality qualifiers separately from a source grant. A healthy numeric latest original may explicitly be unusable; scope the preview reason, do not substitute an earlier eligible original, and inspect exact persisted evidence for the incomplete frame before accepting the separate recovered input.
+- [Session 188](../../.ai-context/phases/phase-03/2026-12-18-188.md) is a synthetic per-original metadata test, not revoked account authority or provider behavior.

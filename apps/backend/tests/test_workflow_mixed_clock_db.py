@@ -26,12 +26,14 @@ from autoaxe.domain import workflow_path_audit as path_audit
 from autoaxe.domain.canonical import canonical_sha256
 from autoaxe.domain.equity_price import SOURCE
 from autoaxe.domain.market import Candidate
+from autoaxe.domain.types import utc_string
 from autoaxe.domain.workflow_calendar import XNYS_VERSION
 from autoaxe.domain.workflow_core import Graph
 from autoaxe.entrypoints import workflow_mixed_clock_cli as mixed_cli
 from autoaxe.entrypoints.api import create_app
 from autoaxe.entrypoints.auth import CSRF_COOKIE, SESSION_COOKIE
 from autoaxe.entrypoints.market_poll_cli import SCOPES as POLL_SCOPES
+from autoaxe.infrastructure import market_store
 from autoaxe.infrastructure import workflow_group_sequence as group_sequence
 from autoaxe.infrastructure import workflow_market_ingress as ingress
 from autoaxe.infrastructure import workflow_mixed_preview as mixed
@@ -3523,6 +3525,356 @@ def test_committed_mixed_capture_keeps_one_market_snapshot_across_mid_read_commi
             with psycopg.connect(reader) as conn:
                 assert latest(conn) == new_heads
                 assert conn.execute(
+                    "SELECT (SELECT count(*) FROM ops.jobs),"
+                    "(SELECT count(*) FROM ops.workflow_refresh_admissions)"
+                ).fetchone() == (0, 0)
+
+
+@pytest.mark.integration
+def test_mixed_display_only_latest_never_reuses_allowed_original_and_recovers(monkeypatch):
+    monkeypatch.setenv("AUTOAXE_DISPOSABLE_DB", "true")
+    monkeypatch.setenv("AUTOAXE_OWNER_SUBJECT_REF", OWNER)
+    definition = definitions()[0]
+    member = definition.members[0].instrument_id
+    p = policy()
+    graph = Graph.model_validate(
+        {
+            **graph_data(),
+            "workflow_id": "mixed-source-eligibility",
+            "risk": {},
+            "reset_policy": {"calendar_version": XNYS_VERSION},
+            "nodes": [
+                node("scalar", "indicator", series_id="UST_10Y", unit="percent", threshold="4"),
+                node(
+                    "group",
+                    "group_condition",
+                    group_id=definition.group_id,
+                    group_version=definition.version,
+                    group_checksum=definition.checksum(),
+                    policy_checksum=p.checksum(),
+                    metric="GROUP_AVG_RETURN",
+                    threshold="1",
+                ),
+                node("both", "logic", operator="AND"),
+                node("out", "condition_result"),
+            ],
+            "edges": [edge("scalar", "both"), edge("group", "both"), edge("both", "out")],
+        }
+    )
+    request_body = MixedPreviewInput(
+        policies=(PinnedPolicy(group_id=definition.group_id, version=1, policy=p),)
+    ).model_dump(mode="json")
+    with PostgresContainer(
+        IMAGE, username="fixture_admin", password=secrets.token_urlsafe(32), dbname="postgres"
+    ) as pg:
+        opts = dict(host=pg.get_container_host_ip(), port=pg.get_exposed_port(5432))
+        admin = psycopg.conninfo.make_conninfo(
+            **opts, dbname="postgres", user="fixture_admin", password=pg.password
+        )
+        passwords = provision(admin, Path(__file__).resolve().parents[1] / "alembic.ini")
+
+        def dsn(db, role="runtime"):
+            user = f"{db}_{role}"
+            return psycopg.conninfo.make_conninfo(
+                **opts, dbname=db, user=user, password=passwords[user]
+            )
+
+        app, dry, reader = dsn("autoaxe_app"), dsn("autoaxe_dry_run"), dsn("autoaxe_market", "read")
+        market_admin = psycopg.conninfo.make_conninfo(admin, dbname="autoaxe_market")
+        with psycopg.connect(admin, dbname="autoaxe_app") as conn:
+            conn.execute(
+                "INSERT INTO identity.user_grants(subject_ref,role,scopes) "
+                "VALUES (%s,'strategy_editor',%s::jsonb)",
+                (OWNER, SCOPES.replace("]", ',"indicators:read"]')),
+            )
+        with psycopg.connect(app) as conn:
+            store.save_definition(conn, OWNER, definition, 0)
+            store.save_definition(conn, OWNER, graph, 0)
+        with psycopg.connect(market_admin) as conn:
+            for source in (SOURCE, "yfinance"):
+                set_permission(
+                    conn,
+                    source,
+                    approved=True,
+                    evidence="disposable-mixed-source-eligibility",
+                    fetch=True,
+                    storage=True,
+                    trading=source == "yfinance",
+                )
+
+        simulated = NOW
+        actual_snapshot, actual_emit_clock = ingress.market_snapshot, market_store.event_clock
+
+        def market_cut(conn):
+            actual_snapshot(conn)  # Real reader role and REPEATABLE READ unchanged.
+            return simulated
+
+        def seed(item):
+            stamp = item.available_at + timedelta(milliseconds=1)
+
+            def outbox_fixture_time(conn):
+                db, _ = actual_emit_clock(conn)
+                assert db == "autoaxe_market"
+                return db, stamp
+
+            with psycopg.connect(market_admin) as conn:
+                conn.execute("SET LOCAL ROLE autoaxe_market_runtime")
+                with monkeypatch.context() as local:
+                    # Before INSERT/Publisher digest, never rewrite a published envelope.
+                    local.setattr(market_store, "event_clock", outbox_fixture_time)
+                    oid, revision, created = ingest(conn, item)
+                assert created
+                conn.execute(
+                    "INSERT INTO ops.collector_health(series_id,status,reason,checked_at) "
+                    "VALUES (%s,'healthy','fixture',%s) ON CONFLICT(series_id) "
+                    "DO UPDATE SET status='healthy',checked_at=excluded.checked_at",
+                    (item.series_id, simulated),
+                )
+                conn.execute("RESET ROLE")
+                assert (
+                    conn.execute(
+                        "UPDATE market.observations SET ingested_at=%s WHERE observation_id=%s",
+                        (stamp, oid),
+                    ).rowcount
+                    == 1
+                )
+            return oid, revision
+
+        def grants():
+            with psycopg.connect(market_admin) as conn:
+                return (
+                    conn.execute(
+                        "SELECT to_jsonb(r) FROM catalog.source_registry r "
+                        "WHERE source_id IN (%s,'yfinance') ORDER BY source_id",
+                        (SOURCE,),
+                    ).fetchall(),
+                    conn.execute(
+                        "SELECT * FROM catalog.permission_versions "
+                        "WHERE source_id IN (%s,'yfinance') ORDER BY source_id,permission_version",
+                        (SOURCE,),
+                    ).fetchall(),
+                )
+
+        original_grants = grants()
+        baseline, _ = seed(price("NVDA", "100", REFERENCE - timedelta(seconds=2)))
+        current, _ = seed(price("NVDA", "103", NOW - timedelta(milliseconds=500)))
+        start_at = NOW - timedelta(milliseconds=500)
+        denied_at = NOW + timedelta(milliseconds=750)
+        restored_at = NOW + timedelta(milliseconds=1750)
+        cases = (
+            Candidate(
+                "UST_10Y",
+                "s188-original",
+                "4.2",
+                start_at,
+                start_at,
+                start_at,
+                metadata={"automated_trading_allowed": True},
+            ),
+            Candidate(
+                "UST_10Y",
+                "s188-original",
+                "4.2",
+                start_at,
+                denied_at,
+                denied_at,
+                metadata={"automated_trading_allowed": False},
+            ),
+            Candidate(
+                "UST_10Y",
+                "s188-recovery",
+                "4.2",
+                restored_at,
+                restored_at,
+                restored_at,
+                metadata={"automated_trading_allowed": True},
+            ),
+        )
+        run = "mixed-source-eligibility-run"
+        route = ROOT + f"/dry-runs/{run}"
+
+        def state():
+            with psycopg.connect(dry) as conn:
+                return (
+                    conn.execute(
+                        "SELECT definition,state,evaluation_seq FROM workflow.runs WHERE run_id=%s",
+                        (run,),
+                    ).fetchall(),
+                    conn.execute(
+                        "SELECT ordinal,request_id,as_of,frame,frame_hash,result_hash "
+                        "FROM workflow.committed_mixed_history WHERE run_id=%s ORDER BY ordinal",
+                        (run,),
+                    ).fetchall(),
+                    conn.execute(
+                        "SELECT (SELECT count(*) FROM workflow.evaluations),"
+                        "(SELECT count(*) FROM workflow.intents),"
+                        "(SELECT count(*) FROM workflow.committed_mixed_workers),"
+                        "(SELECT count(*) FROM workflow.committed_mixed_refresh),"
+                        "(SELECT count(*) FROM workflow.committed_mixed_action_attempts),"
+                        "(SELECT count(*) FROM workflow.stop_audit)"
+                    ).fetchone(),
+                )
+
+        monkeypatch.setattr(ingress, "market_snapshot", market_cut)
+        with lifecycle_owner(monkeypatch, app=app, dry=dry, reader=reader) as owner:
+            started = owner.post(
+                ROOT + "/dry-runs",
+                json={
+                    "run_id": run,
+                    "workflow_id": graph.workflow_id,
+                    "workflow_version": 1,
+                    "approval_hash": graph.approval_hash(),
+                },
+            )
+            assert started.status_code == 200 and started.json()["evaluation_seq"] == 0
+            initial = state()
+            originals, verified, hashes = [], [], []
+            for index, candidate in enumerate(cases, 1):
+                simulated = NOW + timedelta(seconds=index - 1)
+                denied = index == 2
+                oid, revision = seed(candidate)
+                originals.append(oid)
+                assert revision == (2 if denied else 1)
+                with psycopg.connect(reader) as market:
+                    assert market.execute(
+                        "SELECT o.observation_id::text,o.value::text,o.quality,o.metadata,"
+                        "o.series_version,h.status,o.source_event_at,o.available_at,o.ingested_at "
+                        "FROM market.latest_observations l "
+                        "JOIN market.observations o USING(partition_at,observation_id) "
+                        "JOIN ops.collector_health h ON h.series_id=l.series_id "
+                        "WHERE l.series_id='UST_10Y'"
+                    ).fetchone() == (
+                        oid,
+                        "4.2",
+                        "valid",
+                        candidate.metadata,
+                        index,
+                        "healthy",
+                        candidate.source_event_at,
+                        candidate.available_at,
+                        candidate.available_at + timedelta(milliseconds=1),
+                    )
+                    assert candidate.source_event_at <= candidate.available_at < simulated
+                    assert simulated - candidate.source_event_at < timedelta(seconds=3)
+                    event_id, recorded, visible, envelope = market.execute(
+                        "SELECT event_id::text,envelope_hash,observed_hash,envelope "
+                        "FROM market.publisher_journal_events "
+                        "WHERE series_id='UST_10Y' AND series_version=%s",
+                        (index,),
+                    ).fetchone()
+                    assert recorded == visible and envelope["payload"]["observation_id"] == oid
+                    [expected_hash] = market.execute(
+                        "SELECT payload_hash FROM market.source_events WHERE observation_id=%s",
+                        (oid,),
+                    ).fetchone()
+                    assert expected_hash == canonical_sha256(
+                        {
+                            "value": candidate.value,
+                            "source_event_at": utc_string(candidate.source_event_at),
+                            "quality": "valid",
+                            "metadata": candidate.metadata,
+                            "mapping_version": candidate.mapping_version,
+                        }
+                    )
+                    hashes.append(expected_hash)
+                    expected_envelope = canonical_sha256(
+                        ingress.ObservationEvent.model_validate(envelope).model_dump(mode="json")
+                    )
+                before = state()
+                preview = owner.post(route + "/mixed-market-preview", json=request_body)
+                assert preview.status_code == 200 and preview.headers["Cache-Control"] == "no-store"
+                result = preview.json()
+                assert result["execution_allowed"] is False
+                assert result["source_quality_ok"] is (not denied)
+                assert result["scalar_status"] == {
+                    "UST_10Y": "observation_quality_unverified" if denied else "ready",
+                }
+                assert result["group_status"] == [
+                    {
+                        "group_id": definition.group_id,
+                        "version": "1",
+                        "status": "ready",
+                    }
+                ]
+                if denied:
+                    assert all(
+                        (n["effective"], n["reason"], n["input_refs"])
+                        == ("UNKNOWN", "mixed_snapshot_incomplete", [])
+                        for n in result["nodes"].values()
+                    )
+                else:
+                    assert result["nodes"]["group"]["effective"] == "TRUE"
+                    assert set(result["nodes"]["group"]["input_refs"]) == {baseline, current}
+                    assert result["nodes"]["scalar"]["effective"] == "TRUE"
+                    assert result["nodes"]["scalar"]["input_refs"] == [oid]
+                    assert result["nodes"]["out"]["effective"] == "TRUE"
+                assert all(n["value"] is None for n in result["nodes"].values())
+                assert state() == before
+
+                path = f"{route}/mixed-sequence/eligibility-{index}"
+                appended = owner.post(path, json=request_body)
+                assert appended.status_code == 200, appended.json()
+                projection = appended.json()
+                assert projection["ordinal"] == index and projection["reason"] == (
+                    "unknown" if denied else "ready"
+                )
+                assert projection["source_quality_ok"] is (not denied)
+                assert projection["execution_allowed"] is False and not projection.get(
+                    "action_decisions"
+                )
+                committed = state()
+                assert len(committed[1]) == index and committed[1][:-1] == before[1]
+                ordinal, request_id, cut, raw, frame_hash, result_hash = committed[1][-1]
+                frame = sequence.Frame.model_validate(raw)
+                assert (ordinal, request_id, cut, frame.approval_hash) == (
+                    index,
+                    f"eligibility-{index}",
+                    simulated,
+                    graph.approval_hash(),
+                )
+                assert (frame_hash, result_hash) == (
+                    canonical_sha256(frame.model_dump(mode="json")),
+                    projection["result_hash"],
+                )
+                assert frame_hash == projection["frame_hash"]
+                assert frame.discontinuity is (index == 3)
+                if denied:
+                    assert not frame.scalars and not frame.groups
+                    assert projection["nodes"] == result["nodes"]
+                    old = owner.get(verified[0][0])
+                    assert old.status_code == 200 and old.json() == verified[0][1]
+                else:
+                    ref = frame.scalars["UST_10Y"]
+                    assert (ref.observation_id, ref.series_version, ref.revision) == (oid, index, 1)
+                    assert (ref.event_id, ref.envelope_hash, ref.payload_hash) == (
+                        event_id,
+                        expected_envelope,
+                        expected_hash,
+                    )
+                    [group_frame] = frame.groups
+                    pair = group_frame.pairs[member]
+                    assert (pair.current.observation_id, pair.baseline.observation_id) == (
+                        current,
+                        baseline,
+                    )
+                    assert projection["nodes"]["out"]["effective"] == "TRUE"
+                    assert set(projection["nodes"]["out"]["input_refs"]) == {oid, current, baseline}
+                assert all(n["value"] is None for n in projection["nodes"].values())
+                verified.append((path, projection))
+
+            assert len(set(originals)) == len(set(hashes)) == 3
+            final = state()
+            assert final[0] == initial[0] and final[2] == initial[2] == (0,) * 6
+            for path, original in verified:
+                replay = owner.get(path)
+                assert replay.status_code == 200 and replay.headers["Cache-Control"] == "no-store"
+                assert replay.json() == original
+            path, rejected = verified[1]
+            retry = owner.post(path, json=request_body)
+            assert retry.status_code == 200 and retry.json() == rejected
+            assert state() == final and grants() == original_grants
+            with psycopg.connect(reader) as market:
+                assert market.execute(
                     "SELECT (SELECT count(*) FROM ops.jobs),"
                     "(SELECT count(*) FROM ops.workflow_refresh_admissions)"
                 ).fetchone() == (0, 0)
