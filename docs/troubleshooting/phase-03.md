@@ -1031,3 +1031,8 @@
 
 - Check expected editor/run at application of a receipt, and leave server-side generation eligibility and queue persistence unchanged. A durable queued acknowledgment is not a completed Refresh or a worker result.
 - [Session 201](../../.ai-context/phases/phase-03/2026-12-18-201.md) compares a genuine original response and current same-context replay in the isolated authorized route; not synchronous Refresh evaluation or real collection.
+
+## TS-03-202 — A committed synchronous Refresh result remains tied to its original editor
+
+- Check both the active run and captured load identity before applying the result or starting dependent Clock/history reads. Suppressing a stale page update does not undo an already committed original evaluation.
+- [Session 202](../../.ai-context/phases/phase-03/2026-12-18-202.md) covers a supported no-intent synthetic same-owner result, not worker delivery, real Refresh collection, or operating authorization.

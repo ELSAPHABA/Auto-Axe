@@ -1651,12 +1651,10 @@ export function WorkflowsPage() {
     if (!run || run.stopped || committedEnrolled || runReadOnly) return;
     const targetRunId = run.run_id;
     // Only load changes the saved pin. Local edits do not supersede this run.
-    const editorAtRequest =
-      generation === undefined ? editorLoad.current : null;
+    const editorAtRequest = editorLoad.current;
     const evaluationIsCurrent = () =>
-      editorAtRequest === null ||
-      (editorAtRequest === editorLoad.current &&
-        activeRunId.current === targetRunId);
+      editorAtRequest === editorLoad.current &&
+      activeRunId.current === targetRunId;
     if (!evaluationIsCurrent()) return;
     try {
       const data = JSON.parse(evaluation) as Evaluation;
@@ -1668,7 +1666,7 @@ export function WorkflowsPage() {
         generation ? { status, event: { ...data, refresh: null } } : data,
       );
       if (!evaluationIsCurrent()) return;
-      if (editorAtRequest !== null && answer?.state?.run_id !== targetRunId)
+      if (answer?.state?.run_id !== targetRunId)
         throw Error("실행 ID 확인 불가");
       setResult(answer);
       setRun(answer.state);

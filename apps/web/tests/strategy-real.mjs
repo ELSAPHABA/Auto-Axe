@@ -38,6 +38,7 @@ const {
   retainedLatchAcceptance,
   activeOverviewAcceptance,
   manualEvaluationReplyAcceptance,
+  manualRefreshReplyAcceptance,
   inboxReplyAcceptance,
   groupQuantitativeAcceptance,
   runSessionExpiryAcceptance,
@@ -60,6 +61,8 @@ function previewStage(label) {
   if (manualEvaluationReplyAcceptance)
     console.error("manual-evaluation-reply: " + label);
   if (inboxReplyAcceptance) console.error("inbox-reply: " + label);
+  if (manualRefreshReplyAcceptance)
+    console.error("manual-refresh-reply: " + label);
   if (groupQuantitativeAcceptance)
     console.error("group-quantitative: " + label);
   if (runReconnectAcceptance) console.error("run-reconnect: " + label);
@@ -1463,6 +1466,241 @@ try {
         staleUi: { ...staleUi, clockReads: staleUi.clockReads.length },
       }),
     );
+  } else if (manualRefreshReplyAcceptance) {
+    const { pinned, other, seed, low } = manualRefreshReplyAcceptance;
+    const base = origin + "/api/v1/strategy/dry-runs";
+    const writes = [];
+    const clockReads = [];
+    page.on("request", (request) => {
+      const url = request.url();
+      if (!url.startsWith(origin + "/api/")) return;
+      if (request.method() !== "GET") writes.push([request.method(), url]);
+      else if (url.startsWith(base + "/") && url.endsWith("/clock"))
+        clockReads.push(url);
+    });
+    const responseTo = (url, method) =>
+      page.waitForResponse(
+        (r) => r.url() === url && r.request().method() === method,
+      );
+    const bodyOf = async (response) => {
+      expect(response.status()).toBe(200);
+      expect(response.headers()["cache-control"]).toBe("no-store");
+      return response.json();
+    };
+    const get = async (url) => {
+      // This real Chromium uses the original fixture SPKI and signed cookie.
+      const [status, cache, body] = await page.evaluate(async (path) => {
+        const r = await window.fetch(path, {
+          credentials: "same-origin",
+          redirect: "error",
+        });
+        return [r.status, r.headers.get("cache-control"), await r.json()];
+      }, url);
+      expect(status).toBe(200);
+      expect(cache).toBe("no-store");
+      return body;
+    };
+
+    await page.goto(origin + "/workflows");
+    const item = (record) =>
+      page.getByRole("button", { name: record.data.name + " v1", exact: true });
+    const execution = page
+      .getByRole("heading", { name: "DRY_RUN 실행 및 이력", exact: true })
+      .locator("..");
+    const button = (name) =>
+      execution.getByRole("button", { name, exact: true });
+    const search = page.getByRole("button", { name: "검색", exact: true });
+    const name = page.getByLabel("Workflow 이름", { exact: true });
+    const runInput = execution.getByLabel("실행 ID", { exact: true });
+    const evaluation = execution.getByLabel("합성 평가 입력 JSON", {
+      exact: true,
+    });
+    const history = (count) =>
+      execution.getByText("실행 이력 (" + count + ")", { exact: true });
+    const monitor = execution.getByLabel("실시간 실행 상태", { exact: true });
+    const exportDraft = async () => {
+      await page
+        .getByRole("button", { name: "JSON 내보내기", exact: true })
+        .click();
+      return JSON.parse(
+        await page.getByLabel("Workflow JSON 가져오기 / 내보내기").inputValue(),
+      );
+    };
+
+    await item(pinned).click();
+    const [started] = await Promise.all([
+      responseTo(base, "POST"),
+      button("합성 실행 시작").click(),
+    ]);
+    const initial = await bodyOf(started);
+    const runId = initial.run_id;
+    expect(initial).toMatchObject({ evaluation_seq: 0, stopped: false });
+    expect(started.request().postDataJSON()).toEqual({
+      run_id: runId,
+      workflow_id: pinned.data.workflow_id,
+      workflow_version: 1,
+      approval_hash: pinned.approval_hash,
+    });
+    const runUrl = base + "/" + encodeURIComponent(runId);
+    const evalUrl = runUrl + "/evaluate";
+    const clockUrl = runUrl + "/clock";
+    const detailUrl = runUrl + "/detail";
+    const historyUrl = runUrl + "/evaluations";
+    const header = (seq) =>
+      execution.getByText(
+        "실행 " +
+          runId +
+          " · MANUAL FIXTURE · 평가 #" +
+          seq +
+          " · 의도 0개 · 주기 0",
+        { exact: true },
+      );
+    const proveResult = (result, seq, truth) => {
+      expect(result).toMatchObject({
+        state: {
+          run_id: runId,
+          evaluation_seq: seq,
+          stopped: false,
+          emitted: [],
+        },
+        nodes: { c: { effective: truth }, stop: { effective: "FALSE" } },
+        source_quality_ok: true,
+        new_intents: [],
+      });
+      return result;
+    };
+    const proveDetail = (detail, current) =>
+      expect(detail).toMatchObject({
+        definition: pinned,
+        state: current.state,
+        latest: current,
+        clock: { status: "manual" },
+        committed_enrolled: false,
+      });
+    await evaluation.fill(JSON.stringify(seed));
+    const [entered] = await Promise.all([
+      responseTo(evalUrl, "POST"),
+      button("평가").click(),
+    ]);
+    expect(entered.request().postDataJSON()).toEqual(seed);
+    const first = proveResult(await bodyOf(entered), 1, "TRUE");
+    expect(first.refresh_requests).toHaveLength(1);
+    const [request] = first.refresh_requests;
+    expect(request.generation).toMatch(/^[a-f0-9]{64}$/);
+    expect(first.state.pending).toEqual({ intent: request });
+    expect(Date.parse(low.evaluation_at)).toBeLessThan(
+      Date.parse(request.deadline_at),
+    );
+    await expect(header(1)).toBeVisible();
+    await expect(history(1)).toBeVisible();
+    await expect(search).toBeEnabled();
+    expect(clockReads).toEqual([clockUrl]);
+    const clockBefore = clockReads.length;
+
+    const manualUrl =
+      runUrl + "/refresh/" + encodeURIComponent(request.generation);
+    const payload = { status: "completed", event: low };
+    const cdp = await context.newCDPSession(page);
+    let paused;
+    const held = new Promise((resolve) =>
+      cdp.once("Fetch.requestPaused", (message) => {
+        paused = message;
+        resolve(message);
+      }),
+    );
+    await cdp.send("Fetch.enable", {
+      patterns: [{ urlPattern: manualUrl, requestStage: "Response" }],
+    });
+    let second;
+    let dirty;
+    const delivered = responseTo(manualUrl, "POST");
+    try {
+      await evaluation.fill(JSON.stringify(low));
+      const [, originalPause] = await Promise.all([
+        button("합성 갱신 완료").click(),
+        held,
+      ]);
+      expect(originalPause.request.url).toBe(manualUrl);
+      expect(originalPause.request.method).toBe("POST");
+      expect(originalPause.responseStatusCode).toBe(200);
+      const [detail, past] = await Promise.all([
+        get(detailUrl),
+        get(historyUrl),
+      ]);
+      second = proveResult(detail.latest, 2, "FALSE");
+      expect(second).toMatchObject({
+        state: { pending: {} },
+        nodes: { intent: { effective: "FALSE", reason: "intent" } },
+        refresh_requests: [],
+      });
+      expect(second.state.pending).toEqual({});
+      proveDetail(detail, second);
+      expect(past).toEqual({ data: [first, second], next_cursor: null });
+      await expect(header(1)).toBeVisible();
+      await expect(header(2)).toHaveCount(0);
+      await expect(search).toBeDisabled();
+      expect(clockReads).toHaveLength(clockBefore);
+      previewStage("actual A #2 durable before original response delivery");
+
+      await item(other).click();
+      const title = "Dirty B keeps no delayed manual Refresh result";
+      await name.fill(title);
+      dirty = await exportDraft();
+      expect(dirty).toEqual({ ...other.data, name: title });
+      await expect(runInput).toHaveValue("");
+      await expect(header(2)).toHaveCount(0);
+    } finally {
+      if (paused)
+        await cdp.send("Fetch.continueRequest", {
+          requestId: paused.requestId,
+        });
+      await cdp.send("Fetch.disable");
+      await cdp.detach();
+    }
+    const originalReply = await delivered;
+    expect(originalReply.request().postDataJSON()).toEqual(payload);
+    expect(await originalReply.finished()).toBeNull();
+    expect(await bodyOf(originalReply)).toEqual(second);
+    await expect(search).toBeEnabled();
+    expect(await exportDraft()).toEqual(dirty);
+    await expect(runInput).toHaveValue("");
+    const staleUi = {
+      run: (await header(2).count()) > 0,
+      result:
+        (await execution.locator(":scope > .strategy-metrics").count()) > 0,
+      monitor: (await monitor.count()) > 0,
+      history: (await history(1).count()) > 0 || (await history(2).count()) > 0,
+      clockReads: clockReads.length - clockBefore,
+    };
+    previewStage("delivered original response and settled B before A reopen");
+
+    await runInput.fill(runId);
+    const [reopened] = await Promise.all([
+      responseTo(detailUrl, "GET"),
+      button("실행 조회").click(),
+    ]);
+    proveDetail(await bodyOf(reopened), second);
+    await expect(name).toHaveValue(pinned.data.name);
+    await expect(header(2)).toBeVisible();
+    const [historyReply] = await Promise.all([
+      responseTo(historyUrl, "GET"),
+      button("이력 조회").click(),
+    ]);
+    expect(await bodyOf(historyReply)).toEqual({
+      data: [first, second],
+      next_cursor: null,
+    });
+    const recovered = history(2);
+    await recovered.click();
+    expect(
+      JSON.parse(await recovered.locator("..").locator("pre").textContent()),
+    ).toEqual([first, second]);
+    expect(writes).toEqual([
+      ["POST", base],
+      ["POST", evalUrl],
+      ["POST", manualUrl],
+    ]);
+    console.log(JSON.stringify({ initial, history: [first, second], staleUi }));
   } else if (inboxReplyAcceptance) {
     const { pinned, other, refresh } = inboxReplyAcceptance;
     const base = origin + "/api/v1/strategy/dry-runs";

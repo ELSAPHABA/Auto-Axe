@@ -453,3 +453,7 @@ The durable G2 result is complete before the test-owned worker exits, while its 
 ### Session 201 — P3.7: the queued Refresh receipt belongs to its original editor
 
 The shared enqueue response guard now covers `/inbox-refresh` alongside ordinary `/inbox`. Exact pending generation, queued acknowledgement and current response persist without introducing an evaluation, worker action or collector. [Session 201](../../.ai-context/phases/phase-03/2026-12-18-201.md).
+
+### Session 202 — P3.7: synchronous Refresh evaluation stays with its original editor
+
+The existing ordinary evaluation context check now also applies to the synchronous Refresh result. It does not cancel an already committed evaluation or change the refresh endpoint, completion policy or order flow. [Session 202](../../.ai-context/phases/phase-03/2026-12-18-202.md).

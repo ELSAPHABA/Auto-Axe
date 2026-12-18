@@ -2011,6 +2011,163 @@ def assert_manual_evaluation_reply_ledger(app_dsn, dry_dsn, graphs, data):
     }
 
 
+def manual_refresh_reply_rows(dry_dsn):
+    tables = (
+        "runs",
+        "evaluations",
+        "observation_refs",
+        "refresh_generations",
+        "refresh_snapshots",
+        "intents",
+        "event_inbox",
+        "stop_audit",
+        "clock_schedules",
+        "worker_pool",
+        "market_captures",
+    )
+    with psycopg.connect(dry_dsn) as conn:
+        return {
+            table: [
+                row[0]
+                for row in conn.execute(
+                    sql.SQL("SELECT to_jsonb(r) FROM {} AS r ORDER BY to_jsonb(r)").format(
+                        sql.Identifier("workflow", table)
+                    )
+                ).fetchall()
+            ]
+            for table in tables
+        }
+
+
+def probe_manual_refresh_reply(app, dry_dsn, observed):
+    """Capture exact durable state before forwarding the actual completion response."""
+
+    async def wrapped(scope, receive, send):
+        prefix = "/api/v1/strategy/dry-runs/"
+        path = scope.get("path", "")
+
+        async def capture(message):
+            if message["type"] == "http.response.start" and message["status"] == 200:
+                observed.append(manual_refresh_reply_rows(dry_dsn))
+            await send(message)
+
+        if (
+            scope["type"] == "http"
+            and scope["method"] == "POST"
+            and path.startswith(prefix)
+            and path.removeprefix(prefix).partition("/")[2].startswith("refresh/")
+        ):
+            await app(scope, receive, capture)
+        else:
+            await app(scope, receive, send)
+
+    return wrapped
+
+
+def assert_manual_refresh_reply_ledger(app_dsn, dry_dsn, graphs, seed, low, data, observed):
+    a, b = graphs
+    initial = data["initial"]
+    first, second = data["history"]
+    run_id = initial["run_id"]
+    [request] = first["refresh_requests"]
+    generation = request["generation"]
+    raw = seed.model_dump(mode="json")
+    acknowledged = {
+        **low.model_dump(mode="json"),
+        "refresh": {"generation": generation, "status": "completed"},
+    }
+    payload = {"graph": a.model_dump(mode="json"), "groups": [], "children": []}
+    digest = canonical_sha256(payload)
+    first_expected = evaluate(a, RunState.model_validate(initial), seed)
+    assert first == first_expected.model_dump(mode="json")
+    assert second == evaluate(
+        a, first_expected.state, Evaluation.model_validate(acknowledged)
+    ).model_dump(mode="json")
+    assert first["state"]["pending"] == {"intent": request}
+    assert low.evaluation_at < datetime.fromisoformat(request["deadline_at"])
+    assert not second["state"]["pending"] and not second["state"]["emitted"]
+    assert (
+        second["source_quality_ok"] and not second["new_intents"] and not second["refresh_requests"]
+    )
+    assert all(second["nodes"][node]["effective"] == "FALSE" for node in ("c", "stop", "intent"))
+
+    with psycopg.connect(app_dsn) as conn:
+        assert conn.execute(
+            "SELECT w.workflow_id,w.owner_ref,w.latest_version,v.version,v.definition,v.checksum "
+            "FROM control.workflows w JOIN control.workflow_versions v USING(workflow_id) "
+            "ORDER BY w.workflow_id"
+        ).fetchall() == [
+            (g.workflow_id, OWNER, 1, 1, g.model_dump(mode="json"), g.approval_hash())
+            for g in (a, b)
+        ]
+        assert conn.execute(
+            "SELECT run_id,owner_ref,workflow_id,workflow_version,status,payload,payload_hash "
+            "FROM control.run_imports"
+        ).fetchall() == [(run_id, OWNER, a.workflow_id, 1, "imported", payload, digest)]
+    saved = manual_refresh_reply_rows(dry_dsn)
+    assert observed == [saved]  # Once, before the genuine 200 left the backend.
+    [run] = saved["runs"]
+    assert run["run_id"] == run_id and run["owner_ref"] == OWNER
+    assert run["payload_hash"] == digest and run["definition"] == payload
+    assert run["state"] == second["state"] and run["evaluation_seq"] == 2 and not run["stopped"]
+    by_seq = {r["evaluation_seq"]: r for r in saved["evaluations"]}
+    assert set(by_seq) == {1, 2} and len(saved["evaluations"]) == 2
+    for seq, (body, result) in enumerate(((raw, first), (acknowledged, second)), 1):
+        record = by_seq[seq]
+        assert (record["run_id"], record["event_id"]) == (run_id, body["event_id"])
+        assert record["input"] == body and record["input_hash"] == canonical_sha256(body)
+        assert record["result"] == result and result["state"]["evaluation_seq"] == seq
+    assert saved["refresh_generations"] == [
+        {
+            "run_id": run_id,
+            "generation": generation,
+            "node_id": "intent",
+            "request": request,
+            "created_seq": 1,
+            "status": "canceled",
+            "finished_seq": 2,
+            "reason": "intent",
+        }
+    ]
+    [snapshot] = saved["refresh_snapshots"]
+    assert (snapshot["run_id"], snapshot["generation"], snapshot["event_id"]) == (
+        run_id,
+        generation,
+        acknowledged["event_id"],
+    )
+    assert snapshot["input"] == acknowledged and snapshot["input_hash"] == canonical_sha256(
+        acknowledged
+    )
+    assert snapshot["recorded_at"] is not None
+    assert {
+        (ref["run_id"], ref["observation_id"], ref["content_hash"])
+        for ref in saved["observation_refs"]
+    } == {
+        (run_id, item["observation_id"], canonical_sha256(item))
+        for body in (raw, acknowledged)
+        for item in body["observations"]
+    }
+    assert all(
+        not saved[t]
+        for t in (
+            "intents",
+            "event_inbox",
+            "stop_audit",
+            "clock_schedules",
+            "worker_pool",
+            "market_captures",
+        )
+    )
+    # Keep projection last: baseline RED must still prove the actual commit and A readback.
+    assert data["staleUi"] == {
+        "run": False,
+        "result": False,
+        "monitor": False,
+        "history": False,
+        "clockReads": 0,
+    }, "A's manual Refresh result attached to the dirty B editor"
+
+
 def inbox_reply_rows(dry_dsn, *, refresh=False):
     with psycopg.connect(dry_dsn) as conn:
         rows = conn.execute(
@@ -3084,6 +3241,7 @@ def assert_mixed_ready_child_browser(monkeypatch, web, app, dry, admin, writer, 
         "stateful-editor",
         "absolute-expiry-editor",
         "delayed-manual-evaluation",
+        "delayed-manual-refresh-reply",
         "delayed-inbox-reply",
         "delayed-inbox-refresh-reply",
         "group-quantitative",
@@ -3128,6 +3286,8 @@ def test_real_browser_https_roundtrip(monkeypatch, tmp_path, scenario):
         with psycopg.connect(app_dsn) as conn:
             sid, csrf = create_session(conn, OWNER, ISSUER, datetime.now(UTC) + timedelta(hours=1))
         observed_inbox = []
+        observed_manual_refresh = []
+        manual_refresh = scenario == "delayed-manual-refresh-reply"
         refresh_reply = scenario == "delayed-inbox-refresh-reply"
         inbox_reply = refresh_reply or scenario == "delayed-inbox-reply"
         wrap_app = (
@@ -3139,6 +3299,11 @@ def test_real_browser_https_roundtrip(monkeypatch, tmp_path, scenario):
             if inbox_reply
             else None
         )
+        if manual_refresh:
+
+            def wrap_app(app):
+                return probe_manual_refresh_reply(app, dry_dsn, observed_manual_refresh)
+
         with fixture_https(monkeypatch, tmp_path, dist, wrap_app=wrap_app) as (origin, spki):
             worker = None
             capture_worker = None
@@ -3178,6 +3343,82 @@ def test_real_browser_https_roundtrip(monkeypatch, tmp_path, scenario):
                     )
                     return
 
+                if manual_refresh:
+                    pinned = Graph.model_validate(
+                        {
+                            **graph_data(),
+                            "workflow_id": "s202-refresh-a",
+                            "name": "Manual Refresh A",
+                        }
+                    )
+                    other = child_graph().model_copy(
+                        update={"workflow_id": "s202-refresh-b", "name": "Manual Refresh B"}
+                    )
+                    seed, low = inbox_fixture_event(0), inbox_fixture_event(1, signal="0")
+                    first = evaluate(pinned, RunState(run_id="s202-safety-preview"), seed)
+                    [request] = first.refresh_requests
+                    assert not first.new_intents
+                    preview = evaluate(
+                        pinned,
+                        first.state,
+                        Evaluation.model_validate(
+                            {
+                                **low.model_dump(mode="json"),
+                                "refresh": {
+                                    "generation": request.generation,
+                                    "status": "completed",
+                                },
+                            }
+                        ),
+                    )
+                    assert preview.source_quality_ok and not preview.state.stopped
+                    assert not preview.new_intents and not preview.state.emitted
+                    assert (
+                        preview.nodes["c"].effective
+                        == preview.nodes["stop"].effective
+                        == Truth.FALSE
+                    )
+                    with psycopg.connect(app_dsn) as conn:
+                        for graph in (pinned, other):
+                            store.save_definition(conn, OWNER, graph, 0)
+                    payload = {
+                        key: {"data": g.model_dump(mode="json"), "approval_hash": g.approval_hash()}
+                        for key, g in (("pinned", pinned), ("other", other))
+                    }
+                    with child_browser_progress(True):
+                        result = subprocess.run(
+                            ["node", "tests/strategy-real.mjs"],
+                            cwd=web,
+                            input=json.dumps(
+                                {
+                                    "origin": origin,
+                                    "sid": sid,
+                                    "csrf": csrf,
+                                    "spki": spki,
+                                    "manualRefreshReplyAcceptance": {
+                                        **payload,
+                                        "seed": seed.model_dump(mode="json"),
+                                        "low": low.model_dump(mode="json"),
+                                    },
+                                }
+                            ),
+                            capture_output=True,
+                            encoding="utf-8",
+                            errors="replace",
+                            timeout=90,
+                            check=False,
+                        )
+                    assert result.returncode == 0, (result.stderr or "")[:3000]
+                    assert_manual_refresh_reply_ledger(
+                        app_dsn,
+                        dry_dsn,
+                        (pinned, other),
+                        seed,
+                        low,
+                        json.loads(result.stdout),
+                        observed_manual_refresh,
+                    )
+                    return
                 if inbox_reply:
                     case = "s201-refresh" if refresh_reply else "s196-inbox"
                     graphs = tuple(
