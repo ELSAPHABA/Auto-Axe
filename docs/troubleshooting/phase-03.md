@@ -991,3 +991,8 @@
 
 - Compare both the pinned reset-cycle identity and the Wait's start time. Regular-session closure can restart the continuous timer inside the same reset epoch even when legitimate earned Latch state is retained.
 - [Session 192](../../.ai-context/phases/phase-03/2026-12-18-192.md) checks isolated ordinary persisted evidence, not execution uptime of the operating Clock job.
+
+## TS-03-193 — A child UNKNOWN must not mask an independent parent Stop
+
+- Check the pinned child version and terminal parent result separately from the version registry head. The presence of a child UNKNOWN projection is not proof Stop failed, and Stop does not imply the child was never evaluated or that a live order was cancelled.
+- [Session 193](../../.ai-context/phases/phase-03/2026-12-18-193.md) covers the ordinary synthetic PG case, not committed refresh/capture, a separate child run, or external order handling.

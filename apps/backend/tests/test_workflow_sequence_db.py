@@ -1244,3 +1244,264 @@ def test_multiday_latch_survives_close_but_continuous_wait_restarts(sequence_own
         retry = client.post(path + "/evaluate", json=body)
         assert retry.status_code == 200 and retry.json() == original
     assert sequence_ledger(app, dry) == durable
+
+
+@pytest.mark.integration
+def test_parent_interrupt_stays_terminal_when_pinned_child_is_unknown(sequence_owner):
+    """Independent parent Stop does not depend on a ready pinned child input."""
+    client, app, dry = sequence_owner
+    policy = {"business_days": 1, "calendar_version": XNYS_VERSION}
+
+    def condition(id_, series, threshold="10"):
+        return node(
+            id_,
+            "indicator",
+            series_id=series,
+            unit="index",
+            threshold=threshold,
+            freshness_seconds=10,
+        )
+
+    def child_version(version):
+        return Graph.model_validate(
+            {
+                "workflow_id": "interrupt-child",
+                "workflow_version": version,
+                "name": "Child input revision",
+                "reset_policy": policy,
+                "nodes": [
+                    condition("signal", f"child-v{version}"),
+                    node("out", "condition_result"),
+                ],
+                "edges": [edge("signal", "out")],
+            }
+        )
+
+    child, latest = child_version(1), child_version(2)
+    branch_names = ("true", "false", "unknown")
+    parent = Graph.model_validate(
+        {
+            "workflow_id": "interrupt-parent",
+            "workflow_version": 1,
+            "name": "Independent Stop with pinned child",
+            "reset_policy": policy,
+            "nodes": [
+                node(
+                    "child",
+                    "workflow_condition",
+                    workflow_id=child.workflow_id,
+                    workflow_version=1,
+                    approval_hash=child.approval_hash(),
+                ),
+                node("select", "branch"),
+                *(node("on-" + port, "condition_result") for port in branch_names),
+                condition("halt", "halt", "1"),
+                node("interrupt", "stop"),
+            ],
+            "edges": [
+                edge("child", "select"),
+                *(edge("select", "on-" + port, port) for port in branch_names),
+                edge("halt", "interrupt"),
+            ],
+        }
+    )
+
+    versions = []
+
+    def publish(graph, expected):
+        record = {"data": graph.model_dump(mode="json"), "approval_hash": graph.approval_hash()}
+        saved = client.put(
+            ROOT + "/workflows/" + graph.workflow_id,
+            json={"expected_version": expected, "definition": record["data"]},
+        )
+        assert saved.status_code == 200 and saved.json() == record
+        versions.append(
+            (graph.workflow_id, graph.workflow_version, record["approval_hash"], record["data"])
+        )
+        return record
+
+    pinned = publish(child, 0)
+    parent_pin = publish(parent, 0)
+    latest_pin = publish(latest, 1)
+    child_url = ROOT + "/workflows/" + child.workflow_id
+    assert latest_pin["approval_hash"] != pinned["approval_hash"]
+    for path, version in ((child_url, latest_pin), (child_url + "?version=1", pinned)):
+        response = client.get(path)
+        assert response.status_code == 200 and response.json() == version
+
+    start_at = datetime(2026, 11, 27, 15, tzinfo=UTC)
+
+    def frame(label, offset, halt, series, value):
+        at = start_at + timedelta(seconds=offset)
+        return Evaluation(
+            event_id=label,
+            evaluation_at=at,
+            observations=tuple(
+                Observation(
+                    series_id=series_id,
+                    observation_id=id_,
+                    unit="index",
+                    value=sample,
+                    source_event_at=at,
+                    available_at=at,
+                    quality="fixture",
+                )
+                for series_id, id_, sample in (
+                    ("halt", f"{label}-halt-{halt}", halt),
+                    (series, f"{label}-{series}", value),
+                )
+            ),
+        )
+
+    seed = frame("seed", 0, "0", "child-v1", "9")
+    missing = frame("missing-pinned", 1, "0", "child-v2", "11")
+    terminal = frame("missing-pinned", 1, "1", "child-v2", "11")
+    recovery = frame("fresh-pinned", 2, "0", "child-v1", "11")
+    assert missing.observations[1] == terminal.observations[1]
+    # This observation would actually make the latest definition TRUE.
+    other = evaluate(latest, RunState(run_id="counterfactual"), missing)
+    assert other.source_quality_ok and other.nodes["out"].effective == Truth.TRUE
+    assert other.nodes["out"].input_refs == (missing.observations[1].observation_id,)
+
+    payload = {"graph": parent_pin["data"], "children": [pinned["data"]], "groups": []}
+    digest = canonical_sha256(payload)
+    halt_mark = canonical_sha256(["series", "halt"])
+    pinned_mark = canonical_sha256(["series", "child-v1"])
+    imports, runs, evaluations, observations, replays = [], [], [], [], []
+    control_id, stopped_id = "nested-interrupt-control", "nested-interrupt-stopped"
+    for run_id, events in (
+        (control_id, (seed, missing, recovery)),
+        (stopped_id, (seed, terminal)),
+    ):
+        started = client.post(
+            ROOT + "/dry-runs",
+            json={
+                "run_id": run_id,
+                "workflow_id": parent.workflow_id,
+                "workflow_version": 1,
+                "approval_hash": parent_pin["approval_hash"],
+            },
+        )
+        assert started.status_code == 200 and started.json()["evaluation_seq"] == 0
+        path = ROOT + "/dry-runs/" + run_id
+        originals, refs = [], []
+        for ordinal, item in enumerate(events, 1):
+            raw = item.model_dump(mode="json")
+            response = client.post(path + "/evaluate", json=raw)
+            assert response.status_code == 200, response.json()
+            result = response.json()
+            state, nodes = result["state"], result["nodes"]
+            halt_sample, child_sample = raw["observations"]
+            stopped = item == terminal
+            unknown = ordinal == 2
+            child_truth = "UNKNOWN" if unknown else "FALSE" if item == seed else "TRUE"
+            child_refs = [] if unknown else [child_sample["observation_id"]]
+            assert result["source_quality_ok"] is (not unknown)
+            assert result["refresh_requests"] == result["new_intents"] == []
+            assert not state["pending"] and not state["emitted"]
+            assert (
+                state["run_id"],
+                state["evaluation_seq"],
+                state["evaluation_at"],
+                state["stopped"],
+                state["stop_reason"],
+            ) == (run_id, ordinal, raw["evaluation_at"], stopped, "interrupt" if stopped else None)
+            halt_truth = "TRUE" if stopped else "FALSE"
+            for name in ("halt", "interrupt"):
+                assert (
+                    nodes[name]["raw"],
+                    nodes[name]["effective"],
+                    nodes[name]["input_refs"],
+                ) == (
+                    halt_truth,
+                    halt_truth,
+                    [halt_sample["observation_id"]],
+                )
+            assert nodes["child"]["reason"] == "child:condition_result"
+            for name in ("child", "select"):
+                assert (
+                    nodes[name]["raw"],
+                    nodes[name]["effective"],
+                    nodes[name]["input_refs"],
+                ) == (
+                    child_truth,
+                    child_truth,
+                    child_refs,
+                )
+            assert nodes["select"]["selected_port"] is None
+            # The terminal evaluation retains pure condition projections.
+            # Stop does not depend on them, and prevents subsequent evaluation.
+            for port in branch_names:
+                branch = nodes["on-" + port]
+                assert branch["effective"] == ("TRUE" if port.upper() == child_truth else "SKIPPED")
+            nested = state["children"]["child"]
+            assert (nested["run_id"], nested["evaluation_seq"], nested["evaluation_at"]) == (
+                canonical_sha256([run_id, "child"]),
+                ordinal,
+                raw["evaluation_at"],
+            )
+            assert not nested["stopped"]  # A nested condition state, not a separately managed run.
+            accepted_pin = seed.observations[1].model_dump(mode="json") if unknown else child_sample
+            watermark = [accepted_pin["source_event_at"], accepted_pin["observation_id"]]
+            assert nested["watermarks"] == {pinned_mark: watermark}
+            assert state["watermarks"] == {
+                pinned_mark: watermark,
+                halt_mark: [halt_sample["source_event_at"], halt_sample["observation_id"]],
+            }
+            if unknown:
+                assert nested["memory"]["signal"]["last_ref"] is None
+            originals.append(result)
+            evaluations.append((run_id, item.event_id, ordinal, canonical_sha256(raw), raw, result))
+            refs.extend(
+                (run_id, o["observation_id"], canonical_sha256(o)) for o in raw["observations"]
+            )
+            if item != recovery:
+                replays.append((path, raw, result))
+
+        if run_id == stopped_id:
+            blocked = client.post(path + "/evaluate", json=recovery.model_dump(mode="json"))
+            assert (
+                blocked.status_code == 409 and blocked.json()["error"]["message"] == "run stopped"
+            )
+        detail = client.get(path + "/detail")
+        assert detail.status_code == 200 and detail.json()["definition"] == parent_pin
+        assert detail.json()["latest"] == originals[-1]
+        history = client.get(path + "/evaluations")
+        assert history.status_code == 200 and history.json() == {
+            "data": originals,
+            "next_cursor": None,
+        }
+        imports.append((run_id, OWNER, parent.workflow_id, 1, "imported", payload, digest))
+        runs.append(
+            (
+                run_id,
+                OWNER,
+                parent.workflow_id,
+                1,
+                digest,
+                payload,
+                state,
+                len(originals),
+                state["stopped"],
+            )
+        )
+        observations.extend(sorted(refs))
+
+    durable = (
+        [(child.workflow_id, OWNER, 2), (parent.workflow_id, OWNER, 1)],
+        sorted(versions),
+        imports,
+        runs,
+        evaluations,
+        observations,
+        (0, 0, 0, 0, 1),
+    )
+    assert sequence_ledger(app, dry) == durable
+    for path, body, original in replays:
+        retry = client.post(path + "/evaluate", json=body)
+        assert retry.status_code == 200 and retry.json() == original
+    assert sequence_ledger(app, dry) == durable
+    with psycopg.connect(dry) as conn:
+        assert conn.execute("SELECT run_id,reason FROM workflow.stop_audit").fetchall() == [
+            (stopped_id, "interrupt")
+        ]

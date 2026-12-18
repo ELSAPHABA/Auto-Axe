@@ -421,3 +421,7 @@ An otherwise fresh prior-cycle original first available at the new regular open 
 ### Session 192 — P3.4: continuous Wait restarts even when a Latch survives a closing gap
 
 An earned explicit unexpired Latch remains within its valid five-session cycle, but elapsed time in a closed session is not continuous Wait time. The ordinary reopened Wait takes a new full interval. [Session 192](../../.ai-context/phases/phase-03/2026-12-18-192.md).
+
+### Session 193 — P3.5/P3.6: parent Stop remains independent of a pinned UNKNOWN child
+
+A missing pinned child input does not block a fresh valid root Stop, even when a newer child version is current. Exact ordinary history and terminal behavior preserve the original pin. [Session 193](../../.ai-context/phases/phase-03/2026-12-18-193.md).
