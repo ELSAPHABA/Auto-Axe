@@ -369,3 +369,7 @@ An owned test worker evaluated the pending condition-only head in its actual unc
 ### Session 179 — P3.6-B/P3.8: committed Inbox head survives exit before status output
 
 Actual ordinary worker commits the head before a fixture-owned abrupt exit. An independent PG reader sees the finished receipt and evaluation before and after exit. The same request returns the existing receipt, and a fresh worker processes the tail without reclaiming or duplicating the head. No product change. [Session 179](../../.ai-context/phases/phase-03/2026-12-18-179.md).
+
+### Session 180 — P3.6-B: cold recovery preserves completed G1 while committing staged G2 once
+
+An actual ordinary disposable worker evaluated staged G2 while its transaction was open, then self-exited before COMMIT. Independent PG observed the retained G2 input and completed G1, but not tentative G2 output. A clean worker took the same event after real lease expiry, rejected the previous token while the new lease was active, and committed the same result and a single distinct nonexternal DRY_RUN intent. [Session 180](../../.ai-context/phases/phase-03/2026-12-18-180.md).

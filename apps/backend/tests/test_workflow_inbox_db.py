@@ -410,7 +410,7 @@ def assert_queued_refresh_interrupt_precedence(owner, app, dry):
     }
 
 
-def assert_inbox_activation_generation_fence(owner, app, dry):
+def assert_inbox_activation_generation_fence(owner, app, dry, *, cold_process=False):
     graph = activation_graph().model_copy(update={"workflow_id": "inbox-generation-fence"})
     saved = owner.put(
         ROOT + "/workflows/" + graph.workflow_id,
@@ -476,8 +476,9 @@ def assert_inbox_activation_generation_fence(owner, app, dry):
         inputs.append(acknowledged)
         queued.append(q)
 
-    def take(seq):
-        assert run_once(app, dry, "generation-fence-worker") == "committed"
+    def take(seq, *, already_committed=False):
+        if not already_committed:
+            assert run_once(app, dry, "generation-fence-worker") == "committed"
         raw = inputs[seq - 1]
         response = owner.get(url + "/inbox/" + raw["event_id"])
         assert response.status_code == 200, response.json()
@@ -581,7 +582,10 @@ def assert_inbox_activation_generation_fence(owner, app, dry):
     assert wrong_id.json()["error"]["reason"] == "inbox event idempotency mismatch"
     assert durable() == staged
 
-    complete2, receipt2 = take(5)
+    if cold_process:
+        worker = _inbox_worker_processes(app, dry)
+        _recover_inbox_before_commit(app, dry, worker, durable, staged, case="s180", ordinal=5)
+    complete2, receipt2 = take(5, already_committed=cold_process)
     [intent2] = complete2["new_intents"]
     assert (intent2["activation_id"], intent2["refresh_generation"]) == (a2, g2)
     assert intent1["intent_id"] != intent2["intent_id"]
@@ -644,7 +648,11 @@ def assert_inbox_activation_generation_fence(owner, app, dry):
     for gen, body, receipt_ in ((g1, body1, receipt1), (g2, body2, receipt2)):
         replay = owner.post(endpoint(gen), json=body)
         assert replay.status_code == 200 and replay.json() == receipt_
-    assert run_once(app, dry, "generation-fence-idle") == "idle"
+    if cold_process:
+        with worker("s180-inbox-final-idle") as proc:
+            _finish_inbox_worker(proc, "idle")
+    else:
+        assert run_once(app, dry, "generation-fence-idle") == "idle"
     assert durable() == final
 
 
@@ -660,25 +668,46 @@ from autoaxe.domain.canonical import canonical_sha256
 from autoaxe.entrypoints import workflow_inbox_cli as cli
 
 original = cli.inbox.consume
+run_id, nth, event_id, generation, activation = sys.argv[1:6]
+del sys.argv[1:6]
+ordinal = int(nth)
 
 
 def exit_before_commit(conn, lease, *, authorized):
-    assert authorized and lease.ordinal == 2 and lease.event_id == "s178-head"
+    assert authorized
+    assert (lease.run_id, lease.ordinal, lease.event_id) == (run_id, ordinal, event_id)
     receipt = original(conn, lease, authorized=authorized)
-    assert (receipt.status, receipt.evaluation_seq) == ("committed", 2)
+    assert (receipt.status, receipt.evaluation_seq) == ("committed", ordinal)
     assert conn.info.transaction_status == TransactionStatus.INTRANS
     row = conn.execute(
         "SELECT result FROM workflow.evaluations "
-        "WHERE run_id=%s AND event_id=%s AND evaluation_seq=2",
-        (lease.run_id, lease.event_id),
+        "WHERE run_id=%s AND event_id=%s AND evaluation_seq=%s",
+        (run_id, event_id, ordinal),
     ).fetchone()
-    assert row is not None and row[0]["nodes"]["out"]["effective"] == "FALSE"
+    assert row is not None
+    result = row[0]
+    if generation:
+        [intent] = result["new_intents"]
+        assert (intent["refresh_generation"], intent["activation_id"]) == (generation, activation)
+        assert intent["mode"] == "DRY_RUN" and intent["external_order_allowed"] is False
+        assert conn.execute(
+            "SELECT status,finished_seq,reason FROM workflow.refresh_generations "
+            "WHERE run_id=%s AND generation=%s",
+            (run_id, generation),
+        ).fetchone() == ("completed", ordinal, "dry_run_intent")
+        assert conn.execute(
+            "SELECT intent_id,activation_id,action_ordinal,payload,payload_hash "
+            "FROM workflow.intents WHERE run_id=%s AND evaluation_seq=%s",
+            (run_id, ordinal),
+        ).fetchone() == (intent["intent_id"], activation, 0, intent, canonical_sha256(intent))
+    else:
+        assert result["nodes"]["out"]["effective"] == "FALSE" and not result["new_intents"]
     assert conn.execute(
         "SELECT status,evaluation_seq,fence FROM workflow.event_inbox "
         "WHERE run_id=%s AND event_id=%s",
-        (lease.run_id, lease.event_id),
-    ).fetchone() == ("committed", 2, lease.fence + 1)
-    result_hash = canonical_sha256(row[0])
+        (run_id, event_id),
+    ).fetchone() == ("committed", ordinal, lease.fence + 1)
+    result_hash = canonical_sha256(result)
     print("PROVISIONAL", os.getpid(), conn.info.backend_pid, lease.fence, result_hash, flush=True)
     assert sys.stdin.readline() == "exit-before-commit" + chr(10)
     assert conn.info.transaction_status == TransactionStatus.INTRANS
@@ -714,6 +743,268 @@ cli.run_once = exit_after_commit
 cli.main()
 raise AssertionError("fixture did not exit before the CLI report")
 """
+
+
+def _inbox_app_pin(app, run_id):
+    with psycopg.connect(app) as conn:
+        return conn.execute(
+            "SELECT owner_ref,workflow_id,workflow_version,status,payload,payload_hash "
+            "FROM control.run_imports WHERE run_id=%s",
+            (run_id,),
+        ).fetchone()
+
+
+def _inbox_worker_processes(app, dry):
+    pids = set()
+
+    @contextmanager
+    def worker(label, *, child_program=()):
+        app_dsn = psycopg.conninfo.make_conninfo(app, application_name=label)
+        env = {k: v for k, v in os.environ.items() if not k.startswith("AUTOAXE_")}
+        env.update(
+            AUTOAXE_DISPOSABLE_DB="true",
+            AUTOAXE_APP_RUNTIME_DSN=app_dsn,
+            AUTOAXE_DRY_RUN_RUNTIME_DSN=dry,
+        )
+        args = (
+            ["-u", "-c", *child_program]
+            if child_program
+            else ["-m", "autoaxe.entrypoints.workflow_inbox_cli"]
+        )
+        with subprocess.Popen(
+            [sys.executable, *args, "--once"],
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            stdin=subprocess.PIPE if child_program else subprocess.DEVNULL,
+            text=True,
+        ) as proc:
+            assert proc.pid != os.getpid() and proc.pid not in pids
+            pids.add(proc.pid)
+            try:
+                yield proc
+            finally:
+                if proc.poll() is None:
+                    if proc.stdin is not None and not proc.stdin.closed:
+                        proc.stdin.close()
+                    try:
+                        proc.wait(timeout=20)
+                    except subprocess.TimeoutExpired:
+                        if os.name == "nt":
+                            # Only this test launcher's process tree (Windows
+                            # virtualenv launchers can have a child interpreter).
+                            subprocess.run(
+                                ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                                capture_output=True,
+                                check=True,
+                                timeout=20,
+                            )
+                        else:
+                            proc.kill()
+                        proc.wait(timeout=20)
+
+    return worker
+
+
+def _finish_inbox_worker(proc, expected):
+    output, errors = proc.communicate(timeout=20)
+    assert proc.returncode == 0, errors
+    assert output.strip() == "inbox worker: " + expected
+
+
+def _recover_inbox_before_commit(app, dry, worker, snapshot, queued, *, case, ordinal):
+    [run] = queued["runs"]
+    run_id = run["run_id"]
+    pin = _inbox_app_pin(app, run_id)
+    assert pin is not None and pin[4] == run["definition"]
+    digest = pin[5]
+    assert digest == run["payload_hash"] == canonical_sha256(pin[4])
+
+    def inbox_jobs(state):
+        return {r["ordinal"]: r for r in state["event_inbox"]}
+
+    queued_jobs = inbox_jobs(queued)
+    queued_head = queued_jobs[ordinal]
+    assert queued_head["status"] == "queued" and queued_head["fence"] == 0
+    event_id = queued_head["event_id"]
+    refresh = queued_head["input"].get("refresh")
+    generation = refresh["generation"] if refresh else ""
+    activation = ""
+    if refresh:
+        [pending] = [r for r in queued["refresh_generations"] if r["generation"] == generation]
+        activation = pending["request"]["activation_id"]
+        assert pending["status"] == "pending" and activation
+
+    def assert_only_head_leased(state, fence, holder):
+        assert {t for t in queued if queued[t] != state[t]} == {"event_inbox"}
+        actual = inbox_jobs(state)
+        assert actual[ordinal]["lease_until"] is not None
+        assert actual == {
+            **queued_jobs,
+            ordinal: {
+                **queued_head,
+                "status": "leased",
+                "fence": fence,
+                "lease_owner": holder,
+                "lease_until": actual[ordinal]["lease_until"],
+            },
+        }
+
+    def lease_view(conn):
+        return conn.execute(
+            "SELECT status,ordinal,auth_version,fence,lease_owner,lease_until,clock_timestamp() "
+            "FROM workflow.event_inbox WHERE run_id=%s AND event_id=%s",
+            (run_id, event_id),
+        ).fetchone()
+
+    with psycopg.connect(dry, autocommit=True) as observer:
+        child = (_INBOX_CHILD_BEFORE_COMMIT, run_id, str(ordinal), event_id, generation, activation)
+        with worker(case + "-inbox-lost", child_program=child) as proc:
+            assert proc.stdout is not None and proc.stdin is not None
+            markers: Queue[str] = Queue(maxsize=1)
+            threading.Thread(
+                target=lambda: markers.put(proc.stdout.readline()), daemon=True
+            ).start()
+            parts = markers.get(timeout=20).split()
+            assert len(parts) == 5 and parts[0] == "PROVISIONAL", parts
+            pid, database_pid, fence = map(int, parts[1:4])
+            if os.name != "nt":
+                assert pid == proc.pid
+            assert pid != os.getpid() and proc.poll() is None
+            expected_hash = parts[4]
+            assert len(expected_hash) == 64 and int(expected_hash, 16) >= 0
+            assert observer.execute(
+                "SELECT state,backend_xid IS NOT NULL FROM pg_stat_activity "
+                "WHERE pid=%s AND datname=current_database() AND usename=current_user",
+                (database_pid,),
+            ).fetchone() == ("idle in transaction", True)
+            # These MVCC reads take no run locks while the original transaction
+            # owns provisional evaluation/receipt writes and is still alive.
+            provisional = snapshot()
+            head = inbox_jobs(provisional)[ordinal]
+            assert head["lease_owner"].startswith("inbox-worker-") and fence == 1
+            assert_only_head_leased(provisional, fence, head["lease_owner"])
+            assert proc.poll() is None
+            proc.stdin.write("exit-before-commit\n")
+            proc.stdin.flush()
+            output, errors = proc.communicate(timeout=20)
+            assert proc.returncode == 17 and not output and not errors
+
+        disconnected = time.monotonic() + 20
+        while observer.execute(
+            "SELECT 1 FROM pg_stat_activity WHERE pid=%s AND datname=current_database()",
+            (database_pid,),
+        ).fetchone():
+            assert time.monotonic() < disconnected, "owned Mode backend did not disconnect"
+            time.sleep(0.02)
+        assert snapshot() == provisional and _inbox_app_pin(app, run_id) == pin
+        old = store.InboxLease(
+            run_id=run_id,
+            event_id=event_id,
+            owner=OWNER,
+            digest=digest,
+            auth_version=head["auth_version"],
+            ordinal=ordinal,
+            fence=fence,
+            worker=head["lease_owner"],
+        )
+        status, _, _, _, _, until, observed_at = lease_view(observer)
+        assert status == "leased" and observed_at < until
+        with worker(case + "-inbox-premature") as proc:
+            _finish_inbox_worker(proc, "idle")
+        assert snapshot() == provisional
+        # No staged lease edits. The real DB clock must cross the original default deadline.
+        deadline = time.monotonic() + 35
+        while True:
+            same_lease = lease_view(observer)
+            assert same_lease[:6] == (
+                status,
+                ordinal,
+                old.auth_version,
+                old.fence,
+                old.worker,
+                until,
+            )
+            if same_lease[-1] >= until:
+                break
+            assert time.monotonic() < deadline, "did not observe natural lease expiry"
+            time.sleep(0.05)
+
+        with psycopg.connect(app) as conn:
+            authorized = store.check_worker_authority(
+                conn, old.owner, old.run_id, old.digest, old.auth_version
+            )
+        assert authorized
+        # Observe the clean CLI's new lease live by briefly blocking only its
+        # ordinary App authority query with a test-owned, non-mutating row lock.
+        name = case + "-inbox-replacement"
+        with (
+            psycopg.connect(app) as gate,
+            psycopg.connect(app, autocommit=True) as app_observer,
+            psycopg.connect(dry) as stale,
+        ):
+            assert gate.execute(
+                "SELECT subject_ref FROM identity.user_grants WHERE subject_ref=%s FOR UPDATE",
+                (OWNER,),
+            ).fetchone() == (OWNER,)
+            with worker(name) as proc:
+                try:
+                    deadline = time.monotonic() + 15
+                    while True:
+                        blocked = app_observer.execute(
+                            "SELECT pid,query FROM pg_stat_activity "
+                            "WHERE datname=current_database() "
+                            "AND application_name=%s AND wait_event_type='Lock' "
+                            "AND %s = ANY(pg_blocking_pids(pid))",
+                            (name, gate.info.backend_pid),
+                        ).fetchone()
+                        if blocked is not None:
+                            break
+                        assert proc.poll() is None and time.monotonic() < deadline
+                        time.sleep(0.02)
+                    assert "identity.user_grants" in blocked[1] and "FOR SHARE" in blocked[1]
+                    current = lease_view(observer)
+                    assert current[:4] == ("leased", ordinal, old.auth_version, old.fence + 1)
+                    assert current[4] != old.worker and current[5] > current[6]
+                    with pytest.raises(store.InboxLeaseLost, match="inbox lease stale"):
+                        inbox.consume(stale, old, authorized=authorized)
+                    stale.rollback()
+                    unchanged = lease_view(observer)
+                    assert unchanged[:6] == current[:6] and unchanged[5] > unchanged[6]
+                    assert_only_head_leased(snapshot(), current[3], current[4])
+                finally:
+                    gate.rollback()
+                _finish_inbox_worker(proc, "committed")
+
+    head_done = snapshot()
+    assert head_done["runs"][0]["evaluation_seq"] == ordinal
+    terminal = inbox_jobs(head_done)[ordinal]
+    assert terminal["finished_at"] is not None
+    assert inbox_jobs(head_done) == {
+        **queued_jobs,
+        ordinal: {
+            **queued_head,
+            "status": "committed",
+            "fence": old.fence + 2,
+            "lease_owner": None,
+            "lease_until": None,
+            "evaluation_seq": ordinal,
+            "finished_at": terminal["finished_at"],
+        },
+    }
+    recovered = next(r for r in head_done["evaluations"] if r["evaluation_seq"] == ordinal)
+    assert recovered["event_id"] == event_id
+    assert canonical_sha256(recovered["result"]) == expected_hash
+    assert _inbox_app_pin(app, run_id) == pin
+    print(
+        f"{case.upper()}-physical:",
+        f"self-exited-python={pid}",
+        f"disconnected-mode-backend={database_pid}",
+        f"actual-replacement-app-backend={blocked[0]}",
+        f"fences={old.fence},{current[3]},{terminal['fence']}",
+        f"rolled-back-and-recovered-result-sha256={expected_hash}",
+    )
+    return head_done, recovered
 
 
 def assert_inbox_cold_process_recovery(owner, app, dry, *, after_commit=False):
@@ -790,77 +1081,17 @@ def assert_inbox_cold_process_recovery(owner, app, dry, *, after_commit=False):
                 for table in tables
             }
 
-    def app_pin():
-        with psycopg.connect(app) as conn:
-            return conn.execute(
-                "SELECT owner_ref,workflow_id,workflow_version,status,payload,payload_hash "
-                "FROM control.run_imports WHERE run_id=%s",
-                (run_id,),
-            ).fetchone()
-
-    pin = app_pin()
+    pin = _inbox_app_pin(app, run_id)
     assert pin is not None and pin[:4] == (OWNER, graph.workflow_id, 1, "imported")
     assert pin[4] == {"graph": graph.model_dump(mode="json"), "groups": [], "children": []}
     assert pin[5] == canonical_sha256(pin[4])
     digest = pin[5]
-    pids = set()
-
-    @contextmanager
-    def worker(label, *, crash=False):
-        app_dsn = psycopg.conninfo.make_conninfo(app, application_name=label)
-        env = {k: v for k, v in os.environ.items() if not k.startswith("AUTOAXE_")}
-        env.update(
-            AUTOAXE_DISPOSABLE_DB="true",
-            AUTOAXE_APP_RUNTIME_DSN=app_dsn,
-            AUTOAXE_DRY_RUN_RUNTIME_DSN=dry,
-        )
-        crash_script = _INBOX_CHILD_AFTER_COMMIT if after_commit else _INBOX_CHILD_BEFORE_COMMIT
-        args = (
-            ["-u", "-c", crash_script]
-            if crash
-            else ["-m", "autoaxe.entrypoints.workflow_inbox_cli"]
-        )
-        with subprocess.Popen(
-            [sys.executable, *args, "--once"],
-            env=env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            stdin=subprocess.PIPE if crash else subprocess.DEVNULL,
-            text=True,
-        ) as proc:
-            assert proc.pid != os.getpid() and proc.pid not in pids
-            pids.add(proc.pid)
-            try:
-                yield proc
-            finally:
-                if proc.poll() is None:
-                    if proc.stdin is not None and not proc.stdin.closed:
-                        proc.stdin.close()
-                    try:
-                        proc.wait(timeout=20)
-                    except subprocess.TimeoutExpired:
-                        if os.name == "nt":
-                            # Only this test launcher's process tree (Windows
-                            # virtualenv launchers can have a child interpreter).
-                            subprocess.run(
-                                ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
-                                capture_output=True,
-                                check=True,
-                                timeout=20,
-                            )
-                        else:
-                            proc.kill()
-                        proc.wait(timeout=20)
-
-    def finish(proc, expected):
-        output, errors = proc.communicate(timeout=20)
-        assert proc.returncode == 0, errors
-        assert output.strip() == "inbox worker: " + expected
+    worker = _inbox_worker_processes(app, dry)
 
     first = owner.post(url + "/inbox", json=bodies[0])
     assert first.status_code == 200 and first.json()["ordinal"] == 1
     with worker(case + "-inbox-initial") as proc:
-        finish(proc, "committed")
+        _finish_inbox_worker(proc, "committed")
     first_receipt = owner.get(url + "/inbox/" + bodies[0]["event_id"]).json()
     assert (first_receipt["status"], first_receipt["evaluation_seq"]) == ("committed", 1)
     committed_first = snapshot()
@@ -877,7 +1108,7 @@ def assert_inbox_cold_process_recovery(owner, app, dry, *, after_commit=False):
 
     def finish_sequence(head_done, recovered):
         with worker(case + "-inbox-tail") as proc:
-            finish(proc, "committed")
+            _finish_inbox_worker(proc, "committed")
         final = snapshot()
         assert (
             final["runs"][0]["definition"] == pin[4] and final["runs"][0]["payload_hash"] == digest
@@ -931,11 +1162,11 @@ def assert_inbox_cold_process_recovery(owner, app, dry, *, after_commit=False):
             )
         )
         with worker(case + "-inbox-final-idle") as proc:
-            finish(proc, "idle")
-        assert snapshot() == final and app_pin() == pin
+            _finish_inbox_worker(proc, "idle")
+        assert snapshot() == final and _inbox_app_pin(app, run_id) == pin
 
     if after_commit:
-        with worker(case + "-before-report", crash=True) as proc:
+        with worker(case + "-before-report", child_program=(_INBOX_CHILD_AFTER_COMMIT,)) as proc:
             assert proc.stdout is not None and proc.stdin is not None
             markers: Queue[str] = Queue(maxsize=1)
             threading.Thread(
@@ -984,7 +1215,7 @@ def assert_inbox_cold_process_recovery(owner, app, dry, *, after_commit=False):
                 for body in bodies[:2]
                 for o in body["observations"]
             }
-            assert app_pin() == pin and proc.poll() is None
+            assert _inbox_app_pin(app, run_id) == pin and proc.poll() is None
             proc.stdin.write("exit-before-report\n")
             proc.stdin.flush()
             output, errors = proc.communicate(timeout=20)
@@ -992,7 +1223,7 @@ def assert_inbox_cold_process_recovery(owner, app, dry, *, after_commit=False):
 
         # Retrying the exact owner request after the unreported success must
         # return the existing terminal receipt, not reclaim or requeue #2.
-        assert snapshot() == head_done and app_pin() == pin
+        assert snapshot() == head_done and _inbox_app_pin(app, run_id) == pin
         receipt = owner.get(url + "/inbox/" + head["event_id"])
         retry = owner.post(url + "/inbox", json=bodies[1])
         assert receipt.status_code == retry.status_code == 200
@@ -1003,7 +1234,7 @@ def assert_inbox_cold_process_recovery(owner, app, dry, *, after_commit=False):
             2,
             2,
         )
-        assert snapshot() == head_done and app_pin() == pin
+        assert snapshot() == head_done and _inbox_app_pin(app, run_id) == pin
         finish_sequence(head_done, recovered)
         print(
             "S179-physical:",
@@ -1013,146 +1244,10 @@ def assert_inbox_cold_process_recovery(owner, app, dry, *, after_commit=False):
         )
         return
 
-    def lease_view(conn):
-        return conn.execute(
-            "SELECT status,ordinal,auth_version,fence,lease_owner,lease_until,clock_timestamp() "
-            "FROM workflow.event_inbox WHERE run_id=%s AND event_id='s178-head'",
-            (run_id,),
-        ).fetchone()
-
-    with psycopg.connect(dry, autocommit=True) as observer:
-        with worker("s178-inbox-lost", crash=True) as proc:
-            assert proc.stdout is not None and proc.stdin is not None
-            markers: Queue[str] = Queue(maxsize=1)
-            threading.Thread(
-                target=lambda: markers.put(proc.stdout.readline()), daemon=True
-            ).start()
-            parts = markers.get(timeout=20).split()
-            assert len(parts) == 5 and parts[0] == "PROVISIONAL", parts
-            pid, database_pid, fence = map(int, parts[1:4])
-            if os.name != "nt":
-                assert pid == proc.pid
-            assert pid != os.getpid() and proc.poll() is None
-            expected_hash = parts[4]
-            assert len(expected_hash) == 64 and int(expected_hash, 16) >= 0
-            assert observer.execute(
-                "SELECT state,backend_xid IS NOT NULL FROM pg_stat_activity "
-                "WHERE pid=%s AND datname=current_database() AND usename=current_user",
-                (database_pid,),
-            ).fetchone() == ("idle in transaction", True)
-            # These MVCC reads take no run locks while the original transaction
-            # owns provisional evaluation/receipt writes and is still alive.
-            provisional = snapshot()
-            assert {t for t in queued if queued[t] != provisional[t]} == {"event_inbox"}
-            old_first, head, tail = inbox_rows(provisional)
-            assert [old_first] == committed_first["event_inbox"]
-            assert tail == inbox_rows(queued)[2]
-            assert head == {
-                **inbox_rows(queued)[1],
-                "status": "leased",
-                "fence": 1,
-                "lease_owner": head["lease_owner"],
-                "lease_until": head["lease_until"],
-            }
-            assert head["lease_owner"].startswith("inbox-worker-") and fence == head["fence"]
-            assert head["lease_until"] is not None and proc.poll() is None
-            proc.stdin.write("exit-before-commit\n")
-            proc.stdin.flush()
-            output, errors = proc.communicate(timeout=20)
-            assert proc.returncode == 17 and not output and not errors
-
-        disconnected = time.monotonic() + 20
-        while observer.execute(
-            "SELECT 1 FROM pg_stat_activity WHERE pid=%s AND datname=current_database()",
-            (database_pid,),
-        ).fetchone():
-            assert time.monotonic() < disconnected, "owned Mode backend did not disconnect"
-            time.sleep(0.02)
-        assert snapshot() == provisional and app_pin() == pin
-        old = store.InboxLease(
-            run_id=run_id,
-            event_id="s178-head",
-            owner=OWNER,
-            digest=digest,
-            auth_version=head["auth_version"],
-            ordinal=2,
-            fence=fence,
-            worker=head["lease_owner"],
-        )
-        status, _, _, _, _, until, observed_at = lease_view(observer)
-        assert status == "leased" and observed_at < until
-        with worker("s178-inbox-premature") as proc:
-            finish(proc, "idle")
-        assert snapshot() == provisional
-        # No staged lease edits. The real DB clock must cross the original default deadline.
-        deadline = time.monotonic() + 35
-        while True:
-            same_lease = lease_view(observer)
-            assert same_lease[:6] == (status, 2, old.auth_version, old.fence, old.worker, until)
-            if same_lease[-1] >= until:
-                break
-            assert time.monotonic() < deadline, "did not observe natural lease expiry"
-            time.sleep(0.05)
-
-        with psycopg.connect(app) as conn:
-            authorized = store.check_worker_authority(
-                conn, old.owner, old.run_id, old.digest, old.auth_version
-            )
-        assert authorized
-        # Observe the clean CLI's new lease live by briefly blocking only its
-        # ordinary App authority query with a test-owned, non-mutating row lock.
-        name = "s178-inbox-replacement"
-        with (
-            psycopg.connect(app) as gate,
-            psycopg.connect(app, autocommit=True) as app_observer,
-            psycopg.connect(dry) as stale,
-        ):
-            assert gate.execute(
-                "SELECT subject_ref FROM identity.user_grants WHERE subject_ref=%s FOR UPDATE",
-                (OWNER,),
-            ).fetchone() == (OWNER,)
-            with worker(name) as proc:
-                try:
-                    deadline = time.monotonic() + 15
-                    while True:
-                        blocked = app_observer.execute(
-                            "SELECT pid,query FROM pg_stat_activity "
-                            "WHERE datname=current_database() "
-                            "AND application_name=%s AND wait_event_type='Lock' "
-                            "AND %s = ANY(pg_blocking_pids(pid))",
-                            (name, gate.info.backend_pid),
-                        ).fetchone()
-                        if blocked is not None:
-                            break
-                        assert proc.poll() is None and time.monotonic() < deadline
-                        time.sleep(0.02)
-                    assert "identity.user_grants" in blocked[1] and "FOR SHARE" in blocked[1]
-                    current = lease_view(observer)
-                    assert current[:4] == ("leased", 2, old.auth_version, old.fence + 1)
-                    assert current[4] != old.worker and current[5] > current[6]
-                    with pytest.raises(store.InboxLeaseLost, match="inbox lease stale"):
-                        inbox.consume(stale, old, authorized=authorized)
-                    stale.rollback()
-                    assert lease_view(observer)[:6] == current[:6]
-                finally:
-                    gate.rollback()
-                finish(proc, "committed")
-
-    head_done = snapshot()
-    assert head_done["runs"][0]["evaluation_seq"] == 2
-    assert inbox_rows(head_done)[2] == tail
-    recovered = next(r for r in head_done["evaluations"] if r["evaluation_seq"] == 2)
-    assert canonical_sha256(recovered["result"]) == expected_hash
-    assert inbox_rows(head_done)[1]["fence"] == old.fence + 2
-    finish_sequence(head_done, recovered)
-    print(
-        "S178-physical:",
-        f"self-exited-python={pid}",
-        f"disconnected-mode-backend={database_pid}",
-        f"actual-replacement-app-backend={blocked[0]}",
-        f"fences={old.fence},{current[3]},{inbox_rows(head_done)[1]['fence']}",
-        f"rolled-back-and-recovered-result-sha256={expected_hash}",
+    head_done, recovered = _recover_inbox_before_commit(
+        app, dry, worker, snapshot, queued, case=case, ordinal=2
     )
+    finish_sequence(head_done, recovered)
 
 
 @pytest.mark.integration
@@ -1163,6 +1258,7 @@ def assert_inbox_cold_process_recovery(owner, app, dry, *, after_commit=False):
         "absolute_expiry_completion",
         "refresh_interrupt_precedence",
         "activation_generation_fence",
+        "cold_process_generation_recovery",
         "cold_process_recovery",
         "cold_process_after_commit",
     ],
@@ -1216,8 +1312,10 @@ def test_inbox_fifo_recovery_and_refresh(monkeypatch, scenario):
             if scenario == "refresh_interrupt_precedence":
                 assert_queued_refresh_interrupt_precedence(owner, app, dry)
                 return
-            if scenario == "activation_generation_fence":
-                assert_inbox_activation_generation_fence(owner, app, dry)
+            if scenario in {"activation_generation_fence", "cold_process_generation_recovery"}:
+                assert_inbox_activation_generation_fence(
+                    owner, app, dry, cold_process=scenario == "cold_process_generation_recovery"
+                )
                 return
             if scenario in {"cold_process_recovery", "cold_process_after_commit"}:
                 assert_inbox_cold_process_recovery(

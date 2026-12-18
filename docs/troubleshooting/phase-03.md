@@ -926,3 +926,8 @@
 
 - Compare the exact authoritative Inbox receipt and immutable evaluation. A worker can exit after real COMMIT but before printing its normal status. The already terminal head has no live lease and is not reclaimed; the next worker can process the next queued event. An exact retry returns the stored receipt.
 - S179 validates that particular observed local process boundary; it does not prove behavior for an ambiguous broker/DB network acknowledgment or actual operations. See [Session 179](../../.ai-context/phases/phase-03/2026-12-18-179.md).
+
+## TS-03-180 — A failed worker does not invalidate staged G2 or reopen completed G1
+
+- Read the exact G2 Inbox receipt and its immutable staged snapshot after a pre-COMMIT worker exit. Pending G2 can survive without the provisional result or intent. Verify natural lease expiry and the active replacement fence, not an ad hoc retry or new generation.
+- Compare the original G1 receipt/result/snapshot/intent and exact G2 event/result after replacement. Confirm only the synthetic nonexternal DRY_RUN intent was recorded once. This is not evidence of broker or post-COMMIT network response handling. [Session 180](../../.ai-context/phases/phase-03/2026-12-18-180.md).
