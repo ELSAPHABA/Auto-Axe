@@ -16,6 +16,7 @@ from test_workflow_db import IMAGE, ISSUER, ORIGIN, OTHER, OWNER, ROOT, SCOPES
 from testcontainers.postgres import PostgresContainer
 
 from autoaxe.domain.canonical import canonical_sha256
+from autoaxe.domain.workflow_core import Graph, RunState
 from autoaxe.entrypoints.api import create_app
 from autoaxe.entrypoints.auth import CSRF_COOKIE, SESSION_COOKIE
 from autoaxe.infrastructure import workflow_lifecycle as lifecycle
@@ -508,3 +509,297 @@ def test_complete_retirement_advisory_includes_unlisted_pins(monkeypatch, commit
             assert after["control.workflows"] != cleared["control.workflows"]
             for table in after.keys() - {"control.workflows"}:
                 assert after[table] == cleared[table], table
+
+
+@pytest.mark.integration
+def test_reserved_old_version_blocks_waiting_archive_then_recovers(monkeypatch):
+    monkeypatch.setenv("AUTOAXE_DISPOSABLE_DB", "true")
+    monkeypatch.setenv("AUTOAXE_PUBLIC_ORIGIN", ORIGIN)
+    monkeypatch.setenv("AUTOAXE_OWNER_SUBJECT_REF", OWNER)
+    monkeypatch.setenv("AUTOAXE_BFF_POOL_ENABLED", "false")
+    with PostgresContainer(
+        IMAGE, username="fixture_admin", password=secrets.token_urlsafe(32), dbname="postgres"
+    ) as pg:
+        opts = dict(host=pg.get_container_host_ip(), port=pg.get_exposed_port(5432))
+        admin = psycopg.conninfo.make_conninfo(
+            **opts, dbname="postgres", user="fixture_admin", password=pg.password
+        )
+        passwords = provision(admin, Path(__file__).resolve().parents[1] / "alembic.ini")
+
+        def runtime(db):
+            user = db + "_runtime"
+            return psycopg.conninfo.make_conninfo(
+                **opts, dbname=db, user=user, password=passwords[user]
+            )
+
+        app, mode = runtime("autoaxe_app"), runtime("autoaxe_dry_run")
+        monkeypatch.setenv("AUTOAXE_APP_RUNTIME_DSN", app)
+        monkeypatch.setenv("AUTOAXE_DRY_RUN_RUNTIME_DSN", mode)
+        with psycopg.connect(admin, dbname="autoaxe_app") as conn:
+            conn.execute(
+                "INSERT INTO identity.user_grants(subject_ref,role,scopes) "
+                "VALUES (%s,'strategy_editor',%s::jsonb)",
+                (OWNER, SCOPES),
+            )
+
+        old = child_graph().model_copy(
+            update={"workflow_id": "s210-reserved-old", "name": "Reserved workflow v1"}
+        )
+        revision = old.model_dump(mode="json")
+        revision["workflow_version"] = 2
+        revision["name"] = "Latest workflow v2"
+        revision["nodes"][0]["config"]["threshold"] = "25"
+        latest = Graph.model_validate(revision)
+        with psycopg.connect(app) as conn:
+            store.save_definition(conn, OWNER, old, 0)
+            store.save_definition(conn, OWNER, latest, 1)
+            sid, csrf = create_session(conn, OWNER, ISSUER, datetime.now(UTC) + timedelta(hours=1))
+
+        def snapshot():
+            tables = {
+                app: (
+                    "control.workflows",
+                    "control.workflow_versions",
+                    "control.workflow_references",
+                    "control.group_references",
+                    "control.workflow_drafts",
+                    "control.workflow_draft_revisions",
+                    "control.workflow_draft_child_refs",
+                    "control.workflow_version_archives",
+                    "control.run_imports",
+                    "control.run_reference_releases",
+                ),
+                mode: (
+                    "workflow.runs",
+                    "workflow.evaluations",
+                    "workflow.observation_refs",
+                    "workflow.event_inbox",
+                    "workflow.intents",
+                    "workflow.refresh_generations",
+                    "workflow.refresh_snapshots",
+                    "workflow.stop_audit",
+                    "workflow.clock_schedules",
+                    "workflow.worker_pool",
+                    "workflow.market_captures",
+                ),
+            }
+            saved = {}
+            for dsn, relations in tables.items():
+                with psycopg.connect(dsn) as conn:
+                    for relation in relations:
+                        rows = conn.execute(
+                            sql.SQL("SELECT to_jsonb(r) FROM {} AS r ORDER BY to_jsonb(r)").format(
+                                sql.Identifier(*relation.split("."))
+                            )
+                        ).fetchall()
+                        saved[relation] = [r[0] for r in rows]
+            return saved
+
+        id_ = old.workflow_id
+        run_id = "s210-exact-old-reservation"
+        reserve_path = ROOT + "/run-reservations"
+        definition_path = ROOT + "/workflows/" + id_
+        run_path = ROOT + "/dry-runs/" + run_id
+        archive_path = definition_path + "/versions/1"
+        archive_denial = "latest or referenced workflow version cannot be archived"
+        import_table = "control.run_imports"
+        mode_table = "workflow.runs"
+        archives = "control.workflow_version_archives"
+        empty = {"data": [], "next_cursor": None}
+        payload_json = {"graph": old.model_dump(mode="json"), "groups": [], "children": []}
+        digest = canonical_sha256(payload_json)
+        before = snapshot()
+        assert not any(
+            row
+            for name, row in before.items()
+            if name not in {"control.workflows", "control.workflow_versions"}
+        )
+        reservation_sql = "SELECT to_jsonb(r) FROM control.run_imports AS r WHERE run_id=%s"
+        archive_sql = (
+            "SELECT 1 FROM control.workflow_version_archives "
+            "WHERE workflow_id=%s AND workflow_version=1"
+        )
+
+        with TestClient(create_app(), base_url=ORIGIN) as owner:
+            owner.cookies.set(SESSION_COOKIE, sid)
+            owner.cookies.set(CSRF_COOKIE, csrf)
+            owner.headers.update({"Origin": ORIGIN, "X-CSRF-Token": csrf})
+
+            def read(path, **params):
+                reply = owner.get(path, params=params)
+                assert reply.status_code == 200 and reply.headers["Cache-Control"] == "no-store"
+                return reply.json()
+
+            def pins():
+                return read(reserve_path, blocking_workflow_id=id_)
+
+            def record(graph):
+                return {
+                    "data": graph.model_dump(mode="json"),
+                    "approval_hash": graph.approval_hash(),
+                }
+
+            assert old.approval_hash() != latest.approval_hash()
+            assert read(definition_path, version=1) == record(old)
+            assert read(definition_path) == record(latest)
+            assert pins() == empty
+
+            with (
+                psycopg.connect(app) as holder,
+                psycopg.connect(app) as waiter,
+                psycopg.connect(app, autocommit=True) as observer,
+            ):
+                payload = store.reserve_run(holder, OWNER, run_id, id_, 1, old.approval_hash())
+                assert payload.model_dump(mode="json") == payload_json
+                assert holder.info.transaction_status == TransactionStatus.INTRANS
+                (provisional,) = holder.execute(reservation_sql, (run_id,)).fetchone()
+                assert provisional == {
+                    "run_id": run_id,
+                    "owner_ref": OWNER,
+                    "workflow_id": id_,
+                    "workflow_version": 1,
+                    "payload": payload_json,
+                    "payload_hash": digest,
+                    "status": "reserved",
+                    "created_at": provisional["created_at"],
+                    "imported_at": None,
+                }
+                assert provisional["created_at"] is not None
+                assert pins() == empty and snapshot() == before
+                assert waiter.execute("SHOW transaction_isolation").fetchone() == (
+                    "read committed",
+                )
+                assert not store.workflow_blocked(waiter, id_, 1)
+                assert waiter.execute(archive_sql, (id_,)).fetchone() is None
+                assert observer.execute(
+                    "SELECT latest_version FROM control.workflows WHERE workflow_id=%s",
+                    (id_,),
+                ).fetchone() == (2,)
+
+                holder_pid, waiter_pid = holder.info.backend_pid, waiter.info.backend_pid
+                assert len({holder_pid, waiter_pid, observer.info.backend_pid}) == 3
+                # Mirror the ordinary existing API statement guard on this fixture connection.
+                waiter.execute("SET LOCAL statement_timeout='5s'")
+                with ThreadPoolExecutor(max_workers=1) as executor:
+                    competing = executor.submit(store.archive_version, waiter, OWNER, id_, 1)
+                    try:
+                        deadline = monotonic() + 4
+                        while monotonic() < deadline:
+                            pending = observer.execute(
+                                "SELECT EXISTS(SELECT 1 FROM pg_locks w JOIN pg_locks h ON "
+                                "(w.database,w.classid,w.objid,w.objsubid)="
+                                "(h.database,h.classid,h.objid,h.objsubid) "
+                                "WHERE w.pid=%s AND h.pid=%s AND w.locktype='advisory' "
+                                "AND h.locktype='advisory' AND NOT w.granted AND h.granted "
+                                "AND w.objsubid=1 "
+                                "AND ((w.classid::bigint<<32) | w.objid::bigint)"
+                                "=hashtextextended('workflow-registry',0) "
+                                "AND h.pid=ANY(pg_blocking_pids(w.pid)))",
+                                (waiter_pid, holder_pid),
+                            ).fetchone()
+                            if pending == (True,):
+                                break
+                            assert not competing.done(), (
+                                "archive completed before reservation commit"
+                            )
+                            sleep(0.02)
+                        else:
+                            pytest.fail("did not observe archive waiting on the real registry lock")
+                        assert not competing.done()
+                        assert observer.execute(reservation_sql, (run_id,)).fetchone() is None
+                        holder.commit()
+                    finally:
+                        if holder.info.transaction_status != TransactionStatus.IDLE:
+                            holder.rollback()
+                    assert holder.info.transaction_status == TransactionStatus.IDLE
+                    assert observer.execute(reservation_sql, (run_id,)).fetchone() == (provisional,)
+                    with pytest.raises(store.Conflict, match=f"^{archive_denial}$"):
+                        competing.result(timeout=5)
+
+                # The same waiting invocation rejects in a usable transaction. Committing
+                # it normally cannot hide an unintended archive via exception rollback.
+                assert waiter.info.transaction_status == TransactionStatus.INTRANS
+                assert store.workflow_blocked(waiter, id_, 1)
+                assert waiter.execute(archive_sql, (id_,)).fetchone() is None
+                waiter.commit()
+                assert observer.execute(archive_sql, (id_,)).fetchone() is None
+
+            reserved = snapshot()
+            assert {k for k in reserved if reserved[k] != before[k]} == {import_table}
+            assert reserved[import_table] == [provisional]
+            reserved_view = pins()
+            expected_receipt = {
+                "run_id": run_id,
+                "workflow_id": id_,
+                "workflow_version": 1,
+                "status": "reserved",
+                "created_at": reserved_view["data"][0]["created_at"],
+                "imported_at": None,
+                "released_at": None,
+            }
+            assert datetime.fromisoformat(expected_receipt["created_at"]) == datetime.fromisoformat(
+                provisional["created_at"]
+            )
+            assert reserved_view == {"data": [expected_receipt], "next_cursor": None}
+            assert owner.get(run_path + "/detail").status_code == 404
+            public_denial = owner.delete(archive_path)
+            assert public_denial.status_code == 409
+            assert public_denial.json()["error"]["reason"] == archive_denial
+            assert snapshot() == reserved and not reserved[archives]
+
+            recover_url = reserve_path + "/" + run_id + "/recover"
+            recovery = owner.post(recover_url)
+            assert recovery.status_code == 200 and recovery.headers["Cache-Control"] == "no-store"
+            receipt = recovery.json()
+            assert receipt == {
+                **expected_receipt,
+                "status": "imported",
+                "imported_at": receipt["imported_at"],
+            }
+            imported_at = datetime.fromisoformat(receipt["imported_at"])
+            assert datetime.fromisoformat(receipt["created_at"]) <= imported_at
+            restored = snapshot()
+            assert {k for k in restored if restored[k] != reserved[k]} == {
+                import_table,
+                mode_table,
+            }
+            [imported] = restored[import_table]
+            assert imported == {
+                **provisional,
+                "status": "imported",
+                "imported_at": imported["imported_at"],
+            }
+            assert datetime.fromisoformat(imported["imported_at"]) == imported_at
+            initial = RunState(run_id=run_id).model_dump(mode="json")
+            [run] = restored[mode_table]
+            assert run == {
+                "run_id": run_id,
+                "owner_ref": OWNER,
+                "workflow_id": id_,
+                "workflow_version": 1,
+                "definition": payload_json,
+                "payload_hash": digest,
+                "state": initial,
+                "evaluation_seq": 0,
+                "stopped": False,
+                "created_at": run["created_at"],
+            }
+            assert run["created_at"] is not None
+            exact = read(run_path + "/detail")
+            assert exact == {
+                "definition": record(old),
+                "state": initial,
+                "latest": None,
+                "clock": store.ClockStatus(status="manual").model_dump(mode="json"),
+                "reservation_status": "imported",
+                "definition_archived": False,
+                "committed_enrolled": False,
+            }
+            assert read(run_path + "/evaluations") == empty
+            assert read(definition_path, version=1) == record(old)
+            assert read(definition_path) == record(latest)
+            assert pins() == {"data": [receipt], "next_cursor": None}
+            retry = owner.post(recover_url)
+            assert retry.status_code == 200 and retry.json() == receipt
+            assert read(run_path + "/detail") == exact
+            assert snapshot() == restored
