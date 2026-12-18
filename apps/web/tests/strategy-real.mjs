@@ -47,6 +47,7 @@ const {
   manualStartReplyAcceptance,
   inboxReplyAcceptance,
   groupQuantitativeAcceptance,
+  groupReweightAcceptance,
   runSessionExpiryAcceptance,
   runReconnectAcceptance,
   intradayRevisionAcceptance,
@@ -75,6 +76,7 @@ function previewStage(label) {
   if (manualStartReplyAcceptance) console.error("manual-start-reply: " + label);
   if (groupQuantitativeAcceptance)
     console.error("group-quantitative: " + label);
+  if (groupReweightAcceptance) console.error("group-reweight: " + label);
   if (runReconnectAcceptance) console.error("run-reconnect: " + label);
   if (runSessionExpiryAcceptance) console.error("run-session-expiry: " + label);
   if (workflowImportAcceptance) console.error("workflow-import: " + label);
@@ -1325,6 +1327,193 @@ try {
       "strict 4/5 suppresses aggregate figures and keeps four valid audit rows",
     );
     console.log(JSON.stringify({ full, strict }));
+  } else if (groupReweightAcceptance) {
+    const { oldRecord, newRecord, body, policyChecksum } =
+      groupReweightAcceptance;
+    const groupsUrl = origin + "/api/v1/strategy/groups";
+    const groupUrl =
+      groupsUrl + "/" + encodeURIComponent(oldRecord.data.group_id);
+    const aggregateUrl = groupUrl + "/aggregate";
+    const methods = [];
+    page.on("request", (r) => {
+      if (r.url().startsWith(origin + "/api/") && r.method() !== "GET")
+        methods.push([r.method(), r.url()]);
+    });
+    const response = (method, url) =>
+      page.waitForResponse(
+        (r) => r.url() === url && r.request().method() === method,
+      );
+    const catalog = (data) => ({ data: [data], next_cursor: null });
+    const [originalCatalog] = await Promise.all([
+      response("GET", groupsUrl),
+      page.goto(origin + "/groups"),
+    ]);
+    expect(originalCatalog.status()).toBe(200);
+    expect(await originalCatalog.json()).toEqual(catalog(oldRecord));
+    const listing = page
+      .getByRole("heading", { name: "저장된 그룹", exact: true })
+      .locator("..");
+    const item = (record) =>
+      listing.getByRole("button", {
+        name: new RegExp("^" + record.data.name + " · v" + record.data.version),
+      });
+    const editor = page
+      .getByRole("heading", { name: /구성 편집/ })
+      .locator("..");
+    const member = (i) => editor.getByLabel("종목 ID " + i, { exact: true });
+    const weight = (i) => editor.getByLabel("가중치 " + i, { exact: true });
+    const [a, b] = oldRecord.data.members.map((m) => m.instrument_id);
+    const saved = editor.getByRole("button", {
+      name: "버전 저장",
+      exact: true,
+    });
+    async function roster(first, second, firstWeight, secondWeight) {
+      await expect(member(1)).toHaveValue(first);
+      await expect(member(2)).toHaveValue(second);
+      await expect(weight(1)).toHaveValue(firstWeight);
+      await expect(weight(2)).toHaveValue(secondWeight);
+    }
+    await item(oldRecord).click();
+    await roster(a, b, "3", "1");
+    await editor
+      .getByRole("button", { name: "종목 위로 이동 2", exact: true })
+      .click();
+    await roster(b, a, "1", "3");
+    await weight(1).fill("3");
+    await weight(2).fill("1");
+    await roster(b, a, "3", "1");
+    expect(methods).toEqual([]);
+    previewStage(
+      "whole member reorder and edited weights remain only in local draft",
+    );
+
+    const calculation = page
+      .getByRole("heading", { name: "합성 그룹 계산", exact: true })
+      .locator("..");
+    const input = calculation.getByLabel("합성 그룹 입력 JSON", {
+      exact: true,
+    });
+    const calculate = calculation.getByRole("button", {
+      name: "계산",
+      exact: true,
+    });
+    const metric = (name) =>
+      calculation
+        .getByText(name, { exact: true })
+        .locator("..")
+        .locator("strong");
+    async function preview(record, expected) {
+      await expect(
+        calculation.getByText(
+          "계산 대상: " + record.data.name + " v" + record.data.version,
+          { exact: false },
+        ),
+      ).toBeVisible();
+      const raw = { ...body, version: record.data.version };
+      await input.fill(JSON.stringify(raw));
+      const [actual] = await Promise.all([
+        response("POST", aggregateUrl),
+        calculate.click(),
+      ]);
+      expect(actual.status()).toBe(200);
+      expect(actual.headers()["cache-control"]).toBe("no-store");
+      expect(actual.request().postDataJSON()).toEqual(raw);
+      const shaped = await actual.json();
+      const refs = Object.fromEntries(
+        body.samples.map((s) => [
+          s.instrument_id,
+          [s.observation_id, s.baseline_id],
+        ]),
+      );
+      const times = Object.fromEntries(
+        body.samples.map((s) => [s.instrument_id, s.source_event_at]),
+      );
+      expect(shaped).toMatchObject({
+        group_id: record.data.group_id,
+        version: record.data.version,
+        group_checksum: record.checksum,
+        policy_checksum: policyChecksum,
+        policy: body.policy,
+        quality: "fixture",
+        reason: null,
+        valid_count: 2,
+        total_count: 2,
+        coverage: "100",
+        weight_coverage: "100",
+        excluded: {},
+        metrics: { GROUP_AVG_RETURN: "0", GROUP_WEIGHTED_RETURN: expected },
+        returns: { [a]: "2", [b]: "-2" },
+        input_refs: refs,
+        source_times: times,
+      });
+      await expect(metric("GROUP_AVG_RETURN")).toHaveText("0");
+      await expect(metric("GROUP_WEIGHTED_RETURN")).toHaveText(expected);
+      for (const [id, value] of [
+        [a, "2"],
+        [b, "-2"],
+      ]) {
+        const row = calculation.getByText(id, { exact: true }).locator("..");
+        await expect(row.locator("strong")).toHaveText(value + "%");
+        await expect(row.locator("span")).toHaveText(times[id]);
+      }
+      await expect(calculation.locator("code")).toHaveText(policyChecksum);
+      return shaped;
+    }
+
+    const first = await preview(oldRecord, "1");
+    await roster(b, a, "3", "1");
+    const [savedReply, refreshed] = await Promise.all([
+      response("PUT", groupUrl),
+      response("GET", groupsUrl + "?search=&after="),
+      saved.click(),
+    ]);
+    expect(savedReply.status()).toBe(200);
+    expect(savedReply.request().postDataJSON()).toEqual({
+      expected_version: 1,
+      definition: newRecord.data,
+    });
+    const stored = await savedReply.json();
+    expect(stored).toEqual(newRecord);
+    expect(refreshed.status()).toBe(200);
+    expect(await refreshed.json()).toEqual(catalog(newRecord));
+    await expect(item(newRecord)).toBeVisible();
+    await expect(saved).toBeEnabled();
+    await expect(metric("GROUP_WEIGHTED_RETURN")).toHaveCount(0);
+    previewStage("one real v2 save and legitimate catalogue refresh settled");
+
+    const [reloaded] = await Promise.all([
+      response("GET", groupsUrl),
+      page.reload(),
+    ]);
+    expect(reloaded.status()).toBe(200);
+    expect(await reloaded.json()).toEqual(catalog(newRecord));
+    await item(newRecord).click();
+    await expect(
+      editor.getByRole("heading", { name: "구성 편집 (v2 기반)", exact: true }),
+    ).toBeVisible();
+    await roster(b, a, "3", "1");
+    const historical = await page.evaluate(async (url) => {
+      const reply = await window.fetch(url, { cache: "no-store" });
+      return { status: reply.status, body: await reply.json() };
+    }, groupUrl + "?version=1");
+    expect(historical).toEqual({ status: 200, body: oldRecord });
+    const second = await preview(newRecord, "-1");
+    expect(methods).toEqual([
+      ["POST", aggregateUrl],
+      ["PUT", groupUrl],
+      ["POST", aggregateUrl],
+    ]);
+    previewStage(
+      "fresh v2 roster and inverted weighted metric; same raw inputs and original v1 read",
+    );
+    console.log(
+      JSON.stringify({
+        historical: historical.body,
+        saved: stored,
+        first,
+        second,
+      }),
+    );
   } else if (manualEvaluationReplyAcceptance) {
     const { pinned, other } = manualEvaluationReplyAcceptance;
     const base = origin + "/api/v1/strategy/dry-runs";

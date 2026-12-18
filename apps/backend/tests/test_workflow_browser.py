@@ -55,10 +55,10 @@ from autoaxe.adapters import workflow_stream
 from autoaxe.domain.canonical import canonical_sha256
 from autoaxe.domain.equity_price import SOURCE
 from autoaxe.domain.market import Candidate
-from autoaxe.domain.stock_groups import GroupPolicy, StockGroup, aggregate
+from autoaxe.domain.stock_groups import GroupPolicy, PriceSample, StockGroup, aggregate
 from autoaxe.domain.types import utc_string
-from autoaxe.domain.workflow_calendar import XNYS_VERSION
-from autoaxe.domain.workflow_core import Evaluation, Graph, RunState, Truth, evaluate
+from autoaxe.domain.workflow_calendar import XNYS_VERSION, in_regular_session
+from autoaxe.domain.workflow_core import Evaluation, Graph, GroupFrame, RunState, Truth, evaluate
 from autoaxe.entrypoints.api import create_app
 from autoaxe.entrypoints.auth import CSRF_COOKIE, SESSION_COOKIE
 from autoaxe.entrypoints.workflow_market_ingress_cli import run_once
@@ -287,6 +287,7 @@ def child_browser_progress(enabled, *, fixture_events=None):
                     "manual-evaluation-reply: ",
                     "inbox-reply: ",
                     "group-quantitative: ",
+                    "group-reweight: ",
                     "committed-intraday-revision: ",
                     "committed-intraday-permission: ",
                     "run-session-expiry: ",
@@ -3611,6 +3612,339 @@ def assert_quantitative_group_browser(web, app_dsn, dry_dsn, signed):
     assert protected_state() == baseline
 
 
+def group_reweight_fixture():
+    old = StockGroup.model_validate(
+        {
+            "group_id": "s217-fixed-weight",
+            "version": 1,
+            "name": "S217 fixed weights",
+            "weighting_method": "fixed",
+            "members": [
+                {"instrument_id": "fixture:S217-A:equity", "exchange": "XNYS", "weight": "3"},
+                {"instrument_id": "fixture:S217-B:equity", "exchange": "XNYS", "weight": "1"},
+            ],
+        }
+    )
+    a, b = old.members
+    revised = old.model_copy(
+        update={
+            "version": 2,
+            "members": (b.model_copy(update={"weight": "3"}), a.model_copy(update={"weight": "1"})),
+        }
+    )
+    start = datetime(2026, 11, 27, 15, tzinfo=UTC)
+    reference = start - timedelta(minutes=2)
+    policy = GroupPolicy(
+        as_of=start,
+        reference_at=reference,
+        session_id="2026-11-27",
+        min_count=2,
+        max_age_seconds=20,
+    )
+    graph = Graph.model_validate(
+        {
+            "workflow_id": "s217-original-group-pin",
+            "workflow_version": 1,
+            "name": "Original weighted Group v1",
+            "reset_policy": {"calendar_version": XNYS_VERSION},
+            "nodes": [
+                node(
+                    "weighted",
+                    "group_condition",
+                    group_id=old.group_id,
+                    group_version=1,
+                    group_checksum=old.checksum(),
+                    policy_checksum=policy.checksum(),
+                    metric="GROUP_WEIGHTED_RETURN",
+                    threshold="0",
+                    freshness_seconds=20,
+                ),
+                node("out", "condition_result"),
+            ],
+            "edges": [edge("weighted", "out")],
+        }
+    )
+    # Prices follow instrument identity, not either editorial member order.
+    prices = {a.instrument_id: "102", b.instrument_id: "98"}
+    events = []
+    for seq in (1, 2):
+        at = start + timedelta(seconds=3 * (seq - 1))
+        samples = []
+        for key, member, age in (("a", a, 2), ("b", b, 1)):
+            source = at - timedelta(seconds=age)
+            assert in_regular_session(source, XNYS_VERSION)
+            samples.append(
+                PriceSample(
+                    instrument_id=member.instrument_id,
+                    observation_id=f"s217-{key}-current-{seq}",
+                    baseline_id=f"s217-{key}-baseline",
+                    price=prices[member.instrument_id],
+                    baseline="100",
+                    source_event_at=source,
+                    available_at=source + timedelta(milliseconds=250),
+                    baseline_at=reference,
+                    baseline_available_at=reference + timedelta(milliseconds=200),
+                    session_id=policy.session_id,
+                    adjustment=policy.adjustment,
+                    quality="fixture",
+                )
+            )
+        assert all(in_regular_session(t, XNYS_VERSION) for t in (at, reference))
+        frame = GroupFrame(
+            group_id=old.group_id,
+            version=1,
+            policy=policy.model_copy(update={"as_of": at}),
+            samples=samples,
+        )
+        events.append(Evaluation(event_id=f"s217-frame-{seq}", evaluation_at=at, groups=(frame,)))
+    return old, revised, graph, events
+
+
+def group_reweight_rows(app_dsn, dry_dsn):
+    app, mode = typed_roundtrip_rows(app_dsn, dry_dsn)
+    with psycopg.connect(app_dsn) as conn:
+        for schema, table in (
+            ("control", "stock_groups"),
+            ("control", "stock_group_versions"),
+            ("identity", "user_grants"),
+        ):
+            app[table] = [
+                row[0]
+                for row in conn.execute(
+                    sql.SQL("SELECT to_jsonb(r) FROM {} AS r ORDER BY to_jsonb(r)").format(
+                        sql.Identifier(schema, table)
+                    )
+                ).fetchall()
+            ]
+    return app, mode
+
+
+def probe_group_reweight(app, app_dsn, dry_dsn, observed):
+    target = ROOT + "/groups/s217-fixed-weight"
+    routes = {("PUT", target): "save", ("POST", target + "/aggregate"): "preview"}
+
+    async def wrapped(scope, receive, send):
+        label = routes.get((scope.get("method"), scope.get("path")))
+        if scope["type"] != "http" or not label:
+            await app(scope, receive, send)
+            return
+
+        async def capture(message):
+            if message["type"] == "http.response.start" and message["status"] == 200:
+                observed.append((label + "-reply", group_reweight_rows(app_dsn, dry_dsn)))
+            await send(message)
+
+        observed.append((label + "-entry", group_reweight_rows(app_dsn, dry_dsn)))
+        await app(scope, receive, capture)
+
+    return wrapped
+
+
+def assert_group_reweight_browser(web, app_dsn, dry_dsn, signed, observed):
+    old, revised, graph, events = group_reweight_fixture()
+    old_record = {"data": old.model_dump(mode="json"), "checksum": old.checksum()}
+    new_record = {"data": revised.model_dump(mode="json"), "checksum": revised.checksum()}
+    assert old_record["checksum"] != new_record["checksum"]
+    graph_record = {"data": graph.model_dump(mode="json"), "approval_hash": graph.approval_hash()}
+    payload = {"graph": graph_record["data"], "groups": [old_record["data"]], "children": []}
+    digest = canonical_sha256(payload)
+    run_id = "s217-pinned-old-group"
+    path = ROOT + "/dry-runs/" + run_id
+    source = events[0].groups[0]
+    body = {k: v for k, v in source.model_dump(mode="json").items() if k != "group_id"}
+
+    def evaluate_old(owner, seq):
+        reply = owner.post(path + "/evaluate", json=events[seq - 1].model_dump(mode="json"))
+        assert reply.status_code == 200, reply.json()
+        result = reply.json()
+        samples = sorted(events[seq - 1].groups[0].samples, key=lambda s: s.instrument_id)
+        refs = [id_ for sample in samples for id_ in (sample.observation_id, sample.baseline_id)]
+        assert result["state"]["run_id"] == run_id and result["state"]["evaluation_seq"] == seq
+        weighted = result["nodes"]["weighted"]
+        assert (
+            weighted["raw"],
+            weighted["effective"],
+            weighted["value"],
+            weighted["input_refs"],
+        ) == ("TRUE", "TRUE", "1", refs)
+        assert result["nodes"]["out"]["effective"] == "TRUE"
+        assert result["source_quality_ok"] and not result["state"]["stopped"]
+        assert result["new_intents"] == result["refresh_requests"] == []
+        return result
+
+    with TestClient(create_app(), base_url=signed["origin"]) as owner:
+        owner.cookies.set(SESSION_COOKIE, signed["sid"])
+        owner.cookies.set(CSRF_COOKIE, signed["csrf"])
+        owner.headers.update({"Origin": signed["origin"], "X-CSRF-Token": signed["csrf"]})
+        seeded = owner.put(
+            ROOT + "/groups/" + old.group_id,
+            json={"expected_version": 0, "definition": old_record["data"]},
+        )
+        assert (seeded.status_code, seeded.json()) == (200, old_record)
+        seeded = owner.put(
+            ROOT + "/workflows/" + graph.workflow_id,
+            json={"expected_version": 0, "definition": graph_record["data"]},
+        )
+        assert (seeded.status_code, seeded.json()) == (200, graph_record)
+        started = owner.post(
+            ROOT + "/dry-runs",
+            json={
+                "run_id": run_id,
+                "workflow_id": graph.workflow_id,
+                "workflow_version": 1,
+                "approval_hash": graph.approval_hash(),
+            },
+        )
+        assert (started.status_code, started.json()) == (
+            200,
+            RunState(run_id=run_id).model_dump(mode="json"),
+        )
+        first = evaluate_old(owner, 1)
+        before = group_reweight_rows(app_dsn, dry_dsn)
+        with child_browser_progress(True):
+            result = subprocess.run(
+                ["node", "tests/strategy-real.mjs"],
+                cwd=web,
+                input=json.dumps(
+                    {
+                        **signed,
+                        "groupReweightAcceptance": {
+                            "oldRecord": old_record,
+                            "newRecord": new_record,
+                            "body": body,
+                            "policyChecksum": source.policy.checksum(),
+                        },
+                    }
+                ),
+                capture_output=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=90,
+                check=False,
+            )
+        assert result.returncode == 0, (result.stderr or "")[:3000]
+        data = json.loads(result.stdout)
+        assert data == {
+            "historical": old_record,
+            "saved": new_record,
+            "first": aggregate(old, source.policy, source.samples).model_dump(mode="json"),
+            "second": aggregate(revised, source.policy, source.samples).model_dump(mode="json"),
+        }
+        saved = group_reweight_rows(app_dsn, dry_dsn)
+        assert observed == [
+            ("preview-entry", before),
+            ("preview-reply", before),
+            ("save-entry", before),
+            ("save-reply", saved),
+            ("preview-entry", saved),
+            ("preview-reply", saved),
+        ]
+        old_app, old_mode = before
+        app, mode = saved
+        assert mode == old_mode
+        assert {k for k in app if app[k] != old_app[k]} == {"stock_groups", "stock_group_versions"}
+        [head] = old_app["stock_groups"]
+        assert (
+            head["group_id"],
+            head["latest_version"],
+            head["owner_ref"],
+            head["retired_at"],
+        ) == (old.group_id, 1, OWNER, None)
+        assert app["stock_groups"] == [{**head, "latest_version": 2}]
+        v1, v2 = sorted(app["stock_group_versions"], key=lambda row: row["version"])
+        assert old_app["stock_group_versions"] == [v1]
+        for row, expected in ((v1, old_record), (v2, new_record)):
+            assert row["created_at"]
+            assert (row["group_id"], row["version"], row["checksum"], row["definition"]) == (
+                old.group_id,
+                expected["data"]["version"],
+                expected["checksum"],
+                expected["data"],
+            )
+        assert app["group_references"] == [
+            {
+                "workflow_id": graph.workflow_id,
+                "workflow_version": 1,
+                "group_id": old.group_id,
+                "group_version": 1,
+            }
+        ]
+        [pin] = app["run_imports"]
+        assert (pin["run_id"], pin["status"], pin["payload_hash"], pin["payload"]) == (
+            run_id,
+            "imported",
+            digest,
+            payload,
+        )
+        [existing] = mode["runs"]
+        assert (existing["evaluation_seq"], existing["state"], existing["definition"]) == (
+            1,
+            first["state"],
+            payload,
+        )
+        assert len(mode["evaluations"]) == 1 and len(mode["observation_refs"]) == 4
+        assert not any(mode[k] for k in mode.keys() - {"runs", "evaluations", "observation_refs"})
+
+        # A new original on the earlier run is a separate authorized public operation.
+        second = evaluate_old(owner, 2)
+        final_app, final_mode = group_reweight_rows(app_dsn, dry_dsn)
+        assert final_app == app
+        assert {k for k in mode if final_mode[k] != mode[k]} == {
+            "runs",
+            "evaluations",
+            "observation_refs",
+        }
+        assert final_mode["runs"] == [{**existing, "evaluation_seq": 2, "state": second["state"]}]
+        first_row, second_row = sorted(
+            final_mode["evaluations"], key=lambda row: row["evaluation_seq"]
+        )
+        assert mode["evaluations"] == [first_row]
+        expected_refs = {}
+        baseline_fields = {"baseline", "baseline_id", "baseline_at", "baseline_available_at"}
+        prior = RunState(run_id=run_id)
+        for ordinal, (event, original, row) in enumerate(
+            zip(events, (first, second), (first_row, second_row), strict=True), 1
+        ):
+            raw = event.model_dump(mode="json")
+            assert (row["run_id"], row["event_id"], row["evaluation_seq"], row["input_hash"]) == (
+                run_id,
+                event.event_id,
+                ordinal,
+                canonical_sha256(raw),
+            )
+            assert row["input"] == raw and row["result"] == original and row["committed_at"]
+            rebuilt = evaluate(graph, prior, event, {(old.group_id, 1): old})
+            assert rebuilt.model_dump(mode="json") == original
+            prior = RunState.model_validate(original["state"])
+            for sample in raw["groups"][0]["samples"]:
+                current = {k: v for k, v in sample.items() if k not in baseline_fields}
+                basis = {
+                    k: v
+                    for k, v in sample.items()
+                    if k in baseline_fields | {"instrument_id", "adjustment"}
+                }
+                expected_refs[sample["observation_id"]] = canonical_sha256(current)
+                expected_refs[sample["baseline_id"]] = canonical_sha256(basis)
+        assert len(expected_refs) == 6
+        assert {
+            (r["run_id"], r["observation_id"]): r["content_hash"]
+            for r in final_mode["observation_refs"]
+        } == {(run_id, id_): hash_ for id_, hash_ in expected_refs.items()}
+        assert all(row in final_mode["observation_refs"] for row in mode["observation_refs"])
+        replay = owner.post(path + "/evaluate", json=events[0].model_dump(mode="json"))
+        assert (replay.status_code, replay.json()) == (200, first)
+        latest = owner.get(path + "/detail")
+        assert latest.status_code == 200
+        assert latest.json()["definition"] == graph_record and latest.json()["latest"] == second
+        assert latest.json()["clock"]["status"] == "manual"
+        history = owner.get(path + "/evaluations")
+        assert (history.status_code, history.json()) == (
+            200,
+            {"data": [first, second], "next_cursor": None},
+        )
+        assert group_reweight_rows(app_dsn, dry_dsn) == (final_app, final_mode)
+
+
 def mixed_ready_child_definitions():
     definition = mixed_definitions()[0]
     policy = GroupPolicy(
@@ -4020,6 +4354,7 @@ def assert_mixed_ready_child_browser(monkeypatch, web, app, dry, admin, writer, 
         "delayed-inbox-reply",
         "delayed-inbox-refresh-reply",
         "group-quantitative",
+        "group-reweight",
         "committed-intraday-revision",
         "committed-intraday-permission",
         "committed-mixed-ready-child",
@@ -4068,6 +4403,7 @@ def test_real_browser_https_roundtrip(monkeypatch, tmp_path, scenario):
         observed_typed_roundtrip = []
         observed_manual_save = []
         observed_manual_history = []
+        observed_group_reweight = []
         manual_history = scenario in {"delayed-manual-history", "current-manual-history"}
         manual_save = scenario in {"delayed-canonical-save", "current-canonical-save"}
         typed_roundtrip = scenario == "typed-workflow-roundtrip"
@@ -4121,6 +4457,11 @@ def test_real_browser_https_roundtrip(monkeypatch, tmp_path, scenario):
             def wrap_app(app):
                 return probe_manual_history_reply(app, app_dsn, dry_dsn, observed_manual_history)
 
+        if scenario == "group-reweight":
+
+            def wrap_app(app):
+                return probe_group_reweight(app, app_dsn, dry_dsn, observed_group_reweight)
+
         with fixture_https(monkeypatch, tmp_path, dist, wrap_app=wrap_app) as (origin, spki):
             worker = None
             capture_worker = None
@@ -4149,6 +4490,15 @@ def test_real_browser_https_roundtrip(monkeypatch, tmp_path, scenario):
                         dsn("autoaxe_market"),
                         dsn("autoaxe_market", "read"),
                         {"origin": origin, "spki": spki, "sid": sid, "csrf": csrf},
+                    )
+                    return
+                if scenario == "group-reweight":
+                    assert_group_reweight_browser(
+                        web,
+                        app_dsn,
+                        dry_dsn,
+                        {"origin": origin, "spki": spki, "sid": sid, "csrf": csrf},
+                        observed_group_reweight,
                     )
                     return
                 if scenario == "group-quantitative":
