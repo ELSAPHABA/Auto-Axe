@@ -17,7 +17,7 @@ from test_workflow_loop import loop_graph
 from testcontainers.postgres import PostgresContainer
 
 from autoaxe.domain.canonical import canonical_sha256
-from autoaxe.domain.workflow_calendar import NY, XNYS_VERSION, bounds
+from autoaxe.domain.workflow_calendar import NY, XNYS_VERSION, Cycle, bounds, business_expiry
 from autoaxe.domain.workflow_core import Evaluation, Graph, Observation
 from autoaxe.entrypoints.api import create_app
 from autoaxe.entrypoints.workflow_clock_cli import run_once
@@ -259,8 +259,263 @@ def assert_pinned_two_session_latch(client, app, dry):
     assert history.status_code == 200 and history.json() == {"data": originals, "next_cursor": None}
 
 
+def assert_managed_two_session_child_catchup(client, app, dry):
+    """Consume one due historical schedule with the real Mode clock and pinned child."""
+    with psycopg.connect(dry) as conn:
+        sampled = store.db_now(conn)
+    today = sampled.astimezone(NY).date()
+    completed = []
+    for days_ago in range(10):
+        day = today - timedelta(days=days_ago)
+        session = bounds(day, XNYS_VERSION)
+        if session and session[1] < sampled:
+            completed.append(session)
+            if len(completed) == 2:
+                break
+    assert len(completed) == 2
+    second, first = completed
+    attained = first[0] + timedelta(minutes=30)
+    due = second[1]
+    assert first[0] < attained < first[1] < second[0] < due < sampled
+    policy = {"business_days": 20, "calendar_version": XNYS_VERSION}
+
+    def child_version(version, sessions):
+        return Graph.model_validate(
+            {
+                "workflow_id": "managed-two-session-child",
+                "workflow_version": version,
+                "name": "Managed pinned two-session expiry",
+                "reset_policy": policy,
+                "nodes": [
+                    node("level", "indicator", series_id="signal", unit="index", threshold="10"),
+                    node("hold", "latch", hits=1, expires_business_days=sessions),
+                    node("out", "condition_result"),
+                ],
+                "edges": [edge("level", "hold"), edge("hold", "out")],
+            }
+        )
+
+    child, newer = child_version(1, 2), child_version(2, 20)
+    parent = Graph.model_validate(
+        {
+            "workflow_id": "managed-two-session-parent",
+            "workflow_version": 1,
+            "name": "Managed pinned child expiry",
+            "reset_policy": policy,
+            "nodes": [
+                node(
+                    "child",
+                    "workflow_condition",
+                    workflow_id=child.workflow_id,
+                    workflow_version=1,
+                    approval_hash=child.approval_hash(),
+                ),
+                node("out", "condition_result"),
+            ],
+            "edges": [edge("child", "out")],
+        }
+    )
+
+    def publish(graph, expected):
+        record = {"data": graph.model_dump(mode="json"), "approval_hash": graph.approval_hash()}
+        saved = client.put(
+            ROOT + "/workflows/" + graph.workflow_id,
+            json={"expected_version": expected, "definition": record["data"]},
+        )
+        assert saved.status_code == 200 and saved.json() == record
+        return record
+
+    pinned = publish(child, 0)
+    root = publish(parent, 0)
+    latest = publish(newer, 1)
+    child_url = ROOT + "/workflows/" + child.workflow_id
+    assert pinned["approval_hash"] != latest["approval_hash"]
+    assert client.get(child_url).json() == latest
+    assert client.get(child_url + "?version=1").json() == pinned
+
+    run_id = "clock-two-session-catch-up"
+    path = ROOT + "/dry-runs/" + run_id
+    created = client.post(
+        ROOT + "/dry-runs",
+        json={
+            "run_id": run_id,
+            "workflow_id": parent.workflow_id,
+            "workflow_version": 1,
+            "approval_hash": root["approval_hash"],
+        },
+    )
+    assert created.status_code == 200 and created.json()["evaluation_seq"] == 0
+    obs = Observation(
+        series_id="signal",
+        observation_id="clock-business-attainment",
+        unit="index",
+        value="11",
+        source_event_at=attained,
+        available_at=attained,
+        quality="fixture",
+    )
+    event = Evaluation(event_id="business-attained", evaluation_at=attained, observations=(obs,))
+    raw = event.model_dump(mode="json")
+    seed = client.post(path + "/evaluate", json=raw)
+    assert seed.status_code == 200, seed.json()
+    awarded = seed.json()
+    assert awarded["source_quality_ok"] and awarded["nodes"]["out"]["effective"] == "TRUE"
+    assert awarded["new_intents"] == awarded["refresh_requests"] == []
+    prior = awarded["state"]
+    nested = prior["children"]["child"]
+    hold = nested["memory"]["hold"]
+    assert (hold["hits"], hold["armed"], hold["last_ref"]) == (
+        1,
+        False,
+        canonical_sha256([obs.observation_id]),
+    )
+    assert datetime.fromisoformat(hold["expires"]) == due
+    cycle_end = datetime.fromisoformat(prior["cycle"]["last_close"])
+    assert datetime.fromisoformat(prior["cycle"]["first_open"]) == first[0]
+    assert (
+        business_expiry(attained, 20, XNYS_VERSION, Cycle.model_validate(prior["cycle"]))
+        == cycle_end
+    )
+    assert prior["cycle"] == nested["cycle"] and prior["reset_epoch"] == nested["reset_epoch"] == 0
+    assert due < sampled < cycle_end
+
+    imported = {"graph": root["data"], "children": [pinned["data"]], "groups": []}
+    digest = canonical_sha256(imported)
+
+    def pin_and_auth():
+        with psycopg.connect(app) as conn:
+            assert conn.execute(
+                "SELECT owner_ref,workflow_id,workflow_version,status,payload,payload_hash "
+                "FROM control.run_imports WHERE run_id=%s",
+                (run_id,),
+            ).fetchone() == (OWNER, parent.workflow_id, 1, "imported", imported, digest)
+            return conn.execute(
+                "SELECT auth_version FROM identity.user_grants WHERE subject_ref=%s", (OWNER,)
+            ).fetchone()[0]
+
+    auth_version = pin_and_auth()
+    denied = client.post(path + "/clock")
+    assert denied.status_code == 409
+    assert denied.json()["error"]["message"] == "wall clock requires a recent real-time fixture run"
+    assert client.get(path + "/clock").json()["status"] == "manual"
+    # Reconstruct only the persisted schedule for the historical fixture.
+    # Its due time is derived by the existing scheduler, not written as N=2 here.
+    with psycopg.connect(dry) as conn:
+        payload, state = store._run(conn, OWNER, run_id, digest)
+        assert payload.graph == parent and payload.children == (child,)
+        assert state.model_dump(mode="json") == prior
+        conn.execute(
+            "INSERT INTO workflow.clock_schedules(run_id,auth_version,status,next_due) "
+            "VALUES (%s,%s,'active',%s)",
+            (run_id, auth_version, cycle_end),
+        )
+        store._reschedule_clock(conn, state, payload)
+
+    def snapshot():
+        with psycopg.connect(dry) as conn:
+            return (
+                conn.execute(
+                    "SELECT state,evaluation_seq,stopped FROM workflow.runs WHERE run_id=%s",
+                    (run_id,),
+                ).fetchone(),
+                conn.execute(
+                    "SELECT event_id,evaluation_seq,input_hash,input,result "
+                    "FROM workflow.evaluations WHERE run_id=%s ORDER BY evaluation_seq",
+                    (run_id,),
+                ).fetchall(),
+                conn.execute(
+                    "SELECT observation_id,content_hash FROM workflow.observation_refs "
+                    "WHERE run_id=%s",
+                    (run_id,),
+                ).fetchall(),
+                conn.execute(
+                    "SELECT status,auth_version,fence,next_due,last_tick,"
+                    "lease_owner,lease_until,reason "
+                    "FROM workflow.clock_schedules WHERE run_id=%s",
+                    (run_id,),
+                ).fetchone(),
+                conn.execute(
+                    "SELECT (SELECT count(*) FROM workflow.intents),"
+                    "(SELECT count(*) FROM workflow.refresh_generations),"
+                    "(SELECT count(*) FROM workflow.refresh_snapshots),"
+                    "(SELECT count(*) FROM workflow.event_inbox),"
+                    "(SELECT count(*) FROM workflow.stop_audit),"
+                    "(SELECT count(*) FROM workflow.worker_pool)"
+                ).fetchone(),
+            )
+
+    baseline = (
+        (prior, 1, False),
+        [(event.event_id, 1, canonical_sha256(raw), raw, awarded)],
+        [(obs.observation_id, canonical_sha256(obs.model_dump(mode="json")))],
+        ("active", auth_version, 1, due, None, None, None, None),
+        (0, 0, 0, 0, 0, 0),
+    )
+    assert snapshot() == baseline
+    assert client.get(path + "/clock").json()["due_now"] is True
+    with psycopg.connect(dry) as conn:
+        before = store.db_now(conn)
+    assert run_once(app, dry, "managed-two-session-catch-up") == "active"
+    with psycopg.connect(dry) as conn:
+        after = store.db_now(conn)
+
+    durable = snapshot()
+    records = durable[1]
+    assert len(records) == 2
+    _, _, _, raw_tick, transition = records[1]
+    at = datetime.fromisoformat(raw_tick["evaluation_at"])
+    assert due < before <= at <= after < cycle_end
+    tick_id = store.CLOCK_PREFIX + canonical_sha256([run_id, due.isoformat(), 1])
+    assert raw_tick == Evaluation(event_id=tick_id, evaluation_at=at).model_dump(mode="json")
+
+    clock_time = raw_tick["evaluation_at"]
+    expected = {
+        **prior,
+        "evaluation_at": clock_time,
+        "evaluation_seq": 2,
+        "children": {
+            "child": {
+                **nested,
+                "evaluation_at": clock_time,
+                "evaluation_seq": 2,
+                "memory": {**nested["memory"], "hold": {**hold, "hits": 0, "expires": None}},
+            }
+        },
+    }
+    assert transition["state"] == expected
+    assert not transition["source_quality_ok"]
+    assert transition["refresh_requests"] == transition["new_intents"] == []
+    assert {
+        id_: (node["raw"], node["effective"], node["reason"], node["input_refs"])
+        for id_, node in transition["nodes"].items()
+    } == {
+        "child": ("UNEVALUATED", "UNEVALUATED", "clock_child_transition", []),
+        "out": ("UNEVALUATED", "UNEVALUATED", "clock_only", []),
+    }
+    assert durable == (
+        (expected, 2, False),
+        [*baseline[1], (tick_id, 2, canonical_sha256(raw_tick), raw_tick, transition)],
+        baseline[2],
+        ("active", auth_version, 3, cycle_end, at, None, None, None),
+        baseline[4],
+    )
+    assert run_once(app, dry, "managed-two-session-catch-up") == "idle"
+    history = client.get(path + "/evaluations")
+    assert history.status_code == 200 and history.json() == {
+        "data": [awarded, transition],
+        "next_cursor": None,
+    }
+    assert client.get(path + "/clock").json()["due_now"] is False
+    assert snapshot() == durable and pin_and_auth() == auth_version
+    print(
+        f"N=2 pinned Clock: attained={attained} second_close={due} db_tick={at} reset={cycle_end}"
+    )
+
+
 @pytest.mark.integration
-@pytest.mark.parametrize("scenario", ["worker", "business-two-session"])
+@pytest.mark.parametrize(
+    "scenario", ["worker", "business-two-session", "managed-business-two-session"]
+)
 def test_clock_worker_lease_recovery_and_stop(monkeypatch, scenario):
     monkeypatch.setenv("AUTOAXE_DISPOSABLE_DB", "true")
     with PostgresContainer(
@@ -296,6 +551,9 @@ def test_clock_worker_lease_recovery_and_stop(monkeypatch, scenario):
             client.headers.update({"Origin": ORIGIN, "X-CSRF-Token": csrf})
             if scenario == "business-two-session":
                 assert_pinned_two_session_latch(client, app, dry)
+                return
+            if scenario == "managed-business-two-session":
+                assert_managed_two_session_child_catchup(client, app, dry)
                 return
             data = graph_data()
             data["reset_policy"]["calendar_version"] = XNYS_VERSION

@@ -433,3 +433,7 @@ A newly selected ordinary sibling starts its own evaluation and does not inherit
 ### Session 196 — P3.7: delayed ordinary Inbox receipt belongs to its original editor
 
 The ordinary receipt result no longer updates an editor that has switched away while it was pending. The original signed queued receipt remains retrievable and an explicit current-context exact replay still works. [Session 196](../../.ai-context/phases/phase-03/2026-12-18-196.md).
+
+### Session 197 — P3.4: managed Clock catch-up of pinned two-session Latch
+
+The disposable ordinary Clock worker processes one already-due, reviewed second-session child deadline while the enclosing run remains in its active reset cycle. Stored original history and prior pins remain exact. [Session 197](../../.ai-context/phases/phase-03/2026-12-18-197.md).

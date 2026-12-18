@@ -1006,3 +1006,8 @@
 
 - Check the captured selected editor and accepted run before applying the response. The new page can keep its local draft while the original owner can still look up the exact A receipt. Do not infer that a response guard cancels the already committed request or changes its worker contract.
 - [Session 196](../../.ai-context/phases/phase-03/2026-12-18-196.md) covers ordinary authorized synthetic input, not `/inbox-refresh`, production race behavior, or cross-user authorization.
+
+## TS-03-197 — The scheduled child cutoff is not Clock's actual consumption time
+
+- Compare the canonical schedule and child pin separately from the DB sampled evaluation time. A bounded late consume can clear the expired Latch without a cycle reset or new observation; immutable earlier evidence and next scheduling behavior must be checked independently.
+- [Session 197](../../.ai-context/phases/phase-03/2026-12-18-197.md) uses a reconstructed schedule in a disposable DB, not public historical enrollment or an actual service outage.
