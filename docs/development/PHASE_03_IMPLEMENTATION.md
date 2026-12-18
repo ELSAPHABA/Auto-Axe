@@ -397,3 +397,7 @@ Isolated PG17 compares the same post-A original just before its availability and
 ### Session 186 — P3.6/P3.8: capture one coherent Market view in a committed Mixed frame
 
 A local test writer commits both next originals between the existing scalar and Group reads. The production snapshot sees both old originals; a fresh reader at the same cutoff sees the new scalar and incomplete Group; the later eligible cutoff sees both new originals. Each resulting Mode frame retains its exact references and hashes for replay. [Session 186](../../.ai-context/phases/phase-03/2026-12-18-186.md).
+
+### Session 187 — P3.3/P3.8: merge ordinary Scalar Ingress in persistent receipt order
+
+Two synthetic series are published and received in intentionally different orders. Three exact frames follow actual Mode receipt timestamps. The middle frame preserves the earlier 5Y reference, with 5Y advancing only on its own subsequent receipt. [Session 187](../../.ai-context/phases/phase-03/2026-12-18-187.md).

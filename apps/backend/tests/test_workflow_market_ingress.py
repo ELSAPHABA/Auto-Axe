@@ -15,8 +15,11 @@ from test_workflow_db import IMAGE, ISSUER, ORIGIN, OTHER, OWNER, ROOT, SCOPES
 from test_workflow_mixed_clock_db import lifecycle_owner
 from testcontainers.postgres import PostgresContainer
 
+from autoaxe.domain.canonical import canonical_sha256
 from autoaxe.domain.market import Candidate
-from autoaxe.domain.workflow_core import Graph
+from autoaxe.domain.types import utc_string
+from autoaxe.domain.workflow_calendar import XNYS_VERSION, in_regular_session
+from autoaxe.domain.workflow_core import Graph, RunState
 from autoaxe.entrypoints.api import create_app
 from autoaxe.entrypoints.workflow_market_ingress_cli import run_once
 from autoaxe.infrastructure import market_store, workflow_capture, workflow_inbox
@@ -896,3 +899,304 @@ def test_committed_market_ingress_reference_checkpoint(monkeypatch, tmp_path, ar
             new_sid, _ = create_session(c, OWNER, ISSUER, datetime.now(UTC) + timedelta(hours=1))
         owner_client.cookies.set("__Host-autoaxe-sid", new_sid)
         assert view() is None
+
+
+@pytest.mark.integration
+def test_actual_ingress_merges_cross_series_by_mode_receipt_not_publisher_order(monkeypatch):
+    monkeypatch.setenv("AUTOAXE_DISPOSABLE_DB", "true")
+    monkeypatch.setenv("AUTOAXE_OWNER_SUBJECT_REF", OWNER)
+    five, ten = "UST_5Y", "UST_10Y"
+    graph = Graph.model_validate(
+        {
+            **market_graph().model_dump(mode="json"),
+            "workflow_id": "ordered-scalar-receipts",
+            "reset_policy": {"calendar_version": XNYS_VERSION},
+            "nodes": [
+                node(
+                    id_,
+                    "indicator",
+                    series_id=sid,
+                    unit="percent",
+                    threshold="4",
+                    freshness_seconds=300,
+                )
+                for id_, sid in (("five", five), ("ten", ten))
+            ]
+            + [node("both", "logic", operator="AND"), node("out", "condition_result")],
+            "edges": [edge("five", "both"), edge("ten", "both"), edge("both", "out")],
+        }
+    )
+    run = "receipt-order-run"
+    with PostgresContainer(
+        IMAGE, username="fixture_admin", password=secrets.token_urlsafe(32), dbname="postgres"
+    ) as pg:
+        opts = dict(host=pg.get_container_host_ip(), port=pg.get_exposed_port(5432))
+        admin = psycopg.conninfo.make_conninfo(
+            **opts, dbname="postgres", user="fixture_admin", password=pg.password
+        )
+        passwords = provision(admin, Path(__file__).resolve().parents[1] / "alembic.ini")
+
+        def dsn(db, role="runtime"):
+            user = f"{db}_{role}"
+            return psycopg.conninfo.make_conninfo(
+                **opts, dbname=db, user=user, password=passwords[user]
+            )
+
+        app, dry = dsn("autoaxe_app"), dsn("autoaxe_dry_run")
+        writer, reader = dsn("autoaxe_market"), dsn("autoaxe_market", "read")
+        with psycopg.connect(admin, dbname="autoaxe_app") as conn:
+            conn.execute(
+                "INSERT INTO identity.user_grants(subject_ref,role,scopes) "
+                "VALUES (%s,'strategy_editor',%s::jsonb)",
+                (OWNER, SCOPES.replace("]", ',"indicators:read"]')),
+            )
+        with psycopg.connect(admin, dbname="autoaxe_market") as conn:
+            set_permission(
+                conn,
+                "yfinance",
+                approved=True,
+                evidence="disposable-receipt-order",
+                fetch=True,
+                storage=True,
+                trading=True,
+            )
+        with psycopg.connect(app) as conn:
+            store.save_definition(conn, OWNER, graph, 0)
+        with psycopg.connect(reader) as conn:
+            first_at = min(store.db_now(conn), datetime.now(UTC)) - timedelta(seconds=5)
+
+        def publish(sid, key, value, at):
+            # Separate genuine COMMIT per fixture observation; the production
+            # outbox trigger records the Market journal without our intervention.
+            with psycopg.connect(writer) as conn:
+                oid, revision, added = ingest(conn, Candidate(sid, key, value, at, at, at))
+                assert added and revision == 1
+                conn.execute(
+                    "INSERT INTO ops.collector_health(series_id,status,reason) "
+                    "VALUES (%s,'healthy','fixture') ON CONFLICT(series_id) "
+                    "DO UPDATE SET status='healthy',checked_at=clock_timestamp()",
+                    (sid,),
+                )
+                return oid
+
+        def journal():
+            with psycopg.connect(reader) as conn:
+                return conn.execute(
+                    "SELECT ordinal,event_id::text,series_id,series_version,envelope_hash,"
+                    "envelope,observed_hash FROM market.publisher_journal_events ORDER BY ordinal"
+                ).fetchall()
+
+        def ledger():
+            # Successful idle retries can advance worker poll metadata, but
+            # not these immutable references, run cursor or evaluation rows.
+            with psycopg.connect(dry) as conn:
+                return (
+                    conn.execute(
+                        "SELECT series_id,series_version,event_id::text,observation_id::text,"
+                        "received_at,status,reason FROM workflow.market_ingress_refs "
+                        "WHERE run_id=%s ORDER BY received_at,event_id",
+                        (run,),
+                    ).fetchall(),
+                    conn.execute(
+                        "SELECT ordinal,as_of,frame,frame_hash,result_hash,projection "
+                        "FROM workflow.market_ingress_evaluations "
+                        "WHERE run_id=%s ORDER BY ordinal",
+                        (run,),
+                    ).fetchall(),
+                    conn.execute(
+                        "SELECT series_id,baseline_version,last_version "
+                        "FROM workflow.market_ingress_series WHERE run_id=%s ORDER BY series_id",
+                        (run,),
+                    ).fetchall(),
+                    conn.execute(
+                        "SELECT state,evaluation_seq FROM workflow.runs WHERE run_id=%s",
+                        (run,),
+                    ).fetchone(),
+                    conn.execute(
+                        "SELECT (SELECT count(*) FROM workflow.intents),"
+                        "(SELECT count(*) FROM workflow.evaluations),"
+                        "(SELECT count(*) FROM workflow.market_ingress_refresh),"
+                        "(SELECT count(*) FROM workflow.stop_audit)"
+                    ).fetchone(),
+                )
+
+        args = (app, dry, reader, OWNER, run)
+        with lifecycle_owner(monkeypatch, app=app, dry=dry, reader=reader) as owner:
+            started = owner.post(
+                ROOT + "/dry-runs",
+                json={
+                    "run_id": run,
+                    "workflow_id": graph.workflow_id,
+                    "workflow_version": 1,
+                    "approval_hash": graph.approval_hash(),
+                },
+            )
+            assert started.status_code == 200
+            assert run_once(*args, enroll=True) == "active"
+            initial = ledger()
+            assert initial[:3] == ([], [], [(ten, 0, 0), (five, 0, 0)])
+            assert journal() == []
+
+            first5 = publish(five, "s187-five-v1", "3.8", first_at)
+            assert run_once(*args) == "received"
+            received_first, no_evaluation, *_ = ledger()
+            assert not no_evaluation and len(received_first) == 1
+            assert received_first[0][3] == first5
+            assert received_first[0][-2:] == ("ready", "ready_reference")
+
+            second5 = publish(five, "s187-five-v2", "4.2", first_at + timedelta(seconds=1))
+            assert [(row[2], row[3]) for row in journal()] == [(five, 1), (five, 2)]
+            first10 = publish(ten, "s187-ten-v1", "4.4", first_at - timedelta(seconds=1))
+            published = journal()
+            market_order = [(five, 1), (five, 2), (ten, 1)]
+            mode_order = [(five, 1), (ten, 1), (five, 2)]
+            assert [(r[2], r[3]) for r in published] == market_order
+            assert [r[0] for r in published] == [1, 2, 3]
+            assert all(row[4] == row[6] for row in published)
+            assert run_once(*args) == "received"
+            before_eval = ledger()
+            incoming = before_eval[0]
+            assert incoming[:1] == received_first and not before_eval[1]
+            assert [(r[0], r[1]) for r in incoming] == mode_order
+            assert [r[3] for r in incoming] == [first5, first10, second5]
+            assert incoming[0][4] < incoming[1][4] < incoming[2][4]
+            assert all(r[-2:] == ("ready", "ready_reference") for r in incoming)
+            assert before_eval[2] == [(ten, 0, 1), (five, 0, 2)]
+
+            assert run_once(*args, clock=True) == "idle"
+            assert run_once(*args, evaluate=True) == "evaluated"
+            final = ledger()
+            assert final[0] == incoming and final[2:] == before_eval[2:]
+            assert final[-1] == (0, 0, 0, 0) and final[3] == initial[3]
+            assert len(final[1]) == 3
+
+            body = ROOT + f"/dry-runs/{run}/ingress-history"
+            heads = owner.get(body)
+            assert heads.status_code == 200
+            assert [r["ordinal"] for r in heads.json()["data"]] == [3, 2, 1]
+
+            with psycopg.connect(dry) as mode, psycopg.connect(reader) as market:
+                now = ingress.market_snapshot(market)
+                committed = {
+                    (r[2], r[3]): ingress.ObservationEvent.model_validate(r[5]) for r in published
+                }
+                receipts = {
+                    (r[0], r[1]): evaluation.receipt(mode, run, r[0], r[1]) for r in incoming
+                }
+                for key, accepted in receipts.items():
+                    original = committed[key]
+                    assert accepted["event_id"] == original.event_id
+                    assert accepted["observation_id"] == original.payload.observation_id
+                    assert accepted["envelope_hash"] == canonical_sha256(
+                        original.model_dump(mode="json")
+                    )
+                    oid = accepted["observation_id"]
+                    assert original.source_event_at == accepted["source_event_at"]
+                    assert original.available_at == accepted["available_at"]
+                    saved = market.execute(
+                        "SELECT e.payload_hash,o.value::text,o.source_event_at,"
+                        "o.quality,o.metadata,o.mapping_version,o.ingested_at "
+                        "FROM market.source_events e JOIN market.observations o "
+                        "ON (o.partition_at,o.observation_id)=(e.partition_at,e.observation_id) "
+                        "WHERE e.series_id=%s AND o.series_id=e.series_id AND e.observation_id=%s",
+                        (key[0], oid),
+                    ).fetchone()
+                    assert saved[0] == canonical_sha256(
+                        {
+                            "value": saved[1],
+                            "source_event_at": utc_string(saved[2]),
+                            "quality": saved[3],
+                            "metadata": saved[4],
+                            "mapping_version": saved[5],
+                        }
+                    )
+                    assert (saved[2], saved[5], saved[6]) == (
+                        accepted["source_event_at"],
+                        accepted["mapping_version"],
+                        accepted["ingested_at"],
+                    )
+                assert committed[(ten, 1)].source_event_at < committed[(five, 1)].source_event_at
+                assert committed[(five, 1)].source_event_at < committed[(five, 2)].source_event_at
+
+                payload = store.Imported(graph=graph, children=(), groups=())
+                deps = ingress.dependencies(payload)
+                bindings = {sid: ingress.binding(market, sid, deps[sid][0]) for sid in deps}
+                versions = ((1, 0), (1, 1), (2, 1))
+                state = RunState(run_id=run)
+                values = {(five, 1): "3.8", (five, 2): "4.2", (ten, 1): "4.4"}
+                for row, (f, t), trigger, received in zip(
+                    final[1], versions, mode_order, incoming, strict=True
+                ):
+                    ordinal, as_of, raw, frame_hash, result_hash, projection = row
+                    frame = evaluation.Frame.model_validate(raw)
+                    assert frame.ordinal == ordinal and frame.approval_hash == graph.approval_hash()
+                    assert frame.receipt_merge is True and frame.kind is None
+                    assert frame.as_of == as_of == received[4]
+                    assert frame_hash == canonical_sha256(frame.model_dump(mode="json"))
+                    observations = []
+                    for sid, version in ((five, f), (ten, t)):
+                        point = frame.points[sid]
+                        assert point.version == version
+                        if version == 0:
+                            assert point == evaluation.FramePoint(version=0, reason="no_event")
+                            continue
+                        key = sid, version
+                        receipt = receipts[key]
+                        digest = evaluation.receipt_hash(receipt)
+                        assert point == evaluation.FramePoint(
+                            version=version,
+                            reason="ready",
+                            observation_id=receipt["observation_id"],
+                            receipt_hash=digest,
+                            advanced_hashes=(digest,) if key == trigger else (),
+                        )
+                        original = evaluation.resolve(
+                            market,
+                            receipt,
+                            bindings[sid],
+                            *deps[sid],
+                            as_of,
+                            now,
+                            current=False,
+                            receipt_merge=True,
+                        )
+                        assert original is not None
+                        assert (original.observation_id, original.value) == (
+                            point.observation_id,
+                            values[key],
+                        )
+                        observations.append(original)
+                    state, rebuilt, observed = evaluation.step(
+                        payload, state, frame, tuple(observations)
+                    )
+                    assert result_hash == rebuilt and projection == observed
+                    nodes = projection["nodes"]
+                    if in_regular_session(as_of, graph.reset_policy.calendar_version):
+                        expected = (
+                            ("FALSE", "UNKNOWN", "FALSE"),
+                            ("FALSE", "TRUE", "FALSE"),
+                            ("TRUE", "TRUE", "TRUE"),
+                        )[ordinal - 1]
+                        assert (
+                            tuple(nodes[n]["effective"] for n in ("five", "ten", "out")) == expected
+                        )
+                        assert projection["source_quality_ok"] is (ordinal != 1)
+                    else:
+                        assert all(n["reason"] == "outside_regular_session" for n in nodes.values())
+                        assert all(n["effective"] == "UNEVALUATED" for n in nodes.values())
+                        assert not projection["source_quality_ok"]
+                    exact = owner.get(f"{body}/{ordinal}")
+                    assert exact.status_code == 200
+                    audit = exact.json()
+                    assert audit["frame_hash"] == frame_hash and audit["nodes"] == nodes
+                    assert audit["frame_kind"] == "market" and audit["execution_allowed"] is False
+                    assert all(n["value"] is None for n in audit["nodes"].values())
+
+            assert run_once(*args) == "idle"
+            assert run_once(*args, evaluate=True) == "idle"
+            assert ledger() == final and journal() == published
+            with psycopg.connect(reader) as conn:
+                assert conn.execute(
+                    "SELECT (SELECT count(*) FROM ops.jobs),"
+                    "(SELECT count(*) FROM ops.workflow_refresh_admissions)"
+                ).fetchone() == (0, 0)

@@ -961,3 +961,8 @@
 
 - Use the exact frame and reference versions, not the latest Market rows, when inspecting history. An independently committed update between two reads must not make one committed Mixed frame combine old and new originals. Verify a fresh reader at the same eligible time separately from the older transactional read.
 - [Session 186](../../.ai-context/phases/phase-03/2026-12-18-186.md) is a bounded real PG17 fixture read-cut test, not a distributed transaction or production stream guarantee.
+
+## TS-03-187 — Distinguish Market publication from the accepted Mode receipt prefix
+
+- Check the durable receipt order and exact original ID/hash for each point. A newer Market head must not replace an earlier already accepted reference before its own Mode receipt. An out-of-session result or input-quality label is not a fresh evaluated trading condition.
+- [Session 187](../../.ai-context/phases/phase-03/2026-12-18-187.md) checks ordinary two-series synthetic intake and exact history/retry, not broader Publisher losslessness or external transport.
