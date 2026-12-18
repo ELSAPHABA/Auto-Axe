@@ -11,11 +11,14 @@ import pytest
 from fastapi.testclient import TestClient
 from psycopg import sql
 from psycopg.pq import TransactionStatus
-from test_workflow_core import child_graph, event
+from test_workflow_core import NOW, child_graph, edge, event, group_definition, node
 from test_workflow_db import IMAGE, ISSUER, ORIGIN, OTHER, OWNER, ROOT, SCOPES
+from test_workflow_sequence_db import sequence_owner as sequence_owner
 from testcontainers.postgres import PostgresContainer
 
 from autoaxe.domain.canonical import canonical_sha256
+from autoaxe.domain.stock_groups import GroupPolicy
+from autoaxe.domain.workflow_calendar import XNYS_VERSION
 from autoaxe.domain.workflow_core import Graph, RunState
 from autoaxe.entrypoints.api import create_app
 from autoaxe.entrypoints.auth import CSRF_COOKIE, SESSION_COOKIE
@@ -803,3 +806,272 @@ def test_reserved_old_version_blocks_waiting_archive_then_recovers(monkeypatch):
             assert retry.status_code == 200 and retry.json() == receipt
             assert read(run_path + "/detail") == exact
             assert snapshot() == restored
+
+
+@pytest.mark.integration
+def test_group_retirement_and_new_old_version_pin_serialize(sequence_owner):
+    """The same observed Group-lock waiter sees whichever owner mutation commits first."""
+    owner, app, mode = sequence_owner
+    policy = GroupPolicy(
+        as_of=NOW, reference_at=NOW - timedelta(minutes=1), session_id="2026-11-27"
+    )
+    fixtures = {}
+    for lane in ("pin-first", "retire-first"):
+        old = group_definition().model_copy(
+            update={"group_id": f"s216-{lane}", "name": f"{lane} original"}
+        )
+        latest = old.model_copy(
+            update={"version": 2, "name": f"{lane} revised", "members": old.members[:3]}
+        )
+        path = ROOT + "/groups/" + old.group_id
+        for group in (old, latest):
+            record = {"data": group.model_dump(mode="json"), "checksum": group.checksum()}
+            saved = owner.put(
+                path, json={"expected_version": group.version - 1, "definition": record["data"]}
+            )
+            assert (saved.status_code, saved.json()) == (200, record)
+        fixtures[lane] = (old, latest)
+
+    app_tables = (
+        "control.stock_groups",
+        "control.stock_group_versions",
+        "control.workflows",
+        "control.workflow_versions",
+        "control.group_references",
+        "control.workflow_references",
+        "control.workflow_drafts",
+        "control.workflow_draft_group_refs",
+        "control.workflow_version_archives",
+        "control.run_imports",
+        "control.run_reference_releases",
+    )
+    mode_tables = tuple(
+        "workflow." + name
+        for name in (
+            "runs",
+            "evaluations",
+            "observation_refs",
+            "event_inbox",
+            "intents",
+            "refresh_generations",
+            "refresh_snapshots",
+            "stop_audit",
+            "clock_schedules",
+            "worker_pool",
+            "market_captures",
+        )
+    )
+
+    def relations(conn, tables):
+        return {
+            table: [
+                value
+                for (value,) in conn.execute(
+                    sql.SQL("SELECT to_jsonb(r) FROM {} AS r ORDER BY to_jsonb(r)").format(
+                        sql.Identifier(*table.split("."))
+                    )
+                ).fetchall()
+            ]
+            for table in tables
+        }
+
+    def snapshot():
+        # Independent App and Mode reads; authenticate normally and exclude session touches.
+        with psycopg.connect(app) as conn:
+            app_state = relations(conn, app_tables)
+        with psycopg.connect(mode) as conn:
+            return app_state | relations(conn, mode_tables)
+
+    def group_record(group):
+        return {"data": group.model_dump(mode="json"), "checksum": group.checksum()}
+
+    baseline = snapshot()
+    assert all(not data for table, data in baseline.items() if table not in app_tables[:2])
+    assert len(baseline["control.stock_groups"]) == 2
+    assert len(baseline["control.stock_group_versions"]) == 4
+    for lane, (old, latest) in fixtures.items():
+        pin_first = lane == "pin-first"
+        group_id = old.group_id
+        graph = Graph.model_validate(
+            {
+                "workflow_id": f"s216-workflow-{lane}",
+                "workflow_version": 1,
+                "name": f"Exact old Group pin ({lane})",
+                "reset_policy": {"calendar_version": XNYS_VERSION},
+                "nodes": [
+                    node(
+                        "group",
+                        "group_condition",
+                        group_id=group_id,
+                        group_version=1,
+                        group_checksum=old.checksum(),
+                        policy_checksum=policy.checksum(),
+                        metric="GROUP_AVG_RETURN",
+                        threshold="1",
+                    ),
+                    node("out", "condition_result"),
+                ],
+                "edges": [edge("group", "out")],
+            }
+        )
+        workflow_id = graph.workflow_id
+        group_path = ROOT + "/groups/" + group_id
+        workflow_path = ROOT + "/workflows/" + workflow_id
+        pin = {"data": graph.model_dump(mode="json"), "approval_hash": graph.approval_hash()}
+        save_body = {"expected_version": 0, "definition": pin["data"]}
+        assert old.checksum() != latest.checksum()
+        original = owner.get(group_path, params={"version": 1})
+        current = owner.get(group_path)
+        assert (original.status_code, original.json()) == (200, group_record(old))
+        assert (current.status_code, current.json()) == (200, group_record(latest))
+        assert owner.get(workflow_path).status_code == 404
+        before = snapshot()
+
+        def cut(conn, workflow_id=workflow_id, group_id=group_id):
+            return conn.execute(
+                """SELECT g.latest_version,g.retired_at IS NOT NULL,
+                           EXISTS(SELECT 1 FROM control.workflows WHERE workflow_id=%s),
+                           EXISTS(SELECT 1 FROM control.workflow_versions
+                                  WHERE workflow_id=%s AND version=1),
+                           EXISTS(SELECT 1 FROM control.group_references
+                                  WHERE workflow_id=%s AND workflow_version=1
+                                    AND group_id=g.group_id AND group_version=1)
+                     FROM control.stock_groups g WHERE g.group_id=%s""",
+                (workflow_id, workflow_id, workflow_id, group_id),
+            ).fetchone()
+
+        empty = (2, False, False, False, False)
+        chosen = (2, False, True, True, True) if pin_first else (2, True, False, False, False)
+        with (
+            psycopg.connect(app) as holder,
+            psycopg.connect(app) as waiter,
+            psycopg.connect(app, autocommit=True) as observer,
+        ):
+            # Match the ordinary API statement guard; these are disposable runtime connections.
+            holder.execute("SET LOCAL statement_timeout='5s'")
+            assert waiter.execute("SHOW transaction_isolation").fetchone() == ("read committed",)
+            waiter.execute("SET LOCAL statement_timeout='5s'")
+            retire = (OWNER, "group", group_id, 2)
+            save = (OWNER, graph, 0)
+            assert cut(observer) == cut(waiter) == empty
+            if pin_first:
+                assert store.save_definition(holder, *save) == graph
+                wait_call, args = store.retire_definition, retire
+                denial, message = store.Conflict, "definition has pinned references"
+            else:
+                assert store.retire_definition(holder, *retire) is None
+                wait_call, args = store.save_definition, save
+                denial, message = KeyError, "definition not found"
+            assert holder.info.transaction_status == TransactionStatus.INTRANS
+            assert cut(holder) == chosen and cut(waiter) == cut(observer) == empty
+            assert store.get_definition(waiter, OWNER, "group", group_id, 1) == old
+            provisional = relations(holder, app_tables)
+            assert snapshot() == before
+            p, w, o = holder.info.backend_pid, waiter.info.backend_pid, observer.info.backend_pid
+            assert len({p, w, o}) == 3
+
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                competing = executor.submit(wait_call, waiter, *args)
+                try:
+                    end = monotonic() + 4
+                    while monotonic() < end:
+                        pending = observer.execute(
+                            "SELECT EXISTS(SELECT 1 FROM pg_locks w JOIN pg_locks h ON "
+                            "(w.database,w.classid,w.objid,w.objsubid)="
+                            "(h.database,h.classid,h.objid,h.objsubid) "
+                            "WHERE w.pid=%s AND h.pid=%s AND w.locktype='advisory' "
+                            "AND h.locktype='advisory' AND NOT w.granted AND h.granted "
+                            "AND w.objsubid=1 "
+                            "AND ((w.classid::bigint<<32) | w.objid::bigint)"
+                            "=hashtextextended(%s,0) "
+                            "AND h.pid=ANY(pg_blocking_pids(w.pid)))",
+                            (w, p, f"definition:group:{group_id}"),
+                        ).fetchone()
+                        if pending == (True,):
+                            break
+                        assert not competing.done(), "Group-lock waiter finished before commit"
+                        sleep(0.02)
+                    else:
+                        pytest.fail(f"did not observe the exact {lane} Group advisory wait")
+                    assert not competing.done() and cut(observer) == empty
+                    holder.commit()
+                finally:
+                    if holder.info.transaction_status != TransactionStatus.IDLE:
+                        holder.rollback()
+                with pytest.raises(denial) as rejected:
+                    competing.result(timeout=5)
+                assert rejected.value.args == (message,)
+
+            # The same waiting transaction is intact, with no private loser writes.
+            assert waiter.info.transaction_status == TransactionStatus.INTRANS
+            assert cut(waiter) == cut(observer) == chosen
+            assert relations(waiter, app_tables) == provisional
+            waiter.commit()
+
+        after = snapshot()
+        assert after == before | provisional
+        assert after["control.stock_group_versions"] == baseline["control.stock_group_versions"]
+        delta = {table for table in after if after[table] != before[table]}
+        if pin_first:
+            assert delta == {
+                "control.workflows",
+                "control.workflow_versions",
+                "control.group_references",
+            }
+            assert len(after["control.workflows"]) == len(after["control.workflow_versions"]) == 1
+            (root,) = after["control.workflows"]
+            (revision,) = after["control.workflow_versions"]
+            assert root["created_at"] and revision["created_at"]
+            assert root == {
+                "workflow_id": workflow_id,
+                "owner_ref": OWNER,
+                "latest_version": 1,
+                "retired_at": None,
+                "created_at": root["created_at"],
+            }
+            assert revision == {
+                "workflow_id": workflow_id,
+                "version": 1,
+                "definition": pin["data"],
+                "checksum": pin["approval_hash"],
+                "created_at": revision["created_at"],
+            }
+            assert after["control.group_references"] == [
+                {
+                    "workflow_id": workflow_id,
+                    "workflow_version": 1,
+                    "group_id": group_id,
+                    "group_version": 1,
+                }
+            ]
+            original = owner.get(group_path, params={"version": 1})
+            current = owner.get(group_path)
+            assert (original.status_code, original.json()) == (200, group_record(old))
+            assert (current.status_code, current.json()) == (200, group_record(latest))
+            read = owner.get(workflow_path, params={"version": 1})
+            assert (read.status_code, read.json()) == (200, pin)
+            retry = owner.delete(group_path, params={"expected_version": 2})
+            assert retry.status_code == 409
+            assert retry.json()["error"]["reason"] == "definition has pinned references"
+        else:
+            assert delta == {"control.stock_groups"}
+            marker = next(
+                row["retired_at"]
+                for row in after["control.stock_groups"]
+                if row["group_id"] == group_id
+            )
+            assert marker
+            expected = [
+                {**row, "retired_at": marker} if row["group_id"] == group_id else row
+                for row in before["control.stock_groups"]
+            ]
+            assert sorted(after["control.stock_groups"], key=lambda row: row["group_id"]) == sorted(
+                expected, key=lambda row: row["group_id"]
+            )
+            for params in ({}, {"version": 1}, {"version": 2}):
+                assert owner.get(group_path, params=params).status_code == 404
+            assert owner.get(workflow_path).status_code == 404
+            retry = owner.put(workflow_path, json=save_body)
+            assert retry.status_code == 404
+            assert retry.json()["error"]["reason"] == "strategy resource not found"
+        assert snapshot() == after
