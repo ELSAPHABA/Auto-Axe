@@ -1147,6 +1147,7 @@ export function WorkflowsPage() {
   const runOpenAttempt = useRef(0);
   const runOpening = useRef(false);
   const editorLoad = useRef(0);
+  const migrationRevision = useRef(0);
   const pointerConnectLoad = useRef<number | null>(null);
   const clickConnectLoad = useRef<number | null>(null);
   const [canvasRun, setCanvasRun] = useState<{
@@ -1261,6 +1262,11 @@ export function WorkflowsPage() {
     draftRevision.current++;
     bumpValidationRevision();
   }
+  function invalidateMigration() {
+    // This also retires a pending report for the previous editor or input.
+    migrationRevision.current++;
+    setMigration(null);
+  }
   function setDraft(next: Graph) {
     setAppliedDraft(next);
     // Undo may restore an old graph object, but not its earlier validation.
@@ -1310,7 +1316,7 @@ export function WorkflowsPage() {
     setReceipt(null);
     setRunId("");
     setHistory([]);
-    setMigration(null);
+    invalidateMigration();
   }
   function openTemplate() {
     if (
@@ -1765,6 +1771,24 @@ export function WorkflowsPage() {
       setEvaluation("");
     } catch (error) {
       if (enrollmentIsCurrent()) throw error;
+    }
+  }
+  async function previewMigration() {
+    invalidateMigration();
+    const submitted = migrationRevision.current;
+    try {
+      const report = await strategyRequest<MigratedDraft>(
+        "/workflow-migration",
+        "POST",
+        {
+          source_json: json,
+          new_workflow_id: newId("workflow"),
+          mappings: JSON.parse(mapping),
+        },
+      );
+      if (submitted === migrationRevision.current) setMigration(report);
+    } catch (error) {
+      if (submitted === migrationRevision.current) throw error;
     }
   }
   async function saveVersion() {
@@ -2611,13 +2635,20 @@ export function WorkflowsPage() {
             value={json}
             onChange={(e) => {
               setJson(e.target.value);
-              setMigration(null);
+              invalidateMigration();
               invalidateValidation();
             }}
           />
         </label>
         <div className="strategy-toolbar">
-          <button onClick={() => setJson(pretty(draft))}>JSON 내보내기</button>
+          <button
+            onClick={() => {
+              setJson(pretty(draft));
+              invalidateMigration();
+            }}
+          >
+            JSON 내보내기
+          </button>
           <button
             onClick={() => {
               try {
@@ -2666,28 +2697,14 @@ export function WorkflowsPage() {
               value={mapping}
               onChange={(e) => {
                 setMapping(e.target.value);
-                setMigration(null);
+                invalidateMigration();
               }}
               placeholder='[{"indicator_id":"VIX","series_id":"fixture-vix","unit":"index"}]'
             />
           </label>
           <button
             disabled={busy || !json}
-            onClick={() =>
-              void act(async () => {
-                setMigration(null);
-                const report = await strategyRequest<MigratedDraft>(
-                  "/workflow-migration",
-                  "POST",
-                  {
-                    source_json: json,
-                    new_workflow_id: newId("workflow"),
-                    mappings: JSON.parse(mapping),
-                  },
-                );
-                setMigration(report);
-              })
-            }
+            onClick={() => void act(previewMigration)}
           >
             v1 변환 검토
           </button>
