@@ -1694,16 +1694,31 @@ export function WorkflowsPage() {
     status: "completed" | "failed" = "completed",
   ) {
     if (!run || run.stopped || committedEnrolled || runReadOnly) return;
-    const data = JSON.parse(evaluation) as Evaluation;
-    setReceipt(
-      await strategyRequest<InboxReceipt>(
+    const targetRunId = run.run_id;
+    // Match the ordinary evaluation guard; Refresh keeps its existing path.
+    const editorAtRequest =
+      generation === undefined ? editorLoad.current : null;
+    const enqueueIsCurrent = () =>
+      editorAtRequest === null ||
+      (editorAtRequest === editorLoad.current &&
+        activeRunId.current === targetRunId);
+    if (!enqueueIsCurrent()) return;
+    try {
+      const data = JSON.parse(evaluation) as Evaluation;
+      const answer = await strategyRequest<InboxReceipt>(
         "/dry-runs/" +
-          enc(run.run_id) +
+          enc(targetRunId) +
           (generation ? "/inbox-refresh/" + enc(generation) : "/inbox"),
         "POST",
         generation ? { status, event: { ...data, refresh: null } } : data,
-      ),
-    );
+      );
+      if (!enqueueIsCurrent()) return;
+      if (editorAtRequest !== null && answer?.event_id !== data.event_id)
+        throw Error("대기열 이벤트 ID 확인 불가");
+      setReceipt(answer);
+    } catch (error) {
+      if (enqueueIsCurrent()) throw error;
+    }
   }
   function openRun(id: string, row?: RunSummary) {
     if (busy || runOpening.current || (!row && !id)) return;

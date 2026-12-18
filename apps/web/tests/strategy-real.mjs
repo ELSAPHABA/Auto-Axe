@@ -38,6 +38,7 @@ const {
   retainedLatchAcceptance,
   activeOverviewAcceptance,
   manualEvaluationReplyAcceptance,
+  inboxReplyAcceptance,
   groupQuantitativeAcceptance,
   runSessionExpiryAcceptance,
   runReconnectAcceptance,
@@ -58,6 +59,7 @@ function previewStage(label) {
   if (activeOverviewAcceptance) console.error("active-overview: " + label);
   if (manualEvaluationReplyAcceptance)
     console.error("manual-evaluation-reply: " + label);
+  if (inboxReplyAcceptance) console.error("inbox-reply: " + label);
   if (groupQuantitativeAcceptance)
     console.error("group-quantitative: " + label);
   if (runReconnectAcceptance) console.error("run-reconnect: " + label);
@@ -1461,6 +1463,205 @@ try {
         staleUi: { ...staleUi, clockReads: staleUi.clockReads.length },
       }),
     );
+  } else if (inboxReplyAcceptance) {
+    const { pinned, other } = inboxReplyAcceptance;
+    const base = origin + "/api/v1/strategy/dry-runs";
+    const writes = [];
+    page.on("request", (request) => {
+      const url = request.url();
+      if (url.startsWith(origin + "/api/") && request.method() !== "GET")
+        writes.push([request.method(), url]);
+    });
+    await page.goto(origin + "/workflows");
+    const item = (record) =>
+      page.getByRole("button", { name: record.data.name + " v1", exact: true });
+    const execution = page
+      .getByRole("heading", { name: "DRY_RUN 실행 및 이력", exact: true })
+      .locator("..");
+    const queue = execution.getByRole("button", {
+      name: "합성 평가 대기열 등록",
+      exact: true,
+    });
+    const search = page.getByRole("button", { name: "검색", exact: true });
+    const name = page.getByLabel("Workflow 이름", { exact: true });
+    const runInput = execution.getByLabel("실행 ID", { exact: true });
+    const evaluation = execution.getByLabel("합성 평가 입력 JSON", {
+      exact: true,
+    });
+    const exportDraft = async () => {
+      await page
+        .getByRole("button", { name: "JSON 내보내기", exact: true })
+        .click();
+      return JSON.parse(
+        await page.getByLabel("Workflow JSON 가져오기 / 내보내기").inputValue(),
+      );
+    };
+    const post = (url) =>
+      page.waitForResponse(
+        (response) =>
+          response.url() === url && response.request().method() === "POST",
+      );
+    await item(pinned).click();
+    const [started] = await Promise.all([
+      post(base),
+      execution
+        .getByRole("button", { name: "합성 실행 시작", exact: true })
+        .click(),
+    ]);
+    expect(started.status()).toBe(200);
+    const initial = await started.json();
+    const runId = initial.run_id;
+    expect(initial).toMatchObject({ evaluation_seq: 0, stopped: false });
+    expect(started.request().postDataJSON()).toEqual({
+      run_id: runId,
+      workflow_id: pinned.data.workflow_id,
+      workflow_version: 1,
+      approval_hash: pinned.approval_hash,
+    });
+    const runUrl = base + "/" + encodeURIComponent(runId);
+    const inboxUrl = runUrl + "/inbox";
+    const at = "2026-11-27T15:00:00Z";
+    const original = {
+      event_id: "s196-queued-original",
+      evaluation_at: at,
+      observations: [
+        {
+          series_id: "signal",
+          observation_id: "s196-queued-observation",
+          unit: "index",
+          value: "11",
+          source_event_at: at,
+          available_at: at,
+          quality: "fixture",
+        },
+      ],
+      groups: [],
+      refresh: null,
+    };
+    const receiptUrl = inboxUrl + "/" + original.event_id;
+    const receiptLabel = execution.getByText(
+      "대기열 #1 · " +
+        original.event_id +
+        " · queued · 실행 상태 조회로 결과 확인",
+      { exact: true },
+    );
+    const checkReceipt = (status, cacheControl, receipt) => {
+      expect(status).toBe(200);
+      expect(cacheControl).toBe("no-store");
+      expect(receipt).toMatchObject({
+        event_id: original.event_id,
+        ordinal: 1,
+        status: "queued",
+        finished_at: null,
+        evaluation_seq: null,
+        evaluation_at: at,
+        reason: null,
+      });
+      expect(Number.isFinite(Date.parse(receipt.queued_at))).toBe(true);
+      return receipt;
+    };
+    const exactReceipt = async (response) =>
+      checkReceipt(
+        response.status(),
+        response.headers()["cache-control"],
+        await response.json(),
+      );
+    const getReceipt = async () => {
+      // This is a separate authenticated API request from native Chromium,
+      // using the same certificate pin, not Playwright's Node HTTPS client.
+      const observed = await page.evaluate(async (url) => {
+        const response = await window.fetch(url, {
+          credentials: "same-origin",
+          redirect: "error",
+        });
+        return [
+          response.status,
+          response.headers.get("cache-control"),
+          await response.json(),
+        ];
+      }, receiptUrl);
+      return checkReceipt(...observed);
+    };
+    const cdp = await context.newCDPSession(page);
+    let paused;
+    const held = new Promise((resolve) =>
+      cdp.once("Fetch.requestPaused", (message) => {
+        paused = message;
+        resolve(message);
+      }),
+    );
+    // Hold only the original Chromium response after its real API handler.
+    await cdp.send("Fetch.enable", {
+      patterns: [{ urlPattern: inboxUrl, requestStage: "Response" }],
+    });
+    let queued;
+    let dirty;
+    const delivered = post(inboxUrl);
+    try {
+      await evaluation.fill(JSON.stringify(original));
+      const [, originalPause] = await Promise.all([queue.click(), held]);
+      expect(originalPause.request.url).toBe(inboxUrl);
+      expect(originalPause.request.method).toBe("POST");
+      expect(originalPause.responseStatusCode).toBe(200);
+      queued = await getReceipt();
+      await expect(receiptLabel).toHaveCount(0);
+      await expect(search).toBeDisabled();
+      previewStage("independent owner read saw A queued before delivery");
+      await item(other).click();
+      const title = "Dirty B keeps no stale inbox receipt";
+      await name.fill(title);
+      dirty = await exportDraft();
+      expect(dirty).toEqual({ ...other.data, name: title });
+      await expect(runInput).toHaveValue("");
+      await expect(receiptLabel).toHaveCount(0);
+    } finally {
+      if (paused)
+        await cdp.send("Fetch.continueRequest", {
+          requestId: paused.requestId,
+        });
+      await cdp.send("Fetch.disable");
+      await cdp.detach();
+    }
+    const originalReply = await delivered;
+    expect(originalReply.request().postDataJSON()).toEqual(original);
+    expect(await originalReply.finished()).toBeNull();
+    expect(await exactReceipt(originalReply)).toEqual(queued);
+    await expect(search).toBeEnabled();
+    expect(await exportDraft()).toEqual(dirty);
+    await expect(runInput).toHaveValue("");
+    const staleReceipt = (await receiptLabel.count()) !== 0;
+    previewStage("held original response delivered and editor action settled");
+    expect(await getReceipt()).toEqual(queued);
+
+    // Reopen A and send an intentional exact idempotent retry. The same
+    // receipt is shown for its accepted current context without a second row.
+    const detailUrl = runUrl + "/detail";
+    await runInput.fill(runId);
+    const [detail] = await Promise.all([
+      page.waitForResponse(
+        (response) =>
+          response.url() === detailUrl && response.request().method() === "GET",
+      ),
+      execution.getByRole("button", { name: "실행 조회", exact: true }).click(),
+    ]);
+    expect(detail.status()).toBe(200);
+    expect(await detail.json()).toMatchObject({
+      definition: pinned,
+      state: initial,
+    });
+    await expect(name).toHaveValue(pinned.data.name);
+    await expect(receiptLabel).toHaveCount(0);
+    await evaluation.fill(JSON.stringify(original));
+    const [retry] = await Promise.all([post(inboxUrl), queue.click()]);
+    expect(retry.request().postDataJSON()).toEqual(original);
+    expect(await exactReceipt(retry)).toEqual(queued);
+    await expect(receiptLabel).toBeVisible();
+    expect(writes).toEqual([
+      ["POST", base],
+      ["POST", inboxUrl],
+      ["POST", inboxUrl],
+    ]);
+    console.log(JSON.stringify({ initial, original, queued, staleReceipt }));
   } else if (activeOverviewAcceptance) {
     const { saved, overviewStatuses, activeIds } = activeOverviewAcceptance;
     const base = origin + "/api/v1/strategy";

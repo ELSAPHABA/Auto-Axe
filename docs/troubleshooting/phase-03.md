@@ -1001,3 +1001,8 @@
 
 - Compare the parent node path, synthetic child run ID, and own baseline/latch memory separately from the shared child definition ID, version, and approval hash. An unselected or newly selected sibling does not take over the earlier caller’s condition state.
 - [Session 194](../../.ai-context/phases/phase-03/2026-12-18-194.md) checks ordinary isolated PG evidence, not operating or committed nested provenance under all branches.
+
+## TS-03-196 — A late Inbox acknowledgement does not belong to a new editor
+
+- Check the captured selected editor and accepted run before applying the response. The new page can keep its local draft while the original owner can still look up the exact A receipt. Do not infer that a response guard cancels the already committed request or changes its worker contract.
+- [Session 196](../../.ai-context/phases/phase-03/2026-12-18-196.md) covers ordinary authorized synthetic input, not `/inbox-refresh`, production race behavior, or cross-user authorization.

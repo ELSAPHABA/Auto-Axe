@@ -277,6 +277,7 @@ def child_browser_progress(enabled, *, fixture_events=None):
                     "retained-latch: ",
                     "active-overview: ",
                     "manual-evaluation-reply: ",
+                    "inbox-reply: ",
                     "group-quantitative: ",
                     "committed-intraday-revision: ",
                     "committed-intraday-permission: ",
@@ -2002,6 +2003,104 @@ def assert_manual_evaluation_reply_ledger(app_dsn, dry_dsn, graphs, data):
     }
 
 
+def inbox_reply_rows(dry_dsn):
+    with psycopg.connect(dry_dsn) as conn:
+        return conn.execute(
+            "SELECT run_id,event_id,ordinal,status,input_hash,input,queued_at,evaluation_at,"
+            "finished_at,evaluation_seq,reason,fence,lease_owner,lease_until "
+            "FROM workflow.event_inbox"
+        ).fetchall()
+
+
+def probe_inbox_post_commit(app, dry_dsn, observed):
+    """Read with an independent Mode connection before forwarding real POST headers."""
+
+    async def wrapped(scope, receive, send):
+        prefix = "/api/v1/strategy/dry-runs/"
+        path = scope.get("path", "")
+
+        async def capture(message):
+            if message["type"] == "http.response.start" and message["status"] == 200:
+                observed.append(inbox_reply_rows(dry_dsn))
+            await send(message)
+
+        if (
+            scope["type"] == "http"
+            and scope["method"] == "POST"
+            and path.startswith(prefix)
+            and path.removeprefix(prefix).partition("/")[2] == "inbox"
+        ):
+            await app(scope, receive, capture)
+        else:
+            await app(scope, receive, send)
+
+    return wrapped
+
+
+def assert_inbox_reply_ledger(app_dsn, dry_dsn, graphs, data, observed):
+    pinned, other = graphs
+    initial, receipt = data["initial"], data["queued"]
+    run_id = initial["run_id"]
+    body = Evaluation.model_validate(data["original"]).model_dump(mode="json")
+    assert body["event_id"] == receipt["event_id"] == "s196-queued-original"
+    payload = {"graph": pinned.model_dump(mode="json"), "groups": [], "children": []}
+    digest = canonical_sha256(payload)
+    with psycopg.connect(app_dsn) as conn:
+        assert conn.execute(
+            "SELECT w.workflow_id,w.owner_ref,w.latest_version,v.version,v.definition,v.checksum "
+            "FROM control.workflows w JOIN control.workflow_versions v USING(workflow_id) "
+            "ORDER BY w.workflow_id"
+        ).fetchall() == [
+            (g.workflow_id, OWNER, 1, 1, g.model_dump(mode="json"), g.approval_hash())
+            for g in (pinned, other)
+        ]
+        assert conn.execute(
+            "SELECT run_id,owner_ref,workflow_id,workflow_version,status,payload,payload_hash "
+            "FROM control.run_imports"
+        ).fetchall() == [(run_id, OWNER, pinned.workflow_id, 1, "imported", payload, digest)]
+    rows = inbox_reply_rows(dry_dsn)
+    assert rows == [
+        (
+            run_id,
+            receipt["event_id"],
+            1,
+            "queued",
+            canonical_sha256(body),
+            body,
+            datetime.fromisoformat(receipt["queued_at"]),
+            datetime.fromisoformat(receipt["evaluation_at"]),
+            None,
+            None,
+            None,
+            0,
+            None,
+            None,
+        )
+    ]
+    assert observed == [rows, rows]
+    with psycopg.connect(dry_dsn) as conn:
+        assert conn.execute(
+            "SELECT run_id,owner_ref,workflow_id,workflow_version,payload_hash,definition,"
+            "state,evaluation_seq,stopped FROM workflow.runs"
+        ).fetchall() == [(run_id, OWNER, pinned.workflow_id, 1, digest, payload, initial, 0, False)]
+        for table in (
+            "intents",
+            "refresh_generations",
+            "refresh_snapshots",
+            "evaluations",
+            "observation_refs",
+            "clock_schedules",
+            "market_captures",
+            "stop_audit",
+            "worker_pool",
+        ):
+            assert conn.execute(
+                sql.SQL("SELECT count(*) FROM {}").format(sql.Identifier("workflow", table))
+            ).fetchone() == (0,)
+    # RED must fail only the UI projection assertion, after durable/read/control proof.
+    assert data["staleReceipt"] is False, "A's queued receipt appeared in the dirty B editor"
+
+
 def run_intraday_permission_browser(web, tmp_path, payload, revoke_and_check):
     """One native observation marker, one committed disposable cut, one private ack."""
     acknowledgment = tmp_path / "intraday-source-permission-committed"
@@ -2899,6 +2998,7 @@ def assert_mixed_ready_child_browser(monkeypatch, web, app, dry, admin, writer, 
         "stateful-editor",
         "absolute-expiry-editor",
         "delayed-manual-evaluation",
+        "delayed-inbox-reply",
         "group-quantitative",
         "committed-intraday-revision",
         "committed-intraday-permission",
@@ -2940,7 +3040,13 @@ def test_real_browser_https_roundtrip(monkeypatch, tmp_path, scenario):
             )
         with psycopg.connect(app_dsn) as conn:
             sid, csrf = create_session(conn, OWNER, ISSUER, datetime.now(UTC) + timedelta(hours=1))
-        with fixture_https(monkeypatch, tmp_path, dist) as (origin, spki):
+        observed_inbox = []
+        wrap_app = (
+            (lambda app: probe_inbox_post_commit(app, dry_dsn, observed_inbox))
+            if scenario == "delayed-inbox-reply"
+            else None
+        )
+        with fixture_https(monkeypatch, tmp_path, dist, wrap_app=wrap_app) as (origin, spki):
             worker = None
             capture_worker = None
             try:
@@ -2976,6 +3082,50 @@ def test_real_browser_https_roundtrip(monkeypatch, tmp_path, scenario):
                         app_dsn,
                         dry_dsn,
                         {"origin": origin, "spki": spki, "sid": sid, "csrf": csrf},
+                    )
+                    return
+
+                if scenario == "delayed-inbox-reply":
+                    graphs = tuple(
+                        Graph.model_validate(
+                            {
+                                **child_graph().model_dump(mode="json"),
+                                "workflow_id": f"s196-inbox-{key}",
+                                "name": f"Inbox reply fixture {key.upper()}",
+                            }
+                        )
+                        for key in ("a", "b")
+                    )
+                    with psycopg.connect(app_dsn) as conn:
+                        for graph in graphs:
+                            assert all(n.node_type != "intent" for n in graph.nodes)
+                            store.save_definition(conn, OWNER, graph, 0)
+                    pinned, other = (
+                        {"data": g.model_dump(mode="json"), "approval_hash": g.approval_hash()}
+                        for g in graphs
+                    )
+                    with child_browser_progress(True):
+                        result = subprocess.run(
+                            ["node", "tests/strategy-real.mjs"],
+                            cwd=web,
+                            input=json.dumps(
+                                {
+                                    "origin": origin,
+                                    "sid": sid,
+                                    "csrf": csrf,
+                                    "spki": spki,
+                                    "inboxReplyAcceptance": {"pinned": pinned, "other": other},
+                                }
+                            ),
+                            capture_output=True,
+                            encoding="utf-8",
+                            errors="replace",
+                            timeout=90,
+                            check=False,
+                        )
+                    assert result.returncode == 0, (result.stderr or "")[:3000]
+                    assert_inbox_reply_ledger(
+                        app_dsn, dry_dsn, graphs, json.loads(result.stdout), observed_inbox
                     )
                     return
                 if scenario == "delayed-manual-evaluation":

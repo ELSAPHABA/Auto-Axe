@@ -429,3 +429,7 @@ A missing pinned child input does not block a fresh valid root Stop, even when a
 ### Session 194 — P3.5: isolate two invocations of the same pinned child
 
 A newly selected ordinary sibling starts its own evaluation and does not inherit the earlier active sibling’s baseline or achieved latch. Stored import resolves the same exact child version for both call sites. [Session 194](../../.ai-context/phases/phase-03/2026-12-18-194.md).
+
+### Session 196 — P3.7: delayed ordinary Inbox receipt belongs to its original editor
+
+The ordinary receipt result no longer updates an editor that has switched away while it was pending. The original signed queued receipt remains retrievable and an explicit current-context exact replay still works. [Session 196](../../.ai-context/phases/phase-03/2026-12-18-196.md).
