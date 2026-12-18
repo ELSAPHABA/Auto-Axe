@@ -971,3 +971,8 @@
 
 - Check the individual original’s approval/quality qualifiers separately from a source grant. A healthy numeric latest original may explicitly be unusable; scope the preview reason, do not substitute an earlier eligible original, and inspect exact persisted evidence for the incomplete frame before accepting the separate recovered input.
 - [Session 188](../../.ai-context/phases/phase-03/2026-12-18-188.md) is a synthetic per-original metadata test, not revoked account authority or provider behavior.
+
+## TS-03-189 — Earlier permission success is not current permission-version evidence
+
+- Compare the approved permission version stored in the capture to the current writer-side version and inspect the actual admission receipt and job list. A blocked admission can accompany a retained incomplete capture and does not indicate permission booleans were revoked.
+- [Session 189](../../.ai-context/phases/phase-03/2026-12-18-189.md) verifies this on a disposable database and never runs the resulting control collector. Same-key replay reads its canonical recorded receipt, not a new permission decision.

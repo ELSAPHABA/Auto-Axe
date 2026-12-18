@@ -405,3 +405,7 @@ Two synthetic series are published and received in intentionally different order
 ### Session 188 — P3.3/P3.6: stored fresh original can still be ineligible for Mixed evaluation
 
 Local PG17 compares a healthy ready scalar, a subsequent latest numeric scalar whose own `automated_trading_allowed` metadata is explicitly false, and a separately eligible original. The incomplete middle frame does not consume the denied or prior scalar. Independent history verifies original frame hashes without weakening the approved source rights. [Session 188](../../.ai-context/phases/phase-03/2026-12-18-188.md).
+
+### Session 189 — P3.6: reject a stale source grant before Refresh scheduling
+
+The actual local capture previews an approved prior grant. A version-only refresh retains the same allowed flags; the normal writer blocks the stale version even while the reader still sees it. A separate correctly current request serves as positive synthetic queue control; no provider is called. [Session 189](../../.ai-context/phases/phase-03/2026-12-18-189.md).
