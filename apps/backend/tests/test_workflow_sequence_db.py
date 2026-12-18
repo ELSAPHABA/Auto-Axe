@@ -12,8 +12,16 @@ from test_workflow_db import IMAGE, ISSUER, ORIGIN, OWNER, ROOT, SCOPES
 from testcontainers.postgres import PostgresContainer
 
 from autoaxe.domain.canonical import canonical_sha256
-from autoaxe.domain.workflow_calendar import XNYS_VERSION
-from autoaxe.domain.workflow_core import Evaluation, Graph, Observation, RunState, Truth, evaluate
+from autoaxe.domain.workflow_calendar import XNYS_VERSION, in_regular_session
+from autoaxe.domain.workflow_core import (
+    Evaluation,
+    Graph,
+    Observation,
+    RunState,
+    Truth,
+    evaluate,
+    fresh,
+)
 from autoaxe.entrypoints.api import create_app
 from autoaxe.infrastructure.db_bootstrap import provision
 from autoaxe.infrastructure.sessions import create_session
@@ -828,6 +836,194 @@ def test_ordinary_sequence_reset_discards_preclose_stage_and_latch(sequence_owne
             evaluations.append((run_id, item.event_id, ordinal, canonical_sha256(raw), raw, result))
             refs.update((o["observation_id"], canonical_sha256(o)) for o in raw["observations"])
             if item.event_id in {"held", "close", "open", "new-b"}:
+                replays.append((path, raw, result))
+        history = client.get(path + "/evaluations")
+        assert history.status_code == 200 and history.json() == {
+            "data": originals,
+            "next_cursor": None,
+        }
+        imports.append((run_id, OWNER, graph.workflow_id, 1, "imported", payload, digest))
+        runs.append(
+            (run_id, OWNER, graph.workflow_id, 1, digest, payload, state, len(originals), False)
+        )
+        observations.extend((run_id, id_, hash_) for id_, hash_ in sorted(refs.items()))
+
+    durable = (
+        [(graph.workflow_id, OWNER, 1)],
+        [(graph.workflow_id, 1, record["approval_hash"], record["data"])],
+        imports,
+        runs,
+        evaluations,
+        observations,
+        (0, 0, 0, 0, 0),
+    )
+    assert sequence_ledger(app, dry) == durable
+    for path, body, original in replays:
+        retry = client.post(path + "/evaluate", json=body)
+        assert retry.status_code == 200 and retry.json() == original
+    assert sequence_ledger(app, dry) == durable
+
+
+@pytest.mark.integration
+def test_prior_cycle_observation_first_available_at_new_open_is_audit_only(sequence_owner):
+    """Exact new-open availability does not admit a prior-cycle source event."""
+    client, app, dry = sequence_owner
+    max_age = 86400
+    graph = Graph.model_validate(
+        {
+            "workflow_id": "late-prior-cycle",
+            "workflow_version": 1,
+            "name": "Previous-cycle evidence",
+            "reset_policy": {"business_days": 1, "calendar_version": XNYS_VERSION},
+            "nodes": [
+                node(
+                    "level",
+                    "indicator",
+                    series_id="signal",
+                    unit="index",
+                    threshold="10",
+                    freshness_seconds=max_age,
+                ),
+                node("hold", "latch", hits=1),
+                node("out", "condition_result"),
+            ],
+            "edges": [edge("level", "hold"), edge("hold", "out")],
+        }
+    )
+    record = {"data": graph.model_dump(mode="json"), "approval_hash": graph.approval_hash()}
+    saved = client.put(
+        ROOT + "/workflows/" + graph.workflow_id,
+        json={"expected_version": 0, "definition": record["data"]},
+    )
+    assert saved.status_code == 200 and saved.json() == record
+
+    close = datetime(2026, 11, 23, 21, tzinfo=UTC)
+    opening = datetime(2026, 11, 24, 14, 30, tzinfo=UTC)
+    monday = {"first_open": "2026-11-23T14:30:00Z", "last_close": "2026-11-23T21:00:00Z"}
+    tuesday = {"first_open": "2026-11-24T14:30:00Z", "last_close": "2026-11-24T21:00:00Z"}
+
+    def source(id_, at, available):
+        return Observation(
+            series_id="signal",
+            observation_id=id_,
+            unit="index",
+            value="11",
+            source_event_at=at,
+            available_at=available,
+            quality="fixture",
+        )
+
+    before_close = close - timedelta(seconds=10)
+    seed = source("monday-seed", before_close, before_close)
+    late_at = close - timedelta(milliseconds=1)
+    late = source("monday-late", late_at, opening)
+    current = source("tuesday-current", opening, opening)
+    assert seed.source_event_at < late.source_event_at < close < current.source_event_at
+    assert late.model_dump(exclude={"observation_id", "source_event_at"}) == current.model_dump(
+        exclude={"observation_id", "source_event_at"}
+    )
+    assert late.available_at == current.available_at == opening
+    assert in_regular_session(late_at, XNYS_VERSION)
+    assert 0 < (opening - late_at).total_seconds() < max_age
+    # Both meet the comparison's scalar freshness predicate in isolation.
+    assert fresh(late, opening, "index", max_age) and fresh(current, opening, "index", max_age)
+
+    seed_frame = Evaluation(
+        event_id="before-close", evaluation_at=before_close, observations=(seed,)
+    )
+    closed = Evaluation(event_id="exact-close", evaluation_at=close)
+    recovery = Evaluation(
+        event_id="recovery",
+        evaluation_at=opening + timedelta(milliseconds=1),
+        observations=(current,),
+    )
+    payload = {"graph": record["data"], "children": [], "groups": []}
+    digest = canonical_sha256(payload)
+    mark = canonical_sha256(["series", "signal"])
+    imports, runs, evaluations, observations, replays = [], [], [], [], []
+    for run_id, at_open, followup in (
+        ("rollover-delayed", late, (recovery,)),
+        ("rollover-eligible", current, ()),
+    ):
+        started = client.post(
+            ROOT + "/dry-runs",
+            json={
+                "run_id": run_id,
+                "workflow_id": graph.workflow_id,
+                "workflow_version": 1,
+                "approval_hash": record["approval_hash"],
+            },
+        )
+        assert started.status_code == 200 and started.json()["evaluation_seq"] == 0
+        path = ROOT + "/dry-runs/" + run_id
+        opened = Evaluation(event_id="exact-open", evaluation_at=opening, observations=(at_open,))
+        originals, refs = [], {}
+        for ordinal, item in enumerate((seed_frame, closed, opened, *followup), 1):
+            raw = item.model_dump(mode="json")
+            response = client.post(path + "/evaluate", json=raw)
+            assert response.status_code == 200, response.json()
+            result = response.json()
+            state, nodes = result["state"], result["nodes"]
+            assert (state["run_id"], state["evaluation_seq"], state["evaluation_at"]) == (
+                run_id,
+                ordinal,
+                raw["evaluation_at"],
+            )
+            assert (state["reset_epoch"], state["cycle"]) == (
+                (0, monday) if item == seed_frame else (1, tuesday)
+            )
+            assert not state["stopped"] and not state["pending"] and not state["emitted"]
+            assert result["refresh_requests"] == result["new_intents"] == []
+            row = (run_id, item.event_id, ordinal, canonical_sha256(raw), raw, result)
+            if item == closed:
+                assert not state["memory"] and not state["watermarks"]
+                assert not result["source_quality_ok"]
+                truth, accepted = "UNEVALUATED", False
+                assert nodes["level"]["reason"] == "outside_regular_session"
+            else:
+                original = raw["observations"][0]
+                id_ = original["observation_id"]
+                accepted = id_ != late.observation_id
+                truth = "TRUE" if accepted else "UNKNOWN"
+                assert nodes["level"]["reason"] == ("evaluated" if accepted else "invalid_input")
+                value = original["value"] if accepted else None
+                assert nodes["level"]["value"] == value
+                assert state["memory"]["level"]["baseline"] == value
+                assert state["watermarks"] == (
+                    {mark: [original["source_event_at"], id_]} if accepted else {}
+                )
+                latch = state["memory"]["hold"]
+                assert (latch["hits"], latch["armed"], latch["last_ref"], latch["expires"]) == (
+                    int(accepted),
+                    not accepted,
+                    canonical_sha256([id_]) if accepted else None,
+                    None,
+                )
+                refs[id_] = canonical_sha256(original)
+                if not accepted:
+                    # Prove the distinct raw late source was durably audited
+                    # before the same run receives its valid replacement.
+                    with psycopg.connect(dry) as conn:
+                        assert (
+                            conn.execute(
+                                "SELECT run_id,event_id,evaluation_seq,input_hash,input,result "
+                                "FROM workflow.evaluations WHERE run_id=%s AND evaluation_seq=%s",
+                                (run_id, ordinal),
+                            ).fetchone()
+                            == row
+                        )
+                        assert conn.execute(
+                            "SELECT observation_id,content_hash FROM workflow.observation_refs "
+                            "WHERE run_id=%s ORDER BY observation_id",
+                            (run_id,),
+                        ).fetchall() == sorted(refs.items())
+            allowed_refs = [raw["observations"][0]["observation_id"]] if accepted else []
+            assert result["source_quality_ok"] is accepted
+            assert {(n["raw"], n["effective"]) for n in nodes.values()} == {(truth, truth)}
+            assert all(n["input_refs"] == allowed_refs for n in nodes.values())
+            originals.append(result)
+            evaluations.append(row)
+            if item != recovery:
                 replays.append((path, raw, result))
         history = client.get(path + "/evaluations")
         assert history.status_code == 200 and history.json() == {

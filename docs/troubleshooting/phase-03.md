@@ -981,3 +981,8 @@
 
 - Compare the reviewed session cycle and accepted epoch, not the ordinal alone. At the half-open close the event is outside session; missing that event does not let the old prerequisite carry into the next open. Fresh valid B cannot complete an older A stage.
 - [Session 190](../../.ai-context/phases/phase-03/2026-12-18-190.md) verifies exact manually supplied ordinary events with deterministic fixture times. It does not prove wall-clock worker recovery, live-provider timing or general late-input policy.
+
+## TS-03-191 — Freshness does not make a previous-cycle original eligible
+
+- Inspect the origin timestamp against the effective reset cycle and calendar separately from earliest availability and TTL. Raw audited input and its stored hash do not establish a consumed observation or a new latch hit.
+- [Session 191](../../.ai-context/phases/phase-03/2026-12-18-191.md) provides a matched synthetic control and exact historical retries on isolated PG17, not live delivery or external venue behavior.

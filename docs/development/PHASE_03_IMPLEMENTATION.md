@@ -413,3 +413,7 @@ The actual local capture previews an approved prior grant. A version-only refres
 ### Session 190 — P3.4: ordinary Sequence resets after an explicit or missed session close
 
 Two local condition-only runs start with a partial Sequence and qualified prerequisite latch. One evaluates at the exact shortened close; one catches up on next open. Both begin the new qualifying sequence without prior partial progress; fresh A and then B are required. Earlier exact replay remains intact. [Session 190](../../.ai-context/phases/phase-03/2026-12-18-190.md).
+
+### Session 191 — P3.4: audit-only prior-cycle input at the next open
+
+An otherwise fresh prior-cycle original first available at the new regular open remains recorded for audit without qualifying the current latch. An eligible original with the same value at the same cut qualifies; exact late history remains unchanged. [Session 191](../../.ai-context/phases/phase-03/2026-12-18-191.md).
