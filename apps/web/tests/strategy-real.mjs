@@ -40,6 +40,7 @@ const {
   manualEvaluationReplyAcceptance,
   groupQuantitativeAcceptance,
   runSessionExpiryAcceptance,
+  runReconnectAcceptance,
   intradayRevisionAcceptance,
 } = JSON.parse(readFileSync(0, "utf8"));
 if (!/^https:\/\/127\.0\.0\.1:\d+$/.test(origin))
@@ -59,6 +60,7 @@ function previewStage(label) {
     console.error("manual-evaluation-reply: " + label);
   if (groupQuantitativeAcceptance)
     console.error("group-quantitative: " + label);
+  if (runReconnectAcceptance) console.error("run-reconnect: " + label);
   if (runSessionExpiryAcceptance) console.error("run-session-expiry: " + label);
   if (workflowImportAcceptance) console.error("workflow-import: " + label);
   if (workflowCycleRepairAcceptance)
@@ -395,8 +397,9 @@ try {
       );
       console.log(JSON.stringify({ full, restricted }));
     }
-  } else if (runSessionExpiryAcceptance) {
-    const { saved, runId, proof, fresh } = runSessionExpiryAcceptance;
+  } else if (runSessionExpiryAcceptance || runReconnectAcceptance) {
+    const { saved, runId, proof, fresh, second } =
+      runSessionExpiryAcceptance ?? runReconnectAcceptance;
     const base =
       origin + "/api/v1/strategy/dry-runs/" + encodeURIComponent(runId);
     const streamUrl = base + "/stream";
@@ -506,140 +509,249 @@ try {
       );
       return { live, accepted, frames, ended, streams, requests, writes };
     }
+    // Install the observer before the real first stream can finish.
+    const healthyFallback = runReconnectAcceptance
+      ? page.waitForResponse(restUrl)
+      : null;
     const initial = await openMonitor(context, page);
-    const boot = initial.accepted.payload.as_of;
-    const originalStream = initial.accepted.requestId;
-    await expect
-      .poll(async () => {
-        const shown = await initial.live
-          .getByText(/SSE 연결 · 서버 확인/)
-          .textContent();
-        return initial.frames.some(
-          (f) =>
-            f.requestId === originalStream &&
-            f.eventName === "heartbeat" &&
-            f.payload.mode === "DRY_RUN" &&
-            f.payload.sequence === 0 &&
-            !Object.hasOwn(f.payload, "data") &&
-            Date.parse(f.payload.as_of) > Date.parse(boot) &&
-            shown?.includes(f.payload.as_of),
-        );
-      })
-      .toBe(true);
-    await expect(initial.live.locator("time")).toHaveAttribute(
-      "datetime",
-      boot,
-    );
-    expect(initial.requests).toEqual([detailUrl, streamUrl]);
-    previewStage("owner snapshot and later no-payload heartbeat visible");
-    const fallback = page.waitForResponse(restUrl);
-    console.error("AUTOAXE_S169_INITIAL_VIEW_VERIFIED");
-
-    const denied = await fallback;
-    previewStage("native run REST fallback status " + denied.status());
-    expect(denied.status()).toBe(401);
-    expect(denied.headers()["cache-control"]).toBe("no-store");
-    previewStage("native exact denied fallback status and no-store confirmed");
-    await expect
-      .poll(() =>
-        initial.frames.some(
-          (f) => f.requestId === originalStream && f.eventName === "resync",
-        ),
-      )
-      .toBe(true);
-    const terminal = initial.frames.filter(
-      (f) => f.requestId === originalStream && f.eventName === "resync",
-    );
-    expect(terminal.map((f) => f.payload)).toEqual([
-      { reason: "authority_unavailable" },
-    ]);
-    expect(initial.frames.at(-1)).toEqual(terminal[0]);
-    previewStage("exact terminal resync verified, checking native closure");
-    await expect.poll(() => initial.ended.has(originalStream)).toBe(true);
-    previewStage(
-      "native old stream terminal kind " + initial.ended.get(originalStream),
-    );
-    await expect(
-      initial.live.getByText("연결 끊김 · 서버 확인 —", { exact: true }),
-    ).toBeVisible();
-    await expect(
-      initial.live.getByText(
-        /서버 평가 순번|상태 스냅샷 수신 기준|평가 시각|switch · switch/,
-      ),
-    ).toHaveCount(0);
-    await expect(
-      initial.live.getByText(new RegExp(saved.approval_hash)),
-    ).toHaveCount(0);
-    await expect(
-      initial.live.locator(
-        "time, .strategy-metrics, [aria-label='연결 조건식 요약']",
-      ),
-    ).toHaveCount(0);
-    previewStage(
-      "real terminal resync closed the old stream and fallback denied",
-    );
-
-    previewStage(
-      "old monitor proof cleared; opening independent owner context",
-    );
-    const independent = await browser.newContext();
-    await independent.addCookies([
-      {
-        name: "__Host-autoaxe-sid",
-        value: fresh.sid,
-        url: origin,
-        secure: true,
-        httpOnly: true,
-      },
-      {
-        name: "__Host-autoaxe-csrf",
-        value: fresh.csrf,
-        url: origin,
-        secure: true,
-      },
-    ]);
-    const freshPage = await independent.newPage();
-    await freshPage.route("**/*", (route) =>
-      route
-        .request()
-        .url()
-        .startsWith(origin + "/")
-        ? route.continue()
-        : route.abort(),
-    );
-    try {
-      const reopened = await openMonitor(independent, freshPage);
-      previewStage(
-        "fresh owner received exact immutable Run snapshot at connection sequence zero",
+    if (runReconnectAcceptance) {
+      const first = initial.accepted;
+      const fallback = await healthyFallback;
+      expect(fallback.status()).toBe(200);
+      expect(fallback.headers()["cache-control"]).toBe("no-store");
+      // Read the same successful REST response the page consumes; no replay/fetch().
+      const { as_of: fallbackAt, ...rest } = await fallback.json();
+      expect(rest).toEqual(first.payload.data);
+      expect(Date.parse(fallbackAt)).toBeGreaterThan(
+        Date.parse(first.payload.as_of),
       );
-      expect(Date.parse(reopened.accepted.payload.as_of)).toBeGreaterThan(
-        Date.parse(boot),
-      );
-      expect(reopened.requests).toEqual([detailUrl, streamUrl]);
-      expect(reopened.streams.size).toBe(1);
-      expect(reopened.writes).toEqual([]);
       await expect(
-        initial.live.getByText("연결 끊김 · 서버 확인 —", { exact: true }),
+        initial.live.getByText(
+          "REST 조회 (SSE 미연결) · 서버 확인 " + fallbackAt,
+          { exact: true },
+        ),
       ).toBeVisible();
-      expect(initial.requests).toEqual([detailUrl, streamUrl, restUrl]);
-      expect(initial.streams.size).toBe(1);
+      await expect(initial.live.locator("time")).toHaveAttribute(
+        "datetime",
+        fallbackAt,
+      );
+      await expect(
+        initial.live.getByText(/서버 평가 순번 1 · v1/),
+      ).toBeVisible();
+      await expect.poll(() => initial.ended.has(first.requestId)).toBe(true);
+      expect(
+        initial.frames
+          .filter((f) => f.requestId === first.requestId)
+          .map((f) => f.eventName),
+      ).toEqual(["workflow.snapshot", "heartbeat", "heartbeat"]);
+      for (const heartbeat of initial.frames.filter(
+        (f) => f.requestId === first.requestId && f.eventName === "heartbeat",
+      )) {
+        expect(heartbeat.payload.sequence).toBe(0);
+        expect(Object.hasOwn(heartbeat.payload, "data")).toBe(false);
+      }
+      previewStage(
+        "genuine first stream ended; unchanged owner received REST evaluation one",
+      );
+      const replacement = () =>
+        initial.frames.find(
+          (f) =>
+            f.requestId !== first.requestId &&
+            f.eventName === "workflow.snapshot",
+        );
+      await expect.poll(() => Boolean(replacement())).toBe(true);
+      const reopened = replacement();
+      expect(
+        initial.frames.find((f) => f.requestId === reopened.requestId),
+      ).toEqual(reopened);
+      expect(reopened.payload).toMatchObject({
+        schema_version: 1,
+        mode: "DRY_RUN",
+        sequence: 0,
+        data: {
+          run_id: runId,
+          workflow_id: saved.data.workflow_id,
+          workflow_version: 1,
+          approval_hash: saved.approval_hash,
+          evaluation_seq: 2,
+          evaluation_at: second.state.evaluation_at,
+          stopped: false,
+          committed_enrolled: false,
+        },
+      });
+      for (const n of ["one", "two", "switch"]) {
+        expect(
+          reopened.payload.data.nodes.find((row) => row.node_id === n).result,
+        ).toEqual(second.nodes[n]);
+      }
+      expect(Date.parse(reopened.payload.as_of)).toBeGreaterThan(
+        Date.parse(fallbackAt),
+      );
+      await expect(
+        initial.live.getByText(/SSE 연결 · 서버 확인/),
+      ).toBeVisible();
+      await expect(
+        initial.live.getByText(/서버 평가 순번 2 · v1/),
+      ).toBeVisible();
+      await expect(initial.live.locator("time")).toHaveAttribute(
+        "datetime",
+        reopened.payload.as_of,
+      );
+      expect(initial.frames.some((f) => f.eventName === "resync")).toBe(false);
+      expect(initial.requests).toEqual([
+        detailUrl,
+        streamUrl,
+        restUrl,
+        streamUrl,
+      ]);
+      expect(initial.streams.size).toBe(2);
       expect(initial.writes).toEqual([]);
+      previewStage(
+        "new targeted connection seq zero displayed real evaluation two",
+      );
       console.log(
         JSON.stringify({
           result:
-            "Exact run monitor expired and fresh owner reopened the immutable run",
-          oldConnection: initial.ended.get(originalStream),
+            "Same-session run reconnected to a new authoritative snapshot",
         }),
       );
-    } catch (error) {
-      previewStage(
-        "fresh-owner assertion or operation failed before cleanup: " +
-          (error instanceof Error ? error.name : "unknown"),
+    } else {
+      const boot = initial.accepted.payload.as_of;
+      const originalStream = initial.accepted.requestId;
+      await expect
+        .poll(async () => {
+          const shown = await initial.live
+            .getByText(/SSE 연결 · 서버 확인/)
+            .textContent();
+          return initial.frames.some(
+            (f) =>
+              f.requestId === originalStream &&
+              f.eventName === "heartbeat" &&
+              f.payload.mode === "DRY_RUN" &&
+              f.payload.sequence === 0 &&
+              !Object.hasOwn(f.payload, "data") &&
+              Date.parse(f.payload.as_of) > Date.parse(boot) &&
+              shown?.includes(f.payload.as_of),
+          );
+        })
+        .toBe(true);
+      await expect(initial.live.locator("time")).toHaveAttribute(
+        "datetime",
+        boot,
       );
-      throw error;
-    } finally {
-      previewStage("closing independent native context");
-      await independent.close();
+      expect(initial.requests).toEqual([detailUrl, streamUrl]);
+      previewStage("owner snapshot and later no-payload heartbeat visible");
+      const fallback = page.waitForResponse(restUrl);
+      console.error("AUTOAXE_S169_INITIAL_VIEW_VERIFIED");
+
+      const denied = await fallback;
+      previewStage("native run REST fallback status " + denied.status());
+      expect(denied.status()).toBe(401);
+      expect(denied.headers()["cache-control"]).toBe("no-store");
+      previewStage(
+        "native exact denied fallback status and no-store confirmed",
+      );
+      await expect
+        .poll(() =>
+          initial.frames.some(
+            (f) => f.requestId === originalStream && f.eventName === "resync",
+          ),
+        )
+        .toBe(true);
+      const terminal = initial.frames.filter(
+        (f) => f.requestId === originalStream && f.eventName === "resync",
+      );
+      expect(terminal.map((f) => f.payload)).toEqual([
+        { reason: "authority_unavailable" },
+      ]);
+      expect(initial.frames.at(-1)).toEqual(terminal[0]);
+      previewStage("exact terminal resync verified, checking native closure");
+      await expect.poll(() => initial.ended.has(originalStream)).toBe(true);
+      previewStage(
+        "native old stream terminal kind " + initial.ended.get(originalStream),
+      );
+      await expect(
+        initial.live.getByText("연결 끊김 · 서버 확인 —", { exact: true }),
+      ).toBeVisible();
+      await expect(
+        initial.live.getByText(
+          /서버 평가 순번|상태 스냅샷 수신 기준|평가 시각|switch · switch/,
+        ),
+      ).toHaveCount(0);
+      await expect(
+        initial.live.getByText(new RegExp(saved.approval_hash)),
+      ).toHaveCount(0);
+      await expect(
+        initial.live.locator(
+          "time, .strategy-metrics, [aria-label='연결 조건식 요약']",
+        ),
+      ).toHaveCount(0);
+      previewStage(
+        "real terminal resync closed the old stream and fallback denied",
+      );
+
+      previewStage(
+        "old monitor proof cleared; opening independent owner context",
+      );
+      const independent = await browser.newContext();
+      await independent.addCookies([
+        {
+          name: "__Host-autoaxe-sid",
+          value: fresh.sid,
+          url: origin,
+          secure: true,
+          httpOnly: true,
+        },
+        {
+          name: "__Host-autoaxe-csrf",
+          value: fresh.csrf,
+          url: origin,
+          secure: true,
+        },
+      ]);
+      const freshPage = await independent.newPage();
+      await freshPage.route("**/*", (route) =>
+        route
+          .request()
+          .url()
+          .startsWith(origin + "/")
+          ? route.continue()
+          : route.abort(),
+      );
+      try {
+        const reopened = await openMonitor(independent, freshPage);
+        previewStage(
+          "fresh owner received exact immutable Run snapshot at connection sequence zero",
+        );
+        expect(Date.parse(reopened.accepted.payload.as_of)).toBeGreaterThan(
+          Date.parse(boot),
+        );
+        expect(reopened.requests).toEqual([detailUrl, streamUrl]);
+        expect(reopened.streams.size).toBe(1);
+        expect(reopened.writes).toEqual([]);
+        await expect(
+          initial.live.getByText("연결 끊김 · 서버 확인 —", { exact: true }),
+        ).toBeVisible();
+        expect(initial.requests).toEqual([detailUrl, streamUrl, restUrl]);
+        expect(initial.streams.size).toBe(1);
+        expect(initial.writes).toEqual([]);
+        console.log(
+          JSON.stringify({
+            result:
+              "Exact run monitor expired and fresh owner reopened the immutable run",
+            oldConnection: initial.ended.get(originalStream),
+          }),
+        );
+      } catch (error) {
+        previewStage(
+          "fresh-owner assertion or operation failed before cleanup: " +
+            (error instanceof Error ? error.name : "unknown"),
+        );
+        throw error;
+      } finally {
+        previewStage("closing independent native context");
+        await independent.close();
+      }
     }
   } else if (groupQuantitativeAcceptance) {
     const { record, body, policyChecksum } = groupQuantitativeAcceptance;
@@ -5684,6 +5796,7 @@ try {
 } catch (error) {
   if (
     runSessionExpiryAcceptance ||
+    runReconnectAcceptance ||
     workflowImportAcceptance ||
     workflowCycleRepairAcceptance ||
     workflowDraftConflictAcceptance ||
@@ -5698,6 +5811,7 @@ try {
 } finally {
   if (
     runSessionExpiryAcceptance ||
+    runReconnectAcceptance ||
     workflowImportAcceptance ||
     workflowCycleRepairAcceptance ||
     workflowDraftConflictAcceptance ||

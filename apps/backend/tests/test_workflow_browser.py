@@ -1,5 +1,6 @@
 """Opt-in browser -> actual HTTPS BFF -> disposable PostgreSQL acceptance."""
 
+import asyncio
 import base64
 import hashlib
 import json
@@ -11,7 +12,7 @@ import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import aclosing, contextmanager
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from ipaddress import ip_address
@@ -40,6 +41,7 @@ from test_workflow_switch import definition as switch_definition
 from test_workflow_switch import inputs as switch_inputs
 from testcontainers.postgres import PostgresContainer
 
+from autoaxe.adapters import workflow_stream
 from autoaxe.domain.canonical import canonical_sha256
 from autoaxe.domain.equity_price import SOURCE
 from autoaxe.domain.market import Candidate
@@ -277,6 +279,7 @@ def child_browser_progress(enabled):
                     "committed-intraday-revision: ",
                     "committed-intraday-permission: ",
                     "run-session-expiry: ",
+                    "run-reconnect: ",
                     "workflow-import: ",
                     "workflow-cycle-repair: ",
                     "workflow-draft-conflict: ",
@@ -369,6 +372,44 @@ def run_session_expiry_browser(web, tmp_path, app, payload):
     return json.loads(child.stdout)
 
 
+def cut_first_run_stream(monkeypatch, run_id, sid, seed_next):
+    """End just the first targeted real response, leaving reads and payloads untouched."""
+    open_stream = workflow_stream.open_stream
+    events = []
+
+    async def controlled(request, read):
+        if request.url.path != f"/api/v1/strategy/dry-runs/{run_id}/stream":
+            return await open_stream(request, read)
+        if not secrets.compare_digest(request.cookies.get(SESSION_COOKIE, ""), sid):
+            raise AssertionError("target run session changed")
+        events.append("open")
+        attempt = events.count("open")
+        if attempt == 2:
+            # Only after the real REST fallback, before the new genuine initial PG read.
+            await asyncio.to_thread(seed_next)
+            events.append("evaluation_2_committed")
+        response = await open_stream(request, read)
+        if attempt == 1:
+            frames = response.body_iterator
+
+            async def end_after_heartbeats():
+                count = 0
+                async with aclosing(frames):
+                    async for event in frames:
+                        yield event
+                        if event.splitlines()[0] == "event: heartbeat":
+                            count += 1
+                            if count == 2:
+                                events.append("eof")
+                                return
+
+            response.body_iterator = end_after_heartbeats()
+        return response
+
+    monkeypatch.setattr(workflow_stream, "open_stream", controlled)
+    return events
+
+
 def run_local_workflow_browser(
     monkeypatch,
     tmp_path,
@@ -391,8 +432,9 @@ def run_local_workflow_browser(
     retained_latch=False,
     active_overview=False,
     session_expiry=False,
+    run_reconnect=False,
 ):
-    assert not session_expiry or branch_edges
+    assert not (session_expiry or run_reconnect) or branch_edges
     root = Path(__file__).resolve().parents[3]
     web = root / "apps/web"
     monkeypatch.setenv("AUTOAXE_DISPOSABLE_DB", "true")
@@ -648,6 +690,7 @@ def run_local_workflow_browser(
                 return store.check_import(c, OWNER, id_)
 
         branch_proof = None
+        next_proof = None
         nested_branch_proof = None
         latch_proof = None
         if run_id:
@@ -710,6 +753,24 @@ def run_local_workflow_browser(
                     )
                     assert not accepted.new_intents and not accepted.refresh_requests
                     branch_proof = accepted.model_dump(mode="json")
+                    if run_reconnect:
+                        next_input = switch_inputs(1, Truth.TRUE, Truth.FALSE)
+                        next_eval = evaluate(graph, accepted.state, next_input)
+                        assert next_eval.state.evaluation_seq == 2 and not next_eval.state.stopped
+                        assert next_eval.nodes["switch"].selected_port == "case_1"
+                        assert not next_eval.new_intents and not next_eval.refresh_requests
+                        next_proof = next_eval.model_dump(mode="json")
+
+                        def seed_next():
+                            with psycopg.connect(dsn("autoaxe_dry_run")) as writer:
+                                assert (
+                                    store.commit_evaluation(
+                                        writer, OWNER, run_id, digest, next_input
+                                    )
+                                    == next_eval
+                                )
+
+                        reconnect_events = cut_first_run_stream(monkeypatch, run_id, sid, seed_next)
             if nested_branch:
                 with psycopg.connect(app) as conn:
                     assert store.check_import(conn, OWNER, run_id) == digest
@@ -820,7 +881,7 @@ def run_local_workflow_browser(
             }
             if active_overview:
                 tables["autoaxe_dry_run"] += ("workflow.worker_pool",)
-            if nested_branch:
+            if nested_branch or run_reconnect:
                 tables["autoaxe_dry_run"] += ("workflow.observation_refs",)
             # A signed GET can refresh its session timestamps. The protected
             # grant and every inspected application record must remain unchanged.
@@ -859,7 +920,9 @@ def run_local_workflow_browser(
             assert len(before) == 29 and len(before["workflow.observation_refs"]) == 1
         assert not before["workflow.intents"] and not before["ops.jobs"]
         acceptance = (
-            "activeOverviewAcceptance"
+            "runReconnectAcceptance"
+            if run_reconnect
+            else "activeOverviewAcceptance"
             if active_overview
             else "retainedLatchAcceptance"
             if retained_latch
@@ -994,7 +1057,7 @@ def run_local_workflow_browser(
                                     "data": graph.model_dump(mode="json"),
                                     "approval_hash": graph.approval_hash(),
                                 }
-                                if workflow_import or workflow_cycle_repair
+                                if workflow_import or workflow_cycle_repair or run_reconnect
                                 else graph.model_dump(mode="json")
                             ),
                             "pair": [
@@ -1006,6 +1069,11 @@ def run_local_workflow_browser(
                             ],
                             "runId": run_id,
                             "branchProof": branch_proof,
+                            **(
+                                {"proof": branch_proof, "second": next_proof}
+                                if run_reconnect
+                                else {}
+                            ),
                             **({"proof": nested_branch_proof} if nested_branch else {}),
                             "latchProof": latch_proof,
                             "overviewStatuses": overview_statuses,
@@ -1075,7 +1143,41 @@ def run_local_workflow_browser(
                     limited=limited,
                 )
         after = state()
-        if registered_draft_conflict or registered_draft_stale_close:
+        if run_reconnect:
+            assert reconnect_events == ["open", "eof", "open", "evaluation_2_committed"]
+            assert next_proof is not None and len(before) == 29
+            ((prior_run,),) = before["workflow.runs"]
+            assert after["workflow.runs"] == [
+                ({**prior_run, "evaluation_seq": 2, "state": next_proof["state"]},)
+            ]
+            old = before["workflow.evaluations"]
+            new = [row for row in after["workflow.evaluations"] if row not in old]
+            assert len(old) == len(new) == 1 and len(after["workflow.evaluations"]) == 2
+            assert old[0] in after["workflow.evaluations"]
+            evaluation = new[0][0]
+            raw = next_input.model_dump(mode="json")
+            assert (evaluation["run_id"], evaluation["evaluation_seq"]) == (run_id, 2)
+            assert evaluation["event_id"] == next_input.event_id
+            assert evaluation["input_hash"] == canonical_sha256(raw)
+            assert evaluation["input"] == raw and evaluation["result"] == next_proof
+            refs = "workflow.observation_refs"
+            delta = [
+                (
+                    {
+                        "run_id": run_id,
+                        "observation_id": item.observation_id,
+                        "content_hash": canonical_sha256(item.model_dump(mode="json")),
+                    },
+                )
+                for item in next_input.observations
+            ]
+            assert len(before[refs]) == len(delta) == 3
+            assert sorted(before[refs] + delta, key=lambda row: row[0]["observation_id"]) == sorted(
+                after[refs], key=lambda row: row[0]["observation_id"]
+            )
+            for table in before.keys() - {"workflow.runs", "workflow.evaluations", refs}:
+                assert before[table] == after[table], table
+        elif registered_draft_conflict or registered_draft_stale_close:
             assert_draft_conflict_ledger(
                 app,
                 draft,
@@ -1127,6 +1229,17 @@ def test_real_run_live_view_purges_expired_owner_over_https(monkeypatch, tmp_pat
     )
     assert data["result"] == "Exact run monitor expired and fresh owner reopened the immutable run"
     assert data["oldConnection"] in {"finished", "canceled"}
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(
+    os.getenv("AUTOAXE_PHASE3_BROWSER") != "1", reason="explicit local browser opt-in"
+)
+def test_real_healthy_run_reconnect_opens_fresh_snapshot_over_https(monkeypatch, tmp_path):
+    data, _, _, _ = run_local_workflow_browser(
+        monkeypatch, tmp_path, branch_edges=True, run_reconnect=True
+    )
+    assert data == {"result": "Same-session run reconnected to a new authoritative snapshot"}
 
 
 def nested_branch_definitions():

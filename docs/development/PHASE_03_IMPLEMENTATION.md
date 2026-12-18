@@ -373,3 +373,7 @@ Actual ordinary worker commits the head before a fixture-owned abrupt exit. An i
 ### Session 180 — P3.6-B: cold recovery preserves completed G1 while committing staged G2 once
 
 An actual ordinary disposable worker evaluated staged G2 while its transaction was open, then self-exited before COMMIT. Independent PG observed the retained G2 input and completed G1, but not tentative G2 output. A clean worker took the same event after real lease expiry, rejected the previous token while the new lease was active, and committed the same result and a single distinct nonexternal DRY_RUN intent. [Session 180](../../.ai-context/phases/phase-03/2026-12-18-180.md).
+
+### Session 181 — P3.7/P3.8: reconnect a healthy targeted Workflow monitor in the same page
+
+The first real signed selected-run SSE stream ended cleanly after normal heartbeat traffic. The same page restored from actual REST and automatically subscribed again. Initial sequence zero on the new stream showed a newer durable evaluation after one explicit test-only fixture append. No browser writes or product changes. [Session 181](../../.ai-context/phases/phase-03/2026-12-18-181.md).

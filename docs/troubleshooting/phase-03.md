@@ -931,3 +931,8 @@
 
 - Read the exact G2 Inbox receipt and its immutable staged snapshot after a pre-COMMIT worker exit. Pending G2 can survive without the provisional result or intent. Verify natural lease expiry and the active replacement fence, not an ad hoc retry or new generation.
 - Compare the original G1 receipt/result/snapshot/intent and exact G2 event/result after replacement. Confirm only the synthetic nonexternal DRY_RUN intent was recorded once. This is not evidence of broker or post-COMMIT network response handling. [Session 180](../../.ai-context/phases/phase-03/2026-12-18-180.md).
+
+## TS-03-181 — A healthy stream close can use REST before a fresh snapshot
+
+- The selected run can fall back to its authenticated no-store live view, then create a fresh SSE connection. Sequence zero belongs to the new connection; it is not proof that the Workflow evaluation reset or that old events were replayed. Check exact run, definition pin, evaluation and presented path.
+- S181 measures a controlled graceful EOF on one local native fixture stream, not production proxy or network failure, lossless replay, an auth expiry, or operational readiness. [Session 181](../../.ai-context/phases/phase-03/2026-12-18-181.md).
