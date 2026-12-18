@@ -83,6 +83,7 @@ import {
 } from "./strategy-node-drag";
 import { GroupPolicyEditor, policyIssue } from "./strategy-group-policy";
 import {
+  clonedGroupName,
   groupIssue,
   moveGroupMember,
   aggregateInput,
@@ -220,7 +221,7 @@ export function GroupsPage() {
       ...draft,
       group_id: newId("group"),
       version: 1,
-      name: draft.name + " 복제",
+      name: clonedGroupName(draft.name),
     });
     setSaved(null);
     setMemberSearch("");

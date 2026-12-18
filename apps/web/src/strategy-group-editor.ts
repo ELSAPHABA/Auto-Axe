@@ -2,6 +2,7 @@ import type { GroupRecord, StockGroup, GroupSnapshot } from "./strategy-api";
 import type { components } from "../../../packages/contracts/generated/api";
 
 type GroupInput = components["schemas"]["GroupInput"];
+const groupNameLimit = 128;
 const object = (v: unknown): v is Record<string, unknown> =>
   v !== null && typeof v === "object" && !Array.isArray(v);
 const id = (v: unknown): v is string =>
@@ -23,6 +24,15 @@ function boundedWeight(v: unknown): v is string {
   const [whole = "0", fraction = ""] = n.split(".");
   return whole.length < 13 || (whole === "1000000000000" && !fraction);
 }
+export function clonedGroupName(name: string): string {
+  const suffix = " 복제";
+  const prefixLimit = groupNameLimit - [...suffix].length;
+  const prefix =
+    [...name].length > prefixLimit
+      ? [...name.trim()].slice(0, prefixLimit).join("").trimEnd()
+      : name;
+  return prefix + suffix;
+}
 export function groupIssue(v: unknown): string | null {
   if (
     !object(v) ||
@@ -36,7 +46,7 @@ export function groupIssue(v: unknown): string | null {
   if (
     typeof v.name !== "string" ||
     !v.name.trim() ||
-    [...v.name.trim()].length > 128 ||
+    [...v.name.trim()].length > groupNameLimit ||
     typeof v.description !== "string" ||
     [...v.description].length > 2000
   )

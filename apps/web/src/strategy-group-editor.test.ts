@@ -1,6 +1,7 @@
 import { expect, test } from "vitest";
 import type { GroupRecord, StockGroup, GroupSnapshot } from "./strategy-api";
 import {
+  clonedGroupName,
   groupIssue,
   moveGroupMember,
   aggregateInput,
@@ -60,6 +61,25 @@ test("group contract catches invalid/duplicate members, tags and exact weight bo
   ).toBeTruthy();
   expect(groupIssue({ ...group, weighting_method: "equal" })).toBeTruthy();
   expect(groupIssue({ ...group, weighting_method: "market_cap" })).toBeTruthy();
+});
+test("a cloned Group name reserves its suffix without splitting a Unicode code point", () => {
+  const prefix = "가".repeat(124) + "🧪";
+  const original = prefix + "한끝값";
+  expect(groupIssue({ ...group, name: original })).toBeNull();
+  expect(groupIssue({ ...group, name: original + "나" })).toBe(
+    "이름 및 설명 길이를 확인하세요.",
+  );
+  expect(clonedGroupName("짧은 그룹")).toBe("짧은 그룹 복제");
+  const padded = " ".repeat(125) + "그룹";
+  expect(groupIssue({ ...group, name: padded })).toBeNull();
+  expect(clonedGroupName(padded)).toBe("그룹 복제");
+  const cloned = clonedGroupName(original);
+  expect(cloned).toBe(prefix + " 복제");
+  expect([...cloned]).toHaveLength(128);
+  expect(groupIssue({ ...group, name: cloned })).toBeNull();
+  expect(clonedGroupName("가".repeat(124) + " 한끝값")).toBe(
+    "가".repeat(124) + " 복제",
+  );
 });
 test("reordering preserves immutable member objects and source group", () => {
   const reordered = moveGroupMember(group, 1, -1);
