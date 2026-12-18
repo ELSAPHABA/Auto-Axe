@@ -25,6 +25,7 @@ const {
   validationAcceptance,
   workflowImportAcceptance,
   typedWorkflowRoundtripAcceptance,
+  manualSaveReplyAcceptance,
   workflowCycleRepairAcceptance,
   workflowDraftConflictAcceptance,
   comparisonAcceptance,
@@ -78,6 +79,7 @@ function previewStage(label) {
   if (workflowImportAcceptance) console.error("workflow-import: " + label);
   if (typedWorkflowRoundtripAcceptance)
     console.error("typed-workflow-roundtrip: " + label);
+  if (manualSaveReplyAcceptance) console.error("manual-save-reply: " + label);
   if (workflowCycleRepairAcceptance)
     console.error("workflow-cycle-repair: " + label);
   if (workflowDraftConflictAcceptance)
@@ -5372,6 +5374,193 @@ try {
         repaired,
       }),
     );
+  } else if (manualSaveReplyAcceptance) {
+    const { pinned, other, switchEditor } = manualSaveReplyAcceptance;
+    const base = origin + "/api/v1/strategy/workflows";
+    const aUrl = base + "/" + encodeURIComponent(pinned.data.workflow_id);
+    const bUrl = base + "/" + encodeURIComponent(other.data.workflow_id);
+    const writes = [];
+    const listReads = [];
+    const listUrl = base + "?search=&after=";
+    page.on("request", (req) => {
+      const url = req.url();
+      if (!url.startsWith(origin + "/api/")) return;
+      if (!["GET", "HEAD"].includes(req.method()))
+        writes.push([req.method(), url]);
+      else if (url === listUrl) listReads.push(url);
+    });
+    const responseTo = (url, method) =>
+      page.waitForResponse(
+        (r) => r.url() === url && r.request().method() === method,
+      );
+    const bodyOf = async (response) => {
+      expect(response.status()).toBe(200);
+      expect(response.headers()["cache-control"]).toBe("no-store");
+      return response.json();
+    };
+    const get = async (url) => {
+      // Owned signed native read; versions keep the URL distinct from the held PUT.
+      const [status, cache, record] = await page.evaluate(async (path) => {
+        const r = await window.fetch(path, {
+          credentials: "same-origin",
+          redirect: "error",
+        });
+        return [r.status, r.headers.get("cache-control"), await r.json()];
+      }, url);
+      expect(status).toBe(200);
+      expect(cache).toBe("no-store");
+      return record;
+    };
+
+    await page.goto(origin + "/workflows");
+    const item = (graph) =>
+      page.getByRole("button", {
+        name: graph.name + " v" + graph.workflow_version,
+        exact: true,
+      });
+    const button = (name) => page.getByRole("button", { name, exact: true });
+    const name = page.getByLabel("Workflow 이름", { exact: true });
+    const search = button("검색");
+    const undo = button("실행 취소");
+    const redo = button("다시 실행");
+    const pin = (record) =>
+      page.getByText(
+        "고정 버전 v" +
+          record.data.workflow_version +
+          " · " +
+          record.approval_hash,
+        { exact: true },
+      );
+    const exportGraph = async () => {
+      await button("JSON 내보내기").click();
+      return JSON.parse(
+        await page.getByLabel("Workflow JSON 가져오기 / 내보내기").inputValue(),
+      );
+    };
+    await item(pinned.data).click();
+    await expect(pin(pinned)).toBeVisible();
+    await name.fill("S211 canonical A saved");
+    await page.getByLabel("리셋 거래일 수", { exact: true }).fill("3");
+    const expected = {
+      ...pinned.data,
+      name: "S211 canonical A saved",
+      workflow_version: 2,
+      reset_policy: { ...pinned.data.reset_policy, business_days: 3 },
+    };
+    expect(await exportGraph()).toEqual({ ...expected, workflow_version: 1 });
+
+    const cdp = await context.newCDPSession(page);
+    let paused;
+    const held = new Promise((resolve) =>
+      cdp.once("Fetch.requestPaused", (message) => {
+        paused = message;
+        resolve(message);
+      }),
+    );
+    await cdp.send("Fetch.enable", {
+      patterns: [{ urlPattern: aUrl, requestStage: "Response" }],
+    });
+    const delivered = responseTo(aUrl, "PUT");
+    const refreshed = responseTo(listUrl, "GET");
+    let saved;
+    let dirty = null;
+    try {
+      const [, originalPause] = await Promise.all([
+        button("버전 저장").click(),
+        held,
+      ]);
+      expect(originalPause.request.url).toBe(aUrl);
+      expect(originalPause.request.method).toBe("PUT");
+      expect(originalPause.responseStatusCode).toBe(200);
+      const [current, originalB] = await Promise.all([
+        get(aUrl + "?version=2"),
+        get(bUrl + "?version=1"),
+      ]);
+      expect(current.data).toEqual(expected);
+      expect(current.approval_hash).toMatch(/^[a-f0-9]{64}$/);
+      expect(current.approval_hash).not.toBe(pinned.approval_hash);
+      expect(originalB).toEqual(other);
+      saved = current;
+      await expect(pin(pinned)).toBeVisible();
+      await expect(pin(current)).toHaveCount(0);
+      await expect(search).toBeDisabled();
+      previewStage(
+        "actual App canonical A v2 committed before original response delivery",
+      );
+
+      if (switchEditor) {
+        await item(other.data).click();
+        await expect(pin(other)).toBeVisible();
+        await name.fill("S211 unsaved B edit");
+        await page
+          .getByLabel("노드 종류", { exact: true })
+          .selectOption("indicator");
+        await button("노드 추가").click();
+        dirty = await exportGraph();
+        expect(dirty.name).toBe("S211 unsaved B edit");
+        expect(dirty.workflow_id).toBe(other.data.workflow_id);
+        expect(dirty.nodes).toHaveLength(other.data.nodes.length + 1);
+        await expect(search).toBeDisabled();
+      }
+    } finally {
+      if (paused)
+        await cdp.send("Fetch.continueRequest", {
+          requestId: paused.requestId,
+        });
+      await cdp.send("Fetch.disable");
+      await cdp.detach();
+    }
+
+    const original = await delivered;
+    expect(original.request().postDataJSON()).toEqual({
+      expected_version: 1,
+      definition: expected,
+    });
+    expect(await original.finished()).toBeNull();
+    expect(await bodyOf(original)).toEqual(saved);
+    const listing = await bodyOf(await refreshed);
+    expect(listing.data).toHaveLength(2);
+    expect(listing.data).toEqual(expect.arrayContaining([saved, other]));
+    await expect(item(saved.data)).toBeVisible();
+    await expect(search).toBeEnabled();
+
+    let projection;
+    if (switchEditor) {
+      projection = {
+        graph: await exportGraph(),
+        pinKept: (await pin(other).count()) === 1,
+        undoAvailable: await undo.isEnabled(),
+        steps: null,
+      };
+      if (projection.pinKept && projection.undoAvailable) {
+        await undo.click();
+        const undone = await exportGraph();
+        await expect(redo).toBeEnabled();
+        await redo.click();
+        projection.steps = [undone, await exportGraph()];
+      }
+      previewStage("collected exact B projection before explicit A v2 reopen");
+      await item(saved.data).click();
+      await expect(pin(saved)).toBeVisible();
+      await expect(name).toHaveValue(saved.data.name);
+      expect(await exportGraph()).toEqual(saved.data);
+    } else {
+      projection = {
+        graph: await exportGraph(),
+        pinAccepted: (await pin(saved).count()) === 1,
+        undoCleared: await undo.isDisabled(),
+        redoCleared: await redo.isDisabled(),
+      };
+    }
+    const [oldA, currentB] = await Promise.all([
+      get(aUrl + "?version=1"),
+      get(bUrl + "?version=1"),
+    ]);
+    expect(oldA).toEqual(pinned);
+    expect(currentB).toEqual(other);
+    expect(writes).toEqual([["PUT", aUrl]]);
+    expect(listReads).toEqual([listUrl]);
+    console.log(JSON.stringify({ saved, dirty, projection }));
   } else if (typedWorkflowRoundtripAcceptance) {
     const { child, latestChild, oldParent, source } =
       typedWorkflowRoundtripAcceptance;

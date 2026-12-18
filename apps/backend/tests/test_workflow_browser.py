@@ -293,6 +293,7 @@ def child_browser_progress(enabled, *, fixture_events=None):
                     "run-reconnect: ",
                     "workflow-import: ",
                     "typed-workflow-roundtrip: ",
+                    "manual-save-reply: ",
                     "workflow-cycle-repair: ",
                     "workflow-draft-conflict: ",
                 )
@@ -2215,6 +2216,114 @@ def assert_typed_roundtrip_ledger(app_dsn, dry_dsn, graphs, before, data, observ
     ]
 
 
+def manual_save_graphs():
+    graphs = []
+    for key, threshold in (("a", "10"), ("b", "25")):
+        data = child_graph().model_dump(mode="json")
+        data.update(workflow_id=f"s211-save-{key}", name=f"S211 canonical {key.upper()}")
+        data["nodes"][0]["config"]["threshold"] = threshold
+        graphs.append(Graph.model_validate(data))
+    return tuple(graphs)
+
+
+def probe_manual_save_reply(app, app_dsn, dry_dsn, observed):
+    """Sample the actual PUT before any write and after commit, without altering the response."""
+
+    async def wrapped(scope, receive, send):
+        async def capture(message):
+            if message["type"] == "http.response.start" and message["status"] == 200:
+                observed.append(("saved", typed_roundtrip_rows(app_dsn, dry_dsn)))
+            await send(message)
+
+        if (
+            scope["type"] == "http"
+            and scope["method"] == "PUT"
+            and scope["path"] == "/api/v1/strategy/workflows/s211-save-a"
+        ):
+            observed.append(("save-entry", typed_roundtrip_rows(app_dsn, dry_dsn)))
+            await app(scope, receive, capture)
+        else:
+            await app(scope, receive, send)
+
+    return wrapped
+
+
+def assert_manual_save_reply_ledger(app_dsn, dry_dsn, graphs, before, data, observed, *, switch):
+    a, b = graphs
+    revised = Graph.model_validate(
+        {
+            **a.model_dump(mode="json"),
+            "name": "S211 canonical A saved",
+            "workflow_version": 2,
+            "reset_policy": {**a.reset_policy.model_dump(mode="json"), "business_days": 3},
+        }
+    )
+    expected = {"data": revised.model_dump(mode="json"), "approval_hash": revised.approval_hash()}
+    assert data["saved"] == expected
+    assert revised.approval_hash() != a.approval_hash()
+    after = typed_roundtrip_rows(app_dsn, dry_dsn)
+    assert observed == [("save-entry", before), ("saved", after)]
+    old_app, old_mode = before
+    app, mode = after
+    assert mode == old_mode and not any(mode.values())
+    changed = {"workflows", "workflow_versions"}
+    assert all(app[k] == old_app[k] for k in app.keys() - changed)
+    assert not any(app[k] for k in app.keys() - changed)
+    original_registry = {r["workflow_id"]: r for r in old_app["workflows"]}
+    assert {
+        (r["workflow_id"], r["owner_ref"], r["latest_version"]) for r in original_registry.values()
+    } == {(g.workflow_id, OWNER, 1) for g in graphs}
+    assert {r["workflow_id"]: r for r in app["workflows"]} == {
+        **original_registry,
+        a.workflow_id: {**original_registry[a.workflow_id], "latest_version": 2},
+    }
+    assert {
+        (r["workflow_id"], r["version"]): (r["definition"], r["checksum"])
+        for r in old_app["workflow_versions"]
+    } == {(g.workflow_id, 1): (g.model_dump(mode="json"), g.approval_hash()) for g in graphs}
+    rows = {(r["workflow_id"], r["version"]): r for r in app["workflow_versions"]}
+    assert len(rows) == 3
+    added = rows.pop((a.workflow_id, 2))
+    assert added == {
+        "workflow_id": a.workflow_id,
+        "version": 2,
+        "definition": expected["data"],
+        "checksum": expected["approval_hash"],
+        "created_at": added["created_at"],
+    }
+    assert added["created_at"] is not None
+    assert rows == {(r["workflow_id"], r["version"]): r for r in old_app["workflow_versions"]}
+
+    if switch:
+        named = {**b.model_dump(mode="json"), "name": "S211 unsaved B edit"}
+        dirty = data["dirty"]
+        [new] = dirty["nodes"][len(named["nodes"]) :]
+        assert new["node_type"] == "indicator"
+        assert new["node_id"] not in {n["node_id"] for n in named["nodes"]}
+        assert dirty == {
+            **named,
+            "nodes": [*named["nodes"], new],
+            "presentation": {
+                **named["presentation"],
+                new["node_id"]: dirty["presentation"][new["node_id"]],
+            },
+        }
+        # Keep the target predecessor failure after exact App/Mode and owner readback.
+        assert data["projection"] == {
+            "graph": dirty,
+            "pinKept": True,
+            "undoAvailable": True,
+            "steps": [named, dirty],
+        }, "Delayed canonical Save replaced the selected editor"
+    else:
+        assert data["projection"] == {
+            "graph": expected["data"],
+            "pinAccepted": True,
+            "undoCleared": True,
+            "redoCleared": True,
+        }
+
+
 def manual_start_reply_app_rows(app_dsn):
     with psycopg.connect(app_dsn) as conn:
         return {
@@ -3757,6 +3866,8 @@ def assert_mixed_ready_child_browser(monkeypatch, web, app, dry, admin, writer, 
         "delayed-manual-stop-reply",
         "delayed-manual-start-reply",
         "typed-workflow-roundtrip",
+        "delayed-canonical-save",
+        "current-canonical-save",
         "delayed-clock-enrollment",
         "current-clock-enrollment",
         "delayed-inbox-reply",
@@ -3808,6 +3919,8 @@ def test_real_browser_https_roundtrip(monkeypatch, tmp_path, scenario):
         observed_manual_clock = []
         observed_manual_start = []
         observed_typed_roundtrip = []
+        observed_manual_save = []
+        manual_save = scenario in {"delayed-canonical-save", "current-canonical-save"}
         typed_roundtrip = scenario == "typed-workflow-roundtrip"
         manual_start = scenario == "delayed-manual-start-reply"
         manual_clock = scenario in {"delayed-clock-enrollment", "current-clock-enrollment"}
@@ -3849,6 +3962,11 @@ def test_real_browser_https_roundtrip(monkeypatch, tmp_path, scenario):
             def wrap_app(app):
                 return probe_typed_roundtrip_save(app, app_dsn, dry_dsn, observed_typed_roundtrip)
 
+        if manual_save:
+
+            def wrap_app(app):
+                return probe_manual_save_reply(app, app_dsn, dry_dsn, observed_manual_save)
+
         with fixture_https(monkeypatch, tmp_path, dist, wrap_app=wrap_app) as (origin, spki):
             worker = None
             capture_worker = None
@@ -3885,6 +4003,55 @@ def test_real_browser_https_roundtrip(monkeypatch, tmp_path, scenario):
                         app_dsn,
                         dry_dsn,
                         {"origin": origin, "spki": spki, "sid": sid, "csrf": csrf},
+                    )
+                    return
+
+                if manual_save:
+                    graphs = manual_save_graphs()
+                    with psycopg.connect(app_dsn) as conn:
+                        for graph in graphs:
+                            assert {n.node_type for n in graph.nodes} == {
+                                "indicator",
+                                "condition_result",
+                            }
+                            store.save_definition(conn, OWNER, graph, 0)
+                    before = typed_roundtrip_rows(app_dsn, dry_dsn)
+                    switch = scenario == "delayed-canonical-save"
+                    payload = {
+                        key: {"data": g.model_dump(mode="json"), "approval_hash": g.approval_hash()}
+                        for key, g in zip(("pinned", "other"), graphs, strict=True)
+                    }
+                    with child_browser_progress(True):
+                        result = subprocess.run(
+                            ["node", "tests/strategy-real.mjs"],
+                            cwd=web,
+                            input=json.dumps(
+                                {
+                                    "origin": origin,
+                                    "sid": sid,
+                                    "csrf": csrf,
+                                    "spki": spki,
+                                    "manualSaveReplyAcceptance": {
+                                        **payload,
+                                        "switchEditor": switch,
+                                    },
+                                }
+                            ),
+                            capture_output=True,
+                            encoding="utf-8",
+                            errors="replace",
+                            timeout=90,
+                            check=False,
+                        )
+                    assert result.returncode == 0, (result.stderr or "")[:3000]
+                    assert_manual_save_reply_ledger(
+                        app_dsn,
+                        dry_dsn,
+                        graphs,
+                        before,
+                        json.loads(result.stdout),
+                        observed_manual_save,
+                        switch=switch,
                     )
                     return
 

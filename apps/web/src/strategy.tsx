@@ -1767,6 +1767,35 @@ export function WorkflowsPage() {
       if (enrollmentIsCurrent()) throw error;
     }
   }
+  async function saveVersion() {
+    const expected = saved?.data.workflow_version ?? draftBase;
+    const definition = { ...draft, workflow_version: expected + 1 };
+    let owningEditor: number | null = editorLoad.current;
+    setReferenceRevision((n) => n + 1);
+    try {
+      const record = await strategyRequest<GraphRecord>(
+        "/workflows/" + enc(definition.workflow_id),
+        "PUT",
+        { expected_version: expected, definition },
+      );
+      if (owningEditor === editorLoad.current) {
+        if (
+          record?.data?.workflow_id !== definition.workflow_id ||
+          record.data.workflow_version !== definition.workflow_version
+        )
+          throw Error("저장 버전 확인 불가");
+        load(record.data, record);
+        // This saved editor owns its refresh even though load advances the epoch.
+        owningEditor = editorLoad.current;
+      } else {
+        owningEditor = null;
+      }
+      // A valid save still changes the shared catalogue.
+      await list();
+    } catch (error) {
+      if (owningEditor === editorLoad.current) throw error;
+    }
+  }
   async function startRun() {
     if (!saved || registeredDraft || runReadOnly) return;
     clearOpenedRun();
@@ -2274,25 +2303,7 @@ export function WorkflowsPage() {
             disabled={busy}
             definition={draft}
           />
-          <button
-            disabled={busy}
-            onClick={() =>
-              void act(async () => {
-                const expected = saved?.data.workflow_version ?? draftBase;
-                setReferenceRevision((n) => n + 1);
-                const record = await strategyRequest<GraphRecord>(
-                  "/workflows/" + enc(draft.workflow_id),
-                  "PUT",
-                  {
-                    expected_version: expected,
-                    definition: { ...draft, workflow_version: expected + 1 },
-                  },
-                );
-                load(record.data, record);
-                await list();
-              })
-            }
-          >
+          <button disabled={busy} onClick={() => void act(saveVersion)}>
             버전 저장
           </button>
         </div>
