@@ -398,7 +398,7 @@ try {
       console.log(JSON.stringify({ full, restricted }));
     }
   } else if (runSessionExpiryAcceptance || runReconnectAcceptance) {
-    const { saved, runId, proof, fresh, second, switched } =
+    const { saved, runId, proof, fresh, second, switched, modeReadFault } =
       runSessionExpiryAcceptance ?? runReconnectAcceptance;
     const base =
       origin + "/api/v1/strategy/dry-runs/" + encodeURIComponent(runId);
@@ -419,7 +419,11 @@ try {
       targetPage.on("request", (r) => {
         if (!r.url().startsWith(origin + "/api/")) return;
         if (r.method() !== "GET") writes.push(r.method());
-        else if (selectedPaths.has(r.url())) requests.push(r.url());
+        else if (selectedPaths.has(r.url())) {
+          requests.push(r.url());
+          if (modeReadFault && r.url() === restUrl)
+            previewStage("native browser requested the exact fallback");
+        }
       });
       const cdp = await targetContext.newCDPSession(targetPage);
       const streams = new Set();
@@ -432,6 +436,11 @@ try {
         )
           streams.add(requestId);
       });
+      if (modeReadFault)
+        cdp.on("Network.responseReceived", ({ response }) => {
+          if (response.url === restUrl)
+            previewStage("native fallback headers: status " + response.status);
+        });
       cdp.on(
         "Network.eventSourceMessageReceived",
         ({ requestId, eventName, data }) => {
@@ -539,10 +548,11 @@ try {
       };
     }
     // Install the observer before the real first stream can finish.
-    const healthyFallback = runReconnectAcceptance
+    const targetFallback = runReconnectAcceptance
       ? page.waitForResponse(restUrl)
       : null;
     const initial = await openMonitor(context, page);
+    if (modeReadFault) previewStage("original authorized snapshot visible");
     if (switched) {
       const a = initial.accepted;
       const paused = await initial.held;
@@ -635,7 +645,7 @@ try {
       await initial.cdp.send("Fetch.continueRequest", {
         requestId: paused.requestId,
       });
-      const delivered = await healthyFallback;
+      const delivered = await targetFallback;
       expect(delivered.status()).toBe(200);
       expect(delivered.headers()["cache-control"]).toBe("no-store");
       expect(await delivered.finished()).toBeNull();
@@ -679,28 +689,52 @@ try {
       );
     } else if (runReconnectAcceptance) {
       const first = initial.accepted;
-      const fallback = await healthyFallback;
-      expect(fallback.status()).toBe(200);
+      const fallback = await targetFallback;
       expect(fallback.headers()["cache-control"]).toBe("no-store");
-      // Read the same successful REST response the page consumes; no replay/fetch().
-      const { as_of: fallbackAt, ...rest } = await fallback.json();
-      expect(rest).toEqual(first.payload.data);
-      expect(Date.parse(fallbackAt)).toBeGreaterThan(
-        Date.parse(first.payload.as_of),
-      );
-      await expect(
-        initial.live.getByText(
-          "REST 조회 (SSE 미연결) · 서버 확인 " + fallbackAt,
-          { exact: true },
-        ),
-      ).toBeVisible();
-      await expect(initial.live.locator("time")).toHaveAttribute(
-        "datetime",
-        fallbackAt,
-      );
-      await expect(
-        initial.live.getByText(/서버 평가 순번 1 · v1/),
-      ).toBeVisible();
+      let lastSnapshotAt = first.payload.as_of;
+      if (modeReadFault) {
+        expect(fallback.status()).toBe(503);
+        expect(fallback.headers()["x-request-id"]).toMatch(/^[a-f0-9]{32}$/);
+        previewStage("native fallback status and no-store confirmed");
+        await expect(
+          initial.live.getByText("연결 끊김 · 서버 확인 —", { exact: true }),
+        ).toBeVisible();
+        await expect(initial.live.locator("time")).toHaveCount(0);
+        await expect(
+          initial.live.getByText(/서버 평가 순번|평가 시각|REST 조회/),
+        ).toHaveCount(0);
+        await expect(
+          initial.live.getByText("switch · switch", { exact: true }),
+        ).toHaveCount(0);
+        await expect(
+          initial.live.getByText(new RegExp(saved.approval_hash)),
+        ).toHaveCount(0);
+        previewStage(
+          "one native authorized 503 seen; unavailable panel holds no previous rows or timestamps",
+        );
+      } else {
+        expect(fallback.status()).toBe(200);
+        // Read the same successful REST response the page consumes; no replay/fetch().
+        const { as_of: fallbackAt, ...rest } = await fallback.json();
+        expect(rest).toEqual(first.payload.data);
+        expect(Date.parse(fallbackAt)).toBeGreaterThan(
+          Date.parse(lastSnapshotAt),
+        );
+        lastSnapshotAt = fallbackAt;
+        await expect(
+          initial.live.getByText(
+            "REST 조회 (SSE 미연결) · 서버 확인 " + fallbackAt,
+            { exact: true },
+          ),
+        ).toBeVisible();
+        await expect(initial.live.locator("time")).toHaveAttribute(
+          "datetime",
+          fallbackAt,
+        );
+        await expect(
+          initial.live.getByText(/서버 평가 순번 1 · v1/),
+        ).toBeVisible();
+      }
       await expect.poll(() => initial.ended.has(first.requestId)).toBe(true);
       expect(
         initial.frames
@@ -713,9 +747,10 @@ try {
         expect(heartbeat.payload.sequence).toBe(0);
         expect(Object.hasOwn(heartbeat.payload, "data")).toBe(false);
       }
-      previewStage(
-        "genuine first stream ended; unchanged owner received REST evaluation one",
-      );
+      if (!modeReadFault)
+        previewStage(
+          "genuine first stream ended; unchanged owner received REST evaluation one",
+        );
       const replacement = () =>
         initial.frames.find(
           (f) =>
@@ -748,7 +783,7 @@ try {
         ).toEqual(second.nodes[n]);
       }
       expect(Date.parse(reopened.payload.as_of)).toBeGreaterThan(
-        Date.parse(fallbackAt),
+        Date.parse(lastSnapshotAt),
       );
       await expect(
         initial.live.getByText(/SSE 연결 · 서버 확인/),
@@ -760,6 +795,16 @@ try {
         "datetime",
         reopened.payload.as_of,
       );
+      if (modeReadFault) {
+        const actualSwitch = initial.live
+          .getByText("switch · switch", { exact: true })
+          .locator("..");
+        await expect(actualSwitch).toContainText("case_1");
+        await expect(actualSwitch).not.toContainText("case_2");
+        await expect(
+          initial.live.getByText(new RegExp(saved.approval_hash)),
+        ).toContainText("평가 시각 " + second.state.evaluation_at);
+      }
       expect(initial.frames.some((f) => f.eventName === "resync")).toBe(false);
       expect(initial.requests).toEqual([
         detailUrl,
@@ -774,8 +819,9 @@ try {
       );
       console.log(
         JSON.stringify({
-          result:
-            "Same-session run reconnected to a new authoritative snapshot",
+          result: modeReadFault
+            ? "Transient REST failure cleared the monitor before native recovery"
+            : "Same-session run reconnected to a new authoritative snapshot",
         }),
       );
     } else {

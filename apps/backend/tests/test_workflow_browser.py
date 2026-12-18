@@ -13,6 +13,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import aclosing, contextmanager
+from contextvars import ContextVar
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from ipaddress import ip_address
@@ -28,6 +29,7 @@ from cryptography.x509.oid import NameOID
 from fastapi.testclient import TestClient
 from psycopg import sql
 from pydantic import ValidationError
+from starlette.requests import Request
 from starlette.responses import FileResponse
 from starlette.staticfiles import StaticFiles
 from test_workflow_core import child_graph, edge, group_definition, group_inputs, node
@@ -68,7 +70,7 @@ from autoaxe.infrastructure.workflow_mixed_preview import MixedPreviewInput, Pin
 
 
 @contextmanager
-def fixture_https(monkeypatch, tmp_path, dist):
+def fixture_https(monkeypatch, tmp_path, dist, *, wrap_app=None):
     assert (dist / "index.html").is_file(), "run pnpm build first"
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "disposable local fixture")])
@@ -117,7 +119,7 @@ def fixture_https(monkeypatch, tmp_path, dist):
 
         server = uvicorn.Server(
             uvicorn.Config(
-                app,
+                wrap_app(app) if wrap_app is not None else app,
                 host="127.0.0.1",
                 port=port,
                 ssl_certfile=str(certfile),
@@ -249,7 +251,7 @@ def assert_structural_validation_access(monkeypatch, *, app, origin, graph, owne
 
 
 @contextmanager
-def child_browser_progress(enabled):
+def child_browser_progress(enabled, *, fixture_events=None):
     """On timed-out local Chromium, record only safe stage labels."""
     try:
         yield
@@ -286,7 +288,8 @@ def child_browser_progress(enabled):
                 )
             )
         ]
-        pytest.fail(f"Chromium timed out after {exc.timeout}s; progress: {labels}")
+        fixture_stage = f"; target fixture: {fixture_events}" if fixture_events is not None else ""
+        pytest.fail(f"Chromium timed out after {exc.timeout}s; progress: {labels}{fixture_stage}")
 
 
 def expire_run_fixture_session(app, old_sid, new_sid):
@@ -410,6 +413,82 @@ def cut_first_run_stream(monkeypatch, run_id, sid, seed_next=None):
     return events
 
 
+def close_first_run_fallback_connection(monkeypatch, run_id, sid, digest, events):
+    """Fail just the original authenticated REST Mode read, not the database."""
+    target = ContextVar("fixture_run_fallback_target", default=False)
+    path = f"/api/v1/strategy/dry-runs/{run_id}/live-view"
+    read = store._run
+
+    def read_run(conn, owner, current_run, payload_hash):
+        if not target.get():
+            return read(conn, owner, current_run, payload_hash)
+        # The real endpoint already resolved authority and the exact imported pin.
+        assert (owner, current_run, payload_hash) == (OWNER, run_id, digest)
+        assert conn.info.dbname == "autoaxe_dry_run" and not conn.closed
+        conn.close()
+        try:
+            return read(conn, owner, current_run, payload_hash)
+        except psycopg.OperationalError:
+            events.append("rest_mode_read_failed")
+            raise
+
+    def wrap(app):
+        armed = True
+
+        async def serve(scope, receive, send):
+            nonlocal armed
+            if (
+                not armed
+                or scope["type"] != "http"
+                or scope["method"] != "GET"
+                or scope["path"] != path
+            ):
+                return await app(scope, receive, send)
+            assert events == ["open", "eof"]
+            assert secrets.compare_digest(Request(scope).cookies.get(SESSION_COOKIE, ""), sid)
+            armed = False
+            events.append("rest_received")
+            body = bytearray()
+            request_id = None
+
+            async def audited_send(message):
+                nonlocal request_id
+                if message["type"] == "http.response.start":
+                    events.append(f"rest_status_{message['status']}")
+                    headers = dict(message["headers"])
+                    assert headers[b"cache-control"] == b"no-store"
+                    request_id = headers[b"x-request-id"].decode("ascii")
+                await send(message)
+                if message["type"] == "http.response.body":
+                    body.extend(message.get("body", b""))
+                    if not message.get("more_body", False):
+                        # Browser fetch consumes only the status of a rejected response.
+                        # Check the unchanged, actual response bytes here instead of asking
+                        # Playwright for a redundant copy of an unread browser body.
+                        assert request_id
+                        assert json.loads(body) == {
+                            "error": {
+                                "code": "HTTP_503",
+                                "message": "DRY_RUN store unavailable",
+                                "reason": "DRY_RUN store unavailable",
+                                "retryable": True,
+                                "request_id": request_id,
+                            }
+                        }
+                        events.append("rest_error_envelope_verified")
+
+            token = target.set(True)
+            try:
+                return await app(scope, receive, audited_send)
+            finally:
+                target.reset(token)
+
+        return serve
+
+    monkeypatch.setattr(store, "_run", read_run)
+    return wrap
+
+
 def run_local_workflow_browser(
     monkeypatch,
     tmp_path,
@@ -433,9 +512,11 @@ def run_local_workflow_browser(
     active_overview=False,
     session_expiry=False,
     run_reconnect=False,
+    run_reconnect_mode_fault=False,
     run_switch=False,
 ):
     assert not (session_expiry or run_reconnect or run_switch) or branch_edges
+    assert not run_reconnect_mode_fault or run_reconnect
     root = Path(__file__).resolve().parents[3]
     web = root / "apps/web"
     monkeypatch.setenv("AUTOAXE_DISPOSABLE_DB", "true")
@@ -690,6 +771,7 @@ def run_local_workflow_browser(
                 store.acknowledge_run(c, OWNER, id_, payload)
                 return store.check_import(c, OWNER, id_)
 
+        wrap_app = None
         branch_proof = None
         next_proof = None
         nested_branch_proof = None
@@ -772,6 +854,10 @@ def run_local_workflow_browser(
                                 )
 
                         reconnect_events = cut_first_run_stream(monkeypatch, run_id, sid, seed_next)
+                        if run_reconnect_mode_fault:
+                            wrap_app = close_first_run_fallback_connection(
+                                monkeypatch, run_id, sid, digest, reconnect_events
+                            )
             if nested_branch:
                 with psycopg.connect(app) as conn:
                     assert store.check_import(conn, OWNER, run_id) == digest
@@ -980,7 +1066,10 @@ def run_local_workflow_browser(
             else "templateAcceptance"
         )
         with (
-            fixture_https(monkeypatch, tmp_path, web / "dist") as (origin, spki),
+            fixture_https(monkeypatch, tmp_path, web / "dist", wrap_app=wrap_app) as (
+                origin,
+                spki,
+            ),
             child_browser_progress(
                 child_preview
                 or child_drag
@@ -994,7 +1083,8 @@ def run_local_workflow_browser(
                 or workflow_import
                 or workflow_cycle_repair
                 or registered_draft_conflict
-                or registered_draft_stale_close
+                or registered_draft_stale_close,
+                fixture_events=reconnect_events if run_reconnect_mode_fault else None,
             ),
         ):
             if session_expiry:
@@ -1096,7 +1186,12 @@ def run_local_workflow_browser(
                             "runId": run_id,
                             "branchProof": branch_proof,
                             **(
-                                {"proof": branch_proof, "second": next_proof, "switched": switched}
+                                {
+                                    "proof": branch_proof,
+                                    "second": next_proof,
+                                    "switched": switched,
+                                    "modeReadFault": run_reconnect_mode_fault,
+                                }
                                 if run_reconnect or run_switch
                                 else {}
                             ),
@@ -1170,7 +1265,22 @@ def run_local_workflow_browser(
                 )
         after = state()
         if run_reconnect:
-            assert reconnect_events == ["open", "eof", "open", "evaluation_2_committed"]
+            assert reconnect_events == [
+                "open",
+                "eof",
+                *(
+                    [
+                        "rest_received",
+                        "rest_mode_read_failed",
+                        "rest_status_503",
+                        "rest_error_envelope_verified",
+                    ]
+                    if run_reconnect_mode_fault
+                    else []
+                ),
+                "open",
+                "evaluation_2_committed",
+            ]
             assert next_proof is not None and len(before) == 29
             ((prior_run,),) = before["workflow.runs"]
             assert after["workflow.runs"] == [
@@ -1269,6 +1379,17 @@ def test_real_healthy_run_reconnect_opens_fresh_snapshot_over_https(monkeypatch,
         monkeypatch, tmp_path, branch_edges=True, run_reconnect=True
     )
     assert data == {"result": "Same-session run reconnected to a new authoritative snapshot"}
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(
+    os.getenv("AUTOAXE_PHASE3_BROWSER") != "1", reason="explicit local browser opt-in"
+)
+def test_real_run_recovers_after_one_unavailable_mode_read(monkeypatch, tmp_path):
+    data, _, _, _ = run_local_workflow_browser(
+        monkeypatch, tmp_path, branch_edges=True, run_reconnect=True, run_reconnect_mode_fault=True
+    )
+    assert data == {"result": "Transient REST failure cleared the monitor before native recovery"}
 
 
 @pytest.mark.integration

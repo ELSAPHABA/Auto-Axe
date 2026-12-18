@@ -941,3 +941,8 @@
 
 - After switching runs while an earlier monitor recovers, compare the current run, exact evaluation ordinal, path and snapshot timestamp rather than accepting whichever response arrived last. A contact heartbeat is not a new evaluation.
 - The signed fixture holds only the original local A recovery response and releases it after B is visible. It checks the observed interval and does not prove arbitrary network outage, proxy or operational behavior. [Session 182](../../.ai-context/phases/phase-03/2026-12-18-182.md).
+
+## TS-03-183 — Transient authorized monitor 503 versus expired authority
+
+- A retryable 503 may leave the selected-run live view unavailable until a fresh snapshot; do not present the older result or timestamp as current. It differs from terminal authorization failure. Check the recovered run, source and ordinal before interpreting status.
+- This is one deliberately closed local disposable Mode read connection through the existing error mapping and normal signed browser recovery. It is not database-server, production proxy, arbitrary wire failure, or operating proof. [Session 183](../../.ai-context/phases/phase-03/2026-12-18-183.md).

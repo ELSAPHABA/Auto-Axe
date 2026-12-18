@@ -381,3 +381,7 @@ The first real signed selected-run SSE stream ended cleanly after normal heartbe
 ### Session 182 — P3.7/P3.8: preserve the selected run when an old recovery response arrives
 
 An authenticated browser selected B while the actual A live-view recovery response was delayed. B showed its exact independent native evaluation. Releasing A’s original response did not change B’s presentation. The disposable state and available authority remained unchanged while reading. [Session 182](../../.ai-context/phases/phase-03/2026-12-18-182.md).
+
+### Session 183 — P3.7/P3.8: automatic monitor recovery after a transient failed fallback
+
+After the first real selected-run stream ended, one authorized REST live-view failed with the API's existing 503. The live panel displayed neither the previous evaluation nor its timestamps while unavailable. It then automatically subscribed again on the same page and displayed a newer exact persisted evaluation. No browser writes or product changes. [Session 183](../../.ai-context/phases/phase-03/2026-12-18-183.md).
