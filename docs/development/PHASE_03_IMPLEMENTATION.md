@@ -425,3 +425,7 @@ An earned explicit unexpired Latch remains within its valid five-session cycle, 
 ### Session 193 — P3.5/P3.6: parent Stop remains independent of a pinned UNKNOWN child
 
 A missing pinned child input does not block a fresh valid root Stop, even when a newer child version is current. Exact ordinary history and terminal behavior preserve the original pin. [Session 193](../../.ai-context/phases/phase-03/2026-12-18-193.md).
+
+### Session 194 — P3.5: isolate two invocations of the same pinned child
+
+A newly selected ordinary sibling starts its own evaluation and does not inherit the earlier active sibling’s baseline or achieved latch. Stored import resolves the same exact child version for both call sites. [Session 194](../../.ai-context/phases/phase-03/2026-12-18-194.md).

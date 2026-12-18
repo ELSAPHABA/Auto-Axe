@@ -1505,3 +1505,222 @@ def test_parent_interrupt_stays_terminal_when_pinned_child_is_unknown(sequence_o
         assert conn.execute("SELECT run_id,reason FROM workflow.stop_audit").fetchall() == [
             (stopped_id, "interrupt")
         ]
+
+
+@pytest.mark.integration
+def test_gated_sibling_call_builds_its_own_pinned_child_baseline(sequence_owner):
+    """Two paths through the same saved child never share progress."""
+    client, app, dry = sequence_owner
+    policy = {"business_days": 1, "calendar_version": XNYS_VERSION}
+    child = Graph.model_validate(
+        {
+            "workflow_id": "sibling-crossing-child",
+            "workflow_version": 1,
+            "name": "Sibling crossing evidence",
+            "reset_policy": policy,
+            "nodes": [
+                node(
+                    "cross",
+                    "indicator",
+                    series_id="signal",
+                    unit="index",
+                    threshold="10",
+                    freshness_seconds=10,
+                    trigger="cross_up",
+                ),
+                node("hold", "latch", hits=1, expires_seconds=60),
+                node("out", "condition_result"),
+            ],
+            "edges": [edge("cross", "hold"), edge("hold", "out")],
+        }
+    )
+    pin = {
+        "workflow_id": child.workflow_id,
+        "workflow_version": 1,
+        "approval_hash": child.approval_hash(),
+    }
+    parent = Graph.model_validate(
+        {
+            "workflow_id": "sibling-gated-parent",
+            "workflow_version": 1,
+            "name": "Independent call path state",
+            "reset_policy": policy,
+            "nodes": [
+                node("enable", "indicator", series_id="enable", unit="index", threshold="1"),
+                node("left", "workflow_condition", **pin),
+                node("right", "workflow_condition", **pin),
+                node("left-out", "condition_result"),
+                node("right-out", "condition_result"),
+            ],
+            "edges": [
+                edge("enable", "right", target_port="activation"),
+                edge("left", "left-out"),
+                edge("right", "right-out"),
+            ],
+        }
+    )
+    versions = []
+    for graph in (child, parent):
+        record = {"data": graph.model_dump(mode="json"), "approval_hash": graph.approval_hash()}
+        saved = client.put(
+            ROOT + "/workflows/" + graph.workflow_id,
+            json={"expected_version": 0, "definition": record["data"]},
+        )
+        assert saved.status_code == 200 and saved.json() == record
+        versions.append((graph.workflow_id, 1, record["approval_hash"], record["data"]))
+
+    run_id = "sibling-path-isolation"
+    path = ROOT + "/dry-runs/" + run_id
+    started = client.post(
+        ROOT + "/dry-runs",
+        json={
+            "run_id": run_id,
+            "workflow_id": parent.workflow_id,
+            "workflow_version": 1,
+            "approval_hash": parent.approval_hash(),
+        },
+    )
+    assert started.status_code == 200
+    initial = RunState.model_validate(started.json())
+    assert initial.run_id == run_id and initial.evaluation_seq == 0
+    payload = {"graph": versions[1][3], "children": [versions[0][3]], "groups": []}
+    digest = canonical_sha256(payload)
+    with psycopg.connect(app) as conn:
+        assert conn.execute(
+            "SELECT child_id,child_version FROM control.workflow_references "
+            "WHERE workflow_id=%s AND workflow_version=1",
+            (parent.workflow_id,),
+        ).fetchall() == [(child.workflow_id, 1)]
+
+    start = datetime(2026, 11, 27, 15, tzinfo=UTC)
+    values = (("0", "9"), ("0", "11"), ("1", "11"), ("1", "9"), ("1", "11"), ("0", "11"))
+    # Each entry denotes inner raw crossing and the child's declared output.
+    expected = (
+        (("UNKNOWN", "UNKNOWN"), None),
+        (("TRUE", "TRUE"), None),
+        (("FALSE", "TRUE"), ("UNKNOWN", "UNKNOWN")),
+        (("FALSE", "TRUE"), ("FALSE", "FALSE")),
+        (("TRUE", "TRUE"), ("TRUE", "TRUE")),
+        (("FALSE", "TRUE"), None),
+    )
+    originals, evaluations, observations = [], [], []
+    for ordinal, (enabled, value) in enumerate(values, 1):
+        at = start + timedelta(seconds=ordinal - 1)
+        event = Evaluation(
+            event_id=f"sibling-{ordinal}",
+            evaluation_at=at,
+            observations=tuple(
+                Observation(
+                    series_id=series,
+                    observation_id=f"{series}-{ordinal}",
+                    unit="index",
+                    value=reading,
+                    source_event_at=at,
+                    available_at=at,
+                    quality="fixture",
+                )
+                for series, reading in (("enable", enabled), ("signal", value))
+            ),
+        )
+        raw = event.model_dump(mode="json")
+        response = client.post(path + "/evaluate", json=raw)
+        assert response.status_code == 200, response.json()
+        result = response.json()
+        assert result["state"]["evaluation_seq"] == ordinal and not result["state"]["stopped"]
+        assert not result["state"]["emitted"] and not result["state"]["pending"]
+        assert result["new_intents"] == result["refresh_requests"] == []
+        originals.append(result)
+        evaluations.append((run_id, event.event_id, ordinal, canonical_sha256(raw), raw, result))
+        observations.extend(
+            (run_id, o["observation_id"], canonical_sha256(o)) for o in raw["observations"]
+        )
+    history = client.get(path + "/evaluations")
+    assert history.status_code == 200 and history.json() == {"data": originals, "next_cursor": None}
+
+    durable = sequence_ledger(app, dry)
+    assert durable == (
+        [(child.workflow_id, OWNER, 1), (parent.workflow_id, OWNER, 1)],
+        versions,
+        [(run_id, OWNER, parent.workflow_id, 1, "imported", payload, digest)],
+        [(run_id, OWNER, parent.workflow_id, 1, digest, payload, originals[-1]["state"], 6, False)],
+        evaluations,
+        sorted(observations),
+        (0, 0, 0, 0, 0),
+    )
+    stored = durable[2][0][5]
+    imported_parent = Graph.model_validate(stored["graph"])
+    imported_child = Graph.model_validate(stored["children"][0])
+    prior = initial
+    for row, (left, right) in zip(durable[4], expected, strict=True):
+        _, _, ordinal, _, raw, result = row
+        event = Evaluation.model_validate(raw)
+        trace = {}
+        replay = evaluate(
+            imported_parent,
+            prior,
+            event,
+            workflows={(child.workflow_id, 1): imported_child},
+            invocation_trace=trace,
+        )
+        assert replay.model_dump(mode="json") == result
+        assert replay.state.reset_epoch == 0
+        assert replay.source_quality_ok is (right is not None)
+        assert set(trace) == ({("left",), ("right",)} if right else {("left",)})
+        assert set(replay.state.children) == {p[0] for p in trace}
+        signal_id = event.observations[1].observation_id
+        for key, expected_child in (("left", left), ("right", right)):
+            wrapper = replay.nodes[key]
+            out = replay.nodes[key + "-out"]
+            if expected_child is None:
+                assert (wrapper.effective, wrapper.reason, wrapper.input_refs) == (
+                    Truth.SKIPPED,
+                    "inactive",
+                    (),
+                )
+                assert out.effective == Truth.SKIPPED
+                continue
+            raw_truth, latched_truth = map(Truth, expected_child)
+            invocation = trace[(key,)]
+            assert invocation.source_quality_ok
+            assert invocation.state == replay.state.children[key]
+            assert invocation.state.run_id == canonical_sha256([run_id, key])
+            assert invocation.state.evaluation_seq == ordinal - (2 if key == "right" else 0)
+            assert invocation.state.evaluation_at == event.evaluation_at
+            source, latch = invocation.nodes["cross"], invocation.nodes["hold"]
+            assert (source.raw, source.effective, source.input_refs) == (
+                raw_truth,
+                raw_truth,
+                (signal_id,),
+            )
+            assert (latch.raw, latch.effective) == (raw_truth, latched_truth)
+            assert (wrapper.effective, wrapper.input_refs) == (latched_truth, (signal_id,))
+            assert wrapper.reason == "child:condition_result" and out.effective == latched_truth
+            crossing = invocation.state.memory["cross"]
+            assert source.reason == "evaluated"
+            assert crossing.baseline == ("9" if key == "left" else "11")
+            assert crossing.last_value == event.observations[1].value
+            assert crossing.last_ref == canonical_sha256([signal_id])
+            first_hit = 2 if key == "left" else 5
+            filled = ordinal >= first_hit
+            memory = invocation.state.memory["hold"]
+            # A later physical crossing updates A's dedupe ref at saturation,
+            # but neither adds a hit nor extends A's original deadline.
+            last_cross = 5 if ordinal >= 5 else first_hit
+            assert latch.hits == memory.hits == int(filled)
+            assert memory.last_ref == (
+                canonical_sha256([f"signal-{last_cross}"]) if filled else None
+            )
+            assert memory.expires == (
+                start + timedelta(seconds=first_hit - 1 + 60) if filled else None
+            )
+        if ordinal == 6:
+            hold = replay.state.children["left"].memory["hold"]
+            prior_hold = prior.children["left"].memory["hold"]
+            assert hold == prior_hold.model_copy(update={"armed": True})
+        prior = RunState.model_validate(result["state"])
+
+    for index in (1, 2, 4, 5):
+        _, _, _, _, raw, result = durable[4][index]
+        retry = client.post(path + "/evaluate", json=raw)
+        assert retry.status_code == 200 and retry.json() == result
+    assert sequence_ledger(app, dry) == durable

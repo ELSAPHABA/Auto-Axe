@@ -996,3 +996,8 @@
 
 - Check the pinned child version and terminal parent result separately from the version registry head. The presence of a child UNKNOWN projection is not proof Stop failed, and Stop does not imply the child was never evaluated or that a live order was cancelled.
 - [Session 193](../../.ai-context/phases/phase-03/2026-12-18-193.md) covers the ordinary synthetic PG case, not committed refresh/capture, a separate child run, or external order handling.
+
+## TS-03-194 — A shared child version is not a shared invocation state
+
+- Compare the parent node path, synthetic child run ID, and own baseline/latch memory separately from the shared child definition ID, version, and approval hash. An unselected or newly selected sibling does not take over the earlier caller’s condition state.
+- [Session 194](../../.ai-context/phases/phase-03/2026-12-18-194.md) checks ordinary isolated PG evidence, not operating or committed nested provenance under all branches.
