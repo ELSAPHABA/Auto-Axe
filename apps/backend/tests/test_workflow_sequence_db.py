@@ -1724,3 +1724,212 @@ def test_gated_sibling_call_builds_its_own_pinned_child_baseline(sequence_owner)
         retry = client.post(path + "/evaluate", json=raw)
         assert retry.status_code == 200 and retry.json() == result
     assert sequence_ledger(app, dry) == durable
+
+
+@pytest.mark.integration
+def test_ordinary_switch_does_not_fall_through_unknown_earliest_case(sequence_owner):
+    client, app, dry = sequence_owner
+    terminals = {
+        "case_1": "first-out",
+        "case_2": "second-out",
+        "default": "default-out",
+        "unknown": "diagnostic-out",
+    }
+    graph = Graph.model_validate(
+        {
+            "workflow_id": "s212-switch-priority",
+            "workflow_version": 1,
+            "name": "Ordered Switch with missing first input",
+            "reset_policy": {"calendar_version": XNYS_VERSION},
+            "nodes": [
+                *(
+                    node(
+                        key,
+                        "indicator",
+                        series_id=key,
+                        unit="index",
+                        threshold="10",
+                        freshness_seconds=10,
+                    )
+                    for key in ("a", "b")
+                ),
+                node("switch", "switch", case_count=2),
+                *(node(id_, "condition_result") for id_ in terminals.values()),
+            ],
+            # Serialization must not decide CASE priority.
+            "edges": [
+                edge("b", "switch", target_port="case_2"),
+                edge("a", "switch", target_port="case_1"),
+                *(edge("switch", id_, port) for port, id_ in terminals.items()),
+            ],
+        }
+    )
+    record = {"data": graph.model_dump(mode="json"), "approval_hash": graph.approval_hash()}
+    assert [(e.source_node_id, e.target_port) for e in graph.edges[:2]] == [
+        ("b", "case_2"),
+        ("a", "case_1"),
+    ]
+    definition_path = ROOT + "/workflows/" + graph.workflow_id
+    saved = client.put(definition_path, json={"expected_version": 0, "definition": record["data"]})
+    assert saved.status_code == 200 and saved.json() == record
+
+    run_id = "s212-ordered-switch"
+    path = ROOT + "/dry-runs/" + run_id
+    started = client.post(
+        ROOT + "/dry-runs",
+        json={
+            "run_id": run_id,
+            "workflow_id": graph.workflow_id,
+            "workflow_version": 1,
+            "approval_hash": record["approval_hash"],
+        },
+    )
+    initial = RunState(run_id=run_id)
+    assert started.status_code == 200 and started.json() == initial.model_dump(mode="json")
+
+    originals, rows, refs = [], [], []
+    start = datetime(2026, 11, 27, 15, tzinfo=UTC)
+    for seq, (a, b, selected) in enumerate(
+        ((None, "11", "unknown"), ("9", "11", "case_2"), ("9", "9", "default")), 1
+    ):
+        stamp = start + timedelta(seconds=seq - 1)
+        assert in_regular_session(stamp, XNYS_VERSION)
+        observations = tuple(
+            Observation(
+                series_id=key,
+                observation_id=f"s212-{key}-{seq}",
+                unit="index",
+                value=value,
+                source_event_at=stamp,
+                available_at=stamp,
+                quality="fixture",
+            )
+            for key, value in (("b", b), ("a", a))
+            if value is not None
+        )
+        assert all(fresh(item, stamp, "index", 10) for item in observations)
+        event = Evaluation(
+            event_id=f"s212-eval-{seq}", evaluation_at=stamp, observations=observations
+        )
+        raw = event.model_dump(mode="json")
+        response = client.post(path + "/evaluate", json=raw)
+        assert response.status_code == 200, response.json()
+        result = response.json()
+        nodes, state = result["nodes"], result["state"]
+        assert (state["run_id"], state["evaluation_seq"], state["evaluation_at"]) == (
+            run_id,
+            seq,
+            raw["evaluation_at"],
+        )
+        assert not state["stopped"] and state["reset_epoch"] == 0
+        assert not state["emitted"] and not state["pending"]
+        assert result["new_intents"] == result["refresh_requests"] == []
+        assert result["source_quality_ok"] is (a is not None)
+
+        provided = {item["series_id"]: item for item in raw["observations"]}
+        assert list(provided) == (["b"] if a is None else ["b", "a"])
+        for key, value in (("a", a), ("b", b)):
+            evaluated = nodes[key]
+            truth = "UNKNOWN" if value is None else "TRUE" if value == "11" else "FALSE"
+            assert (
+                evaluated["raw"],
+                evaluated["effective"],
+                evaluated["value"],
+                evaluated["reason"],
+                evaluated["input_refs"],
+            ) == (
+                truth,
+                truth,
+                value,
+                "invalid_input" if value is None else "evaluated",
+                [] if value is None else [provided[key]["observation_id"]],
+            )
+        assert state["watermarks"] == {
+            canonical_sha256(["series", key]): [item["source_event_at"], item["observation_id"]]
+            for key, item in provided.items()
+        }
+        ordered_refs = [provided[key]["observation_id"] for key in ("a", "b") if key in provided]
+        decision = "UNKNOWN" if selected == "unknown" else "TRUE"
+        switch = nodes["switch"]
+        assert (
+            switch["raw"],
+            switch["effective"],
+            switch["selected_port"],
+            switch["reason"],
+            switch["input_refs"],
+        ) == (decision, decision, selected, f"switch:{selected}", ordered_refs)
+        # A TRUE terminal identifies the selected path (including diagnostics),
+        # not the Switch decision, source quality or any authority to act.
+        for port, terminal in terminals.items():
+            output = nodes[terminal]
+            truth = "TRUE" if port == selected else "SKIPPED"
+            assert (output["raw"], output["effective"], output["reason"], output["input_refs"]) == (
+                truth,
+                truth,
+                "condition_result" if port == selected else "unselected_path",
+                ordered_refs if port == selected else [],
+            )
+
+        originals.append(result)
+        rows.append((run_id, event.event_id, seq, canonical_sha256(raw), raw, result))
+        refs.extend(
+            (run_id, item["observation_id"], canonical_sha256(item)) for item in raw["observations"]
+        )
+
+    payload = {"graph": record["data"], "groups": [], "children": []}
+    digest = canonical_sha256(payload)
+    ledger = sequence_ledger(app, dry)
+    assert ledger == (
+        [(graph.workflow_id, OWNER, 1)],
+        [(graph.workflow_id, 1, record["approval_hash"], record["data"])],
+        [(run_id, OWNER, graph.workflow_id, 1, "imported", payload, digest)],
+        [(run_id, OWNER, graph.workflow_id, 1, digest, payload, originals[-1]["state"], 3, False)],
+        rows,
+        sorted(refs),
+        (0, 0, 0, 0, 0),
+    )
+
+    def extra_rows():
+        with psycopg.connect(dry) as conn:
+            timestamps = conn.execute(
+                "SELECT event_id,committed_at FROM workflow.evaluations ORDER BY evaluation_seq"
+            ).fetchall()
+            effects = conn.execute(
+                "SELECT (SELECT count(*) FROM workflow.worker_pool),"
+                "(SELECT count(*) FROM workflow.refresh_snapshots),"
+                "(SELECT count(*) FROM workflow.market_captures)"
+            ).fetchone()
+        return timestamps, effects
+
+    extra = extra_rows()
+    assert len(extra[0]) == 3 and all(at is not None for _, at in extra[0])
+    assert extra[1] == (0, 0, 0)
+    pinned = client.get(definition_path, params={"version": 1})
+    assert pinned.status_code == 200 and pinned.json() == record
+    detail = client.get(path + "/detail")
+    assert detail.status_code == 200 and detail.headers["Cache-Control"] == "no-store"
+    assert (
+        detail.json()["definition"] == record and detail.json()["state"] == originals[-1]["state"]
+    )
+    assert detail.json()["latest"] == originals[-1] and detail.json()["clock"]["status"] == "manual"
+    history = {"data": originals, "next_cursor": None}
+    read = client.get(path + "/evaluations")
+    assert read.status_code == 200 and read.json() == history
+
+    imported = Graph.model_validate(ledger[2][0][5]["graph"])
+    prior = initial
+    for _, _, _, _, raw, result in ledger[4]:
+        rebuilt = evaluate(imported, prior, Evaluation.model_validate(raw))
+        assert rebuilt.model_dump(mode="json") == result
+        prior = RunState.model_validate(result["state"])
+        retry = client.post(path + "/evaluate", json=raw)
+        assert retry.status_code == 200 and retry.json() == result
+    first = rows[0][4]
+    changed = {**first, "observations": [{**first["observations"][0], "value": "9"}]}
+    assert canonical_sha256(changed) != rows[0][3]
+    conflict = client.post(path + "/evaluate", json=changed)
+    assert conflict.status_code == 409
+    assert conflict.json()["error"]["message"] == "event idempotency payload mismatch"
+    assert client.get(path + "/evaluations").json() == history
+    assert client.get(path + "/detail").json() == detail.json()
+    assert sequence_ledger(app, dry) == ledger and extra_rows() == extra
