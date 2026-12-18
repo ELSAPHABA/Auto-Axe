@@ -691,15 +691,41 @@ raise AssertionError("fixture did not exit within the actual consume transaction
 """
 
 
-def assert_inbox_cold_process_recovery(owner, app, dry):
+# Only this child withholds the CLI report. The original run_once has already
+# returned across both real connection contexts; neither commit is intercepted.
+_INBOX_CHILD_AFTER_COMMIT = """
+import os
+import sys
+
+from autoaxe.entrypoints import workflow_inbox_cli as cli
+
+original = cli.run_once
+
+
+def exit_after_commit(*args, **kwargs):
+    status = original(*args, **kwargs)
+    assert status == "committed"
+    print("AFTER_COMMIT", os.getpid(), flush=True)
+    assert sys.stdin.readline() == "exit-before-report" + chr(10)
+    os._exit(19)
+
+
+cli.run_once = exit_after_commit
+cli.main()
+raise AssertionError("fixture did not exit before the CLI report")
+"""
+
+
+def assert_inbox_cold_process_recovery(owner, app, dry, *, after_commit=False):
+    case = "s179" if after_commit else "s178"
     graph = Graph.model_validate(
         {
             **child_graph().model_dump(mode="json"),
-            "workflow_id": "s178-condition-only-inbox",
+            "workflow_id": case + "-condition-only-inbox",
             "risk": {},
         }
     )
-    run_id = "s178-cold-inbox-run"
+    run_id = case + "-cold-inbox-run"
     root = ROOT + "/dry-runs"
     url = root + "/" + run_id
     assert (
@@ -723,7 +749,7 @@ def assert_inbox_cold_process_recovery(owner, app, dry):
     )
     bodies = []
     for index, (event_id, value) in enumerate(
-        (("s178-first", "11"), ("s178-head", "0"), ("s178-tail", "11"))
+        ((case + "-first", "11"), (case + "-head", "0"), (case + "-tail", "11"))
     ):
         fixture = event(index, signal=value)
         bodies.append(
@@ -788,8 +814,9 @@ def assert_inbox_cold_process_recovery(owner, app, dry):
             AUTOAXE_APP_RUNTIME_DSN=app_dsn,
             AUTOAXE_DRY_RUN_RUNTIME_DSN=dry,
         )
+        crash_script = _INBOX_CHILD_AFTER_COMMIT if after_commit else _INBOX_CHILD_BEFORE_COMMIT
         args = (
-            ["-u", "-c", _INBOX_CHILD_BEFORE_COMMIT]
+            ["-u", "-c", crash_script]
             if crash
             else ["-m", "autoaxe.entrypoints.workflow_inbox_cli"]
         )
@@ -832,9 +859,9 @@ def assert_inbox_cold_process_recovery(owner, app, dry):
 
     first = owner.post(url + "/inbox", json=bodies[0])
     assert first.status_code == 200 and first.json()["ordinal"] == 1
-    with worker("s178-inbox-initial") as proc:
+    with worker(case + "-inbox-initial") as proc:
         finish(proc, "committed")
-    first_receipt = owner.get(url + "/inbox/s178-first").json()
+    first_receipt = owner.get(url + "/inbox/" + bodies[0]["event_id"]).json()
     assert (first_receipt["status"], first_receipt["evaluation_seq"]) == ("committed", 1)
     committed_first = snapshot()
 
@@ -847,6 +874,144 @@ def assert_inbox_cold_process_recovery(owner, app, dry):
 
     def inbox_rows(state):
         return sorted(state["event_inbox"], key=lambda row: row["ordinal"])
+
+    def finish_sequence(head_done, recovered):
+        with worker(case + "-inbox-tail") as proc:
+            finish(proc, "committed")
+        final = snapshot()
+        assert (
+            final["runs"][0]["definition"] == pin[4] and final["runs"][0]["payload_hash"] == digest
+        )
+        assert final["runs"][0]["evaluation_seq"] == 3
+        assert len(final["evaluations"]) == len(final["event_inbox"]) == 3
+        by_seq = sorted(final["evaluations"], key=lambda r: r["evaluation_seq"])
+        assert by_seq[:2] == [committed_first["evaluations"][0], recovered]
+        assert final["runs"][0]["state"] == by_seq[-1]["result"]["state"]
+        terminal = inbox_rows(final)
+        assert terminal[:2] == inbox_rows(head_done)[:2]
+        assert terminal[0] == committed_first["event_inbox"][0]
+        for seq, (body, ledger, job) in enumerate(zip(bodies, by_seq, terminal, strict=True), 1):
+            assert (job["event_id"], job["status"], job["evaluation_seq"]) == (
+                body["event_id"],
+                "committed",
+                seq,
+            )
+            assert ledger["event_id"] == body["event_id"] and ledger["evaluation_seq"] == seq
+            assert job["input"] == ledger["input"] == body
+            assert job["input_hash"] == ledger["input_hash"] == canonical_sha256(body)
+            assert (
+                job["lease_until"] is None and job["lease_owner"] is None and job["reason"] is None
+            )
+            receipt = owner.get(url + "/inbox/" + body["event_id"]).json()
+            replay = owner.post(url + "/inbox", json=body)
+            assert replay.status_code == 200 and replay.json() == receipt
+            assert (receipt["status"], receipt["ordinal"], receipt["evaluation_seq"]) == (
+                "committed",
+                seq,
+                seq,
+            )
+            if seq == 1:
+                assert receipt == first_receipt
+        expected_refs = {
+            o["observation_id"]: canonical_sha256(o)
+            for body in bodies
+            for o in body["observations"]
+        }
+        assert {
+            r["observation_id"]: r["content_hash"] for r in final["observation_refs"]
+        } == expected_refs
+        assert all(
+            not final[t]
+            for t in (
+                "intents",
+                "stop_audit",
+                "clock_schedules",
+                "refresh_generations",
+                "refresh_snapshots",
+            )
+        )
+        with worker(case + "-inbox-final-idle") as proc:
+            finish(proc, "idle")
+        assert snapshot() == final and app_pin() == pin
+
+    if after_commit:
+        with worker(case + "-before-report", crash=True) as proc:
+            assert proc.stdout is not None and proc.stdin is not None
+            markers: Queue[str] = Queue(maxsize=1)
+            threading.Thread(
+                target=lambda: markers.put(proc.stdout.readline()), daemon=True
+            ).start()
+            parts = markers.get(timeout=20).split()
+            assert len(parts) == 2 and parts[0] == "AFTER_COMMIT", parts
+            pid = int(parts[1])
+            if os.name != "nt":
+                assert pid == proc.pid
+            assert pid != os.getpid() and proc.poll() is None
+            # A different connection sees the final state while the CLI is
+            # still alive at the barrier. No lease is expired or overwritten.
+            head_done = snapshot()
+            assert {t for t in queued if queued[t] != head_done[t]} == {
+                "runs",
+                "evaluations",
+                "event_inbox",
+                "observation_refs",
+            }
+            first_job, head, tail = inbox_rows(head_done)
+            queued_first, _, queued_tail = inbox_rows(queued)
+            assert first_job == queued_first and tail == queued_tail
+            assert (head["ordinal"], head["event_id"], head["status"], head["evaluation_seq"]) == (
+                2,
+                bodies[1]["event_id"],
+                "committed",
+                2,
+            )
+            assert head["fence"] == 2 and head["lease_owner"] is head["lease_until"] is None
+            assert head["finished_at"] is not None and head["reason"] is None
+            first_eval, recovered = sorted(
+                head_done["evaluations"], key=lambda r: r["evaluation_seq"]
+            )
+            assert [first_eval] == committed_first["evaluations"]
+            assert recovered["event_id"] == head["event_id"] and recovered["evaluation_seq"] == 2
+            assert recovered["input"] == head["input"] == bodies[1]
+            assert recovered["input_hash"] == head["input_hash"] == canonical_sha256(bodies[1])
+            assert recovered["result"]["nodes"]["out"]["effective"] == "FALSE"
+            assert head_done["runs"][0]["evaluation_seq"] == 2
+            assert head_done["runs"][0]["state"] == recovered["result"]["state"]
+            assert {
+                r["observation_id"]: r["content_hash"] for r in head_done["observation_refs"]
+            } == {
+                o["observation_id"]: canonical_sha256(o)
+                for body in bodies[:2]
+                for o in body["observations"]
+            }
+            assert app_pin() == pin and proc.poll() is None
+            proc.stdin.write("exit-before-report\n")
+            proc.stdin.flush()
+            output, errors = proc.communicate(timeout=20)
+            assert proc.returncode == 19 and not output and not errors
+
+        # Retrying the exact owner request after the unreported success must
+        # return the existing terminal receipt, not reclaim or requeue #2.
+        assert snapshot() == head_done and app_pin() == pin
+        receipt = owner.get(url + "/inbox/" + head["event_id"])
+        retry = owner.post(url + "/inbox", json=bodies[1])
+        assert receipt.status_code == retry.status_code == 200
+        confirmed = receipt.json()
+        assert confirmed == retry.json()
+        assert (confirmed["status"], confirmed["ordinal"], confirmed["evaluation_seq"]) == (
+            "committed",
+            2,
+            2,
+        )
+        assert snapshot() == head_done and app_pin() == pin
+        finish_sequence(head_done, recovered)
+        print(
+            "S179-physical:",
+            f"self-exited-before-cli-report={pid}",
+            f"durable-head-fence={head['fence']}",
+            f"committed-head-result-sha256={canonical_sha256(recovered['result'])}",
+        )
+        return
 
     def lease_view(conn):
         return conn.execute(
@@ -979,62 +1144,13 @@ def assert_inbox_cold_process_recovery(owner, app, dry):
     recovered = next(r for r in head_done["evaluations"] if r["evaluation_seq"] == 2)
     assert canonical_sha256(recovered["result"]) == expected_hash
     assert inbox_rows(head_done)[1]["fence"] == old.fence + 2
-    with worker("s178-inbox-tail") as proc:
-        finish(proc, "committed")
-    final = snapshot()
-    assert final["runs"][0]["definition"] == pin[4] and final["runs"][0]["payload_hash"] == digest
-    assert final["runs"][0]["evaluation_seq"] == 3
-    assert len(final["evaluations"]) == len(final["event_inbox"]) == 3
-    by_seq = sorted(final["evaluations"], key=lambda r: r["evaluation_seq"])
-    assert by_seq[:2] == [committed_first["evaluations"][0], recovered]
-    assert final["runs"][0]["state"] == by_seq[-1]["result"]["state"]
-    terminal = inbox_rows(final)
-    assert terminal[0] == old_first and terminal[1] == inbox_rows(head_done)[1]
-    for seq, (body, ledger, job) in enumerate(zip(bodies, by_seq, terminal, strict=True), 1):
-        assert (job["event_id"], job["status"], job["evaluation_seq"]) == (
-            body["event_id"],
-            "committed",
-            seq,
-        )
-        assert ledger["event_id"] == body["event_id"] and ledger["evaluation_seq"] == seq
-        assert job["input"] == ledger["input"] == body
-        assert job["input_hash"] == ledger["input_hash"] == canonical_sha256(body)
-        assert job["lease_until"] is None and job["lease_owner"] is None and job["reason"] is None
-        receipt = owner.get(url + "/inbox/" + body["event_id"]).json()
-        replay = owner.post(url + "/inbox", json=body)
-        assert replay.status_code == 200 and replay.json() == receipt
-        assert (receipt["status"], receipt["ordinal"], receipt["evaluation_seq"]) == (
-            "committed",
-            seq,
-            seq,
-        )
-        if seq == 1:
-            assert receipt == first_receipt
-    expected_refs = {
-        o["observation_id"]: canonical_sha256(o) for body in bodies for o in body["observations"]
-    }
-    assert {
-        r["observation_id"]: r["content_hash"] for r in final["observation_refs"]
-    } == expected_refs
-    assert all(
-        not final[t]
-        for t in (
-            "intents",
-            "stop_audit",
-            "clock_schedules",
-            "refresh_generations",
-            "refresh_snapshots",
-        )
-    )
-    with worker("s178-inbox-final-idle") as proc:
-        finish(proc, "idle")
-    assert snapshot() == final and app_pin() == pin
+    finish_sequence(head_done, recovered)
     print(
         "S178-physical:",
         f"self-exited-python={pid}",
         f"disconnected-mode-backend={database_pid}",
         f"actual-replacement-app-backend={blocked[0]}",
-        f"fences={old.fence},{current[3]},{terminal[1]['fence']}",
+        f"fences={old.fence},{current[3]},{inbox_rows(head_done)[1]['fence']}",
         f"rolled-back-and-recovered-result-sha256={expected_hash}",
     )
 
@@ -1048,6 +1164,7 @@ def assert_inbox_cold_process_recovery(owner, app, dry):
         "refresh_interrupt_precedence",
         "activation_generation_fence",
         "cold_process_recovery",
+        "cold_process_after_commit",
     ],
 )
 def test_inbox_fifo_recovery_and_refresh(monkeypatch, scenario):
@@ -1102,8 +1219,10 @@ def test_inbox_fifo_recovery_and_refresh(monkeypatch, scenario):
             if scenario == "activation_generation_fence":
                 assert_inbox_activation_generation_fence(owner, app, dry)
                 return
-            if scenario == "cold_process_recovery":
-                assert_inbox_cold_process_recovery(owner, app, dry)
+            if scenario in {"cold_process_recovery", "cold_process_after_commit"}:
+                assert_inbox_cold_process_recovery(
+                    owner, app, dry, after_commit=scenario == "cold_process_after_commit"
+                )
                 return
             graph = Graph.model_validate(graph_data())
             assert (

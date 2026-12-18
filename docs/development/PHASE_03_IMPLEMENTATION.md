@@ -365,3 +365,7 @@ One condition-only run had two ready frames with exact Group and scalar original
 ### Session 178 — P3.6-B/P3.8: recover ordinary FIFO after a worker exits before commit
 
 An owned test worker evaluated the pending condition-only head in its actual uncommitted transaction, then terminated without COMMIT. Independent PG sessions proved rollback and the intact durable lease. After real database-time expiry, a new ordinary worker reclaimed the exact head, rejected the stale fence and wrote its original canonical result once, before the following event. No product change, new order intent, or simulated broker operation. [Session 178](../../.ai-context/phases/phase-03/2026-12-18-178.md).
+
+### Session 179 — P3.6-B/P3.8: committed Inbox head survives exit before status output
+
+Actual ordinary worker commits the head before a fixture-owned abrupt exit. An independent PG reader sees the finished receipt and evaluation before and after exit. The same request returns the existing receipt, and a fresh worker processes the tail without reclaiming or duplicating the head. No product change. [Session 179](../../.ai-context/phases/phase-03/2026-12-18-179.md).

@@ -921,3 +921,8 @@
 
 - A condition-only worker can finish its in-transaction evaluation without durably completing that receipt. The independent reader still sees the prior committed execution and existing head lease until its actual database expiry. The next FIFO event cannot overtake the head while the lease is live.
 - When a new legitimate worker takes over, verify the new fence, exact immutable event and matching canonical result; not an immediate forced requeue. The fixture measured abrupt subprocess exit before COMMIT, not a lost database response after it. No real worker host or database outage was exercised. [Session 178](../../.ai-context/phases/phase-03/2026-12-18-178.md).
+
+## TS-03-179 — Missing CLI completion output does not prove the event rolled back
+
+- Compare the exact authoritative Inbox receipt and immutable evaluation. A worker can exit after real COMMIT but before printing its normal status. The already terminal head has no live lease and is not reclaimed; the next worker can process the next queued event. An exact retry returns the stored receipt.
+- S179 validates that particular observed local process boundary; it does not prove behavior for an ambiguous broker/DB network acknowledgment or actual operations. See [Session 179](../../.ai-context/phases/phase-03/2026-12-18-179.md).
