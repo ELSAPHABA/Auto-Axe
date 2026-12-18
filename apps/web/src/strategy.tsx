@@ -1741,6 +1741,32 @@ export function WorkflowsPage() {
       if (stopIsCurrent()) throw error;
     }
   }
+  async function enrollClock() {
+    if (!run || run.stopped || runReadOnly || committedEnrolled) return;
+    const targetRunId = run.run_id;
+    const editorAtRequest = editorLoad.current;
+    const enrollmentIsCurrent = () =>
+      editorAtRequest === editorLoad.current &&
+      activeRunId.current === targetRunId;
+    if (
+      !enrollmentIsCurrent() ||
+      !window.confirm(
+        "이 합성 실행에 실제 UTC 시계 기반 리셋·갱신 만료만 활성화합니다. 과거 시각 재생은 허용되지 않으며, 해제하려면 Stop 후 새 실행을 시작해야 합니다. 계속하시겠습니까?",
+      )
+    )
+      return;
+    try {
+      const nextClock = await strategyRequest<ClockStatus>(
+        "/dry-runs/" + enc(targetRunId) + "/clock",
+        "POST",
+      );
+      if (!enrollmentIsCurrent()) return;
+      setClock(nextClock);
+      setEvaluation("");
+    } catch (error) {
+      if (enrollmentIsCurrent()) throw error;
+    }
+  }
   function openRun(id: string, row?: RunSummary) {
     if (busy || runOpening.current || (!row && !id)) return;
     clearOpenedRun();
@@ -2756,25 +2782,7 @@ export function WorkflowsPage() {
                   runReadOnly ||
                   (clock !== null && clock.status !== "manual")
                 }
-                onClick={() =>
-                  void act(async () => {
-                    if (
-                      run.stopped ||
-                      runReadOnly ||
-                      !window.confirm(
-                        "이 합성 실행에 실제 UTC 시계 기반 리셋·갱신 만료만 활성화합니다. 과거 시각 재생은 허용되지 않으며, 해제하려면 Stop 후 새 실행을 시작해야 합니다. 계속하시겠습니까?",
-                      )
-                    )
-                      return;
-                    setClock(
-                      await strategyRequest<ClockStatus>(
-                        "/dry-runs/" + enc(run.run_id) + "/clock",
-                        "POST",
-                      ),
-                    );
-                    setEvaluation("");
-                  })
-                }
+                onClick={() => void act(enrollClock)}
               >
                 시계 Worker 활성화
               </button>

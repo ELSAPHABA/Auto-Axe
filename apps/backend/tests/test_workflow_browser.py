@@ -2011,6 +2011,104 @@ def assert_manual_evaluation_reply_ledger(app_dsn, dry_dsn, graphs, data):
     }
 
 
+def probe_manual_clock_enrollment(app, dry_dsn, observed):
+    """Observe actual committed rows and DB time without changing either response."""
+
+    async def wrapped(scope, receive, send):
+        prefix = "/api/v1/strategy/dry-runs"
+        path = scope.get("path", "")
+        phase = (
+            "start"
+            if path == prefix
+            else "clock"
+            if path.startswith(prefix + "/")
+            and path.removeprefix(prefix + "/").partition("/")[2] == "clock"
+            else None
+        )
+
+        async def capture(message):
+            if message["type"] == "http.response.start" and message["status"] == 200:
+                with psycopg.connect(dry_dsn) as conn:
+                    sampled_at = store.db_now(conn)
+                observed.append((phase, sampled_at, manual_refresh_reply_rows(dry_dsn)))
+            await send(message)
+
+        if scope["type"] == "http" and scope["method"] == "POST" and phase:
+            await app(scope, receive, capture)
+        else:
+            await app(scope, receive, send)
+
+    return wrapped
+
+
+def assert_manual_clock_enrollment_ledger(app_dsn, dry_dsn, graphs, data, observed, *, switch):
+    a, b = graphs
+    initial, clock = (data[key] for key in ("initial", "clock"))
+    run_id = initial["run_id"]
+    assert initial == RunState(run_id=run_id).model_dump(mode="json")
+    payload = {"graph": a.model_dump(mode="json"), "groups": [], "children": []}
+    digest = canonical_sha256(payload)
+    with psycopg.connect(app_dsn) as conn:
+        assert conn.execute(
+            "SELECT w.workflow_id,w.owner_ref,w.latest_version,v.version,v.definition,v.checksum "
+            "FROM control.workflows w JOIN control.workflow_versions v USING(workflow_id) "
+            "ORDER BY w.workflow_id"
+        ).fetchall() == [
+            (g.workflow_id, OWNER, 1, 1, g.model_dump(mode="json"), g.approval_hash())
+            for g in (a, b)
+        ]
+        assert conn.execute(
+            "SELECT run_id,owner_ref,workflow_id,workflow_version,status,payload,payload_hash "
+            "FROM control.run_imports"
+        ).fetchall() == [(run_id, OWNER, a.workflow_id, 1, "imported", payload, digest)]
+        (auth_version,) = conn.execute(
+            "SELECT auth_version FROM identity.user_grants WHERE subject_ref=%s",
+            (OWNER,),
+        ).fetchone()
+    (start_phase, before_at, before), (clock_phase, after_at, after) = observed
+    assert (start_phase, clock_phase) == ("start", "clock")
+    assert after == manual_refresh_reply_rows(dry_dsn)
+    [row] = before["runs"]
+    assert (row["run_id"], row["owner_ref"], row["workflow_id"], row["workflow_version"]) == (
+        run_id,
+        OWNER,
+        a.workflow_id,
+        1,
+    )
+    assert row["definition"] == payload and row["payload_hash"] == digest
+    assert row["state"] == initial and row["evaluation_seq"] == 0 and not row["stopped"]
+    assert not before["clock_schedules"]
+    assert all(before[k] == after[k] for k in after if k != "clock_schedules")
+    [schedule] = after["clock_schedules"]
+    due = datetime.fromisoformat(schedule["next_due"])
+    assert before_at <= due <= after_at
+    assert schedule == {
+        "run_id": run_id,
+        "auth_version": auth_version,
+        "status": "active",
+        "next_due": schedule["next_due"],
+        "fence": 0,
+        "lease_owner": None,
+        "lease_until": None,
+        "last_tick": None,
+        "reason": None,
+    }
+    assert clock == store.ClockStatus(status="active", next_due=due, due_now=True).model_dump(
+        mode="json"
+    )
+    assert not any(after[k] for k in after.keys() - {"runs", "clock_schedules"})
+    # Keep the expected old-build failure after every real schedule/control assertion.
+    if switch:
+        assert data["projection"] == {
+            "inputRetained": True,
+            "oldClockVisible": False,
+            "oldRunVisible": False,
+            "extraReads": [],
+        }, "Delayed Clock enrollment cleared another editor's evaluation input"
+    else:
+        assert data["projection"] == {"inputCleared": True, "activeVisible": True}
+
+
 def probe_manual_stop_reply(app, dry_dsn, observed):
     """Sample the committed Mode rows at each actual response, without changing it."""
 
@@ -3344,6 +3442,8 @@ def assert_mixed_ready_child_browser(monkeypatch, web, app, dry, admin, writer, 
         "delayed-manual-evaluation",
         "delayed-manual-refresh-reply",
         "delayed-manual-stop-reply",
+        "delayed-clock-enrollment",
+        "current-clock-enrollment",
         "delayed-inbox-reply",
         "delayed-inbox-refresh-reply",
         "group-quantitative",
@@ -3390,6 +3490,8 @@ def test_real_browser_https_roundtrip(monkeypatch, tmp_path, scenario):
         observed_inbox = []
         observed_manual_refresh = []
         observed_manual_stop = []
+        observed_manual_clock = []
+        manual_clock = scenario in {"delayed-clock-enrollment", "current-clock-enrollment"}
         manual_stop = scenario == "delayed-manual-stop-reply"
         manual_refresh = scenario == "delayed-manual-refresh-reply"
         refresh_reply = scenario == "delayed-inbox-refresh-reply"
@@ -3412,6 +3514,11 @@ def test_real_browser_https_roundtrip(monkeypatch, tmp_path, scenario):
 
             def wrap_app(app):
                 return probe_manual_stop_reply(app, dry_dsn, observed_manual_stop)
+
+        if manual_clock:
+
+            def wrap_app(app):
+                return probe_manual_clock_enrollment(app, dry_dsn, observed_manual_clock)
 
         with fixture_https(monkeypatch, tmp_path, dist, wrap_app=wrap_app) as (origin, spki):
             worker = None
@@ -3449,6 +3556,63 @@ def test_real_browser_https_roundtrip(monkeypatch, tmp_path, scenario):
                         app_dsn,
                         dry_dsn,
                         {"origin": origin, "spki": spki, "sid": sid, "csrf": csrf},
+                    )
+                    return
+
+                if manual_clock:
+                    graphs = tuple(
+                        Graph.model_validate(
+                            {
+                                **child_graph().model_dump(mode="json"),
+                                "workflow_id": f"s207-clock-{key}",
+                                "name": f"Manual Clock {key.upper()}",
+                                "reset_policy": {"calendar_version": XNYS_VERSION},
+                            }
+                        )
+                        for key in ("a", "b")
+                    )
+                    with psycopg.connect(app_dsn) as conn:
+                        for graph in graphs:
+                            assert {n.node_type for n in graph.nodes} == {
+                                "indicator",
+                                "condition_result",
+                            }
+                            store.save_definition(conn, OWNER, graph, 0)
+                    switch = scenario == "delayed-clock-enrollment"
+                    payload = {
+                        key: {"data": g.model_dump(mode="json"), "approval_hash": g.approval_hash()}
+                        for key, g in zip(("pinned", "other"), graphs, strict=True)
+                    }
+                    with child_browser_progress(True):
+                        result = subprocess.run(
+                            ["node", "tests/strategy-real.mjs"],
+                            cwd=web,
+                            input=json.dumps(
+                                {
+                                    "origin": origin,
+                                    "sid": sid,
+                                    "csrf": csrf,
+                                    "spki": spki,
+                                    "manualClockEnrollmentAcceptance": {
+                                        **payload,
+                                        "switchEditor": switch,
+                                    },
+                                }
+                            ),
+                            capture_output=True,
+                            encoding="utf-8",
+                            errors="replace",
+                            timeout=90,
+                            check=False,
+                        )
+                    assert result.returncode == 0, (result.stderr or "")[:3000]
+                    assert_manual_clock_enrollment_ledger(
+                        app_dsn,
+                        dry_dsn,
+                        graphs,
+                        json.loads(result.stdout),
+                        observed_manual_clock,
+                        switch=switch,
                     )
                     return
 
