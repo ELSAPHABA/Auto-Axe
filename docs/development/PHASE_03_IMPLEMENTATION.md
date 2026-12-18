@@ -469,3 +469,7 @@ The intraday Group preview shows the configured saved roster and weights with cu
 ### Session 205 — P3.1: reject an otherwise valid halted regular-price candidate before writing
 
 The existing writer adapter refuses the flagged synthetic candidate without an original, head or outbox advance; the corrected eligible candidate advances exactly once. The fresh prior preview is not replaced by the rejected candidate. [Session 205](../../.ai-context/phases/phase-03/2026-12-18-205.md).
+
+### Session 206 — P3.7: manual Stop response remains scoped to its original editor
+
+The backend Stop still commits normally for its accepted run. If the editor switches before receipt settles, the delayed run state and subsequent Clock update no longer attach to the new editor. [Session 206](../../.ai-context/phases/phase-03/2026-12-18-206.md).

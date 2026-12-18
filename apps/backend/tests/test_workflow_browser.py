@@ -2011,6 +2011,102 @@ def assert_manual_evaluation_reply_ledger(app_dsn, dry_dsn, graphs, data):
     }
 
 
+def probe_manual_stop_reply(app, dry_dsn, observed):
+    """Sample the committed Mode rows at each actual response, without changing it."""
+
+    async def wrapped(scope, receive, send):
+        path = scope.get("path", "")
+        prefix = "/api/v1/strategy/dry-runs/"
+        _, _, action = path.removeprefix(prefix).partition("/")
+
+        async def capture(message):
+            if message["type"] == "http.response.start" and message["status"] == 200:
+                observed.append((action, manual_refresh_reply_rows(dry_dsn)))
+            await send(message)
+
+        if (
+            scope["type"] == "http"
+            and scope["method"] == "POST"
+            and path.startswith(prefix)
+            and action in {"evaluate", "stop"}
+        ):
+            await app(scope, receive, capture)
+        else:
+            await app(scope, receive, send)
+
+    return wrapped
+
+
+def assert_manual_stop_reply_ledger(app_dsn, dry_dsn, graphs, seed, data, observed):
+    a, b = graphs
+    initial, first, stopped = (data[key] for key in ("initial", "first", "stopped"))
+    run_id = initial["run_id"]
+    raw = seed.model_dump(mode="json")
+    payload = {"graph": a.model_dump(mode="json"), "groups": [], "children": []}
+    digest = canonical_sha256(payload)
+    expected = evaluate(a, RunState.model_validate(initial), seed)
+    assert first == expected.model_dump(mode="json")
+    assert not first["new_intents"] and not first["refresh_requests"]
+    assert not first["state"]["stopped"] and not first["state"]["pending"]
+    assert stopped == {**first["state"], "stopped": True, "stop_reason": "operator"}
+
+    with psycopg.connect(app_dsn) as conn:
+        assert conn.execute(
+            "SELECT w.workflow_id,w.owner_ref,w.latest_version,v.version,v.definition,v.checksum "
+            "FROM control.workflows w JOIN control.workflow_versions v USING(workflow_id) "
+            "ORDER BY w.workflow_id"
+        ).fetchall() == [
+            (g.workflow_id, OWNER, 1, 1, g.model_dump(mode="json"), g.approval_hash())
+            for g in (a, b)
+        ]
+        assert conn.execute(
+            "SELECT run_id,owner_ref,workflow_id,workflow_version,status,payload,payload_hash "
+            "FROM control.run_imports"
+        ).fetchall() == [(run_id, OWNER, a.workflow_id, 1, "imported", payload, digest)]
+    (seed_route, before), (stop_route, after) = observed
+    assert (seed_route, stop_route) == ("evaluate", "stop")
+    assert after == manual_refresh_reply_rows(dry_dsn)
+    [old] = before["runs"]
+    [new] = after["runs"]
+    assert old["run_id"] == run_id and old["owner_ref"] == OWNER
+    assert old["payload_hash"] == digest and old["definition"] == payload
+    assert old["state"] == first["state"] and not old["stopped"] and old["evaluation_seq"] == 1
+    assert new == {**old, "state": stopped, "stopped": True}
+    [audit] = after["stop_audit"]
+    assert not before["stop_audit"]
+    assert (audit["run_id"], audit["reason"]) == (run_id, "operator")
+    assert audit["created_at"] is not None
+    assert all(before[key] == after[key] for key in after if key not in {"runs", "stop_audit"})
+    [record] = after["evaluations"]
+    assert (record["run_id"], record["event_id"], record["evaluation_seq"]) == (
+        run_id,
+        raw["event_id"],
+        1,
+    )
+    assert record["input"] == raw and record["input_hash"] == canonical_sha256(raw)
+    assert record["result"] == first
+    [source] = raw["observations"]
+    assert after["observation_refs"] == [
+        {
+            "run_id": run_id,
+            "observation_id": source["observation_id"],
+            "content_hash": canonical_sha256(source),
+        }
+    ]
+    assert not any(
+        after[table]
+        for table in after.keys() - {"runs", "stop_audit", "evaluations", "observation_refs"}
+    )
+    # A predecessor RED still proves actual terminal state and exact readback first.
+    assert data["staleUi"] == {
+        "run": False,
+        "monitor": False,
+        "clock": False,
+        "clockReads": 0,
+        "historyReads": 0,
+    }, "Delayed Stop reply projected outside originating editor"
+
+
 def manual_refresh_reply_rows(dry_dsn):
     tables = (
         "runs",
@@ -3247,6 +3343,7 @@ def assert_mixed_ready_child_browser(monkeypatch, web, app, dry, admin, writer, 
         "absolute-expiry-editor",
         "delayed-manual-evaluation",
         "delayed-manual-refresh-reply",
+        "delayed-manual-stop-reply",
         "delayed-inbox-reply",
         "delayed-inbox-refresh-reply",
         "group-quantitative",
@@ -3292,6 +3389,8 @@ def test_real_browser_https_roundtrip(monkeypatch, tmp_path, scenario):
             sid, csrf = create_session(conn, OWNER, ISSUER, datetime.now(UTC) + timedelta(hours=1))
         observed_inbox = []
         observed_manual_refresh = []
+        observed_manual_stop = []
+        manual_stop = scenario == "delayed-manual-stop-reply"
         manual_refresh = scenario == "delayed-manual-refresh-reply"
         refresh_reply = scenario == "delayed-inbox-refresh-reply"
         inbox_reply = refresh_reply or scenario == "delayed-inbox-reply"
@@ -3308,6 +3407,11 @@ def test_real_browser_https_roundtrip(monkeypatch, tmp_path, scenario):
 
             def wrap_app(app):
                 return probe_manual_refresh_reply(app, dry_dsn, observed_manual_refresh)
+
+        if manual_stop:
+
+            def wrap_app(app):
+                return probe_manual_stop_reply(app, dry_dsn, observed_manual_stop)
 
         with fixture_https(monkeypatch, tmp_path, dist, wrap_app=wrap_app) as (origin, spki):
             worker = None
@@ -3345,6 +3449,72 @@ def test_real_browser_https_roundtrip(monkeypatch, tmp_path, scenario):
                         app_dsn,
                         dry_dsn,
                         {"origin": origin, "spki": spki, "sid": sid, "csrf": csrf},
+                    )
+                    return
+
+                if manual_stop:
+                    graphs = tuple(
+                        child_graph().model_copy(
+                            update={
+                                "workflow_id": f"s206-stop-{key}",
+                                "name": f"Manual Stop {key.upper()}",
+                            }
+                        )
+                        for key in ("a", "b")
+                    )
+                    sample = inbox_fixture_event(0)
+                    seed = sample.model_copy(
+                        update={
+                            "event_id": "s206-before-stop",
+                            "observations": tuple(
+                                source
+                                for source in sample.observations
+                                if source.series_id == "signal"
+                            ),
+                        }
+                    )
+                    assert len(seed.observations) == 1
+                    with psycopg.connect(app_dsn) as conn:
+                        for graph in graphs:
+                            assert {n.node_type for n in graph.nodes} == {
+                                "indicator",
+                                "condition_result",
+                            }
+                            store.save_definition(conn, OWNER, graph, 0)
+                    payload = {
+                        key: {"data": g.model_dump(mode="json"), "approval_hash": g.approval_hash()}
+                        for key, g in zip(("pinned", "other"), graphs, strict=True)
+                    }
+                    with child_browser_progress(True):
+                        result = subprocess.run(
+                            ["node", "tests/strategy-real.mjs"],
+                            cwd=web,
+                            input=json.dumps(
+                                {
+                                    "origin": origin,
+                                    "sid": sid,
+                                    "csrf": csrf,
+                                    "spki": spki,
+                                    "manualStopReplyAcceptance": {
+                                        **payload,
+                                        "seed": seed.model_dump(mode="json"),
+                                    },
+                                }
+                            ),
+                            capture_output=True,
+                            encoding="utf-8",
+                            errors="replace",
+                            timeout=90,
+                            check=False,
+                        )
+                    assert result.returncode == 0, (result.stderr or "")[:3000]
+                    assert_manual_stop_reply_ledger(
+                        app_dsn,
+                        dry_dsn,
+                        graphs,
+                        seed,
+                        json.loads(result.stdout),
+                        observed_manual_stop,
                     )
                     return
 

@@ -1716,6 +1716,31 @@ export function WorkflowsPage() {
       if (enqueueIsCurrent()) throw error;
     }
   }
+  async function stopRun() {
+    if (!run || run.stopped || runReadOnly) return;
+    const targetRunId = run.run_id;
+    const editorAtRequest = editorLoad.current;
+    const stopIsCurrent = () =>
+      editorAtRequest === editorLoad.current &&
+      activeRunId.current === targetRunId;
+    if (!stopIsCurrent()) return;
+    try {
+      const stopped = await strategyRequest<RunState>(
+        "/dry-runs/" + enc(targetRunId) + "/stop",
+        "POST",
+      );
+      if (!stopIsCurrent()) return;
+      if (stopped?.run_id !== targetRunId) throw Error("실행 ID 확인 불가");
+      if (stopped.stopped !== true) throw Error("중단 상태 확인 불가");
+      setRun(stopped);
+      const nextClock = await strategyRequest<ClockStatus>(
+        "/dry-runs/" + enc(targetRunId) + "/clock",
+      );
+      if (stopIsCurrent()) setClock(nextClock);
+    } catch (error) {
+      if (stopIsCurrent()) throw error;
+    }
+  }
   function openRun(id: string, row?: RunSummary) {
     if (busy || runOpening.current || (!row && !id)) return;
     clearOpenedRun();
@@ -2662,23 +2687,7 @@ export function WorkflowsPage() {
           </button>
           <button
             disabled={!run || busy || run.stopped || runReadOnly}
-            onClick={() =>
-              void act(async () => {
-                if (run && !run.stopped && !runReadOnly) {
-                  setRun(
-                    await strategyRequest<RunState>(
-                      "/dry-runs/" + enc(run.run_id) + "/stop",
-                      "POST",
-                    ),
-                  );
-                  setClock(
-                    await strategyRequest<ClockStatus>(
-                      "/dry-runs/" + enc(run.run_id) + "/clock",
-                    ),
-                  );
-                }
-              })
-            }
+            onClick={() => void act(stopRun)}
           >
             Stop
           </button>

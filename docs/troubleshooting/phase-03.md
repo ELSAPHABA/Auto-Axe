@@ -1051,3 +1051,8 @@
 
 - Check whether the authorized writer rejected before storage. An invalid candidate cannot change the Market head or outbox; it is not a stored intent to invalidate an older legitimate value, which remains subject to its usual freshness window.
 - [Session 205](../../.ai-context/phases/phase-03/2026-12-18-205.md) checks the supported adapter and existing synthetic roster; it is not a real provider halt or external dissemination test.
+
+## TS-03-206 — Stopping A must not display A as the active run in B
+
+- Compare actual terminal state and audit of the original run separately from the current editor's selection. Client suppression after navigation does not cancel or undo a valid committed Stop.
+- [Session 206](../../.ai-context/phases/phase-03/2026-12-18-206.md) covers a test-only same-owner case with one original successful request, not live trading or manual Clock enrollment.
