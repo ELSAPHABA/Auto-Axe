@@ -514,7 +514,9 @@ def assert_queued_refresh_interrupt_precedence(owner, app, dry, *, include_unkno
         }
 
 
-def assert_inbox_activation_generation_fence(owner, app, dry, *, cold_process=False):
+def assert_inbox_activation_generation_fence(
+    owner, app, dry, *, cold_process=False, after_commit=False
+):
     graph = activation_graph().model_copy(update={"workflow_id": "inbox-generation-fence"})
     saved = owner.put(
         ROOT + "/workflows/" + graph.workflow_id,
@@ -686,10 +688,42 @@ def assert_inbox_activation_generation_fence(owner, app, dry, *, cold_process=Fa
     assert wrong_id.json()["error"]["reason"] == "inbox event idempotency mismatch"
     assert durable() == staged
 
-    if cold_process:
+    if cold_process or after_commit:
         worker = _inbox_worker_processes(app, dry)
-        _recover_inbox_before_commit(app, dry, worker, durable, staged, case="s180", ordinal=5)
-    complete2, receipt2 = take(5, already_committed=cold_process)
+    if after_commit:
+        # An ordinary still-TRUE event shares the activation but cannot repeat its action.
+        queue(event(5).model_dump(mode="json"))
+        ready = durable()
+        assert {t for t in staged if ready[t] != staged[t]} == {"event_inbox"}
+        [tail_job] = [r for r in ready["event_inbox"] if r["ordinal"] == 6]
+        assert {r["ordinal"]: r for r in ready["event_inbox"]} == {
+            **{r["ordinal"]: r for r in staged["event_inbox"]},
+            6: tail_job,
+        }
+        assert (tail_job["status"], tail_job["fence"], tail_job["evaluation_seq"]) == (
+            "queued",
+            0,
+            None,
+        )
+        assert tail_job["input"] == inputs[5] and tail_job["input_hash"] == canonical_sha256(
+            inputs[5]
+        )
+        assert job["fence"] == 0
+        pin = _inbox_app_pin(app, run_id)
+        assert pin is not None and pin[:4] == (OWNER, graph.workflow_id, 1, "imported")
+        assert pin[4] == ready["runs"][0]["definition"]
+        assert pin[5] == ready["runs"][0]["payload_hash"] == canonical_sha256(pin[4])
+
+        with _hold_inbox_after_commit(worker, "s200-g2-before-report") as pid:
+            before_exit = durable()
+            complete2, receipt2 = take(5, already_committed=True)
+            assert _inbox_app_pin(app, run_id) == pin
+        # Independent snapshots on both sides of process exit, before any replacement.
+        assert durable() == before_exit and _inbox_app_pin(app, run_id) == pin
+    else:
+        if cold_process:
+            _recover_inbox_before_commit(app, dry, worker, durable, staged, case="s180", ordinal=5)
+        complete2, receipt2 = take(5, already_committed=cold_process)
     [intent2] = complete2["new_intents"]
     assert (intent2["activation_id"], intent2["refresh_generation"]) == (a2, g2)
     assert intent1["intent_id"] != intent2["intent_id"]
@@ -704,9 +738,9 @@ def assert_inbox_activation_generation_fence(owner, app, dry, *, cold_process=Fa
     assert set(records) == {1, 2, 3, 4, 5}
     assert all(records[r["evaluation_seq"]] == r for r in pending["evaluations"])
     inbox_rows = {r["ordinal"]: r for r in final["event_inbox"]}
-    assert set(inbox_rows) == {1, 2, 3, 4, 5}
+    assert set(inbox_rows) == set(range(1, len(inputs) + 1))
     assert all(inbox_rows[r["ordinal"]] == r for r in pending["event_inbox"])
-    for seq, raw in enumerate(inputs, 1):
+    for seq, raw in enumerate(inputs[:5], 1):
         assert inbox_rows[seq]["event_id"] == records[seq]["event_id"] == raw["event_id"]
         assert inbox_rows[seq]["input"] == records[seq]["input"] == raw
         assert inbox_rows[seq]["input_hash"] == records[seq]["input_hash"] == canonical_sha256(raw)
@@ -752,12 +786,96 @@ def assert_inbox_activation_generation_fence(owner, app, dry, *, cold_process=Fa
     for gen, body, receipt_ in ((g1, body1, receipt1), (g2, body2, receipt2)):
         replay = owner.post(endpoint(gen), json=body)
         assert replay.status_code == 200 and replay.json() == receipt_
-    if cold_process:
-        with worker("s180-inbox-final-idle") as proc:
+    if after_commit:
+        assert final == before_exit
+        assert {t for t in ready if final[t] != ready[t]} == {
+            "runs",
+            "event_inbox",
+            "evaluations",
+            "observation_refs",
+            "refresh_generations",
+            "intents",
+        }
+
+        def terminal_job(initial, done, seq):
+            assert done["finished_at"] is not None
+            return {
+                **initial,
+                "status": "committed",
+                "evaluation_seq": seq,
+                "fence": 2,
+                "lease_owner": None,
+                "lease_until": None,
+                "finished_at": done["finished_at"],
+            }
+
+        assert inbox_rows[5] == terminal_job(job, inbox_rows[5], 5)
+        assert inbox_rows[6] == tail_job
+        receipt6_queued = owner.get(url + "/inbox/" + inputs[5]["event_id"])
+        assert receipt6_queued.status_code == 200 and receipt6_queued.json() == queued[5]
+
+        def assert_refs_and_history(view, count):
+            assert {r["observation_id"]: r["content_hash"] for r in view["observation_refs"]} == {
+                o["observation_id"]: canonical_sha256(o)
+                for raw in inputs[:count]
+                for o in raw["observations"]
+            }
+            rs = sorted(view["evaluations"], key=lambda r: r["evaluation_seq"])
+            assert [r["evaluation_seq"] for r in rs] == list(range(1, count + 1))
+            response = owner.get(url + "/evaluations")
+            assert response.status_code == 200
+            assert response.json() == {"data": [r["result"] for r in rs], "next_cursor": None}
+
+        assert_refs_and_history(final, 5)
+        assert durable() == final  # Post-exit exact G1/G2 retries did not requeue.
+        with worker("s200-inbox-tail") as proc:
+            _finish_inbox_worker(proc, "committed")
+        tail, receipt6 = take(6, already_committed=True)
+        assert tail["nodes"]["c"]["effective"] == "TRUE"
+        assert tail["nodes"]["intent"]["effective"] == "SKIPPED"
+        assert tail["nodes"]["intent"]["reason"] == "intent_already_emitted"
+        assert tail["refresh_requests"] == tail["new_intents"] == []
+        assert tail["state"]["action_activations"] == complete2["state"]["action_activations"]
+        assert tail["state"]["emitted"] == [intent1, intent2] and not tail["state"]["pending"]
+
+        finished = durable()
+        assert {t for t in final if finished[t] != final[t]} == {
+            "runs",
+            "event_inbox",
+            "evaluations",
+            "observation_refs",
+        }
+        jobs = {r["ordinal"]: r for r in finished["event_inbox"]}
+        assert jobs == {**inbox_rows, 6: terminal_job(tail_job, jobs[6], 6)}
+        assert [r for r in finished["evaluations"] if r["evaluation_seq"] != 6] == final[
+            "evaluations"
+        ]
+        assert finished["runs"][0]["state"] == tail["state"]
+        assert_refs_and_history(finished, 6)
+        for path, body, receipt in (
+            (endpoint(g1), body1, receipt1),
+            (endpoint(g2), body2, receipt2),
+            (url + "/inbox", inputs[5], receipt6),
+        ):
+            retry = owner.post(path, json=body)
+            assert retry.status_code == 200 and retry.json() == receipt
+        with worker("s200-inbox-final-idle") as proc:
             _finish_inbox_worker(proc, "idle")
+        assert durable() == finished and _inbox_app_pin(app, run_id) == pin
+        print(
+            "S200-physical:",
+            f"self-exited-before-cli-report={pid}",
+            f"durable-g2-fence={inbox_rows[5]['fence']}",
+            f"committed-g2-result-sha256={canonical_sha256(complete2)}",
+            f"replacement-tail-fence={jobs[6]['fence']}",
+        )
     else:
-        assert run_once(app, dry, "generation-fence-idle") == "idle"
-    assert durable() == final
+        if cold_process:
+            with worker("s180-inbox-final-idle") as proc:
+                _finish_inbox_worker(proc, "idle")
+        else:
+            assert run_once(app, dry, "generation-fence-idle") == "idle"
+        assert durable() == final
 
 
 # Only this child wraps consume. The normal CLI still performs the real durable
@@ -914,6 +1032,26 @@ def _finish_inbox_worker(proc, expected):
     output, errors = proc.communicate(timeout=20)
     assert proc.returncode == 0, errors
     assert output.strip() == "inbox worker: " + expected
+
+
+@contextmanager
+def _hold_inbox_after_commit(worker, label):
+    with worker(label, child_program=(_INBOX_CHILD_AFTER_COMMIT,)) as proc:
+        assert proc.stdout is not None and proc.stdin is not None
+        markers: Queue[str] = Queue(maxsize=1)
+        threading.Thread(target=lambda: markers.put(proc.stdout.readline()), daemon=True).start()
+        parts = markers.get(timeout=20).split()
+        assert len(parts) == 2 and parts[0] == "AFTER_COMMIT", parts
+        pid = int(parts[1])
+        if os.name != "nt":
+            assert pid == proc.pid
+        assert pid != os.getpid() and proc.poll() is None
+        yield pid
+        assert proc.poll() is None
+        proc.stdin.write("exit-before-report\n")
+        proc.stdin.flush()
+        output, errors = proc.communicate(timeout=20)
+        assert proc.returncode == 19 and not output and not errors
 
 
 def _recover_inbox_before_commit(app, dry, worker, snapshot, queued, *, case, ordinal):
@@ -1270,18 +1408,7 @@ def assert_inbox_cold_process_recovery(owner, app, dry, *, after_commit=False):
         assert snapshot() == final and _inbox_app_pin(app, run_id) == pin
 
     if after_commit:
-        with worker(case + "-before-report", child_program=(_INBOX_CHILD_AFTER_COMMIT,)) as proc:
-            assert proc.stdout is not None and proc.stdin is not None
-            markers: Queue[str] = Queue(maxsize=1)
-            threading.Thread(
-                target=lambda: markers.put(proc.stdout.readline()), daemon=True
-            ).start()
-            parts = markers.get(timeout=20).split()
-            assert len(parts) == 2 and parts[0] == "AFTER_COMMIT", parts
-            pid = int(parts[1])
-            if os.name != "nt":
-                assert pid == proc.pid
-            assert pid != os.getpid() and proc.poll() is None
+        with _hold_inbox_after_commit(worker, case + "-before-report") as pid:
             # A different connection sees the final state while the CLI is
             # still alive at the barrier. No lease is expired or overwritten.
             head_done = snapshot()
@@ -1319,11 +1446,7 @@ def assert_inbox_cold_process_recovery(owner, app, dry, *, after_commit=False):
                 for body in bodies[:2]
                 for o in body["observations"]
             }
-            assert _inbox_app_pin(app, run_id) == pin and proc.poll() is None
-            proc.stdin.write("exit-before-report\n")
-            proc.stdin.flush()
-            output, errors = proc.communicate(timeout=20)
-            assert proc.returncode == 19 and not output and not errors
+            assert _inbox_app_pin(app, run_id) == pin
 
         # Retrying the exact owner request after the unreported success must
         # return the existing terminal receipt, not reclaim or requeue #2.
@@ -1364,6 +1487,7 @@ def assert_inbox_cold_process_recovery(owner, app, dry, *, after_commit=False):
         "refresh_uncertain_stop",
         "activation_generation_fence",
         "cold_process_generation_recovery",
+        "cold_process_generation_after_commit",
         "cold_process_recovery",
         "cold_process_after_commit",
     ],
@@ -1420,9 +1544,17 @@ def test_inbox_fifo_recovery_and_refresh(monkeypatch, scenario):
             if scenario == "refresh_uncertain_stop":
                 assert_queued_refresh_interrupt_precedence(owner, app, dry, include_unknown=True)
                 return
-            if scenario in {"activation_generation_fence", "cold_process_generation_recovery"}:
+            if scenario in {
+                "activation_generation_fence",
+                "cold_process_generation_recovery",
+                "cold_process_generation_after_commit",
+            }:
                 assert_inbox_activation_generation_fence(
-                    owner, app, dry, cold_process=scenario == "cold_process_generation_recovery"
+                    owner,
+                    app,
+                    dry,
+                    cold_process=scenario == "cold_process_generation_recovery",
+                    after_commit=scenario == "cold_process_generation_after_commit",
                 )
                 return
             if scenario in {"cold_process_recovery", "cold_process_after_commit"}:

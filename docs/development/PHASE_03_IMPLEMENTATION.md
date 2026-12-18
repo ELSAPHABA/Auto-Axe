@@ -445,3 +445,7 @@ An actually waiting exact version archive rechecks the reference outcome after i
 ### Session 199 — P3.6: ordinary Refresh when Stop is unknown
 
 An otherwise valid ordinary completion does not emit a synthetic intent when the independent Stop observation is missing. The generation is canceled without stopping the run or canceling the parked tail. [Session 199](../../.ai-context/phases/phase-03/2026-12-18-199.md).
+
+### Session 200 — P3.6: committed G2 survives worker exit before reporting
+
+The durable G2 result is complete before the test-owned worker exits, while its safe queued successor is processed only once by a fresh normal CLI. Original G1 and G2 records remain exact. [Session 200](../../.ai-context/phases/phase-03/2026-12-18-200.md).

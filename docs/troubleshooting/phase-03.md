@@ -1021,3 +1021,8 @@
 
 - Compare the independent Stop raw/effective state, the generation resolution, and the queue receipt separately. An ordinary missing Stop input fails closed for a new action without itself stopping the run or dropping its later queued event.
 - [Session 199](../../.ai-context/phases/phase-03/2026-12-18-199.md) tests an otherwise qualified synthetic acknowledgment, not real source refresh or external order behavior.
+
+## TS-03-200 — A missing worker report does not make a committed G2 eligible again
+
+- Before retry or takeover, independently inspect the Mode receipt/outcome and G2 generation. A terminal committed head and an otherwise queued tail have different recovery rules; a process can exit after durable COMMIT but before printing its report.
+- [Session 200](../../.ai-context/phases/phase-03/2026-12-18-200.md) covers a test-owned local subprocess and normal CLI continuation, not a missing wire COMMIT response or real broker behavior.
