@@ -14,7 +14,7 @@ import pytest
 from _mixed_market_phase_probe import measure_market_poll
 from fastapi.testclient import TestClient
 from psycopg.pq import TransactionStatus
-from test_workflow_core import edge, node
+from test_workflow_core import edge, graph_data, node
 from test_workflow_db import IMAGE, ISSUER, ORIGIN, OTHER, OWNER, ROOT, SCOPES
 from test_workflow_intraday_market import NOW, REFERENCE, price
 from test_workflow_mixed_preview import definitions, mixed_graph, policy
@@ -26,6 +26,7 @@ from autoaxe.domain import workflow_path_audit as path_audit
 from autoaxe.domain.canonical import canonical_sha256
 from autoaxe.domain.equity_price import SOURCE
 from autoaxe.domain.market import Candidate
+from autoaxe.domain.workflow_calendar import XNYS_VERSION
 from autoaxe.domain.workflow_core import Graph
 from autoaxe.entrypoints import workflow_mixed_clock_cli as mixed_cli
 from autoaxe.entrypoints.api import create_app
@@ -3178,3 +3179,350 @@ def test_mixed_clock_order_preserves_checkpoint_and_fences_pending_refresh_pg17(
                 int(renewed) + 2 * int(seals) + int(txn_lifetimes),
             )
             assert c.execute("SELECT count(*) FROM ops.jobs").fetchone() == (int(renewed),)
+
+
+@pytest.mark.integration
+def test_committed_mixed_capture_keeps_one_market_snapshot_across_mid_read_commit(monkeypatch):
+    monkeypatch.setenv("AUTOAXE_DISPOSABLE_DB", "true")
+    monkeypatch.setenv("AUTOAXE_OWNER_SUBJECT_REF", OWNER)
+    definition = definitions()[0]
+    member = definition.members[0].instrument_id
+    p = policy()
+    graph = Graph.model_validate(
+        {
+            **graph_data(),
+            "workflow_id": "mixed-snapshot-coherence",
+            "risk": {},
+            "reset_policy": {"calendar_version": XNYS_VERSION},
+            "nodes": [
+                node("scalar", "indicator", series_id="UST_10Y", unit="percent", threshold="4"),
+                node(
+                    "group",
+                    "group_condition",
+                    group_id=definition.group_id,
+                    group_version=definition.version,
+                    group_checksum=definition.checksum(),
+                    policy_checksum=p.checksum(),
+                    metric="GROUP_AVG_RETURN",
+                    threshold="1",
+                ),
+                node("both", "logic", operator="AND"),
+                node("out", "condition_result"),
+            ],
+            "edges": [edge("scalar", "both"), edge("group", "both"), edge("both", "out")],
+        }
+    )
+    body = MixedPreviewInput(
+        policies=(PinnedPolicy(group_id=definition.group_id, version=1, policy=p),)
+    )
+    with PostgresContainer(
+        IMAGE, username="fixture_admin", password=secrets.token_urlsafe(32), dbname="postgres"
+    ) as pg:
+        opts = dict(host=pg.get_container_host_ip(), port=pg.get_exposed_port(5432))
+        admin = psycopg.conninfo.make_conninfo(
+            **opts, dbname="postgres", user="fixture_admin", password=pg.password
+        )
+        passwords = provision(admin, Path(__file__).resolve().parents[1] / "alembic.ini")
+
+        def dsn(db, role="runtime"):
+            user = f"{db}_{role}"
+            return psycopg.conninfo.make_conninfo(
+                **opts, dbname=db, user=user, password=passwords[user]
+            )
+
+        app, dry, reader = dsn("autoaxe_app"), dsn("autoaxe_dry_run"), dsn("autoaxe_market", "read")
+        market_admin = psycopg.conninfo.make_conninfo(admin, dbname="autoaxe_market")
+        with psycopg.connect(admin, dbname="autoaxe_app") as conn:
+            conn.execute(
+                "INSERT INTO identity.user_grants(subject_ref,role,scopes) "
+                "VALUES (%s,'strategy_editor',%s::jsonb)",
+                (OWNER, SCOPES.replace("]", ',"indicators:read"]')),
+            )
+        with psycopg.connect(app) as conn:
+            store.save_definition(conn, OWNER, definition, 0)
+            store.save_definition(conn, OWNER, graph, 0)
+        with psycopg.connect(market_admin) as conn:
+            for source in (SOURCE, "yfinance"):
+                set_permission(
+                    conn,
+                    source,
+                    approved=True,
+                    evidence="disposable-mixed-snapshot",
+                    fetch=True,
+                    storage=True,
+                    trading=source == "yfinance",
+                )
+
+        def stage(conn, *items):
+            originals = []
+            conn.execute("SET LOCAL ROLE autoaxe_market_runtime")
+            for item in items:
+                oid, revision, added = ingest(conn, item)
+                assert revision == 1 and added
+                conn.execute(
+                    "INSERT INTO ops.collector_health(series_id,status,reason,checked_at) "
+                    "VALUES (%s,'healthy','fixture',%s) ON CONFLICT(series_id) "
+                    "DO UPDATE SET status='healthy',checked_at=excluded.checked_at",
+                    (item.series_id, NOW - timedelta(milliseconds=1)),
+                )
+                originals.append(oid)
+            conn.execute("RESET ROLE")
+            # Align only new, still uncommitted fixture rows to the synthetic
+            # calendar. Runtime ingest and a single real commit stay in place.
+            for item, oid in zip(items, originals, strict=True):
+                stamp = item.available_at + timedelta(milliseconds=1)
+                assert (
+                    conn.execute(
+                        "UPDATE market.observations SET ingested_at=%s WHERE observation_id=%s",
+                        (stamp, oid),
+                    ).rowcount
+                    == 1
+                )
+                if item.series_id == "UST_10Y":
+                    assert (
+                        conn.execute(
+                            "UPDATE ops.outbox SET envelope=envelope || "
+                            "jsonb_build_object('occurred_at',%s::text,'committed_at',%s::text) "
+                            "WHERE aggregate_id=%s AND envelope->'payload'->>'observation_id'=%s",
+                            (stamp.isoformat(), stamp.isoformat(), item.series_id, oid),
+                        ).rowcount
+                        == 1
+                    )
+            return originals
+
+        old_at, new_at = NOW - timedelta(seconds=2), NOW - timedelta(milliseconds=500)
+        first_scalar = Candidate("UST_10Y", "s186-scalar-old", "4.2", old_at, old_at, old_at)
+        next_scalar = Candidate("UST_10Y", "s186-scalar-new", "3.8", new_at, new_at, new_at)
+        next_price = price("NVDA", "103", new_at, delay=1)
+        with psycopg.connect(market_admin) as conn:
+            base_id, old_quote, old_scalar = stage(
+                conn,
+                price("NVDA", "100", REFERENCE - timedelta(seconds=2)),
+                price("NVDA", "99", old_at),
+                first_scalar,
+            )
+        run_id = "mixed-snapshot-run"
+        route = ROOT + f"/dry-runs/{run_id}/mixed-sequence"
+        orig_market_snapshot = ingress.market_snapshot
+        simulated = NOW
+
+        def snapshot(conn):
+            orig_market_snapshot(conn)  # Production read role, isolation and deadlines.
+            return simulated
+
+        def latest(conn):
+            return dict(
+                conn.execute(
+                    "SELECT series_id,observation_id::text FROM market.latest_observations "
+                    "WHERE series_id IN ('UST_10Y','NVDA_REGULAR_PRICE')"
+                ).fetchall()
+            )
+
+        def mode_ledger():
+            with psycopg.connect(dry) as conn:
+                return (
+                    conn.execute(
+                        "SELECT definition,state,evaluation_seq FROM workflow.runs WHERE run_id=%s",
+                        (run_id,),
+                    ).fetchall(),
+                    conn.execute(
+                        "SELECT ordinal,request_id,as_of,frame,frame_hash,result_hash "
+                        "FROM workflow.committed_mixed_history WHERE run_id=%s ORDER BY ordinal",
+                        (run_id,),
+                    ).fetchall(),
+                    conn.execute(
+                        "SELECT (SELECT count(*) FROM workflow.evaluations),"
+                        "(SELECT count(*) FROM workflow.intents),"
+                        "(SELECT count(*) FROM workflow.committed_mixed_workers),"
+                        "(SELECT count(*) FROM workflow.committed_mixed_refresh),"
+                        "(SELECT count(*) FROM workflow.committed_mixed_action_attempts),"
+                        "(SELECT count(*) FROM workflow.stop_audit)"
+                    ).fetchone(),
+                )
+
+        monkeypatch.setattr(ingress, "market_snapshot", snapshot)
+        with lifecycle_owner(monkeypatch, app=app, dry=dry, reader=reader) as owner:
+            started = owner.post(
+                ROOT + "/dry-runs",
+                json={
+                    "run_id": run_id,
+                    "workflow_id": graph.workflow_id,
+                    "workflow_version": 1,
+                    "approval_hash": graph.approval_hash(),
+                },
+            )
+            assert started.status_code == 200 and started.json()["evaluation_seq"] == 0
+            initial = mode_ledger()
+            with psycopg.connect(market_admin) as writer:
+                new_scalar, new_quote = stage(writer, next_scalar, next_price)
+                xid = writer.execute("SELECT pg_current_xact_id()::text").fetchone()[0]
+                old_heads = {"UST_10Y": old_scalar, "NVDA_REGULAR_PRICE": old_quote}
+                new_heads = {"UST_10Y": new_scalar, "NVDA_REGULAR_PRICE": new_quote}
+                with psycopg.connect(reader) as independent:
+                    assert latest(independent) == old_heads  # Still uncommitted.
+                assert next_scalar.available_at + timedelta(milliseconds=1) < NOW
+                assert next_price.source_event_at < NOW < next_price.available_at
+                read_scalar = mixed.read_scalar
+                preview_at = mixed.price.preview_at
+                trace = []
+                primary = None
+                first_cut = None
+
+                def transaction(conn):
+                    row = conn.execute(
+                        "SELECT pg_backend_pid(),pg_current_snapshot()::text,"
+                        "pg_visible_in_snapshot(%s::xid8,pg_current_snapshot()),"
+                        "current_setting('transaction_isolation'),"
+                        "current_setting('transaction_read_only'),current_user",
+                        (xid,),
+                    ).fetchone()
+                    assert row[3:] == ("repeatable read", "on", "autoaxe_market_read")
+                    return row[:3]
+
+                def between_scalar_and_group(conn, sid, unit, ttl, now):
+                    nonlocal primary, first_cut
+                    observation, evidence = read_scalar(conn, sid, unit, ttl, now)
+                    if primary is None:
+                        primary = conn
+                        assert now == NOW and evidence["reason"] == "ready"
+                        assert observation and observation.observation_id == old_scalar
+                        first_cut = transaction(conn)
+                        assert first_cut[2] is False and latest(conn) == old_heads
+                        trace.append("old scalar")
+                        assert writer.info.transaction_status == TransactionStatus.INTRANS
+                        writer.commit()
+                        trace.append("both originals committed")
+
+                        with psycopg.connect(reader) as fresh:
+                            orig_market_snapshot(fresh)
+                            new_cut = transaction(fresh)
+                            assert new_cut[0] != first_cut[0] and new_cut[2] is True
+                            assert latest(fresh) == new_heads
+                            visible = fresh.execute(
+                                "SELECT observation_id::text,xmin::text "
+                                "FROM market.observations WHERE observation_id=ANY(%s::uuid[])",
+                                ([new_scalar, new_quote],),
+                            ).fetchall()
+                            assert dict(visible) == {new_scalar: xid, new_quote: xid}
+                            independent = mixed.capture(fresh, imported, run_id, body, now)
+                            assert independent.scalar_status == {"UST_10Y": "ready"}
+                            assert [o.observation_id for o in independent.observations] == [
+                                new_scalar
+                            ]
+                            assert independent.group_status == [
+                                {
+                                    "group_id": definition.group_id,
+                                    "version": "1",
+                                    "status": "incomplete_group",
+                                }
+                            ]
+                            assert not independent.snapshots
+                            assert preview_at(fresh, definition, REFERENCE, now).excluded == {
+                                member: "missing_or_unverified_price_pair",
+                            }
+                        trace.append("fresh reader sees new heads")
+                        assert transaction(conn) == first_cut and latest(conn) == old_heads
+                    return observation, evidence
+
+                def group_in_original_cut(conn, group, reference_at, now):
+                    result = preview_at(conn, group, reference_at, now)
+                    if conn is primary:
+                        assert transaction(conn) == first_cut
+                        pair = result.pairs[member]
+                        assert (pair.current.observation_id, pair.baseline.observation_id) == (
+                            old_quote,
+                            base_id,
+                        )
+                        trace.append("old group")
+                    return result
+
+                with psycopg.connect(app) as control, psycopg.connect(dry) as mode:
+                    digest = store.check_import(control, OWNER, run_id)
+                    imported, _ = store._run(mode, OWNER, run_id, digest)
+                    assert imported.graph == graph and imported.groups == (definition,)
+                with monkeypatch.context() as boundary:
+                    boundary.setattr(mixed, "read_scalar", between_scalar_and_group)
+                    boundary.setattr(mixed.price, "preview_at", group_in_original_cut)
+                    response = owner.post(
+                        route + "/before-successor", json=body.model_dump(mode="json")
+                    )
+                    assert response.status_code == 200, response.json()
+                    old_result = response.json()
+                assert trace == [
+                    "old scalar",
+                    "both originals committed",
+                    "fresh reader sees new heads",
+                    "old group",
+                ]
+            first = mode_ledger()
+            simulated += timedelta(seconds=1)
+            response = owner.post(route + "/after-successor", json=body.model_dump(mode="json"))
+            assert response.status_code == 200, response.json()
+            new_result = response.json()
+            final = mode_ledger()
+            assert initial[0] == first[0] == final[0] and final[2] == initial[2] == (0,) * 6
+            assert len(final[1]) == 2 and final[1][:1] == first[1]
+            for row, old_new, result in zip(
+                final[1],
+                ((old_scalar, old_quote), (new_scalar, new_quote)),
+                (old_result, new_result),
+                strict=True,
+            ):
+                ordinal, request_id, at, raw, frame_hash, result_hash = row
+                frame = sequence.Frame.model_validate(raw)
+                assert (frame.ordinal, frame.as_of, frame.approval_hash) == (
+                    ordinal,
+                    at,
+                    graph.approval_hash(),
+                )
+                assert (frame_hash, result_hash) == (result["frame_hash"], result["result_hash"])
+                assert frame_hash == canonical_sha256(frame.model_dump(mode="json"))
+                assert result["reason"] == frame.reason == "ready"
+                assert result["source_quality_ok"] and result["execution_allowed"] is False
+                scalar_ref = frame.scalars["UST_10Y"]
+                [group_frame] = frame.groups
+                pair = group_frame.pairs[member]
+                assert (scalar_ref.observation_id, pair.current.observation_id) == old_new
+                assert pair.baseline.observation_id == base_id
+                assert (scalar_ref.series_version, pair.current.series_version) == (
+                    ordinal,
+                    ordinal + 1,
+                )
+                assert all(n["value"] is None for n in result["nodes"].values())
+                assert result["nodes"]["scalar"]["effective"] == (
+                    "TRUE" if ordinal == 1 else "FALSE"
+                )
+                assert result["nodes"]["group"]["effective"] == (
+                    "FALSE" if ordinal == 1 else "TRUE"
+                )
+                assert result["nodes"]["out"]["effective"] == "FALSE"
+                assert set(result["nodes"]["out"]["input_refs"]) == {*old_new, base_id}
+                with psycopg.connect(reader) as evidence:
+                    event = evidence.execute(
+                        "SELECT event_id::text,envelope FROM market.workflow_observation_events "
+                        "WHERE series_id='UST_10Y' AND series_version=%s",
+                        (ordinal,),
+                    ).fetchone()
+                    assert (scalar_ref.event_id, scalar_ref.envelope_hash) == (
+                        event[0],
+                        canonical_sha256(
+                            ingress.ObservationEvent.model_validate(event[1]).model_dump(
+                                mode="json"
+                            )
+                        ),
+                    )
+                    assert evidence.execute(
+                        "SELECT payload_hash FROM market.source_events WHERE observation_id=%s",
+                        (scalar_ref.observation_id,),
+                    ).fetchone() == (scalar_ref.payload_hash,)
+                exact = owner.get(route + "/" + request_id)
+                assert exact.status_code == 200 and exact.json() == result
+            retry = owner.post(route + "/before-successor", json=body.model_dump(mode="json"))
+            assert retry.status_code == 200 and retry.json() == old_result
+            assert mode_ledger() == final
+            with psycopg.connect(reader) as conn:
+                assert latest(conn) == new_heads
+                assert conn.execute(
+                    "SELECT (SELECT count(*) FROM ops.jobs),"
+                    "(SELECT count(*) FROM ops.workflow_refresh_admissions)"
+                ).fetchone() == (0, 0)

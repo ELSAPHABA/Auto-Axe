@@ -956,3 +956,8 @@
 
 - Inspect both source and availability times and compare actual accepted references with the raw submitted event. Before availability the event may be audited while the evaluator reports UNKNOWN. At availability a LEVEL can pass while an EDGE can still require fresh baseline and a new crossing.
 - [Session 185](../../.ai-context/phases/phase-03/2026-12-18-185.md) fixes B occurrence strictly after A, and does not resolve the earlier-occurrence/late-availability policy or production transport.
+
+## TS-03-186 — Market originals in a Mixed frame must come from one coherent cut
+
+- Use the exact frame and reference versions, not the latest Market rows, when inspecting history. An independently committed update between two reads must not make one committed Mixed frame combine old and new originals. Verify a fresh reader at the same eligible time separately from the older transactional read.
+- [Session 186](../../.ai-context/phases/phase-03/2026-12-18-186.md) is a bounded real PG17 fixture read-cut test, not a distributed transaction or production stream guarantee.

@@ -393,3 +393,7 @@ Two condition-only parent Sequences consume the same timeline with different fix
 ### Session 185 — P3.3: ordinary Sequence separates submitted originals from available evidence
 
 Isolated PG17 compares the same post-A original just before its availability and exactly at it. Before eligibility it can be audited but does not count; at equality LEVEL accepts it, while EDGE requires the later fresh crossing. [Session 185](../../.ai-context/phases/phase-03/2026-12-18-185.md).
+
+### Session 186 — P3.6/P3.8: capture one coherent Market view in a committed Mixed frame
+
+A local test writer commits both next originals between the existing scalar and Group reads. The production snapshot sees both old originals; a fresh reader at the same cutoff sees the new scalar and incomplete Group; the later eligible cutoff sees both new originals. Each resulting Mode frame retains its exact references and hashes for replay. [Session 186](../../.ai-context/phases/phase-03/2026-12-18-186.md).
