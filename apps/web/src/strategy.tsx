@@ -1695,13 +1695,11 @@ export function WorkflowsPage() {
   ) {
     if (!run || run.stopped || committedEnrolled || runReadOnly) return;
     const targetRunId = run.run_id;
-    // Match the ordinary evaluation guard; Refresh keeps its existing path.
-    const editorAtRequest =
-      generation === undefined ? editorLoad.current : null;
+    // Both queue routes return a receipt for the requesting editor and run.
+    const editorAtRequest = editorLoad.current;
     const enqueueIsCurrent = () =>
-      editorAtRequest === null ||
-      (editorAtRequest === editorLoad.current &&
-        activeRunId.current === targetRunId);
+      editorAtRequest === editorLoad.current &&
+      activeRunId.current === targetRunId;
     if (!enqueueIsCurrent()) return;
     try {
       const data = JSON.parse(evaluation) as Evaluation;
@@ -1713,7 +1711,7 @@ export function WorkflowsPage() {
         generation ? { status, event: { ...data, refresh: null } } : data,
       );
       if (!enqueueIsCurrent()) return;
-      if (editorAtRequest !== null && answer?.event_id !== data.event_id)
+      if (answer?.event_id !== data.event_id)
         throw Error("대기열 이벤트 ID 확인 불가");
       setReceipt(answer);
     } catch (error) {

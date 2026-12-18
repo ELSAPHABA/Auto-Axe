@@ -32,7 +32,15 @@ from pydantic import ValidationError
 from starlette.requests import Request
 from starlette.responses import FileResponse
 from starlette.staticfiles import StaticFiles
-from test_workflow_core import child_graph, edge, group_definition, group_inputs, node
+from test_workflow_core import (
+    child_graph,
+    edge,
+    graph_data,
+    group_definition,
+    group_inputs,
+    node,
+)
+from test_workflow_core import event as inbox_fixture_event
 from test_workflow_db import IMAGE, ISSUER, OTHER, OWNER, SCOPES
 from test_workflow_group_sequence import pinned_graph
 from test_workflow_intraday_market import NOW, REFERENCE, group, price
@@ -2003,32 +2011,40 @@ def assert_manual_evaluation_reply_ledger(app_dsn, dry_dsn, graphs, data):
     }
 
 
-def inbox_reply_rows(dry_dsn):
+def inbox_reply_rows(dry_dsn, *, refresh=False):
     with psycopg.connect(dry_dsn) as conn:
-        return conn.execute(
+        rows = conn.execute(
             "SELECT run_id,event_id,ordinal,status,input_hash,input,queued_at,evaluation_at,"
             "finished_at,evaluation_seq,reason,fence,lease_owner,lease_until "
             "FROM workflow.event_inbox"
         ).fetchall()
+        if refresh:
+            return rows, conn.execute(
+                "SELECT run_id,generation,event_id,input_hash,input,recorded_at "
+                "FROM workflow.refresh_snapshots"
+            ).fetchall()
+        return rows
 
 
-def probe_inbox_post_commit(app, dry_dsn, observed):
+def probe_inbox_post_commit(app, dry_dsn, observed, *, refresh=False):
     """Read with an independent Mode connection before forwarding real POST headers."""
 
     async def wrapped(scope, receive, send):
         prefix = "/api/v1/strategy/dry-runs/"
         path = scope.get("path", "")
+        route = path.removeprefix(prefix).partition("/")[2]
+        selected = route.startswith("inbox-refresh/") if refresh else route == "inbox"
 
         async def capture(message):
             if message["type"] == "http.response.start" and message["status"] == 200:
-                observed.append(inbox_reply_rows(dry_dsn))
+                observed.append(inbox_reply_rows(dry_dsn, refresh=refresh))
             await send(message)
 
         if (
             scope["type"] == "http"
             and scope["method"] == "POST"
             and path.startswith(prefix)
-            and path.removeprefix(prefix).partition("/")[2] == "inbox"
+            and selected
         ):
             await app(scope, receive, capture)
         else:
@@ -2037,12 +2053,49 @@ def probe_inbox_post_commit(app, dry_dsn, observed):
     return wrapped
 
 
-def assert_inbox_reply_ledger(app_dsn, dry_dsn, graphs, data, observed):
+def assert_inbox_reply_ledger(app_dsn, dry_dsn, graphs, data, observed, *, refresh=None):
     pinned, other = graphs
     initial, receipt = data["initial"], data["queued"]
     run_id = initial["run_id"]
     body = Evaluation.model_validate(data["original"]).model_dump(mode="json")
-    assert body["event_id"] == receipt["event_id"] == "s196-queued-original"
+    state = initial
+    generations, expected_evals, expected_refs = [], [], []
+    captured = inbox_reply_rows(dry_dsn, refresh=refresh is not None)
+    assert observed == [captured, captured]
+    if refresh is None:
+        rows = captured
+        assert body["event_id"] == receipt["event_id"] == "s196-queued-original"
+    else:
+        seed = Evaluation.model_validate(refresh["seed"])
+        seeded = data["seeded"]
+        assert seeded == evaluate(pinned, RunState.model_validate(initial), seed).model_dump(
+            mode="json"
+        )
+        [request] = seeded["refresh_requests"]
+        generation = request["generation"]
+        state = seeded["state"]
+        assert state["evaluation_seq"] == 1 and not state["stopped"] and not state["emitted"]
+        assert state["pending"] == {"intent": request} and not seeded["new_intents"]
+        assert seeded["source_quality_ok"] and seeded["nodes"]["stop"]["effective"] == "FALSE"
+        assert body == refresh["completion"] and body["event_id"] == receipt["event_id"] == "e1"
+        assert seed.evaluation_at < datetime.fromisoformat(body["evaluation_at"])
+        assert datetime.fromisoformat(body["evaluation_at"]) < datetime.fromisoformat(
+            request["deadline_at"]
+        )
+        body = {**body, "refresh": {"generation": generation, "status": "completed"}}
+        rows, snapshots = captured
+        [snapshot] = snapshots
+        assert snapshot[:5] == (run_id, generation, body["event_id"], canonical_sha256(body), body)
+        assert snapshot[5] is not None
+        generations = [(run_id, generation, "intent", request, 1, "pending", None, None)]
+        seed_body = seed.model_dump(mode="json")
+        expected_evals = [
+            (run_id, seed.event_id, 1, canonical_sha256(seed_body), seed_body, seeded)
+        ]
+        expected_refs = sorted(
+            (run_id, item["observation_id"], canonical_sha256(item))
+            for item in seed_body["observations"]
+        )
     payload = {"graph": pinned.model_dump(mode="json"), "groups": [], "children": []}
     digest = canonical_sha256(payload)
     with psycopg.connect(app_dsn) as conn:
@@ -2058,7 +2111,6 @@ def assert_inbox_reply_ledger(app_dsn, dry_dsn, graphs, data, observed):
             "SELECT run_id,owner_ref,workflow_id,workflow_version,status,payload,payload_hash "
             "FROM control.run_imports"
         ).fetchall() == [(run_id, OWNER, pinned.workflow_id, 1, "imported", payload, digest)]
-    rows = inbox_reply_rows(dry_dsn)
     assert rows == [
         (
             run_id,
@@ -2077,18 +2129,51 @@ def assert_inbox_reply_ledger(app_dsn, dry_dsn, graphs, data, observed):
             None,
         )
     ]
-    assert observed == [rows, rows]
     with psycopg.connect(dry_dsn) as conn:
         assert conn.execute(
             "SELECT run_id,owner_ref,workflow_id,workflow_version,payload_hash,definition,"
             "state,evaluation_seq,stopped FROM workflow.runs"
-        ).fetchall() == [(run_id, OWNER, pinned.workflow_id, 1, digest, payload, initial, 0, False)]
+        ).fetchall() == [
+            (
+                run_id,
+                OWNER,
+                pinned.workflow_id,
+                1,
+                digest,
+                payload,
+                state,
+                state["evaluation_seq"],
+                False,
+            )
+        ]
+        assert (
+            conn.execute(
+                "SELECT run_id,generation,node_id,request,created_seq,status,finished_seq,reason "
+                "FROM workflow.refresh_generations"
+            ).fetchall()
+            == generations
+        )
+        assert (
+            conn.execute(
+                "SELECT run_id,event_id,evaluation_seq,input_hash,input,result "
+                "FROM workflow.evaluations"
+            ).fetchall()
+            == expected_evals
+        )
+        assert (
+            sorted(
+                conn.execute(
+                    "SELECT run_id,observation_id,content_hash FROM workflow.observation_refs"
+                ).fetchall()
+            )
+            == expected_refs
+        )
+        if refresh is None:
+            assert conn.execute("SELECT count(*) FROM workflow.refresh_snapshots").fetchone() == (
+                0,
+            )
         for table in (
             "intents",
-            "refresh_generations",
-            "refresh_snapshots",
-            "evaluations",
-            "observation_refs",
             "clock_schedules",
             "market_captures",
             "stop_audit",
@@ -2098,7 +2183,8 @@ def assert_inbox_reply_ledger(app_dsn, dry_dsn, graphs, data, observed):
                 sql.SQL("SELECT count(*) FROM {}").format(sql.Identifier("workflow", table))
             ).fetchone() == (0,)
     # RED must fail only the UI projection assertion, after durable/read/control proof.
-    assert data["staleReceipt"] is False, "A's queued receipt appeared in the dirty B editor"
+    kind = "Refresh " if refresh is not None else ""
+    assert data["staleReceipt"] is False, f"A's queued {kind}receipt appeared in the dirty B editor"
 
 
 def run_intraday_permission_browser(web, tmp_path, payload, revoke_and_check):
@@ -2999,6 +3085,7 @@ def assert_mixed_ready_child_browser(monkeypatch, web, app, dry, admin, writer, 
         "absolute-expiry-editor",
         "delayed-manual-evaluation",
         "delayed-inbox-reply",
+        "delayed-inbox-refresh-reply",
         "group-quantitative",
         "committed-intraday-revision",
         "committed-intraday-permission",
@@ -3041,9 +3128,15 @@ def test_real_browser_https_roundtrip(monkeypatch, tmp_path, scenario):
         with psycopg.connect(app_dsn) as conn:
             sid, csrf = create_session(conn, OWNER, ISSUER, datetime.now(UTC) + timedelta(hours=1))
         observed_inbox = []
+        refresh_reply = scenario == "delayed-inbox-refresh-reply"
+        inbox_reply = refresh_reply or scenario == "delayed-inbox-reply"
         wrap_app = (
-            (lambda app: probe_inbox_post_commit(app, dry_dsn, observed_inbox))
-            if scenario == "delayed-inbox-reply"
+            (
+                lambda app: probe_inbox_post_commit(
+                    app, dry_dsn, observed_inbox, refresh=refresh_reply
+                )
+            )
+            if inbox_reply
             else None
         )
         with fixture_https(monkeypatch, tmp_path, dist, wrap_app=wrap_app) as (origin, spki):
@@ -3085,21 +3178,36 @@ def test_real_browser_https_roundtrip(monkeypatch, tmp_path, scenario):
                     )
                     return
 
-                if scenario == "delayed-inbox-reply":
+                if inbox_reply:
+                    case = "s201-refresh" if refresh_reply else "s196-inbox"
                     graphs = tuple(
                         Graph.model_validate(
                             {
-                                **child_graph().model_dump(mode="json"),
-                                "workflow_id": f"s196-inbox-{key}",
+                                **(
+                                    graph_data()
+                                    if refresh_reply and key == "a"
+                                    else child_graph().model_dump(mode="json")
+                                ),
+                                "workflow_id": f"{case}-{key}",
                                 "name": f"Inbox reply fixture {key.upper()}",
                             }
                         )
                         for key in ("a", "b")
                     )
                     with psycopg.connect(app_dsn) as conn:
-                        for graph in graphs:
-                            assert all(n.node_type != "intent" for n in graph.nodes)
+                        for index, graph in enumerate(graphs):
+                            assert sum(n.node_type == "intent" for n in graph.nodes) == int(
+                                refresh_reply and index == 0
+                            )
                             store.save_definition(conn, OWNER, graph, 0)
+                    refresh = (
+                        {
+                            "seed": inbox_fixture_event(0).model_dump(mode="json"),
+                            "completion": inbox_fixture_event(1).model_dump(mode="json"),
+                        }
+                        if refresh_reply
+                        else None
+                    )
                     pinned, other = (
                         {"data": g.model_dump(mode="json"), "approval_hash": g.approval_hash()}
                         for g in graphs
@@ -3114,7 +3222,11 @@ def test_real_browser_https_roundtrip(monkeypatch, tmp_path, scenario):
                                     "sid": sid,
                                     "csrf": csrf,
                                     "spki": spki,
-                                    "inboxReplyAcceptance": {"pinned": pinned, "other": other},
+                                    "inboxReplyAcceptance": {
+                                        "pinned": pinned,
+                                        "other": other,
+                                        "refresh": refresh,
+                                    },
                                 }
                             ),
                             capture_output=True,
@@ -3125,7 +3237,12 @@ def test_real_browser_https_roundtrip(monkeypatch, tmp_path, scenario):
                         )
                     assert result.returncode == 0, (result.stderr or "")[:3000]
                     assert_inbox_reply_ledger(
-                        app_dsn, dry_dsn, graphs, json.loads(result.stdout), observed_inbox
+                        app_dsn,
+                        dry_dsn,
+                        graphs,
+                        json.loads(result.stdout),
+                        observed_inbox,
+                        refresh=refresh,
                     )
                     return
                 if scenario == "delayed-manual-evaluation":

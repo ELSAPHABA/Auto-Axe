@@ -1464,7 +1464,7 @@ try {
       }),
     );
   } else if (inboxReplyAcceptance) {
-    const { pinned, other } = inboxReplyAcceptance;
+    const { pinned, other, refresh } = inboxReplyAcceptance;
     const base = origin + "/api/v1/strategy/dry-runs";
     const writes = [];
     page.on("request", (request) => {
@@ -1479,7 +1479,7 @@ try {
       .getByRole("heading", { name: "DRY_RUN 실행 및 이력", exact: true })
       .locator("..");
     const queue = execution.getByRole("button", {
-      name: "합성 평가 대기열 등록",
+      name: refresh ? "갱신 대기열 완료" : "합성 평가 대기열 등록",
       exact: true,
     });
     const search = page.getByRole("button", { name: "검색", exact: true });
@@ -1519,26 +1519,63 @@ try {
       approval_hash: pinned.approval_hash,
     });
     const runUrl = base + "/" + encodeURIComponent(runId);
-    const inboxUrl = runUrl + "/inbox";
-    const at = "2026-11-27T15:00:00Z";
-    const original = {
+    let seeded = null;
+    let generation;
+    if (refresh) {
+      // Real ordinary evaluation opens pending G1; no worker is running.
+      const seedUrl = runUrl + "/evaluate";
+      await evaluation.fill(JSON.stringify(refresh.seed));
+      const [evaluated] = await Promise.all([
+        post(seedUrl),
+        execution.getByRole("button", { name: "평가", exact: true }).click(),
+      ]);
+      expect(evaluated.status()).toBe(200);
+      expect(evaluated.request().postDataJSON()).toEqual(refresh.seed);
+      seeded = await evaluated.json();
+      expect(seeded).toMatchObject({
+        state: {
+          run_id: runId,
+          evaluation_seq: 1,
+          stopped: false,
+          emitted: [],
+        },
+        new_intents: [],
+        source_quality_ok: true,
+      });
+      expect(seeded.refresh_requests).toHaveLength(1);
+      generation = seeded.refresh_requests[0].generation;
+      expect(generation).toMatch(/^[a-f0-9]{64}$/);
+      expect(seeded.state.pending).toEqual({
+        intent: seeded.refresh_requests[0],
+      });
+      await expect(queue).toBeEnabled();
+      previewStage("ordinary evaluation committed one pending A generation");
+    }
+    const inboxUrl = generation
+      ? runUrl + "/inbox-refresh/" + encodeURIComponent(generation)
+      : runUrl + "/inbox";
+    const ordinaryTime = "2026-11-27T15:00:00Z";
+    const original = refresh?.completion ?? {
       event_id: "s196-queued-original",
-      evaluation_at: at,
+      evaluation_at: ordinaryTime,
       observations: [
         {
           series_id: "signal",
           observation_id: "s196-queued-observation",
           unit: "index",
           value: "11",
-          source_event_at: at,
-          available_at: at,
+          source_event_at: ordinaryTime,
+          available_at: ordinaryTime,
           quality: "fixture",
         },
       ],
       groups: [],
       refresh: null,
     };
-    const receiptUrl = inboxUrl + "/" + original.event_id;
+    const payload = generation
+      ? { status: "completed", event: original }
+      : original;
+    const receiptUrl = runUrl + "/inbox/" + original.event_id;
     const receiptLabel = execution.getByText(
       "대기열 #1 · " +
         original.event_id +
@@ -1554,7 +1591,7 @@ try {
         status: "queued",
         finished_at: null,
         evaluation_seq: null,
-        evaluation_at: at,
+        evaluation_at: original.evaluation_at,
         reason: null,
       });
       expect(Number.isFinite(Date.parse(receipt.queued_at))).toBe(true);
@@ -1623,7 +1660,7 @@ try {
       await cdp.detach();
     }
     const originalReply = await delivered;
-    expect(originalReply.request().postDataJSON()).toEqual(original);
+    expect(originalReply.request().postDataJSON()).toEqual(payload);
     expect(await originalReply.finished()).toBeNull();
     expect(await exactReceipt(originalReply)).toEqual(queued);
     await expect(search).toBeEnabled();
@@ -1647,21 +1684,25 @@ try {
     expect(detail.status()).toBe(200);
     expect(await detail.json()).toMatchObject({
       definition: pinned,
-      state: initial,
+      state: seeded?.state ?? initial,
+      ...(seeded ? { latest: seeded } : {}),
     });
     await expect(name).toHaveValue(pinned.data.name);
     await expect(receiptLabel).toHaveCount(0);
     await evaluation.fill(JSON.stringify(original));
     const [retry] = await Promise.all([post(inboxUrl), queue.click()]);
-    expect(retry.request().postDataJSON()).toEqual(original);
+    expect(retry.request().postDataJSON()).toEqual(payload);
     expect(await exactReceipt(retry)).toEqual(queued);
     await expect(receiptLabel).toBeVisible();
     expect(writes).toEqual([
       ["POST", base],
+      ...(seeded ? [["POST", runUrl + "/evaluate"]] : []),
       ["POST", inboxUrl],
       ["POST", inboxUrl],
     ]);
-    console.log(JSON.stringify({ initial, original, queued, staleReceipt }));
+    console.log(
+      JSON.stringify({ initial, original, queued, seeded, staleReceipt }),
+    );
   } else if (activeOverviewAcceptance) {
     const { saved, overviewStatuses, activeIds } = activeOverviewAcceptance;
     const base = origin + "/api/v1/strategy";

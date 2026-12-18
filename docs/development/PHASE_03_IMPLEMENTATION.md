@@ -449,3 +449,7 @@ An otherwise valid ordinary completion does not emit a synthetic intent when the
 ### Session 200 — P3.6: committed G2 survives worker exit before reporting
 
 The durable G2 result is complete before the test-owned worker exits, while its safe queued successor is processed only once by a fresh normal CLI. Original G1 and G2 records remain exact. [Session 200](../../.ai-context/phases/phase-03/2026-12-18-200.md).
+
+### Session 201 — P3.7: the queued Refresh receipt belongs to its original editor
+
+The shared enqueue response guard now covers `/inbox-refresh` alongside ordinary `/inbox`. Exact pending generation, queued acknowledgement and current response persist without introducing an evaluation, worker action or collector. [Session 201](../../.ai-context/phases/phase-03/2026-12-18-201.md).

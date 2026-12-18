@@ -1026,3 +1026,8 @@
 
 - Before retry or takeover, independently inspect the Mode receipt/outcome and G2 generation. A terminal committed head and an otherwise queued tail have different recovery rules; a process can exit after durable COMMIT but before printing its report.
 - [Session 200](../../.ai-context/phases/phase-03/2026-12-18-200.md) covers a test-owned local subprocess and normal CLI continuation, not a missing wire COMMIT response or real broker behavior.
+
+## TS-03-201 — A queued Refresh response can arrive after the active editor changes
+
+- Check expected editor/run at application of a receipt, and leave server-side generation eligibility and queue persistence unchanged. A durable queued acknowledgment is not a completed Refresh or a worker result.
+- [Session 201](../../.ai-context/phases/phase-03/2026-12-18-201.md) compares a genuine original response and current same-context replay in the isolated authorized route; not synchronous Refresh evaluation or real collection.
