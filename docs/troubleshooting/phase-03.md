@@ -1016,3 +1016,8 @@
 
 - Check the actual advisory-lock waiter/blocker and committed reference disposition separately. Successful archival changes the marker for the old version, not the exact stored definition or its existing audit history.
 - [Session 198](../../.ai-context/phases/phase-03/2026-12-18-198.md) checks the supported, stopped, isolated use case, not live concurrency or general retention/deletion.
+
+## TS-03-199 — A committed Inbox receipt does not mean a Refresh intent was admitted
+
+- Compare the independent Stop raw/effective state, the generation resolution, and the queue receipt separately. An ordinary missing Stop input fails closed for a new action without itself stopping the run or dropping its later queued event.
+- [Session 199](../../.ai-context/phases/phase-03/2026-12-18-199.md) tests an otherwise qualified synthetic acknowledgment, not real source refresh or external order behavior.

@@ -198,7 +198,7 @@ def assert_absolute_expiry_completion(owner, app, dry):
         assert durable(run_id) == after
 
 
-def assert_queued_refresh_interrupt_precedence(owner, app, dry):
+def assert_queued_refresh_interrupt_precedence(owner, app, dry, *, include_unknown=False):
     data = activation_graph().model_dump(mode="json")
     data["workflow_id"] = "inbox-completion-stop"
     data["risk"]["refresh_timeout_seconds"] = 60
@@ -242,8 +242,10 @@ def assert_queued_refresh_interrupt_precedence(owner, app, dry):
         return r.json()
 
     frames = []
-    for halt, interrupts in (("0", False), ("1", True)):
-        run_id = "inbox-completion-" + ("interrupt" if interrupts else "control")
+    for halt in ("0", None) if include_unknown else ("0", "1"):
+        interrupts, uncertain = halt == "1", halt is None
+        label = "interrupt" if interrupts else "uncertain" if uncertain else "control"
+        run_id = "inbox-completion-" + label
         url = ROOT + "/dry-runs/" + run_id
         started = owner.post(
             ROOT + "/dry-runs",
@@ -275,7 +277,17 @@ def assert_queued_refresh_interrupt_precedence(owner, app, dry):
         assert pending["action_ordinal"] == 0
         assert first["refresh_generations"][0]["request"] == pending
 
-        at_cut = event(10, halt=halt)
+        at_cut = event(10, halt=halt or "0")
+        if uncertain:
+            at_cut = at_cut.model_copy(
+                update={
+                    "observations": tuple(o for o in at_cut.observations if o.series_id != "halt")
+                }
+            )
+            assert {o.series_id: o.value for o in at_cut.observations} == {
+                "signal": "11",
+                "price": "100",
+            }
         assert at_cut.evaluation_at == NOW + timedelta(seconds=10)
         due = datetime.fromisoformat(pending["deadline_at"])
         assert at_cut.evaluation_at < due == NOW + timedelta(seconds=60)
@@ -290,7 +302,7 @@ def assert_queued_refresh_interrupt_precedence(owner, app, dry):
         acknowledged = {**raw, "refresh": {"generation": gen, "status": "completed"}}
         digest = canonical_sha256(acknowledged)
         suffix = None
-        if interrupts:
+        if interrupts or include_unknown:
             suffix = event(11).model_dump(mode="json")
             parked = owner.post(url + "/inbox", json=suffix)
             assert parked.status_code == 200
@@ -321,13 +333,17 @@ def assert_queued_refresh_interrupt_precedence(owner, app, dry):
         assert by_seq[2]["event_id"] == at_cut.event_id
         assert by_seq[2]["input"] == acknowledged and by_seq[2]["input_hash"] == digest
         result = by_seq[2]["result"]
-        assert result["source_quality_ok"] is True and result["nodes"]["c"]["effective"] == "TRUE"
-        truth = "TRUE" if interrupts else "FALSE"
+        assert result["source_quality_ok"] is (not uncertain)
+        assert result["nodes"]["c"]["effective"] == "TRUE"
+        truth = "TRUE" if interrupts else "UNKNOWN" if uncertain else "FALSE"
         assert result["nodes"]["stop"]["raw"] == result["nodes"]["stop"]["effective"] == truth
-        assert result["nodes"]["stop-c"]["input_refs"] == ["halt-10"]
-        reason = "stop_gate" if interrupts else "dry_run_intent"
+        assert result["nodes"]["stop-c"]["input_refs"] == ([] if uncertain else ["halt-10"])
+        if uncertain:
+            assert result["nodes"]["stop-c"]["reason"] == "invalid_input"
+        reason = "stop_gate" if interrupts or uncertain else "dry_run_intent"
         assert result["nodes"]["intent"]["reason"] == reason
-        assert result["nodes"]["intent"]["effective"] == ("SKIPPED" if interrupts else "TRUE")
+        outcome = "SKIPPED" if interrupts else "UNKNOWN" if uncertain else "TRUE"
+        assert result["nodes"]["intent"]["effective"] == outcome
         state = result["state"]
         assert state["stopped"] is interrupts
         assert state["stop_reason"] == ("interrupt" if interrupts else None)
@@ -338,17 +354,17 @@ def assert_queued_refresh_interrupt_precedence(owner, app, dry):
         assert done["refresh_generations"] == [
             {
                 **first["refresh_generations"][0],
-                "status": "canceled" if interrupts else "completed",
+                "status": "canceled" if interrupts or uncertain else "completed",
                 "reason": reason,
                 "finished_seq": 2,
             }
         ]
-        count = int(not interrupts)
+        count = int(not (interrupts or uncertain))
         assert len(done["intents"]) == len(state["emitted"]) == len(result["new_intents"]) == count
         assert len(done["stop_audit"]) == int(interrupts)
         if interrupts:
             assert done["stop_audit"][0]["reason"] == "interrupt"
-        else:
+        elif count:
             [intent] = result["new_intents"]
             assert intent["mode"] == "DRY_RUN" and intent["external_order_allowed"] is False
             assert (
@@ -356,6 +372,20 @@ def assert_queued_refresh_interrupt_precedence(owner, app, dry):
                 and intent["activation_id"] == activation["activation_id"]
             )
             assert intent["action_ordinal"] == 0 and done["intents"][0]["payload"] == intent
+            assert intent["intent_id"] == canonical_sha256(
+                [
+                    "DRY_RUN",
+                    None,
+                    graph.workflow_id,
+                    1,
+                    run_id,
+                    0,
+                    activation["activation_id"],
+                    "intent",
+                    0,
+                ]
+            )
+            assert done["intents"][0]["payload_hash"] == canonical_sha256(intent)
 
         terminal = {r["ordinal"]: r for r in done["event_inbox"]}
         assert terminal[1] == by_ordinal[1] and terminal.keys() == by_ordinal.keys()
@@ -371,7 +401,8 @@ def assert_queued_refresh_interrupt_precedence(owner, app, dry):
         assert completed["reason"] is None and completed["finished_at"] is not None
         assert completed["evaluation_at"] == raw["evaluation_at"]
         assert completed["queued_at"] == accepted.json()["queued_at"]
-        if suffix is not None:
+        if interrupts:
+            assert suffix is not None
             assert terminal[3]["fence"] == by_ordinal[3]["fence"] + 1
             parked_receipt = receipt(url, suffix["event_id"])
             assert (
@@ -386,6 +417,8 @@ def assert_queued_refresh_interrupt_precedence(owner, app, dry):
             assert retry_tail.status_code == 200 and retry_tail.json() == parked_receipt
             new_event = owner.post(url + "/inbox", json=event(12).model_dump(mode="json"))
             assert new_event.status_code == 409
+        elif suffix is not None:
+            assert terminal[3] == by_ordinal[3] and terminal[3]["status"] == "queued"
         assert {(r["observation_id"], r["content_hash"]) for r in done["observation_refs"]} == {
             (o["observation_id"], canonical_sha256(o))
             for e in (seed, raw)
@@ -397,17 +430,88 @@ def assert_queued_refresh_interrupt_precedence(owner, app, dry):
         changed = owner.post(endpoint, json={**body, "status": "failed"})
         assert changed.status_code == 409
         assert changed.json()["error"]["reason"] == "inbox event idempotency mismatch"
+
+        assert durable(run_id) == done
+        if suffix is not None and not interrupts:
+            # An uncertain Stop gates action without canceling the parked FIFO tail.
+            assert run_once(app, dry, "paired-completion-suffix") == "committed"
+            after = durable(run_id)
+            assert {name for name in done if after[name] != done[name]} == {
+                "runs",
+                "event_inbox",
+                "evaluations",
+                "observation_refs",
+            }
+            latest = {r["evaluation_seq"]: r for r in after["evaluations"]}
+            assert set(latest) == {1, 2, 3}
+            assert {i: latest[i] for i in (1, 2)} == by_seq
+            tail = latest[3]
+            assert (tail["event_id"], tail["input_hash"], tail["input"]) == (
+                suffix["event_id"],
+                canonical_sha256(suffix),
+                suffix,
+            )
+            tail_result = tail["result"]
+            assert tail_result["source_quality_ok"]
+            assert tail_result["nodes"]["c"]["effective"] == "TRUE"
+            assert tail_result["nodes"]["stop"]["effective"] == "FALSE"
+            assert tail_result["nodes"]["stop-c"]["input_refs"] == ["halt-11"]
+            action = tail_result["nodes"]["intent"]
+            assert (action["effective"], action["reason"]) == (
+                ("UNKNOWN", "refresh_rearm_required")
+                if uncertain
+                else ("SKIPPED", "intent_already_emitted")
+            )
+            assert tail_result["refresh_requests"] == tail_result["new_intents"] == []
+            assert after["runs"][0]["state"] == tail_result["state"]
+            assert tail_result["state"]["action_activations"] == state["action_activations"]
+            assert tail_result["state"]["emitted"] == state["emitted"]
+            assert not tail_result["state"]["stopped"] and not tail_result["state"]["pending"]
+            final = {r["ordinal"]: r for r in after["event_inbox"]}
+            assert {i: final[i] for i in (1, 2)} == {i: terminal[i] for i in (1, 2)}
+            assert final[3]["fence"] == terminal[3]["fence"] + 2
+            assert final[3]["lease_owner"] is None and final[3]["lease_until"] is None
+            for field in ("event_id", "input", "input_hash", "evaluation_at", "queued_at"):
+                assert final[3][field] == terminal[3][field]
+            tail_receipt = receipt(url, suffix["event_id"])
+            assert (
+                tail_receipt["status"],
+                tail_receipt["evaluation_seq"],
+                tail_receipt["reason"],
+            ) == (
+                "committed",
+                3,
+                None,
+            )
+            assert {
+                (r["observation_id"], r["content_hash"]) for r in after["observation_refs"]
+            } == {
+                (o["observation_id"], canonical_sha256(o))
+                for e in (seed, raw, suffix)
+                for o in e["observations"]
+            }
+            exact_head = owner.post(endpoint, json=body)
+            assert exact_head.status_code == 200 and exact_head.json() == completed
+            exact_tail = owner.post(url + "/inbox", json=suffix)
+            assert exact_tail.status_code == 200 and exact_tail.json() == tail_receipt
+            done = after
         assert run_once(app, dry, "paired-completion-repeat") == "idle"
         assert durable(run_id) == done
 
-    control, interrupt = frames
-    assert control == {
-        **interrupt,
-        "observations": [
-            {**o, "value": "0"} if o["series_id"] == "halt" else o
-            for o in interrupt["observations"]
-        ],
-    }
+    control, comparison = frames
+    if include_unknown:
+        assert comparison == {
+            **control,
+            "observations": [o for o in control["observations"] if o["series_id"] != "halt"],
+        }
+    else:
+        assert control == {
+            **comparison,
+            "observations": [
+                {**o, "value": "0"} if o["series_id"] == "halt" else o
+                for o in comparison["observations"]
+            ],
+        }
 
 
 def assert_inbox_activation_generation_fence(owner, app, dry, *, cold_process=False):
@@ -1257,6 +1361,7 @@ def assert_inbox_cold_process_recovery(owner, app, dry, *, after_commit=False):
         "fifo_recovery",
         "absolute_expiry_completion",
         "refresh_interrupt_precedence",
+        "refresh_uncertain_stop",
         "activation_generation_fence",
         "cold_process_generation_recovery",
         "cold_process_recovery",
@@ -1311,6 +1416,9 @@ def test_inbox_fifo_recovery_and_refresh(monkeypatch, scenario):
                 return
             if scenario == "refresh_interrupt_precedence":
                 assert_queued_refresh_interrupt_precedence(owner, app, dry)
+                return
+            if scenario == "refresh_uncertain_stop":
+                assert_queued_refresh_interrupt_precedence(owner, app, dry, include_unknown=True)
                 return
             if scenario in {"activation_generation_fence", "cold_process_generation_recovery"}:
                 assert_inbox_activation_generation_fence(

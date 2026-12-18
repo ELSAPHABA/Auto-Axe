@@ -441,3 +441,7 @@ The disposable ordinary Clock worker processes one already-due, reviewed second-
 ### Session 198 — P3.5: exact archive after a contending release commits
 
 An actually waiting exact version archive rechecks the reference outcome after its blocker commits. Older history and immutable version evidence remain, while new use is rejected. [Session 198](../../.ai-context/phases/phase-03/2026-12-18-198.md).
+
+### Session 199 — P3.6: ordinary Refresh when Stop is unknown
+
+An otherwise valid ordinary completion does not emit a synthetic intent when the independent Stop observation is missing. The generation is canceled without stopping the run or canceling the parked tail. [Session 199](../../.ai-context/phases/phase-03/2026-12-18-199.md).
