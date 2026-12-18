@@ -1,6 +1,6 @@
 # Phase 3 종료 기준 및 검증 증거
 
-상태: **IN_PROGRESS**. 원래 기준 스냅샷은 Session 163 (`021c92174deab29ea93f47e6a6787a880aa87592`)이다. Session 195에서 지정 행을 Session 194 (`0ebd4203bf38c4990b6ec4650ef946b31908971e`)까지의 이력과 대조했다. S196에서 P3.7 일반 Inbox 응답, S197에서 P3.4 관리 Clock 지연 처리, S198에서 P3.5 반납 커밋과 보관 대기, S199에서 P3.6 일반 Refresh Stop 불확실, S200에서 G2 커밋 후 프로세스 종료, S201에서 P3.7 대기열 Refresh 응답, S202에서 동기 Refresh 성공 응답, S203에서 P3.6 committed Mixed 속도 기준 만료, S204에서 P3.1-B 장중 구성원 표 단면을 추가했다. 지정 외 행은 전수 재검증하지 않았으므로 아래 후속 증거도 함께 읽는다. 이 문서는 증거 범위와 미확인 조합을 보여 주며 완료율이나 운영 승인서는 아니다.
+상태: **IN_PROGRESS**. 원래 기준 스냅샷은 Session 163 (`021c92174deab29ea93f47e6a6787a880aa87592`)이다. Session 195에서 지정 행을 Session 194 (`0ebd4203bf38c4990b6ec4650ef946b31908971e`)까지의 이력과 대조했다. S196에서 P3.7 일반 Inbox 응답, S197에서 P3.4 관리 Clock 지연 처리, S198에서 P3.5 반납 커밋과 보관 대기, S199에서 P3.6 일반 Refresh Stop 불확실, S200에서 G2 커밋 후 프로세스 종료, S201에서 P3.7 대기열 Refresh 응답, S202에서 동기 Refresh 성공 응답, S203에서 P3.6 committed Mixed 속도 기준 만료, S204에서 P3.1-B 장중 구성원 표, S205에서 halted 가격 후보의 저장 전 거부 단면을 추가했다. 지정 외 행은 전수 재검증하지 않았으므로 아래 후속 증거도 함께 읽는다. 이 문서는 증거 범위와 미확인 조합을 보여 주며 완료율이나 운영 승인서는 아니다.
 
 ## 기준과 증거 수준
 
@@ -13,7 +13,7 @@
 
 | 기준 | 확인된 증거와 재현 위치 | 아직 닫지 않는 범위 |
 |---|---|---|
-| P3.1-A 그룹 산식·구성·PIT | PURE: `test_workflow_core.py::test_group_math_and_quality`의 5종목 산식, 고정 가중치·부분 커버리지·시각/PIT 검사. PG: `test_workflow_db.py::test_phase3_versioned_registry_and_durable_dry_run`에서 권한과 v2 등록 후 v1 선택의 고정성. | 분할·장 정지·종목 간 시각 편차와 구성 변경을 조합한 완전한 수용 증거는 아님. 승인된 실제 장중 경로와 가격/조정 매핑, 권한 없는 가중치는 GATED. |
+| P3.1-A 그룹 산식·구성·PIT | PURE: `test_workflow_core.py::test_group_math_and_quality`의 5종목 산식, 고정 가중치·부분 커버리지·시각/PIT 검사. PG: `test_workflow_db.py::test_phase3_versioned_registry_and_durable_dry_run`에서 권한과 v2 등록 후 v1 선택의 고정성. PG: [S205](../../.ai-context/phases/phase-03/2026-12-18-205.md)의 수치형 synthetic halted 후보는 정상 승인 writer validation부터 기록되기 전에 거부됐고 수정한 정상 후보만 한 번 전진했다. | 조정 가격, 종목 간 시각 편차·구성 변경 조합, 실제 시장 정지 스트림의 수용 범위는 별도다. S205는 저장 전 거부이며 명시적 UNKNOWN 기록 수용이나 운영 거래정지 대응을 뜻하지 않는다. 승인된 실제 장중 경로·가격 매핑은 GATED. |
 | P3.1-B 그룹 표시·결측·독립 Stop | SIGNED: [S168](../../.ai-context/phases/phase-03/2026-12-18-168.md)의 실제 5종목 합성 집계/시장폭과 결측 UNKNOWN; [S170](../../.ai-context/phases/phase-03/2026-12-18-170.md)·[S171](../../.ai-context/phases/phase-03/2026-12-18-171.md)의 고정된 장중 미리보기 시간/원본 및 권한 철회 읽기. [S204](../../.ai-context/phases/phase-03/2026-12-18-204.md)는 기본 두 매핑 종목을 저장 순서·설정 가중치·시각·정확한 제외 사유와 함께 표에서 검증했다. PG: `test_workflow_intraday_market.py::test_intraday_group_preview_pg17_and_owner_api`, `test_workflow_group_sequence.py::test_reference_only_group_sequence_pg17`의 API/정본 단면과 `test_workflow_interrupt_multi_group_db.py`의 독립 Stop. | OPEN: 모든 구성원의 편집·일괄 상태 등 나머지 Group 화면, 한도를 넘는 시각 차이·실제 정지/조정 후보의 구체적 조합과 운영 매핑. S204는 두 합성 원본에 한정하며 실제 제공자·권한 이벤트/자동 표시 제거는 검증하지 않는다. 매핑 확장과 운영 자료 수집은 GATED. |
 | P3.2 그래프·버전·승인 | PURE: `test_workflow_migration.py::test_migration_new_draft_and_original_hash`, 그래프 구조/포트·사이클·semantic/hash 검사. PG: `test_phase3_versioned_registry_and_durable_dry_run` 및 `test_populated_workflow_0028_upgrade`. SIGNED: [S130](../../.ai-context/phases/phase-03/2026-12-17-130.md)에서 저장 전 검증 UI와 기존 저장본 불변. | 구조 검증 성공은 배포/참조 권한이나 실행 승인이 아니다. 전체 노드 조합, 운영 대사, 별도 MCP 및 백테스트 왕복 검증은 이 증거에 포함되지 않는다. |
 | P3.3 평가·의미·실행 순서 | PURE: `test_workflow_core.py`, `test_workflow_loop.py`, checkpoint replay/원본 hash 검사. PG: `test_reference_only_group_sequence_pg17`, 실제 순차 평가·Clock 분리와 [S163](../../.ai-context/phases/phase-03/2026-12-17-163.md)의 고정 이벤트 입력/영수증/평가 1–5 및 원본 보존. | OPEN: 폭넓은 중첩·다중 활성화와 모든 노드·분기 의미, 중간 모든 source 이벤트의 lossless 병합 재생. 명세 §2.1·10의 Sequence B-before-A, LEVEL/EDGE 차이 및 실제 Fork/Join ALL/ANY 1회 실행은 아래처럼 별도 검증. `SKIPPED`, `FALSE`, `UNEVALUATED`는 같은 뜻이 아니다. |
@@ -34,7 +34,8 @@
 - **P3.7 대기열 Refresh 응답 범위 해결:** [S201](../../.ai-context/phases/phase-03/2026-12-18-201.md) 서명 환경에서 실제 저장된 A 접수의 늦은 성공 응답이 B에 표시되는 문제를 재현해 수정했다. 동기 `/refresh`와 실행 자체는 별개다.
 - **P3.7 동기 Refresh 성공 응답 범위 해결:** [S202](../../.ai-context/phases/phase-03/2026-12-18-202.md)은 소유자 A의 실제 합성 결과를 보존한 채 B 화면과 추가 Clock 조회를 분리했다. 다른 독립 편집기 액션이나 실제 작업자 경로는 별개다.
 - **P3.1-B 구성원 품질 표 범위 확인:** [S204](../../.ai-context/phases/phase-03/2026-12-18-204.md)은 기존 권한으로 읽은 장중 데이터의 설정 가중치·유효 원본·제외 사유를 저장된 구성원별로 표시했다. S168 합성 집계 경로는 별개로 유지한다.
-1. **P3.1-A 거래정지 표식이 있는 합성 가격 후보의 거부.** 이미 저장된 유효 원본 뒤 실제 허용된 로컬 fixture writer에 정상 데이터인 것처럼 제출된 halted 후보를 대조한다. 기록·머리 버전·outbox를 만들기 전에 거부되는지, 이전 합법적 원본과 기존 이력은 정확한지, 다음 정상 후보는 허용되는지 검증한다. 이미 검증한 명시적 UNKNOWN 기록 수용 경로와 구분하며 실제 공급자나 거래정지 운영 정책으로 해석하지 않는다.
+- **P3.1-A halted 후보 저장 전 거부 범위 확인:** [S205](../../.ai-context/phases/phase-03/2026-12-18-205.md)은 새로운 수치형 후보가 원장에 진입하지 않았고 동일한 적격 대조군만 저장되는 것을 실제 승인 fixture에서 확인했다.
+1. **P3.7 수동 Stop 응답의 편집기 격리.** 이미 테스트한 평가/갱신/대기열과는 별도 버튼이다. 인증된 합성 실행 A가 실제로 중단되고 한 번 저장된 것을 독립 PG에서 확인한 뒤 정상 응답만 늦춰, B의 미저장 편집과 실행 상태에 A의 응답이 붙지 않는지 대조한다. 현재 코드가 이미 보호하면 그 범위만 검증하고, 권한이나 중단 정책을 바꾸지 않는다.
 
 동일 조합의 실제 근거가 이미 있다면 해당 로그와 테스트를 먼저 대조해 후보를 건너뛴다. 종료 조건은 [실행 계획 §6](PHASE_PLAN.md)의 관련 Workflow/Group 수용 및 reset·참조 삭제/경합·Refresh/Stop 경합·stale/UNKNOWN 전부에 따른다.
 
@@ -123,3 +124,5 @@
 - S203: [actual committed Mixed Stop speed-prior expiry](../../.ai-context/phases/phase-03/2026-12-18-203.md) distinguishes still-ready current input from an expired independently observed speed prior, before the pending deadline. The scoped Refresh is rejected without stopping the run or executing external work. Older skipped-source-version cases and S199 ordinary ability remain distinct.
 
 - S204: [signed intraday Group member quality table](../../.ai-context/phases/phase-03/2026-12-18-204.md) adds a stable saved roster and per-member accepted/excluded evidence to the already authorized two-member mapped preview. It does not alter aggregate quality, permissions, provider mapping, daily mode or the S168 synthetic Group path.
+
+- S205: [actual approved regular-price writer halted candidate rejection](../../.ai-context/phases/phase-03/2026-12-18-205.md) adds a synthetic adapter and durable-ledger versus accepted-value comparison. It is distinct from a stored explicit UNKNOWN invalidation or an actual venue halt/market provider. No arbitrary raw SQL or general source policy claim.

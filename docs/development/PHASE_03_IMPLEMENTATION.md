@@ -465,3 +465,7 @@ The independent speed Stop proof becomes uncertain across its own earlier-prior 
 ### Session 204 — P3.1/P3.7: saved-member quality table in the authorized intraday preview
 
 The intraday Group preview shows the configured saved roster and weights with current acceptance/exclusion reasons. Only accepted pairs show exact original evidence; the same selected snapshot and aggregate policy remain authoritative. [Session 204](../../.ai-context/phases/phase-03/2026-12-18-204.md).
+
+### Session 205 — P3.1: reject an otherwise valid halted regular-price candidate before writing
+
+The existing writer adapter refuses the flagged synthetic candidate without an original, head or outbox advance; the corrected eligible candidate advances exactly once. The fresh prior preview is not replaced by the rejected candidate. [Session 205](../../.ai-context/phases/phase-03/2026-12-18-205.md).

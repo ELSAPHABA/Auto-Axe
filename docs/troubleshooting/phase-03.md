@@ -1046,3 +1046,8 @@
 
 - Count configured members separately from accepted pairs. Read the exclusion reason without inferring a missing return as zero or displaying a previous price/time. The group-level policy may show UNKNOWN while the retained eligible rows remain individually readable.
 - [Session 204](../../.ai-context/phases/phase-03/2026-12-18-204.md) checks the signed, pinned synthetic fixtures and presentation only, not live input availability or trading authority.
+
+## TS-03-205 — An invalid candidate is different from an admitted UNKNOWN observation
+
+- Check whether the authorized writer rejected before storage. An invalid candidate cannot change the Market head or outbox; it is not a stored intent to invalidate an older legitimate value, which remains subject to its usual freshness window.
+- [Session 205](../../.ai-context/phases/phase-03/2026-12-18-205.md) checks the supported adapter and existing synthetic roster; it is not a real provider halt or external dissemination test.
