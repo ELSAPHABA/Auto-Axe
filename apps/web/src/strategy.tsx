@@ -1796,6 +1796,29 @@ export function WorkflowsPage() {
       if (owningEditor === editorLoad.current) throw error;
     }
   }
+  async function readOrdinaryHistory() {
+    if (!run) return;
+    const targetRunId = run.run_id;
+    const editorAtRequest = editorLoad.current;
+    const historyIsCurrent = () =>
+      editorAtRequest === editorLoad.current &&
+      activeRunId.current === targetRunId;
+    if (!historyIsCurrent()) return;
+    try {
+      const page = await strategyRequest<EvaluationPage>(
+        "/dry-runs/" + enc(targetRunId) + "/evaluations",
+      );
+      if (!historyIsCurrent()) return;
+      if (
+        !Array.isArray(page?.data) ||
+        page.data.some((row) => row?.state?.run_id !== targetRunId)
+      )
+        throw Error("실행 이력 확인 불가");
+      setHistory(page.data);
+    } catch (error) {
+      if (historyIsCurrent()) throw error;
+    }
+  }
   async function startRun() {
     if (!saved || registeredDraft || runReadOnly) return;
     clearOpenedRun();
@@ -2887,15 +2910,7 @@ export function WorkflowsPage() {
               </button>
               <button
                 disabled={!run || busy}
-                onClick={() =>
-                  void act(async () => {
-                    if (!run) return;
-                    const p = await strategyRequest<EvaluationPage>(
-                      "/dry-runs/" + enc(run.run_id) + "/evaluations",
-                    );
-                    setHistory(p.data);
-                  })
-                }
+                onClick={() => void act(readOrdinaryHistory)}
               >
                 이력 조회
               </button>

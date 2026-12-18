@@ -41,7 +41,7 @@ from test_workflow_core import (
     node,
 )
 from test_workflow_core import event as inbox_fixture_event
-from test_workflow_db import IMAGE, ISSUER, OTHER, OWNER, SCOPES
+from test_workflow_db import IMAGE, ISSUER, OTHER, OWNER, ROOT, SCOPES
 from test_workflow_group_sequence import pinned_graph
 from test_workflow_intraday_market import NOW, REFERENCE, group, price
 from test_workflow_market_ingress import market_graph
@@ -294,6 +294,7 @@ def child_browser_progress(enabled, *, fixture_events=None):
                     "workflow-import: ",
                     "typed-workflow-roundtrip: ",
                     "manual-save-reply: ",
+                    "manual-history-reply: ",
                     "workflow-cycle-repair: ",
                     "workflow-draft-conflict: ",
                 )
@@ -2216,6 +2217,150 @@ def assert_typed_roundtrip_ledger(app_dsn, dry_dsn, graphs, before, data, observ
     ]
 
 
+def seed_manual_history(client, graphs, run_id):
+    pinned, _ = graphs
+    for graph in graphs:
+        record = {"data": graph.model_dump(mode="json"), "approval_hash": graph.approval_hash()}
+        saved = client.put(
+            ROOT + "/workflows/" + graph.workflow_id,
+            json={"expected_version": 0, "definition": record["data"]},
+        )
+        assert saved.status_code == 200 and saved.json() == record
+    started = client.post(
+        ROOT + "/dry-runs",
+        json={
+            "run_id": run_id,
+            "workflow_id": pinned.workflow_id,
+            "workflow_version": 1,
+            "approval_hash": pinned.approval_hash(),
+        },
+    )
+    initial = RunState(run_id=run_id)
+    assert started.status_code == 200 and started.json() == initial.model_dump(mode="json")
+    events, originals = [], []
+    for seq, value in enumerate(("11", "9"), 1):
+        original = inbox_fixture_event(seq - 1, signal=value)
+        event = original.model_copy(
+            update={
+                "event_id": f"s213-history-{seq}",
+                "observations": tuple(o for o in original.observations if o.series_id == "signal"),
+            }
+        )
+        assert len(event.observations) == 1
+        events.append(event)
+        reply = client.post(
+            ROOT + f"/dry-runs/{run_id}/evaluate", json=event.model_dump(mode="json")
+        )
+        assert reply.status_code == 200
+        originals.append(reply.json())
+    return events, originals
+
+
+def probe_manual_history_reply(app, app_dsn, dry_dsn, observed):
+    """Read exact durable originals at the actual response boundary of the bare GET."""
+
+    async def wrapped(scope, receive, send):
+        async def capture(message):
+            if message["type"] == "http.response.start" and message["status"] == 200:
+                observed.append(typed_roundtrip_rows(app_dsn, dry_dsn))
+            await send(message)
+
+        if (
+            scope["type"] == "http"
+            and scope["method"] == "GET"
+            and scope["path"] == "/api/v1/strategy/dry-runs/s213-ordinary-history/evaluations"
+            and not scope["query_string"]
+        ):
+            await app(scope, receive, capture)
+        else:
+            await app(scope, receive, send)
+
+    return wrapped
+
+
+def assert_manual_history_reply_ledger(
+    app_dsn, dry_dsn, graphs, run_id, events, originals, before, data, observed, *, switch
+):
+    a, b = graphs
+    assert data["history"] == {"data": originals, "next_cursor": None}
+    assert observed == [before]
+    assert typed_roundtrip_rows(app_dsn, dry_dsn) == before
+    app, mode = before
+    assert {(r["workflow_id"], r["owner_ref"], r["latest_version"]) for r in app["workflows"]} == {
+        (graph.workflow_id, OWNER, 1) for graph in (a, b)
+    }
+    assert {
+        (r["workflow_id"], r["version"]): (r["definition"], r["checksum"])
+        for r in app["workflow_versions"]
+    } == {(g.workflow_id, 1): (g.model_dump(mode="json"), g.approval_hash()) for g in (a, b)}
+    payload = {"graph": a.model_dump(mode="json"), "groups": [], "children": []}
+    digest = canonical_sha256(payload)
+    [pin] = app["run_imports"]
+    assert pin == {
+        "run_id": run_id,
+        "owner_ref": OWNER,
+        "workflow_id": a.workflow_id,
+        "workflow_version": 1,
+        "status": "imported",
+        "payload": payload,
+        "payload_hash": digest,
+        "created_at": pin["created_at"],
+        "imported_at": pin["imported_at"],
+    }
+    assert pin["created_at"] is not None and pin["imported_at"] is not None
+    assert not any(app[k] for k in app.keys() - {"workflows", "workflow_versions", "run_imports"})
+    [run] = mode["runs"]
+    assert run == {
+        "run_id": run_id,
+        "owner_ref": OWNER,
+        "workflow_id": a.workflow_id,
+        "workflow_version": 1,
+        "definition": payload,
+        "payload_hash": digest,
+        "state": originals[-1]["state"],
+        "evaluation_seq": 2,
+        "stopped": False,
+        "created_at": run["created_at"],
+    }
+    assert run["created_at"] is not None
+    records = sorted(mode["evaluations"], key=lambda r: r["evaluation_seq"])
+    observed_refs = []
+    prior = RunState(run_id=run_id)
+    for seq, (event, result, row, truth) in enumerate(
+        zip(events, originals, records, (Truth.TRUE, Truth.FALSE), strict=True), 1
+    ):
+        raw = event.model_dump(mode="json")
+        assert (row["run_id"], row["event_id"], row["evaluation_seq"]) == (
+            run_id,
+            event.event_id,
+            seq,
+        )
+        assert row["input"] == raw and row["input_hash"] == canonical_sha256(raw)
+        assert row["result"] == result and row["committed_at"] is not None
+        assert result["source_quality_ok"] and not result["state"]["stopped"]
+        assert not result["new_intents"] and not result["refresh_requests"]
+        [source] = raw["observations"]
+        assert result["nodes"]["out"]["effective"] == truth
+        assert result["nodes"]["out"]["input_refs"] == [source["observation_id"]]
+        restored = evaluate(a, prior, event)
+        assert restored.model_dump(mode="json") == result
+        prior = RunState.model_validate(result["state"])
+        observed_refs.append((run_id, source["observation_id"], canonical_sha256(source)))
+    assert sorted(
+        (r["run_id"], r["observation_id"], r["content_hash"]) for r in mode["observation_refs"]
+    ) == sorted(observed_refs)
+    assert not any(mode[k] for k in mode.keys() - {"runs", "evaluations", "observation_refs"})
+
+    if switch:
+        # Do not let the target predecessor RED obscure the exact durable originals.
+        assert data["projection"] == {
+            "panes": 0,
+            "rows": [],
+        }, "Delayed ordinary history appeared in another editor"
+    else:
+        assert data["projection"] == {"panes": 1, "rows": originals}
+
+
 def manual_save_graphs():
     graphs = []
     for key, threshold in (("a", "10"), ("b", "25")):
@@ -3868,6 +4013,8 @@ def assert_mixed_ready_child_browser(monkeypatch, web, app, dry, admin, writer, 
         "typed-workflow-roundtrip",
         "delayed-canonical-save",
         "current-canonical-save",
+        "delayed-manual-history",
+        "current-manual-history",
         "delayed-clock-enrollment",
         "current-clock-enrollment",
         "delayed-inbox-reply",
@@ -3920,6 +4067,8 @@ def test_real_browser_https_roundtrip(monkeypatch, tmp_path, scenario):
         observed_manual_start = []
         observed_typed_roundtrip = []
         observed_manual_save = []
+        observed_manual_history = []
+        manual_history = scenario in {"delayed-manual-history", "current-manual-history"}
         manual_save = scenario in {"delayed-canonical-save", "current-canonical-save"}
         typed_roundtrip = scenario == "typed-workflow-roundtrip"
         manual_start = scenario == "delayed-manual-start-reply"
@@ -3967,6 +4116,11 @@ def test_real_browser_https_roundtrip(monkeypatch, tmp_path, scenario):
             def wrap_app(app):
                 return probe_manual_save_reply(app, app_dsn, dry_dsn, observed_manual_save)
 
+        if manual_history:
+
+            def wrap_app(app):
+                return probe_manual_history_reply(app, app_dsn, dry_dsn, observed_manual_history)
+
         with fixture_https(monkeypatch, tmp_path, dist, wrap_app=wrap_app) as (origin, spki):
             worker = None
             capture_worker = None
@@ -4003,6 +4157,69 @@ def test_real_browser_https_roundtrip(monkeypatch, tmp_path, scenario):
                         app_dsn,
                         dry_dsn,
                         {"origin": origin, "spki": spki, "sid": sid, "csrf": csrf},
+                    )
+                    return
+
+                if manual_history:
+                    graphs = tuple(
+                        Graph.model_validate(
+                            {
+                                **child_graph().model_dump(mode="json"),
+                                "workflow_id": f"s213-history-{key}",
+                                "name": f"S213 ordinary history {key.upper()}",
+                                "reset_policy": {"calendar_version": XNYS_VERSION},
+                            }
+                        )
+                        for key in ("a", "b")
+                    )
+                    run_id = "s213-ordinary-history"
+                    with TestClient(create_app(), base_url=origin) as seed:
+                        seed.cookies.set(SESSION_COOKIE, sid)
+                        seed.cookies.set(CSRF_COOKIE, csrf)
+                        seed.headers.update({"Origin": origin, "X-CSRF-Token": csrf})
+                        events, originals = seed_manual_history(seed, graphs, run_id)
+                    before = typed_roundtrip_rows(app_dsn, dry_dsn)
+                    switch = scenario == "delayed-manual-history"
+                    payload = {
+                        key: {"data": g.model_dump(mode="json"), "approval_hash": g.approval_hash()}
+                        for key, g in zip(("pinned", "other"), graphs, strict=True)
+                    }
+                    with child_browser_progress(True):
+                        result = subprocess.run(
+                            ["node", "tests/strategy-real.mjs"],
+                            cwd=web,
+                            input=json.dumps(
+                                {
+                                    "origin": origin,
+                                    "sid": sid,
+                                    "csrf": csrf,
+                                    "spki": spki,
+                                    "manualHistoryReplyAcceptance": {
+                                        **payload,
+                                        "runId": run_id,
+                                        "originals": originals,
+                                        "switchEditor": switch,
+                                    },
+                                }
+                            ),
+                            capture_output=True,
+                            encoding="utf-8",
+                            errors="replace",
+                            timeout=90,
+                            check=False,
+                        )
+                    assert result.returncode == 0, (result.stderr or "")[:3000]
+                    assert_manual_history_reply_ledger(
+                        app_dsn,
+                        dry_dsn,
+                        graphs,
+                        run_id,
+                        events,
+                        originals,
+                        before,
+                        json.loads(result.stdout),
+                        observed_manual_history,
+                        switch=switch,
                     )
                     return
 

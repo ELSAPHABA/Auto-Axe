@@ -26,6 +26,7 @@ const {
   workflowImportAcceptance,
   typedWorkflowRoundtripAcceptance,
   manualSaveReplyAcceptance,
+  manualHistoryReplyAcceptance,
   workflowCycleRepairAcceptance,
   workflowDraftConflictAcceptance,
   comparisonAcceptance,
@@ -80,6 +81,8 @@ function previewStage(label) {
   if (typedWorkflowRoundtripAcceptance)
     console.error("typed-workflow-roundtrip: " + label);
   if (manualSaveReplyAcceptance) console.error("manual-save-reply: " + label);
+  if (manualHistoryReplyAcceptance)
+    console.error("manual-history-reply: " + label);
   if (workflowCycleRepairAcceptance)
     console.error("workflow-cycle-repair: " + label);
   if (workflowDraftConflictAcceptance)
@@ -5374,6 +5377,188 @@ try {
         repaired,
       }),
     );
+  } else if (manualHistoryReplyAcceptance) {
+    const { pinned, other, runId, originals, switchEditor } =
+      manualHistoryReplyAcceptance;
+    const base =
+      origin + "/api/v1/strategy/dry-runs/" + encodeURIComponent(runId);
+    const detailUrl = base + "/detail";
+    const historyUrl = base + "/evaluations";
+    const exactUrl = historyUrl + "?after=0&limit=20";
+    const writes = [];
+    const historyReads = [];
+    page.on("request", (r) => {
+      const url = r.url();
+      if (!url.startsWith(origin + "/api/")) return;
+      if (!["GET", "HEAD"].includes(r.method())) writes.push([r.method(), url]);
+      else if (url === historyUrl || url === exactUrl) historyReads.push(url);
+    });
+    const responseTo = (url) =>
+      page.waitForResponse(
+        (r) => r.url() === url && r.request().method() === "GET",
+      );
+    const bodyOf = async (response) => {
+      expect(response.status()).toBe(200);
+      expect(response.headers()["cache-control"]).toBe("no-store");
+      return response.json();
+    };
+    const getExact = async () => {
+      // Real same-origin signed Chromium read; query keeps it separate from the held GET.
+      const [status, cache, body] = await page.evaluate(async (url) => {
+        const r = await window.fetch(url, {
+          credentials: "same-origin",
+          redirect: "error",
+        });
+        return [r.status, r.headers.get("cache-control"), await r.json()];
+      }, exactUrl);
+      expect(status).toBe(200);
+      expect(cache).toBe("no-store");
+      return body;
+    };
+
+    await page.goto(origin + "/workflows");
+    const execution = page
+      .getByRole("heading", { name: "DRY_RUN 실행 및 이력", exact: true })
+      .locator("..");
+    const button = (name) =>
+      execution.getByRole("button", { name, exact: true });
+    const item = (record) =>
+      page.getByRole("button", { name: record.data.name + " v1", exact: true });
+    const pin = (record) =>
+      execution.getByText("고정 버전 v1 · " + record.approval_hash, {
+        exact: true,
+      });
+    const runInput = execution.getByLabel("실행 ID", { exact: true });
+    const name = page.getByLabel("Workflow 이름", { exact: true });
+    const localInput = execution.getByLabel("합성 평가 입력 JSON", {
+      exact: true,
+    });
+    const search = page.getByRole("button", { name: "검색", exact: true });
+    const history = (count) =>
+      execution.getByText("실행 이력 (" + count + ")", { exact: true });
+    const anyHistory = execution.getByText(/^실행 이력 \(\d+\)$/, {
+      exact: true,
+    });
+    const readPanel = async (summary) => {
+      const pre = summary.locator("..").locator("pre");
+      if (!(await pre.isVisible())) await summary.click();
+      await expect(pre).toBeVisible();
+      return JSON.parse(await pre.textContent());
+    };
+    const exportGraph = async () => {
+      await page
+        .getByRole("button", { name: "JSON 내보내기", exact: true })
+        .click();
+      return JSON.parse(
+        await page.getByLabel("Workflow JSON 가져오기 / 내보내기").inputValue(),
+      );
+    };
+    const historyPage = { data: originals, next_cursor: null };
+    const openA = async () => {
+      await runInput.fill(runId);
+      const [opened] = await Promise.all([
+        responseTo(detailUrl),
+        button("실행 조회").click(),
+      ]);
+      const detail = await bodyOf(opened);
+      expect(detail).toMatchObject({
+        definition: pinned,
+        state: originals[1].state,
+        latest: originals[1],
+        clock: { status: "manual" },
+        reservation_status: "imported",
+        definition_archived: false,
+        committed_enrolled: false,
+      });
+      await expect(pin(pinned)).toBeVisible();
+      await expect(name).toHaveValue(pinned.data.name);
+      await expect(button("이력 조회")).toBeEnabled();
+      expect(await readPanel(history(1))).toEqual([originals[1]]);
+      await expect(history(2)).toHaveCount(0);
+    };
+    await openA();
+
+    const cdp = await context.newCDPSession(page);
+    let paused;
+    const held = new Promise((resolve) =>
+      cdp.once("Fetch.requestPaused", (message) => {
+        paused = message;
+        resolve(message);
+      }),
+    );
+    await cdp.send("Fetch.enable", {
+      patterns: [{ urlPattern: historyUrl, requestStage: "Response" }],
+    });
+    const delivered = responseTo(historyUrl);
+    let dirty;
+    const localB = JSON.stringify({
+      event_id: "s213-b-local-only",
+      observations: [],
+    });
+    try {
+      const [, originalPause] = await Promise.all([
+        button("이력 조회").click(),
+        held,
+      ]);
+      expect(originalPause.request.url).toBe(historyUrl);
+      expect(originalPause.request.method).toBe("GET");
+      expect(originalPause.responseStatusCode).toBe(200);
+      expect(await getExact()).toEqual(historyPage);
+      expect(await readPanel(history(1))).toEqual([originals[1]]);
+      await expect(history(2)).toHaveCount(0);
+      await expect(search).toBeDisabled();
+      previewStage(
+        "exact A history independently read while the original response is held",
+      );
+
+      if (switchEditor) {
+        await item(other).click();
+        await expect(pin(other)).toBeVisible();
+        const title = "S213 dirty B keeps no A history";
+        await name.fill(title);
+        await localInput.fill(localB);
+        dirty = await exportGraph();
+        expect(dirty).toEqual({ ...other.data, name: title });
+        await expect(runInput).toHaveValue("");
+        await expect(anyHistory).toHaveCount(0);
+      }
+    } finally {
+      if (paused)
+        await cdp.send("Fetch.continueRequest", {
+          requestId: paused.requestId,
+        });
+      await cdp.send("Fetch.disable");
+      await cdp.detach();
+    }
+
+    const original = await delivered;
+    expect(await original.finished()).toBeNull();
+    const body = await bodyOf(original);
+    expect(body).toEqual(historyPage);
+    await expect(search).toBeEnabled();
+    let projection;
+    if (switchEditor) {
+      expect(await exportGraph()).toEqual(dirty);
+      await expect(pin(other)).toBeVisible();
+      await expect(localInput).toHaveValue(localB);
+      await expect(runInput).toHaveValue("");
+      const panes = await anyHistory.count();
+      projection = {
+        panes,
+        rows: panes ? await readPanel(anyHistory.first()) : [],
+      };
+      previewStage("collected B projection before deliberately reopening A");
+      await openA();
+    } else {
+      expect(await readPanel(history(2))).toEqual(originals);
+      projection = {
+        panes: await anyHistory.count(),
+        rows: await readPanel(history(2)),
+      };
+    }
+    expect(historyReads).toEqual([historyUrl, exactUrl]);
+    expect(writes).toEqual([]);
+    console.log(JSON.stringify({ history: body, projection }));
   } else if (manualSaveReplyAcceptance) {
     const { pinned, other, switchEditor } = manualSaveReplyAcceptance;
     const base = origin + "/api/v1/strategy/workflows";
