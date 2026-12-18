@@ -372,7 +372,7 @@ def run_session_expiry_browser(web, tmp_path, app, payload):
     return json.loads(child.stdout)
 
 
-def cut_first_run_stream(monkeypatch, run_id, sid, seed_next):
+def cut_first_run_stream(monkeypatch, run_id, sid, seed_next=None):
     """End just the first targeted real response, leaving reads and payloads untouched."""
     open_stream = workflow_stream.open_stream
     events = []
@@ -384,7 +384,7 @@ def cut_first_run_stream(monkeypatch, run_id, sid, seed_next):
             raise AssertionError("target run session changed")
         events.append("open")
         attempt = events.count("open")
-        if attempt == 2:
+        if attempt == 2 and seed_next is not None:
             # Only after the real REST fallback, before the new genuine initial PG read.
             await asyncio.to_thread(seed_next)
             events.append("evaluation_2_committed")
@@ -433,8 +433,9 @@ def run_local_workflow_browser(
     active_overview=False,
     session_expiry=False,
     run_reconnect=False,
+    run_switch=False,
 ):
-    assert not (session_expiry or run_reconnect) or branch_edges
+    assert not (session_expiry or run_reconnect or run_switch) or branch_edges
     root = Path(__file__).resolve().parents[3]
     web = root / "apps/web"
     monkeypatch.setenv("AUTOAXE_DISPOSABLE_DB", "true")
@@ -798,6 +799,26 @@ def run_local_workflow_browser(
                     "frames": [result.model_dump(mode="json") for result in committed_branch],
                 }
 
+        switched = None
+        if run_switch:
+            # Same owner and exact saved definition/hash; only the run and its history differ.
+            peer_id = "other-branch-board-run"
+            peer_digest = import_fixture_run(peer_id)
+            with psycopg.connect(dsn("autoaxe_dry_run")) as mode:
+                first, second = (
+                    store.commit_evaluation(mode, OWNER, peer_id, peer_digest, inputs)
+                    for inputs in (
+                        switch_inputs(1, Truth.FALSE, Truth.FALSE),
+                        switch_inputs(2, Truth.TRUE, Truth.FALSE),
+                    )
+                )
+            assert first.state.evaluation_seq == 1 and second.state.evaluation_seq == 2
+            assert second.nodes["switch"].selected_port == "case_1"
+            assert not (first.new_intents or second.new_intents)
+            assert not (first.refresh_requests or second.refresh_requests or second.state.stopped)
+            switched = {"id": peer_id, "proof": second.model_dump(mode="json")}
+            reconnect_events = cut_first_run_stream(monkeypatch, run_id, sid)
+
         overview_statuses = (
             {
                 "a-filter-manual": "MANUAL",
@@ -881,7 +902,7 @@ def run_local_workflow_browser(
             }
             if active_overview:
                 tables["autoaxe_dry_run"] += ("workflow.worker_pool",)
-            if nested_branch or run_reconnect:
+            if nested_branch or run_reconnect or run_switch:
                 tables["autoaxe_dry_run"] += ("workflow.observation_refs",)
             # A signed GET can refresh its session timestamps. The protected
             # grant and every inspected application record must remain unchanged.
@@ -911,17 +932,19 @@ def run_local_workflow_browser(
         assert len(before["workflow.runs"]) == (
             len(overview_statuses)
             if active_overview
-            else int(alignment or branch_edges or retained_latch or nested_branch)
+            else int(alignment or branch_edges or retained_latch or nested_branch) + int(run_switch)
         )
         assert len(before["workflow.stop_audit"]) == int(alignment or active_overview)
         if branch_edges or retained_latch or active_overview or nested_branch:
-            assert len(before["workflow.evaluations"]) == (1 if branch_edges else 2)
+            assert len(before["workflow.evaluations"]) == (
+                3 if run_switch else 1 if branch_edges else 2
+            )
         if nested_branch:
             assert len(before) == 29 and len(before["workflow.observation_refs"]) == 1
         assert not before["workflow.intents"] and not before["ops.jobs"]
         acceptance = (
             "runReconnectAcceptance"
-            if run_reconnect
+            if run_reconnect or run_switch
             else "activeOverviewAcceptance"
             if active_overview
             else "retainedLatchAcceptance"
@@ -1057,7 +1080,10 @@ def run_local_workflow_browser(
                                     "data": graph.model_dump(mode="json"),
                                     "approval_hash": graph.approval_hash(),
                                 }
-                                if workflow_import or workflow_cycle_repair or run_reconnect
+                                if workflow_import
+                                or workflow_cycle_repair
+                                or run_reconnect
+                                or run_switch
                                 else graph.model_dump(mode="json")
                             ),
                             "pair": [
@@ -1070,8 +1096,8 @@ def run_local_workflow_browser(
                             "runId": run_id,
                             "branchProof": branch_proof,
                             **(
-                                {"proof": branch_proof, "second": next_proof}
-                                if run_reconnect
+                                {"proof": branch_proof, "second": next_proof, "switched": switched}
+                                if run_reconnect or run_switch
                                 else {}
                             ),
                             **({"proof": nested_branch_proof} if nested_branch else {}),
@@ -1177,6 +1203,9 @@ def run_local_workflow_browser(
             )
             for table in before.keys() - {"workflow.runs", "workflow.evaluations", refs}:
                 assert before[table] == after[table], table
+        elif run_switch:
+            assert reconnect_events == ["open", "eof"]
+            assert len(before) == 29 and before == after
         elif registered_draft_conflict or registered_draft_stale_close:
             assert_draft_conflict_ledger(
                 app,
@@ -1240,6 +1269,17 @@ def test_real_healthy_run_reconnect_opens_fresh_snapshot_over_https(monkeypatch,
         monkeypatch, tmp_path, branch_edges=True, run_reconnect=True
     )
     assert data == {"result": "Same-session run reconnected to a new authoritative snapshot"}
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(
+    os.getenv("AUTOAXE_PHASE3_BROWSER") != "1", reason="explicit local browser opt-in"
+)
+def test_real_old_run_fallback_arriving_after_switch_cannot_replace_monitor(monkeypatch, tmp_path):
+    data, _, _, _ = run_local_workflow_browser(
+        monkeypatch, tmp_path, branch_edges=True, run_switch=True
+    )
+    assert data == {"result": "Late original run fallback did not replace the selected run"}
 
 
 def nested_branch_definitions():

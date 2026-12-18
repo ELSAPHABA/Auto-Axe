@@ -936,3 +936,8 @@
 
 - The selected run can fall back to its authenticated no-store live view, then create a fresh SSE connection. Sequence zero belongs to the new connection; it is not proof that the Workflow evaluation reset or that old events were replayed. Check exact run, definition pin, evaluation and presented path.
 - S181 measures a controlled graceful EOF on one local native fixture stream, not production proxy or network failure, lossless replay, an auth expiry, or operational readiness. [Session 181](../../.ai-context/phases/phase-03/2026-12-18-181.md).
+
+## TS-03-182 — An old run's late live-view result does not replace the selected run
+
+- After switching runs while an earlier monitor recovers, compare the current run, exact evaluation ordinal, path and snapshot timestamp rather than accepting whichever response arrived last. A contact heartbeat is not a new evaluation.
+- The signed fixture holds only the original local A recovery response and releases it after B is visible. It checks the observed interval and does not prove arbitrary network outage, proxy or operational behavior. [Session 182](../../.ai-context/phases/phase-03/2026-12-18-182.md).

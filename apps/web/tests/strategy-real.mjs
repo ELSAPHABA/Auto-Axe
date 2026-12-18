@@ -398,13 +398,20 @@ try {
       console.log(JSON.stringify({ full, restricted }));
     }
   } else if (runSessionExpiryAcceptance || runReconnectAcceptance) {
-    const { saved, runId, proof, fresh, second } =
+    const { saved, runId, proof, fresh, second, switched } =
       runSessionExpiryAcceptance ?? runReconnectAcceptance;
     const base =
       origin + "/api/v1/strategy/dry-runs/" + encodeURIComponent(runId);
     const streamUrl = base + "/stream";
     const restUrl = base + "/live-view";
     const detailUrl = base + "/detail";
+    const peerBase = switched
+      ? origin + "/api/v1/strategy/dry-runs/" + encodeURIComponent(switched.id)
+      : null;
+    const selectedPaths = new Set([detailUrl, streamUrl, restUrl]);
+    if (peerBase)
+      for (const suffix of ["/detail", "/stream", "/live-view"])
+        selectedPaths.add(peerBase + suffix);
 
     async function openMonitor(targetContext, targetPage) {
       const requests = [];
@@ -412,15 +419,18 @@ try {
       targetPage.on("request", (r) => {
         if (!r.url().startsWith(origin + "/api/")) return;
         if (r.method() !== "GET") writes.push(r.method());
-        else if ([detailUrl, streamUrl, restUrl].includes(r.url()))
-          requests.push(r.url());
+        else if (selectedPaths.has(r.url())) requests.push(r.url());
       });
       const cdp = await targetContext.newCDPSession(targetPage);
       const streams = new Set();
       const frames = [];
       const ended = new Map();
       cdp.on("Network.requestWillBeSent", ({ requestId, request }) => {
-        if (request.url === streamUrl) streams.add(requestId);
+        if (
+          request.url === streamUrl ||
+          (peerBase && request.url === peerBase + "/stream")
+        )
+          streams.add(requestId);
       });
       cdp.on(
         "Network.eventSourceMessageReceived",
@@ -452,6 +462,15 @@ try {
         }
       });
       await cdp.send("Network.enable");
+      // Pause only the existing A REST response, at headers after its original
+      // authenticated handler. Never issue another fetch or construct a body.
+      const held = switched
+        ? new Promise((resolve) => cdp.once("Fetch.requestPaused", resolve))
+        : null;
+      if (held)
+        await cdp.send("Fetch.enable", {
+          patterns: [{ urlPattern: restUrl, requestStage: "Response" }],
+        });
       await targetPage.goto(origin + "/workflows", {
         waitUntil: "domcontentloaded",
       });
@@ -507,14 +526,158 @@ try {
         "datetime",
         accepted.payload.as_of,
       );
-      return { live, accepted, frames, ended, streams, requests, writes };
+      return {
+        live,
+        accepted,
+        frames,
+        ended,
+        streams,
+        requests,
+        writes,
+        cdp,
+        held,
+      };
     }
     // Install the observer before the real first stream can finish.
     const healthyFallback = runReconnectAcceptance
       ? page.waitForResponse(restUrl)
       : null;
     const initial = await openMonitor(context, page);
-    if (runReconnectAcceptance) {
+    if (switched) {
+      const a = initial.accepted;
+      const paused = await initial.held;
+      expect(paused.request.url).toBe(restUrl);
+      expect(paused.request.method).toBe("GET");
+      expect(paused.responseStatusCode).toBe(200);
+      await expect.poll(() => initial.ended.has(a.requestId)).toBe(true);
+      expect(
+        initial.frames
+          .filter((f) => f.requestId === a.requestId)
+          .map((f) => f.eventName),
+      ).toEqual(["workflow.snapshot", "heartbeat", "heartbeat"]);
+      const row = (id) =>
+        page.locator("#run-monitor").getByRole("button", {
+          name: saved.data.name + " v1 · " + id,
+          exact: true,
+        });
+      const [detail, stream] = await Promise.all([
+        page.waitForResponse(peerBase + "/detail"),
+        page.waitForResponse(peerBase + "/stream"),
+        row(switched.id).click(),
+      ]);
+      expect(detail.status()).toBe(200);
+      expect(await detail.json()).toMatchObject({
+        definition: saved,
+        state: switched.proof.state,
+        latest: switched.proof,
+      });
+      expect(stream.status()).toBe(200);
+      expect(stream.headers()["content-type"]).toMatch(/^text\/event-stream\b/);
+      const peerSnapshot = () =>
+        initial.frames.find(
+          (f) =>
+            f.eventName === "workflow.snapshot" &&
+            f.payload.data.run_id === switched.id,
+        );
+      await expect.poll(() => Boolean(peerSnapshot())).toBe(true);
+      const b = peerSnapshot();
+      expect(b.requestId).not.toBe(a.requestId);
+      expect(b.payload).toMatchObject({
+        schema_version: 1,
+        mode: "DRY_RUN",
+        sequence: 0,
+        data: {
+          run_id: switched.id,
+          workflow_id: saved.data.workflow_id,
+          workflow_version: 1,
+          approval_hash: saved.approval_hash,
+          evaluation_seq: 2,
+          evaluation_at: switched.proof.state.evaluation_at,
+          stopped: false,
+        },
+      });
+      expect(b.payload.data.evaluation_at).not.toBe(
+        a.payload.data.evaluation_at,
+      );
+      for (const id of ["switch", "one", "two"])
+        expect(
+          b.payload.data.nodes.find((n) => n.node_id === id).result,
+        ).toEqual(switched.proof.nodes[id]);
+      expect(switched.proof.nodes.switch.selected_port).toBe("case_1");
+      expect(proof.nodes.switch.selected_port).toBe("case_2");
+
+      async function bVisible() {
+        await expect(row(switched.id)).toHaveAttribute("aria-current", "true");
+        const selectedSwitch = initial.live
+          .getByText("switch · switch", { exact: true })
+          .locator("..");
+        await expect(selectedSwitch).toContainText("case_1");
+        await expect(selectedSwitch).not.toContainText("case_2");
+        await expect(row(runId)).not.toHaveAttribute("aria-current", "true");
+        await expect(
+          initial.live.getByText(/서버 평가 순번 2 · v1/),
+        ).toBeVisible();
+        await expect(
+          initial.live.getByText(/서버 평가 순번 1 · v1/),
+        ).toHaveCount(0);
+        await expect(
+          initial.live.getByText(/SSE 연결 · 서버 확인/),
+        ).toBeVisible();
+        await expect(initial.live.locator("time")).toHaveAttribute(
+          "datetime",
+          b.payload.as_of,
+        );
+      }
+      await bVisible();
+      previewStage(
+        "new selected run snapshot visible; original run response still held",
+      );
+      await initial.cdp.send("Fetch.continueRequest", {
+        requestId: paused.requestId,
+      });
+      const delivered = await healthyFallback;
+      expect(delivered.status()).toBe(200);
+      expect(delivered.headers()["cache-control"]).toBe("no-store");
+      expect(await delivered.finished()).toBeNull();
+      const { as_of: oldStamp, ...body } = await delivered.json();
+      expect(body).toEqual(a.payload.data);
+      expect(Date.parse(oldStamp)).toBeLessThan(Date.parse(b.payload.as_of));
+      const afterDelivery = initial.frames.length;
+      await bVisible();
+      // A later genuine B heartbeat must reach the visible panel after A settled.
+      await expect
+        .poll(async () => {
+          const shown = await initial.live
+            .getByText(/SSE 연결 · 서버 확인/)
+            .textContent();
+          return initial.frames
+            .slice(afterDelivery)
+            .some(
+              (f) =>
+                f.requestId === b.requestId &&
+                f.eventName === "heartbeat" &&
+                f.payload.sequence === 0 &&
+                !Object.hasOwn(f.payload, "data") &&
+                shown?.includes(f.payload.as_of),
+            );
+        })
+        .toBe(true);
+      await bVisible();
+      expect(initial.requests).toEqual([
+        detailUrl,
+        streamUrl,
+        restUrl,
+        peerBase + "/detail",
+        peerBase + "/stream",
+      ]);
+      expect(initial.streams.size).toBe(2);
+      expect(initial.writes).toEqual([]);
+      console.log(
+        JSON.stringify({
+          result: "Late original run fallback did not replace the selected run",
+        }),
+      );
+    } else if (runReconnectAcceptance) {
       const first = initial.accepted;
       const fallback = await healthyFallback;
       expect(fallback.status()).toBe(200);

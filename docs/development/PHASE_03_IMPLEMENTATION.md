@@ -377,3 +377,7 @@ An actual ordinary disposable worker evaluated staged G2 while its transaction w
 ### Session 181 — P3.7/P3.8: reconnect a healthy targeted Workflow monitor in the same page
 
 The first real signed selected-run SSE stream ended cleanly after normal heartbeat traffic. The same page restored from actual REST and automatically subscribed again. Initial sequence zero on the new stream showed a newer durable evaluation after one explicit test-only fixture append. No browser writes or product changes. [Session 181](../../.ai-context/phases/phase-03/2026-12-18-181.md).
+
+### Session 182 — P3.7/P3.8: preserve the selected run when an old recovery response arrives
+
+An authenticated browser selected B while the actual A live-view recovery response was delayed. B showed its exact independent native evaluation. Releasing A’s original response did not change B’s presentation. The disposable state and available authority remained unchanged while reading. [Session 182](../../.ai-context/phases/phase-03/2026-12-18-182.md).
