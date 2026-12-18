@@ -2690,8 +2690,10 @@ def assert_intraday_revision_group_browser(
                 actual, denied = run_intraday_permission_browser(
                     web, tmp_path, payload, revoke_and_check
                 )
+            shaped = actual.pop("memberTables")
             assert actual == {"full": full, "denied": denied}
             assert_only_fixture_source_revoked(before, protected_state())
+            assert shaped == [True, True], "Missing ordered intraday member quality table"
             return
         restricted = verified_preview(REFERENCE)
         assert (
@@ -2716,8 +2718,11 @@ def assert_intraday_revision_group_browser(
                 check=False,
             )
         assert run.returncode == 0, (run.stderr or "")[:3000]
-        assert json.loads(run.stdout) == {"full": full, "restricted": restricted}
+        actual = json.loads(run.stdout)
+        shaped = actual.pop("memberTables")
+        assert actual == {"full": full, "restricted": restricted}
     assert protected_state() == before
+    assert shaped == [True, True], "Missing ordered intraday member quality table"
 
 
 def assert_quantitative_group_browser(web, app_dsn, dry_dsn, signed):

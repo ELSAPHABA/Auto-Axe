@@ -146,6 +146,14 @@ try {
     await expect(
       preview.getByText(/저장된 Regular prices v1의 동일 정규장/),
     ).toBeVisible();
+    if (!revokePermission) {
+      const dirtyWeight = page.getByRole("textbox", {
+        name: "가중치 1",
+        exact: true,
+      });
+      await dirtyWeight.fill("99");
+      await expect(dirtyWeight).toHaveValue("99");
+    }
     const at = preview.getByLabel("장중 기준 시각 (ISO 8601)", { exact: true });
     const apply = preview.getByRole("button", {
       name: "확정 장중 가격 조회",
@@ -193,7 +201,7 @@ try {
       ).toBeVisible();
       return result;
     }
-    async function showPair(id, pair) {
+    async function showLegacyPair(id, pair) {
       const card = preview
         .getByText(id + ": " + pair.return_pct + "%", { exact: true })
         .locator("..");
@@ -222,6 +230,86 @@ try {
           ),
         ).toBeVisible();
       }
+    }
+
+    const memberTable = preview.getByRole("table", {
+      name: "장중 구성종목별 품질",
+      exact: true,
+    });
+    async function proveMembers(report) {
+      // Keep the former assertions in the predecessor RED so it validates
+      // the approved wire and still fails specifically on missing row UX.
+      if ((await memberTable.count()) === 0) {
+        for (const [id, pair] of Object.entries(report.pairs))
+          await showLegacyPair(id, pair);
+        for (const [id, reason] of Object.entries(report.excluded))
+          await expect(
+            preview.getByText(id + ": " + reason, { exact: true }),
+          ).toBeVisible();
+        return false;
+      }
+      await expect(memberTable).toBeVisible();
+      await expect(memberTable.getByRole("columnheader")).toHaveText([
+        "종목",
+        "설정 가중치",
+        "품질",
+        "기준가·원본",
+        "현재가·원본",
+        "수익률",
+      ]);
+      await expect(memberTable.getByRole("rowheader")).toHaveText(
+        record.data.members.map((member) => member.instrument_id),
+      );
+      for (const member of record.data.members) {
+        const id = member.instrument_id;
+        const row = memberTable.getByRole("row").filter({
+          has: page.getByRole("rowheader", { name: id, exact: true }),
+        });
+        const cells = row.getByRole("cell");
+        await expect(cells).toHaveCount(5);
+        await expect(cells.nth(0)).toHaveText(member.weight);
+        const pair = report.pairs[id];
+        if (!pair) {
+          await expect(cells.nth(1)).toHaveText(
+            "제외 · " + report.excluded[id],
+          );
+          for (const index of [2, 3, 4])
+            await expect(cells.nth(index)).toHaveText("UNKNOWN");
+          await expect(row.locator("time")).toHaveCount(0);
+          continue;
+        }
+        await expect(cells.nth(1)).toHaveText("유효");
+        await expect(cells.nth(4)).toHaveText(pair.return_pct + "%");
+        for (const [index, side] of [
+          [2, "baseline"],
+          [3, "current"],
+        ]) {
+          const cell = cells.nth(index);
+          const ref = pair[side];
+          const stamps = cell.locator("time");
+          await expect(
+            cell.getByText(pair[side + "_price"] + " USD", { exact: true }),
+          ).toBeVisible();
+          await expect(
+            cell.getByText(ref.observation_id + " / rev " + ref.revision, {
+              exact: true,
+            }),
+          ).toBeVisible();
+          await expect(stamps).toHaveText([
+            ref.source_event_at,
+            ref.available_at,
+          ]);
+          await expect(stamps.nth(0)).toHaveAttribute(
+            "datetime",
+            ref.source_event_at,
+          );
+          await expect(stamps.nth(1)).toHaveAttribute(
+            "datetime",
+            ref.available_at,
+          );
+        }
+      }
+      return true;
     }
 
     await at.fill(later);
@@ -268,8 +356,7 @@ try {
     ).toBeVisible();
     await expect(metric("GROUP_AVG_RETURN")).toHaveText("1");
     await expect(metric("GROUP_WEIGHTED_RETURN")).toHaveText("2.5");
-    await showPair(nvda, full.pairs[nvda]);
-    await showPair(qld, full.pairs[qld]);
+    const completeTable = await proveMembers(full);
     previewStage(
       "exact v1 later reference displayed the revised baseline and both stored pairs",
     );
@@ -323,10 +410,8 @@ try {
       await expect(metric("GROUP_AVG_RETURN")).toHaveText("UNKNOWN");
       await expect(metric("GROUP_WEIGHTED_RETURN")).toHaveText("UNKNOWN");
       await expect(metric("GROUP_COVERAGE")).toHaveText("0");
+      const deniedTable = await proveMembers(denied);
       for (const [id, pair] of Object.entries(full.pairs)) {
-        await expect(
-          preview.getByText(id + ": source_permission_denied", { exact: true }),
-        ).toBeVisible();
         await expect(
           preview.getByText(id + ": " + pair.return_pct + "%", { exact: true }),
         ).toHaveCount(0);
@@ -350,10 +435,17 @@ try {
       previewStage(
         "same owner and reference reread removed both now-denied committed pairs",
       );
-      console.log(JSON.stringify({ full, denied }));
+      console.log(
+        JSON.stringify({
+          full,
+          denied,
+          memberTables: [completeTable, deniedTable],
+        }),
+      );
     } else {
       await at.fill(earlier);
       await expect(metric("GROUP_AVG_RETURN")).toHaveCount(0);
+      await expect(memberTable).toHaveCount(0);
       expect(groupReads).toEqual([catalogUrl, url(later)]);
       const restricted = await read(earlier);
       expect(restricted).toMatchObject({
@@ -384,23 +476,27 @@ try {
       await expect(metric("GROUP_AVG_RETURN")).toHaveText("UNKNOWN");
       await expect(metric("GROUP_WEIGHTED_RETURN")).toHaveText("UNKNOWN");
       await expect(metric("GROUP_COVERAGE")).toHaveText("50");
-      await expect(
-        preview.getByText(nvda + ": missing_or_unverified_price_pair", {
-          exact: true,
-        }),
-      ).toBeVisible();
+      const restrictedTable = await proveMembers(restricted);
       await expect(
         preview.getByText("100 USD → 104 USD", { exact: true }),
       ).toHaveCount(0);
       await expect(preview.getByText(new RegExp(revised))).toHaveCount(0);
       await expect(preview.getByText(new RegExp(original))).toHaveCount(0);
-      await showPair(qld, full.pairs[qld]);
+      await expect(
+        page.getByRole("textbox", { name: "가중치 1", exact: true }),
+      ).toHaveValue("99");
       expect(groupReads).toEqual([catalogUrl, url(later), url(earlier)]);
       expect(writes).toEqual([]);
       previewStage(
         "earlier reference rejected the unseen correction without rev1 fallback",
       );
-      console.log(JSON.stringify({ full, restricted }));
+      console.log(
+        JSON.stringify({
+          full,
+          restricted,
+          memberTables: [completeTable, restrictedTable],
+        }),
+      );
     }
   } else if (runSessionExpiryAcceptance || runReconnectAcceptance) {
     const { saved, runId, proof, fresh, second, switched, modeReadFault } =

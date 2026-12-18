@@ -145,6 +145,51 @@ export function GroupMarketPreview({
   );
 }
 
+type IntradayPriceRef = IntradayGroupPreview["pairs"][string]["current"];
+
+function nonemptyText(value: unknown): value is string {
+  return typeof value === "string" && value.trim() !== "";
+}
+
+function hasIntradayEvidence(ref: IntradayPriceRef | undefined) {
+  return (
+    !!ref &&
+    nonemptyText(ref.observation_id) &&
+    nonemptyText(ref.source_event_at) &&
+    nonemptyText(ref.available_at) &&
+    Number.isInteger(ref.revision) &&
+    ref.revision > 0
+  );
+}
+
+function IntradayPriceEvidence({
+  price,
+  original,
+}: {
+  price: string;
+  original: IntradayPriceRef;
+}) {
+  return (
+    <>
+      <strong>{price} USD</strong>
+      <div>
+        <time dateTime={original.source_event_at}>
+          {original.source_event_at}
+        </time>
+      </div>
+      <small>
+        {original.observation_id} / rev {original.revision}
+      </small>
+      <div>
+        <small>
+          수신 가능{" "}
+          <time dateTime={original.available_at}>{original.available_at}</time>
+        </small>
+      </div>
+    </>
+  );
+}
+
 export function IntradayGroupMarketPreview({
   group,
   disabled,
@@ -248,33 +293,80 @@ export function IntradayGroupMarketPreview({
               </div>
             ))}
           </div>
-          {Object.entries(result.pairs).map(([k, v]) => (
-            <div key={k}>
-              <strong>
-                {k}: {v.return_pct}%
-              </strong>
-              <p>
-                {v.baseline_price} USD → {v.current_price} USD
-              </p>
-              <small>
-                기준 {v.baseline.source_event_at} · {v.baseline.observation_id}{" "}
-                / rev {v.baseline.revision} · 수신 가능{" "}
-                {v.baseline.available_at}
-              </small>
-              <p>
-                <small>
-                  현재 {v.current.source_event_at} · {v.current.observation_id}{" "}
-                  / rev {v.current.revision} · 수신 가능{" "}
-                  {v.current.available_at}
-                </small>
-              </p>
-            </div>
-          ))}
-          {Object.entries(result.excluded).map(([k, v]) => (
-            <p key={k}>
-              {k}: {v}
-            </p>
-          ))}
+          <div className="official-events-table-wrap">
+            <table className="official-events-table">
+              <caption>장중 구성종목별 품질</caption>
+              <thead>
+                <tr>
+                  {[
+                    "종목",
+                    "설정 가중치",
+                    "품질",
+                    "기준가·원본",
+                    "현재가·원본",
+                    "수익률",
+                  ].map((label) => (
+                    <th key={label} scope="col">
+                      {label}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {group.data.members.map(({ instrument_id: id, weight }) => {
+                  const excluded = Object.hasOwn(result.excluded ?? {}, id);
+                  const reason = excluded ? result.excluded[id] : undefined;
+                  const candidate =
+                    !excluded && Object.hasOwn(result.pairs ?? {}, id)
+                      ? result.pairs[id]
+                      : undefined;
+                  const pair =
+                    candidate &&
+                    nonemptyText(candidate.baseline_price) &&
+                    nonemptyText(candidate.current_price) &&
+                    nonemptyText(candidate.return_pct) &&
+                    hasIntradayEvidence(candidate.baseline) &&
+                    hasIntradayEvidence(candidate.current)
+                      ? candidate
+                      : undefined;
+                  return (
+                    <tr key={id}>
+                      <th scope="row">{id}</th>
+                      <td>{weight}</td>
+                      <td>
+                        {pair
+                          ? "유효"
+                          : nonemptyText(reason)
+                            ? "제외 · " + reason
+                            : "UNKNOWN"}
+                      </td>
+                      <td>
+                        {pair ? (
+                          <IntradayPriceEvidence
+                            price={pair.baseline_price}
+                            original={pair.baseline}
+                          />
+                        ) : (
+                          "UNKNOWN"
+                        )}
+                      </td>
+                      <td>
+                        {pair ? (
+                          <IntradayPriceEvidence
+                            price={pair.current_price}
+                            original={pair.current}
+                          />
+                        ) : (
+                          "UNKNOWN"
+                        )}
+                      </td>
+                      <td>{pair ? pair.return_pct + "%" : "UNKNOWN"}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
         </>
       )}
     </section>

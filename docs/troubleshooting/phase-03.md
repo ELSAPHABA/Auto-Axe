@@ -1041,3 +1041,8 @@
 
 - Compare the current frames, old speed prior and pending deadline independently; a raw ready capture is not always eligible for follow-up if Stop coverage is uncertain. Inspect the typed generation/action and stop journal separately from no-intent or no-worker counts.
 - [Session 203](../../.ai-context/phases/phase-03/2026-12-18-203.md) is the scoped approved synthetic no-target comparison, not collector acknowledgement or live execution evidence.
+
+## TS-03-204 — An excluded intraday Group member is still a configured member
+
+- Count configured members separately from accepted pairs. Read the exclusion reason without inferring a missing return as zero or displaying a previous price/time. The group-level policy may show UNKNOWN while the retained eligible rows remain individually readable.
+- [Session 204](../../.ai-context/phases/phase-03/2026-12-18-204.md) checks the signed, pinned synthetic fixtures and presentation only, not live input availability or trading authority.

@@ -461,3 +461,7 @@ The existing ordinary evaluation context check now also applies to the synchrono
 ### Session 203 — P3.6: a stale speed prior can block a committed Mixed Refresh
 
 The independent speed Stop proof becomes uncertain across its own earlier-prior cutoff, even when the current approved group and scalar inputs remain available. A matched level Stop distinguishes that reason from general Market unavailability. [Session 203](../../.ai-context/phases/phase-03/2026-12-18-203.md).
+
+### Session 204 — P3.1/P3.7: saved-member quality table in the authorized intraday preview
+
+The intraday Group preview shows the configured saved roster and weights with current acceptance/exclusion reasons. Only accepted pairs show exact original evidence; the same selected snapshot and aggregate policy remain authoritative. [Session 204](../../.ai-context/phases/phase-03/2026-12-18-204.md).
