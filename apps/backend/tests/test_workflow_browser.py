@@ -292,6 +292,7 @@ def child_browser_progress(enabled, *, fixture_events=None):
                     "run-session-expiry: ",
                     "run-reconnect: ",
                     "workflow-import: ",
+                    "typed-workflow-roundtrip: ",
                     "workflow-cycle-repair: ",
                     "workflow-draft-conflict: ",
                 )
@@ -2011,6 +2012,209 @@ def assert_manual_evaluation_reply_ledger(app_dsn, dry_dsn, graphs, data):
     }
 
 
+def typed_roundtrip_graphs():
+    child = Graph.model_validate(
+        {
+            **child_graph().model_dump(mode="json"),
+            "workflow_id": "s209-typed-child",
+            "name": "S209 typed child",
+        }
+    )
+    latest_child = child.model_dump(mode="json")
+    latest_child["workflow_version"] = 2
+    latest_child["nodes"][0]["config"]["threshold"] = "25"
+    child_v2 = Graph.model_validate(latest_child)
+    common = {
+        "workflow_id": "s209-typed-parent",
+        "name": "S209 typed parent",
+        "reset_policy": {"calendar_version": XNYS_VERSION, "business_days": 3},
+    }
+    a = node("case-a", "indicator", series_id="s209-a", unit="index", threshold="10")
+    b = node("case-b", "indicator", series_id="s209-b", unit="index", threshold="20")
+    parent_v1 = Graph.model_validate(
+        {
+            **common,
+            "workflow_version": 1,
+            "nodes": [a, node("first-out", "condition_result")],
+            "edges": [edge("case-a", "first-out")],
+        }
+    )
+    parent_v2 = Graph.model_validate(
+        {
+            **common,
+            "workflow_version": 2,
+            "priority": 73,
+            "execution_policy": "repeat_per_cycle",
+            "nodes": [
+                a,
+                b,
+                node("switch", "switch", case_count=2),
+                node(
+                    "pinned-call",
+                    "workflow_condition",
+                    workflow_id=child.workflow_id,
+                    workflow_version=1,
+                    approval_hash=child.approval_hash(),
+                ),
+                node("first-out", "condition_result"),
+                node("child-out", "condition_result"),
+                node("default-out", "condition_result"),
+                node("unknown-out", "condition_result"),
+            ],
+            "edges": [
+                edge("case-b", "switch", target_port="case_2"),
+                edge("case-a", "switch", target_port="case_1"),
+                edge("switch", "pinned-call", "case_2", "activation"),
+                edge("pinned-call", "child-out"),
+                edge("switch", "first-out", "case_1"),
+                edge("switch", "default-out", "default"),
+                edge("switch", "unknown-out", "unknown"),
+            ],
+            "presentation": {
+                "case-a": {"x": 43, "y": 61},
+                "case-b": {"x": 77, "y": 247},
+                "switch": {"x": 302, "y": 143},
+                "pinned-call": {"x": 566, "y": 163},
+                "first-out": {"x": 609, "y": 27},
+                "child-out": {"x": 843, "y": 167},
+                "default-out": {"x": 590, "y": 280},
+                "unknown-out": {"x": 571, "y": 396},
+            },
+        }
+    )
+    return child, child_v2, parent_v1, parent_v2
+
+
+def typed_roundtrip_rows(app_dsn, dry_dsn):
+    with psycopg.connect(app_dsn) as conn:
+        app = {
+            table: [
+                row[0]
+                for row in conn.execute(
+                    sql.SQL("SELECT to_jsonb(r) FROM {} AS r ORDER BY to_jsonb(r)").format(
+                        sql.Identifier("control", table)
+                    )
+                ).fetchall()
+            ]
+            for table in (
+                "workflows",
+                "workflow_versions",
+                "workflow_references",
+                "group_references",
+                "workflow_drafts",
+                "workflow_draft_revisions",
+                "workflow_draft_child_refs",
+                "workflow_draft_group_refs",
+                "workflow_version_archives",
+                "run_imports",
+                "run_reference_releases",
+            )
+        }
+    return app, manual_refresh_reply_rows(dry_dsn)
+
+
+def probe_typed_roundtrip_save(app, app_dsn, dry_dsn, observed):
+    """Sample the real ledgers at actual write entry and after successful COMMIT."""
+
+    async def wrapped(scope, receive, send):
+        prefix = "/api/v1/strategy/workflows/"
+        path = scope.get("path", "")
+        target = path.removeprefix(prefix)
+
+        async def capture(message):
+            if message["type"] == "http.response.start" and message["status"] == 200:
+                observed.append(("saved", typed_roundtrip_rows(app_dsn, dry_dsn)))
+            await send(message)
+
+        if (
+            scope["type"] == "http"
+            and scope["method"] == "PUT"
+            and path.startswith(prefix)
+            and target.startswith("workflow-")
+            and "/" not in target
+        ):
+            observed.append(("save-entry", typed_roundtrip_rows(app_dsn, dry_dsn)))
+            await app(scope, receive, capture)
+        else:
+            await app(scope, receive, send)
+
+    return wrapped
+
+
+def assert_typed_roundtrip_ledger(app_dsn, dry_dsn, graphs, before, data, observed):
+    child, latest_child, old_parent, source = graphs
+    assert child.approval_hash() != latest_child.approval_hash()
+    assert data["exported"] == source.model_dump(mode="json")
+    clone = Graph.model_validate(data["imported"])
+    clone_id = clone.workflow_id
+    assert clone_id not in {source.workflow_id, child.workflow_id}
+    clone_graph = {
+        **source.model_dump(mode="json"),
+        "workflow_id": clone_id,
+        "workflow_version": 1,
+    }
+    assert data["imported"] == clone_graph
+    assert data["reloaded"] == clone_graph
+    assert clone.approval_hash() != source.approval_hash()
+    assert data["saved"] == {"data": clone_graph, "approval_hash": clone.approval_hash()}
+
+    after = typed_roundtrip_rows(app_dsn, dry_dsn)
+    assert observed == [("save-entry", before), ("saved", after)]
+    old_app, old_mode = before
+    app, mode = after
+    assert mode == old_mode and not any(mode.values())
+    mutable = {"workflows", "workflow_versions", "workflow_references"}
+    assert all(app[k] == old_app[k] for k in app.keys() - mutable)
+    assert not any(app[k] for k in app.keys() - mutable)
+    for table in mutable:
+        assert len(app[table]) == len(old_app[table]) + 1
+        assert [r for r in app[table] if r["workflow_id"] != clone_id] == old_app[table]
+
+    assert {
+        (r["workflow_id"], r["owner_ref"], r["latest_version"]) for r in old_app["workflows"]
+    } == {(g.workflow_id, OWNER, 2) for g in (latest_child, source)}
+    assert {
+        (r["workflow_id"], r["version"]): (r["definition"], r["checksum"])
+        for r in old_app["workflow_versions"]
+    } == {
+        (g.workflow_id, g.workflow_version): (g.model_dump(mode="json"), g.approval_hash())
+        for g in (child, latest_child, old_parent, source)
+    }
+    [registry] = [r for r in app["workflows"] if r["workflow_id"] == clone_id]
+    assert registry == {
+        "workflow_id": clone_id,
+        "owner_ref": OWNER,
+        "latest_version": 1,
+        "retired_at": None,
+        "created_at": registry["created_at"],
+    }
+    [version] = [r for r in app["workflow_versions"] if r["workflow_id"] == clone_id]
+    assert version == {
+        "workflow_id": clone_id,
+        "version": 1,
+        "definition": clone_graph,
+        "checksum": clone.approval_hash(),
+        "created_at": version["created_at"],
+    }
+    assert registry["created_at"] is not None and version["created_at"] is not None
+    assert old_app["workflow_references"] == [
+        {
+            "workflow_id": source.workflow_id,
+            "workflow_version": 2,
+            "child_id": child.workflow_id,
+            "child_version": 1,
+        }
+    ]
+    assert [r for r in app["workflow_references"] if r["workflow_id"] == clone_id] == [
+        {
+            "workflow_id": clone_id,
+            "workflow_version": 1,
+            "child_id": child.workflow_id,
+            "child_version": 1,
+        }
+    ]
+
+
 def manual_start_reply_app_rows(app_dsn):
     with psycopg.connect(app_dsn) as conn:
         return {
@@ -3552,6 +3756,7 @@ def assert_mixed_ready_child_browser(monkeypatch, web, app, dry, admin, writer, 
         "delayed-manual-refresh-reply",
         "delayed-manual-stop-reply",
         "delayed-manual-start-reply",
+        "typed-workflow-roundtrip",
         "delayed-clock-enrollment",
         "current-clock-enrollment",
         "delayed-inbox-reply",
@@ -3602,6 +3807,8 @@ def test_real_browser_https_roundtrip(monkeypatch, tmp_path, scenario):
         observed_manual_stop = []
         observed_manual_clock = []
         observed_manual_start = []
+        observed_typed_roundtrip = []
+        typed_roundtrip = scenario == "typed-workflow-roundtrip"
         manual_start = scenario == "delayed-manual-start-reply"
         manual_clock = scenario in {"delayed-clock-enrollment", "current-clock-enrollment"}
         manual_stop = scenario == "delayed-manual-stop-reply"
@@ -3636,6 +3843,11 @@ def test_real_browser_https_roundtrip(monkeypatch, tmp_path, scenario):
 
             def wrap_app(app):
                 return probe_manual_start_reply(app, app_dsn, dry_dsn, observed_manual_start)
+
+        if typed_roundtrip:
+
+            def wrap_app(app):
+                return probe_typed_roundtrip_save(app, app_dsn, dry_dsn, observed_typed_roundtrip)
 
         with fixture_https(monkeypatch, tmp_path, dist, wrap_app=wrap_app) as (origin, spki):
             worker = None
@@ -3673,6 +3885,48 @@ def test_real_browser_https_roundtrip(monkeypatch, tmp_path, scenario):
                         app_dsn,
                         dry_dsn,
                         {"origin": origin, "spki": spki, "sid": sid, "csrf": csrf},
+                    )
+                    return
+
+                if typed_roundtrip:
+                    graphs = typed_roundtrip_graphs()
+                    with psycopg.connect(app_dsn) as conn:
+                        for graph in graphs:
+                            store.save_definition(conn, OWNER, graph, graph.workflow_version - 1)
+                    before = typed_roundtrip_rows(app_dsn, dry_dsn)
+                    payload = {
+                        key: {"data": g.model_dump(mode="json"), "approval_hash": g.approval_hash()}
+                        for key, g in zip(
+                            ("child", "latestChild", "oldParent", "source"), graphs, strict=True
+                        )
+                    }
+                    with child_browser_progress(True):
+                        result = subprocess.run(
+                            ["node", "tests/strategy-real.mjs"],
+                            cwd=web,
+                            input=json.dumps(
+                                {
+                                    "origin": origin,
+                                    "sid": sid,
+                                    "csrf": csrf,
+                                    "spki": spki,
+                                    "typedWorkflowRoundtripAcceptance": payload,
+                                }
+                            ),
+                            capture_output=True,
+                            encoding="utf-8",
+                            errors="replace",
+                            timeout=90,
+                            check=False,
+                        )
+                    assert result.returncode == 0, (result.stderr or "")[:3000]
+                    assert_typed_roundtrip_ledger(
+                        app_dsn,
+                        dry_dsn,
+                        graphs,
+                        before,
+                        json.loads(result.stdout),
+                        observed_typed_roundtrip,
                     )
                     return
 

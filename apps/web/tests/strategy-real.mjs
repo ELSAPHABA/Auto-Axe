@@ -24,6 +24,7 @@ const {
   alignmentAcceptance,
   validationAcceptance,
   workflowImportAcceptance,
+  typedWorkflowRoundtripAcceptance,
   workflowCycleRepairAcceptance,
   workflowDraftConflictAcceptance,
   comparisonAcceptance,
@@ -75,6 +76,8 @@ function previewStage(label) {
   if (runReconnectAcceptance) console.error("run-reconnect: " + label);
   if (runSessionExpiryAcceptance) console.error("run-session-expiry: " + label);
   if (workflowImportAcceptance) console.error("workflow-import: " + label);
+  if (typedWorkflowRoundtripAcceptance)
+    console.error("typed-workflow-roundtrip: " + label);
   if (workflowCycleRepairAcceptance)
     console.error("workflow-cycle-repair: " + label);
   if (workflowDraftConflictAcceptance)
@@ -5369,6 +5372,207 @@ try {
         repaired,
       }),
     );
+  } else if (typedWorkflowRoundtripAcceptance) {
+    const { child, latestChild, oldParent, source } =
+      typedWorkflowRoundtripAcceptance;
+    const strategy = origin + "/api/v1/strategy";
+    const catalogUrl = strategy + "/workflows";
+    const workflowRequests = [];
+    const writes = [];
+    page.on("request", (r) => {
+      const url = r.url();
+      const method = r.method();
+      if (
+        url === catalogUrl ||
+        url.startsWith(catalogUrl + "/") ||
+        url.startsWith(catalogUrl + "?")
+      )
+        workflowRequests.push([method, url]);
+      if (url.startsWith(origin + "/api/") && !["GET", "HEAD"].includes(method))
+        writes.push([method, url]);
+    });
+    await page.setViewportSize({ width: 1440, height: 1100 });
+    const responseTo = (url, method) =>
+      page.waitForResponse(
+        (r) => r.url() === url && r.request().method() === method,
+      );
+    const bodyOf = async (response) => {
+      expect(response.status()).toBe(200);
+      expect(response.headers()["cache-control"]).toBe("no-store");
+      return response.json();
+    };
+    const getExact = async (id, version) => {
+      const url =
+        catalogUrl + "/" + encodeURIComponent(id) + "?version=" + version;
+      const [status, cache, record] = await page.evaluate(async (url) => {
+        const response = await window.fetch(url, {
+          credentials: "same-origin",
+          redirect: "error",
+        });
+        return [
+          response.status,
+          response.headers.get("cache-control"),
+          await response.json(),
+        ];
+      }, url);
+      expect(status).toBe(200);
+      expect(cache).toBe("no-store");
+      return record;
+    };
+    const item = (definition) =>
+      page.getByRole("button", {
+        name: definition.name + " v" + definition.workflow_version,
+        exact: true,
+      });
+    const json = page.getByLabel("Workflow JSON 가져오기 / 내보내기");
+    const name = page.getByLabel("Workflow 이름", { exact: true });
+    const start = page.getByRole("button", {
+      name: "합성 실행 시작",
+      exact: true,
+    });
+    const pin = (record) =>
+      page.getByText(
+        "고정 버전 v" +
+          record.data.workflow_version +
+          " · " +
+          record.approval_hash,
+        { exact: true },
+      );
+    const badge = page.getByRole("group", {
+      name: "적용된 Workflow 참조",
+      exact: true,
+    });
+    const inspector = page.getByRole("region", { name: "편집기 연결 분리" });
+    const exportText = async () => {
+      await page
+        .getByRole("button", { name: "JSON 내보내기", exact: true })
+        .click();
+      return json.inputValue();
+    };
+    const provePorts = async (definition) => {
+      await expect(badge).toHaveText("고정 v1 · " + child.data.workflow_id);
+      if (!(await inspector.isVisible()))
+        await page.getByText("포트 연결", { exact: true }).click();
+      const entries = inspector
+        .getByRole("combobox", { name: "삭제할 연결" })
+        .locator("option");
+      await expect(entries).toHaveText([
+        "삭제할 연결 선택",
+        ...definition.edges.map(
+          (e) =>
+            e.source_node_id +
+            "/" +
+            e.source_port +
+            " → " +
+            e.target_node_id +
+            "/" +
+            e.target_port +
+            " · 연결 ID " +
+            e.edge_id,
+        ),
+      ]);
+    };
+
+    const [initialCatalog] = await Promise.all([
+      responseTo(catalogUrl, "GET"),
+      page.goto(origin + "/workflows"),
+    ]);
+    const initialList = (await bodyOf(initialCatalog)).data;
+    expect(initialList).toHaveLength(2);
+    expect(initialList).toEqual(expect.arrayContaining([source, latestChild]));
+    await item(source.data).click();
+    await expect(pin(source)).toBeVisible();
+    await provePorts(source.data);
+    const originalText = await exportText();
+    const exported = JSON.parse(originalText);
+    expect(exported).toEqual(source.data);
+    expect(
+      exported.edges.slice(0, 3).map((e) => [e.source_port, e.target_port]),
+    ).toEqual([
+      ["result", "case_2"],
+      ["result", "case_1"],
+      ["case_2", "activation"],
+    ]);
+    expect(
+      exported.nodes.find((node) => node.node_id === "pinned-call")?.config,
+    ).toEqual({
+      workflow_id: child.data.workflow_id,
+      workflow_version: 1,
+      approval_hash: child.approval_hash,
+    });
+    expect(workflowRequests).toEqual([["GET", catalogUrl]]);
+    expect(writes).toEqual([]);
+
+    // Use the exact exported text still in the actual editor, without rewriting it.
+    await expect(json).toHaveValue(originalText);
+    await page
+      .getByRole("button", { name: "새 Workflow로 가져오기", exact: true })
+      .click();
+    await expect(name).toHaveValue(source.data.name);
+    await expect(pin(source)).toHaveCount(0);
+    await expect(start).toBeDisabled();
+    const imported = JSON.parse(await exportText());
+    expect(imported.workflow_id).toMatch(/^workflow-[a-f0-9-]{36}$/);
+    expect(imported.workflow_id).not.toBe(source.data.workflow_id);
+    expect(imported).toEqual({
+      ...exported,
+      workflow_id: imported.workflow_id,
+      workflow_version: 1,
+    });
+    await provePorts(imported);
+    expect(workflowRequests).toEqual([["GET", catalogUrl]]);
+    expect(writes).toEqual([]);
+    previewStage(
+      "local import retained ordered typed ports and the older pin with no request",
+    );
+
+    const cloneUrl =
+      catalogUrl + "/" + encodeURIComponent(imported.workflow_id);
+    const [savedResponse] = await Promise.all([
+      responseTo(cloneUrl, "PUT"),
+      page.getByRole("button", { name: "버전 저장", exact: true }).click(),
+    ]);
+    expect(savedResponse.request().postDataJSON()).toEqual({
+      expected_version: 0,
+      definition: imported,
+    });
+    const saved = await bodyOf(savedResponse);
+    expect(saved.data).toEqual(imported);
+    expect(saved.approval_hash).toMatch(/^[a-f0-9]{64}$/);
+    expect(saved.approval_hash).not.toBe(source.approval_hash);
+    await expect(pin(saved)).toBeVisible();
+    await expect(item(saved.data)).toBeVisible();
+    await expect(start).toBeEnabled();
+    expect(writes).toEqual([["PUT", cloneUrl]]);
+
+    const [freshCatalog] = await Promise.all([
+      responseTo(catalogUrl, "GET"),
+      page.reload(),
+    ]);
+    const freshList = (await bodyOf(freshCatalog)).data;
+    expect(freshList).toHaveLength(3);
+    expect(freshList).toEqual(
+      expect.arrayContaining([saved, source, latestChild]),
+    );
+    await item(saved.data).click();
+    await expect(pin(saved)).toBeVisible();
+    await provePorts(imported);
+    const reloaded = JSON.parse(await exportText());
+    expect(reloaded).toEqual(imported);
+    expect(
+      workflowRequests.filter(
+        ([method, url]) => method === "GET" && url.startsWith(catalogUrl + "/"),
+      ),
+    ).toEqual([]);
+    const records = [saved, source, oldParent, latestChild, child];
+    const exact = await Promise.all(
+      records.map((record) =>
+        getExact(record.data.workflow_id, record.data.workflow_version),
+      ),
+    );
+    expect(exact).toEqual(records);
+    expect(writes).toEqual([["PUT", cloneUrl]]);
+    console.log(JSON.stringify({ exported, imported, saved, reloaded }));
   } else if (workflowImportAcceptance) {
     const { saved } = workflowImportAcceptance;
     const strategy = origin + "/api/v1/strategy";
