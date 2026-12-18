@@ -976,3 +976,8 @@
 
 - Compare the approved permission version stored in the capture to the current writer-side version and inspect the actual admission receipt and job list. A blocked admission can accompany a retained incomplete capture and does not indicate permission booleans were revoked.
 - [Session 189](../../.ai-context/phases/phase-03/2026-12-18-189.md) verifies this on a disposable database and never runs the resulting control collector. Same-key replay reads its canonical recorded receipt, not a new permission decision.
+
+## TS-03-190 — Partial Sequence history is not state that survives a session reset
+
+- Compare the reviewed session cycle and accepted epoch, not the ordinal alone. At the half-open close the event is outside session; missing that event does not let the old prerequisite carry into the next open. Fresh valid B cannot complete an older A stage.
+- [Session 190](../../.ai-context/phases/phase-03/2026-12-18-190.md) verifies exact manually supplied ordinary events with deterministic fixture times. It does not prove wall-clock worker recovery, live-provider timing or general late-input policy.

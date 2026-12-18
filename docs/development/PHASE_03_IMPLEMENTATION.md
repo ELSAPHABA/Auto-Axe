@@ -409,3 +409,7 @@ Local PG17 compares a healthy ready scalar, a subsequent latest numeric scalar w
 ### Session 189 — P3.6: reject a stale source grant before Refresh scheduling
 
 The actual local capture previews an approved prior grant. A version-only refresh retains the same allowed flags; the normal writer blocks the stale version even while the reader still sees it. A separate correctly current request serves as positive synthetic queue control; no provider is called. [Session 189](../../.ai-context/phases/phase-03/2026-12-18-189.md).
+
+### Session 190 — P3.4: ordinary Sequence resets after an explicit or missed session close
+
+Two local condition-only runs start with a partial Sequence and qualified prerequisite latch. One evaluates at the exact shortened close; one catches up on next open. Both begin the new qualifying sequence without prior partial progress; fresh A and then B are required. Earlier exact replay remains intact. [Session 190](../../.ai-context/phases/phase-03/2026-12-18-190.md).
