@@ -3,6 +3,7 @@ import type { Graph, GraphNode } from "./strategy-api";
 import {
   alignSelection,
   captureSelection,
+  clonedWorkflowName,
   draftNodePosition,
   pasteSelection,
   removeSelection,
@@ -53,6 +54,31 @@ const graph: Graph = {
     c: { x: 50, y: 60 },
   },
 };
+
+test("Workflow clone reserves the suffix without splitting a code point", () => {
+  const retained = "가".repeat(124) + "🧪";
+  const full = retained + "끝한값";
+  const cloned = clonedWorkflowName(full);
+  expect([...full]).toHaveLength(128);
+  expect(cloned).toBe(retained + " 복제");
+  expect([...cloned]).toHaveLength(128);
+  expect(cloned).toHaveLength(129);
+  expect(clonedWorkflowName(" 짧은 이름 ")).toBe(" 짧은 이름  복제");
+});
+
+test("overlong Workflow clone prefixes respect Graph whitespace", () => {
+  const retained = "가".repeat(124) + "🧪";
+  expect(clonedWorkflowName("\u0085".repeat(130) + retained + "끝한값")).toBe(
+    retained + " 복제",
+  );
+  expect(clonedWorkflowName("가".repeat(124) + "\u0085끝한값")).toBe(
+    "가".repeat(124) + " 복제",
+  );
+  const bom = "\uFEFF" + "가".repeat(123) + "🧪";
+  expect(clonedWorkflowName(bom + "끝한값")).toBe(bom + " 복제");
+  const cutBom = "가".repeat(124) + "\uFEFF";
+  expect(clonedWorkflowName(cutBom + "끝한값")).toBe(cutBom + " 복제");
+});
 
 test("alignment uses only selected minima and changes only the requested coordinate", () => {
   const original: Graph = {

@@ -3,6 +3,18 @@ import { connectionIssue } from "./strategy-connections";
 
 type Position = { x: number; y: number };
 
+export function clonedWorkflowName(name: string): string {
+  const suffix = " 복제";
+  const prefixLimit = 128 - [...suffix].length;
+  if ([...name].length <= prefixLimit) return name + suffix;
+  // Graph strips Unicode White_Space, including NEL but not BOM.
+  const prefix = [...name.replace(/^\p{White_Space}+/u, "")]
+    .slice(0, prefixLimit)
+    .join("")
+    .replace(/\p{White_Space}+$/u, "");
+  return prefix + suffix;
+}
+
 export function draftNodePosition(
   presentation: Graph["presentation"],
   id: string,

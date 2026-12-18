@@ -1056,3 +1056,9 @@
 
 - Compare actual terminal state and audit of the original run separately from the current editor's selection. Client suppression after navigation does not cancel or undo a valid committed Stop.
 - [Session 206](../../.ai-context/phases/phase-03/2026-12-18-206.md) covers a test-only same-owner case with one original successful request, not live trading or manual Clock enrollment.
+
+## TS-03-235 — A valid maximum-length Workflow could produce an invalid clone name
+
+- Reproduce from the saved 128-code-point synthetic Workflow v2 via the toolbar `Workflow 복제`, then the normal structural Validate action. Old code appended three points and returned HTTP 200 `invalid_graph`; Save was enabled and the test did not call it on the failing copy. The source v2 and short-clone controls stayed valid; the backend model isolated `name/string_too_long`.
+- Reserve suffix space and clip whole code points only in the generated Workflow label. There is no change to Graph validation or the Group editor. JS `.trim()` is not Graph's whitespace contract: preserve BOM and strip eligible NEL padding on the overflow path. Count code points, not UTF-16 units or grapheme clusters.
+- The unchanged native regression reaches the success banner and one explicit `expected_version=0` save/reload after rebuilding. The historical parent/child versions, exact typed pin and layout are preserved. Structure validation alone neither resolves dependencies nor grants execution approval. See [Session 235](../../.ai-context/phases/phase-03/2026-12-19-235.md) for the separate initial locator correction, exact bytes, and verification boundaries.

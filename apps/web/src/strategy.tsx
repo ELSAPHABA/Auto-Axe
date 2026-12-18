@@ -92,6 +92,7 @@ import {
 import {
   alignSelection,
   captureSelection,
+  clonedWorkflowName,
   draftNodePosition,
   pasteSelection,
   removeSelection,
@@ -2332,7 +2333,7 @@ export function WorkflowsPage() {
                   ...draft,
                   workflow_id: newId("workflow"),
                   workflow_version: 1,
-                  name: draft.name + " 복제",
+                  name: clonedWorkflowName(draft.name),
                 },
                 null,
               )
