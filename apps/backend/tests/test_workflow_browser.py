@@ -2011,6 +2011,115 @@ def assert_manual_evaluation_reply_ledger(app_dsn, dry_dsn, graphs, data):
     }
 
 
+def manual_start_reply_app_rows(app_dsn):
+    with psycopg.connect(app_dsn) as conn:
+        return {
+            table: [
+                row[0]
+                for row in conn.execute(
+                    sql.SQL("SELECT to_jsonb(r) FROM {} AS r ORDER BY to_jsonb(r)").format(
+                        sql.Identifier("control", table)
+                    )
+                ).fetchall()
+            ]
+            for table in (
+                "workflows",
+                "workflow_versions",
+                "workflow_drafts",
+                "workflow_draft_revisions",
+                "run_imports",
+                "run_reference_releases",
+            )
+        }
+
+
+def probe_manual_start_reply(app, app_dsn, dry_dsn, observed):
+    """Read both committed ledgers independently before delivering the real 200."""
+
+    async def wrapped(scope, receive, send):
+        async def capture(message):
+            if message["type"] == "http.response.start" and message["status"] == 200:
+                observed.append(
+                    (manual_start_reply_app_rows(app_dsn), manual_refresh_reply_rows(dry_dsn))
+                )
+            await send(message)
+
+        if (
+            scope["type"] == "http"
+            and scope["method"] == "POST"
+            and scope["path"] == "/api/v1/strategy/dry-runs"
+        ):
+            await app(scope, receive, capture)
+        else:
+            await app(scope, receive, send)
+
+    return wrapped
+
+
+def assert_manual_start_reply_ledger(
+    app_dsn, dry_dsn, graphs, before_app, before_mode, data, observed
+):
+    a, b = graphs
+    initial = data["initial"]
+    run_id = initial["run_id"]
+    assert initial == RunState(run_id=run_id).model_dump(mode="json")
+    payload = {"graph": a.model_dump(mode="json"), "groups": [], "children": []}
+    digest = canonical_sha256(payload)
+    app_rows = manual_start_reply_app_rows(app_dsn)
+    mode_rows = manual_refresh_reply_rows(dry_dsn)
+    assert observed == [(app_rows, mode_rows)]
+    assert {
+        (r["workflow_id"], r["owner_ref"], r["latest_version"]) for r in app_rows["workflows"]
+    } == {(a.workflow_id, OWNER, 1), (b.workflow_id, OWNER, 1)}
+    assert {
+        r["workflow_id"]: (r["version"], r["definition"], r["checksum"])
+        for r in app_rows["workflow_versions"]
+    } == {g.workflow_id: (1, g.model_dump(mode="json"), g.approval_hash()) for g in graphs}
+    assert not before_app["run_imports"] and not any(before_mode.values())
+    assert all(before_app[k] == app_rows[k] for k in app_rows if k != "run_imports")
+    assert not any(
+        app_rows[k]
+        for k in ("workflow_drafts", "workflow_draft_revisions", "run_reference_releases")
+    )
+    [reservation] = app_rows["run_imports"]
+    assert reservation == {
+        "run_id": run_id,
+        "owner_ref": OWNER,
+        "workflow_id": a.workflow_id,
+        "workflow_version": 1,
+        "payload": payload,
+        "payload_hash": digest,
+        "status": "imported",
+        "created_at": reservation["created_at"],
+        "imported_at": reservation["imported_at"],
+    }
+    assert datetime.fromisoformat(reservation["created_at"]) <= datetime.fromisoformat(
+        reservation["imported_at"]
+    )
+    [run] = mode_rows["runs"]
+    assert run == {
+        "run_id": run_id,
+        "owner_ref": OWNER,
+        "workflow_id": a.workflow_id,
+        "workflow_version": 1,
+        "payload_hash": digest,
+        "definition": payload,
+        "state": initial,
+        "evaluation_seq": 0,
+        "stopped": False,
+        "created_at": run["created_at"],
+    }
+    assert run["created_at"] is not None
+    assert not any(mode_rows[k] for k in mode_rows.keys() - {"runs"})
+    # RED should diagnose only the late projection, after proving both durable ledgers.
+    assert data["staleUi"] == {
+        "run": False,
+        "monitor": False,
+        "capture": False,
+        "extraReads": [],
+    }, "Delayed Start reply projected outside originating editor"
+
+
 def probe_manual_clock_enrollment(app, dry_dsn, observed):
     """Observe actual committed rows and DB time without changing either response."""
 
@@ -3442,6 +3551,7 @@ def assert_mixed_ready_child_browser(monkeypatch, web, app, dry, admin, writer, 
         "delayed-manual-evaluation",
         "delayed-manual-refresh-reply",
         "delayed-manual-stop-reply",
+        "delayed-manual-start-reply",
         "delayed-clock-enrollment",
         "current-clock-enrollment",
         "delayed-inbox-reply",
@@ -3491,6 +3601,8 @@ def test_real_browser_https_roundtrip(monkeypatch, tmp_path, scenario):
         observed_manual_refresh = []
         observed_manual_stop = []
         observed_manual_clock = []
+        observed_manual_start = []
+        manual_start = scenario == "delayed-manual-start-reply"
         manual_clock = scenario in {"delayed-clock-enrollment", "current-clock-enrollment"}
         manual_stop = scenario == "delayed-manual-stop-reply"
         manual_refresh = scenario == "delayed-manual-refresh-reply"
@@ -3519,6 +3631,11 @@ def test_real_browser_https_roundtrip(monkeypatch, tmp_path, scenario):
 
             def wrap_app(app):
                 return probe_manual_clock_enrollment(app, dry_dsn, observed_manual_clock)
+
+        if manual_start:
+
+            def wrap_app(app):
+                return probe_manual_start_reply(app, app_dsn, dry_dsn, observed_manual_start)
 
         with fixture_https(monkeypatch, tmp_path, dist, wrap_app=wrap_app) as (origin, spki):
             worker = None
@@ -3556,6 +3673,60 @@ def test_real_browser_https_roundtrip(monkeypatch, tmp_path, scenario):
                         app_dsn,
                         dry_dsn,
                         {"origin": origin, "spki": spki, "sid": sid, "csrf": csrf},
+                    )
+                    return
+
+                if manual_start:
+                    graphs = tuple(
+                        child_graph().model_copy(
+                            update={
+                                "workflow_id": f"s208-start-{key}",
+                                "name": f"Manual Start {key.upper()}",
+                            }
+                        )
+                        for key in ("a", "b")
+                    )
+                    with psycopg.connect(app_dsn) as conn:
+                        for graph in graphs:
+                            assert {n.node_type for n in graph.nodes} == {
+                                "indicator",
+                                "condition_result",
+                            }
+                            store.save_definition(conn, OWNER, graph, 0)
+                    before_app = manual_start_reply_app_rows(app_dsn)
+                    before_mode = manual_refresh_reply_rows(dry_dsn)
+                    payload = {
+                        key: {"data": g.model_dump(mode="json"), "approval_hash": g.approval_hash()}
+                        for key, g in zip(("pinned", "other"), graphs, strict=True)
+                    }
+                    with child_browser_progress(True):
+                        result = subprocess.run(
+                            ["node", "tests/strategy-real.mjs"],
+                            cwd=web,
+                            input=json.dumps(
+                                {
+                                    "origin": origin,
+                                    "sid": sid,
+                                    "csrf": csrf,
+                                    "spki": spki,
+                                    "manualStartReplyAcceptance": payload,
+                                }
+                            ),
+                            capture_output=True,
+                            encoding="utf-8",
+                            errors="replace",
+                            timeout=90,
+                            check=False,
+                        )
+                    assert result.returncode == 0, (result.stderr or "")[:3000]
+                    assert_manual_start_reply_ledger(
+                        app_dsn,
+                        dry_dsn,
+                        graphs,
+                        before_app,
+                        before_mode,
+                        json.loads(result.stdout),
+                        observed_manual_start,
                     )
                     return
 

@@ -41,6 +41,7 @@ const {
   manualRefreshReplyAcceptance,
   manualStopReplyAcceptance,
   manualClockEnrollmentAcceptance,
+  manualStartReplyAcceptance,
   inboxReplyAcceptance,
   groupQuantitativeAcceptance,
   runSessionExpiryAcceptance,
@@ -68,6 +69,7 @@ function previewStage(label) {
   if (manualStopReplyAcceptance) console.error("manual-stop-reply: " + label);
   if (manualClockEnrollmentAcceptance)
     console.error("manual-clock-enrollment: " + label);
+  if (manualStartReplyAcceptance) console.error("manual-start-reply: " + label);
   if (groupQuantitativeAcceptance)
     console.error("group-quantitative: " + label);
   if (runReconnectAcceptance) console.error("run-reconnect: " + label);
@@ -1567,6 +1569,202 @@ try {
         staleUi: { ...staleUi, clockReads: staleUi.clockReads.length },
       }),
     );
+  } else if (manualStartReplyAcceptance) {
+    const { pinned, other } = manualStartReplyAcceptance;
+    const base = origin + "/api/v1/strategy/dry-runs";
+    const writes = [];
+    const reads = [];
+    page.on("request", (request) => {
+      const url = request.url();
+      if (!url.startsWith(origin + "/api/")) return;
+      if (request.method() !== "GET") writes.push([request.method(), url]);
+      else if (url.startsWith(base + "/")) reads.push(url);
+    });
+    const responseTo = (url, method) =>
+      page.waitForResponse(
+        (r) => r.url() === url && r.request().method() === method,
+      );
+    const bodyOf = async (response) => {
+      expect(response.status()).toBe(200);
+      expect(response.headers()["cache-control"]).toBe("no-store");
+      return response.json();
+    };
+    const get = async (url) => {
+      // Same authorized Chromium and scoped fixture pin; paths differ from POST.
+      const [status, cache, body] = await page.evaluate(async (path) => {
+        const r = await window.fetch(path, {
+          credentials: "same-origin",
+          redirect: "error",
+        });
+        return [r.status, r.headers.get("cache-control"), await r.json()];
+      }, url);
+      expect(status).toBe(200);
+      expect(cache).toBe("no-store");
+      return body;
+    };
+
+    await page.goto(origin + "/workflows");
+    const item = (record) =>
+      page.getByRole("button", { name: record.data.name + " v1", exact: true });
+    const execution = page
+      .getByRole("heading", { name: "DRY_RUN 실행 및 이력", exact: true })
+      .locator("..");
+    const button = (name) =>
+      execution.getByRole("button", { name, exact: true });
+    const search = page.getByRole("button", { name: "검색", exact: true });
+    const name = page.getByLabel("Workflow 이름", { exact: true });
+    const runInput = execution.getByLabel("실행 ID", { exact: true });
+    const entry = execution.getByLabel("합성 평가 입력 JSON", { exact: true });
+    const monitor = execution.getByLabel("실시간 실행 상태", { exact: true });
+    const capture = execution.getByText("시장 스냅샷 및 갱신 요청", {
+      exact: true,
+    });
+    const header = (id) =>
+      execution.getByText(
+        "실행 " + id + " · MANUAL FIXTURE · 평가 #0 · 의도 0개 · 주기 0",
+        { exact: true },
+      );
+    const exportDraft = async () => {
+      await page
+        .getByRole("button", { name: "JSON 내보내기", exact: true })
+        .click();
+      return JSON.parse(
+        await page.getByLabel("Workflow JSON 가져오기 / 내보내기").inputValue(),
+      );
+    };
+    const proveDetail = (detail, state) =>
+      expect(detail).toMatchObject({
+        definition: pinned,
+        state,
+        latest: null,
+        clock: { status: "manual", last_tick: null, due_now: false },
+        committed_enrolled: false,
+        reservation_status: "imported",
+        definition_archived: false,
+      });
+
+    await item(pinned).click();
+    await expect(button("합성 실행 시작")).toBeEnabled();
+    const cdp = await context.newCDPSession(page);
+    let paused;
+    const held = new Promise((resolve) =>
+      cdp.once("Fetch.requestPaused", (message) => {
+        paused = message;
+        resolve(message);
+      }),
+    );
+    await cdp.send("Fetch.enable", {
+      patterns: [{ urlPattern: base, requestStage: "Response" }],
+    });
+    let initial;
+    let runUrl;
+    let body;
+    let dirty;
+    let beforeRelease;
+    const localB = JSON.stringify(
+      {
+        event_id: "s208-b-local-only",
+        observations: [],
+        groups: [],
+      },
+      null,
+      2,
+    );
+    const sent = page.waitForRequest(
+      (req) => req.url() === base && req.method() === "POST",
+    );
+    const delivered = responseTo(base, "POST");
+    try {
+      const [request, originalPause] = await Promise.all([
+        sent,
+        held,
+        button("합성 실행 시작").click(),
+      ]);
+      expect(originalPause.request.url).toBe(base);
+      expect(originalPause.request.method).toBe("POST");
+      expect(originalPause.responseStatusCode).toBe(200);
+      body = request.postDataJSON();
+      expect(body).toEqual({
+        run_id: body.run_id,
+        workflow_id: pinned.data.workflow_id,
+        workflow_version: 1,
+        approval_hash: pinned.approval_hash,
+      });
+      expect(body.run_id).toMatch(/^run-/);
+      runUrl = base + "/" + encodeURIComponent(body.run_id);
+      const [detail, history] = await Promise.all([
+        get(runUrl + "/detail"),
+        get(runUrl + "/evaluations"),
+      ]);
+      initial = detail.state;
+      expect(initial).toMatchObject({
+        run_id: body.run_id,
+        evaluation_seq: 0,
+        evaluation_at: null,
+        cycle: null,
+        stopped: false,
+        pending: {},
+        emitted: [],
+      });
+      proveDetail(detail, initial);
+      expect(history).toEqual({ data: [], next_cursor: null });
+      await expect(runInput).toHaveValue(body.run_id);
+      await expect(header(body.run_id)).toHaveCount(0);
+      await expect(search).toBeDisabled();
+      previewStage(
+        "actual A imported #0 observed before original response delivery",
+      );
+
+      await item(other).click();
+      const title = "Dirty B keeps its own editor during old Start";
+      await name.fill(title);
+      await entry.fill(localB);
+      dirty = await exportDraft();
+      expect(dirty).toEqual({ ...other.data, name: title });
+      await expect(runInput).toHaveValue("");
+      await expect(entry).toHaveValue(localB);
+      await expect(header(body.run_id)).toHaveCount(0);
+      beforeRelease = reads.length;
+    } finally {
+      if (paused)
+        await cdp.send("Fetch.continueRequest", {
+          requestId: paused.requestId,
+        });
+      await cdp.send("Fetch.disable");
+      await cdp.detach();
+    }
+    const original = await delivered;
+    expect(original.request().postDataJSON()).toEqual(body);
+    expect(await original.finished()).toBeNull();
+    expect(await bodyOf(original)).toEqual(initial);
+    await expect(search).toBeEnabled();
+    expect(await exportDraft()).toEqual(dirty);
+    await expect(entry).toHaveValue(localB);
+    await expect(runInput).toHaveValue("");
+    const staleUi = {
+      run: (await header(body.run_id).count()) > 0,
+      monitor: (await monitor.count()) > 0,
+      capture: (await capture.count()) > 0,
+      extraReads: reads
+        .slice(beforeRelease)
+        .filter((url) => url.startsWith(runUrl + "/"))
+        .map((url) => url.slice(runUrl.length)),
+    };
+    previewStage(
+      "collected exact selected B state before explicitly reopening A",
+    );
+
+    await runInput.fill(body.run_id);
+    const [reopened] = await Promise.all([
+      responseTo(runUrl + "/detail", "GET"),
+      button("실행 조회").click(),
+    ]);
+    proveDetail(await bodyOf(reopened), initial);
+    await expect(name).toHaveValue(pinned.data.name);
+    await expect(header(body.run_id)).toBeVisible();
+    await expect(monitor).toBeVisible();
+    expect(writes).toEqual([["POST", base]]);
+    console.log(JSON.stringify({ initial, staleUi }));
   } else if (manualClockEnrollmentAcceptance) {
     const { pinned, other, switchEditor } = manualClockEnrollmentAcceptance;
     const base = origin + "/api/v1/strategy/dry-runs";

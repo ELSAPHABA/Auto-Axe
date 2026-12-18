@@ -1767,6 +1767,39 @@ export function WorkflowsPage() {
       if (enrollmentIsCurrent()) throw error;
     }
   }
+  async function startRun() {
+    if (!saved || registeredDraft || runReadOnly) return;
+    clearOpenedRun();
+    // A reservation may already be pinned even if import fails.
+    setReferenceRevision((n) => n + 1);
+    const id = newId("run");
+    const editorAtRequest = editorLoad.current;
+    const attemptAtRequest = runOpenAttempt.current;
+    const startIsCurrent = () =>
+      editorAtRequest === editorLoad.current &&
+      attemptAtRequest === runOpenAttempt.current;
+    setRunId(id);
+    try {
+      const value = await strategyRequest<RunState>("/dry-runs", "POST", {
+        run_id: id,
+        workflow_id: saved.data.workflow_id,
+        workflow_version: saved.data.workflow_version,
+        approval_hash: saved.approval_hash,
+      });
+      if (!startIsCurrent()) return;
+      if (value?.run_id !== id) throw Error("실행 ID 확인 불가");
+      setRun(value);
+      setCanvasRun({ id, definition: saved });
+      setCommittedEnrolled(false);
+      setRunLifecycle(null);
+      setClock(null);
+      setReceipt(null);
+      setResult(null);
+      setHistory([]);
+    } catch (error) {
+      if (startIsCurrent()) throw error;
+    }
+  }
   function openRun(id: string, row?: RunSummary) {
     if (busy || runOpening.current || (!row && !id)) return;
     clearOpenedRun();
@@ -2664,39 +2697,7 @@ export function WorkflowsPage() {
         <div className="strategy-toolbar">
           <button
             disabled={!saved || busy || registeredDraft !== null || runReadOnly}
-            onClick={() =>
-              void act(async () => {
-                if (!saved || registeredDraft || runReadOnly) return;
-                clearOpenedRun();
-                // A reservation may already be pinned even if import fails.
-                setReferenceRevision((n) => n + 1);
-                const id = newId("run");
-                const loadAtRequest = editorLoad.current;
-                setRunId(id);
-                const value = await strategyRequest<RunState>(
-                  "/dry-runs",
-                  "POST",
-                  {
-                    run_id: id,
-                    workflow_id: saved.data.workflow_id,
-                    workflow_version: saved.data.workflow_version,
-                    approval_hash: saved.approval_hash,
-                  },
-                );
-                setRun(value);
-                setCanvasRun(
-                  loadAtRequest === editorLoad.current && value.run_id === id
-                    ? { id, definition: saved }
-                    : null,
-                );
-                setCommittedEnrolled(false);
-                setRunLifecycle(null);
-                setClock(null);
-                setReceipt(null);
-                setResult(null);
-                setHistory([]);
-              })
-            }
+            onClick={() => void act(startRun)}
           >
             합성 실행 시작
           </button>
