@@ -1933,3 +1933,267 @@ def test_ordinary_switch_does_not_fall_through_unknown_earliest_case(sequence_ow
     assert client.get(path + "/evaluations").json() == history
     assert client.get(path + "/detail").json() == detail.json()
     assert sequence_ledger(app, dry) == ledger and extra_rows() == extra
+
+
+@pytest.mark.integration
+def test_ordinary_pinned_loop_completion_stops_at_exact_timeout(sequence_owner):
+    """The same qualified original completes just before, but not at, the deadline."""
+    client, app, dry = sequence_owner
+    policy = {"business_days": 1, "calendar_version": XNYS_VERSION}
+
+    def body(version, threshold):
+        return Graph.model_validate(
+            {
+                "workflow_id": "s214-loop-body",
+                "workflow_version": version,
+                "name": "Pinned loop body",
+                "reset_policy": policy,
+                "nodes": [
+                    node(
+                        "signal",
+                        "indicator",
+                        series_id="signal",
+                        unit="index",
+                        threshold=threshold,
+                        freshness_seconds=10,
+                    ),
+                    node("out", "condition_result"),
+                ],
+                "edges": [edge("signal", "out")],
+            }
+        )
+
+    child, newer = body(1, "10"), body(2, "25")
+    parent = Graph.model_validate(
+        {
+            "workflow_id": "s214-loop-parent",
+            "workflow_version": 1,
+            "name": "Condition-only loop cutoff",
+            "reset_policy": policy,
+            "nodes": [
+                node(
+                    "loop",
+                    "controlled_loop",
+                    workflow_id=child.workflow_id,
+                    workflow_version=1,
+                    approval_hash=child.approval_hash(),
+                    iterations=2,
+                    timeout_seconds=3,
+                ),
+                node("out", "condition_result"),
+            ],
+            "edges": [edge("loop", "out")],
+        }
+    )
+    records, versions = {}, []
+    for graph in (child, newer, parent):
+        record = {"data": graph.model_dump(mode="json"), "approval_hash": graph.approval_hash()}
+        saved = client.put(
+            ROOT + "/workflows/" + graph.workflow_id,
+            json={"expected_version": graph.workflow_version - 1, "definition": record["data"]},
+        )
+        assert saved.status_code == 200 and saved.json() == record
+        records[graph.approval_hash()] = record
+        versions.append(
+            (graph.workflow_id, graph.workflow_version, graph.approval_hash(), record["data"])
+        )
+
+    child_url = ROOT + "/workflows/" + child.workflow_id
+    current = client.get(child_url)
+    older = client.get(child_url, params={"version": 1})
+    assert (current.status_code, current.json()) == (200, records[newer.approval_hash()])
+    assert (older.status_code, older.json()) == (200, records[child.approval_hash()])
+    parent_pin = records[parent.approval_hash()]
+    payload = {"graph": parent_pin["data"], "groups": [], "children": [older.json()["data"]]}
+    digest = canonical_sha256(payload)
+
+    start = datetime(2026, 11, 27, 15, tzinfo=UTC)
+    deadline = start + timedelta(seconds=3)
+    ms = timedelta(milliseconds=1)
+    before = deadline - ms
+    stamps = (
+        start,
+        start + timedelta(seconds=1),
+        deadline - 2 * ms,
+        deadline + timedelta(seconds=1),
+    )
+    observations = tuple(
+        Observation(
+            series_id="signal",
+            observation_id=f"s214-signal-{seq}",
+            unit="index",
+            value=value,
+            source_event_at=stamp,
+            available_at=before if seq == 3 else stamp,
+            quality="fixture",
+        )
+        for seq, (stamp, value) in enumerate(zip(stamps, ("11", "9", "11", "12"), strict=True), 1)
+    )
+    assert in_regular_session(deadline, XNYS_VERSION)
+    final_high = observations[2]
+    assert final_high.available_at == before
+    assert all(fresh(final_high, cut, "index", 10) for cut in (before, deadline))
+    losing_pin = evaluate(
+        newer,
+        RunState(run_id="s214-v2-control"),
+        Evaluation(event_id="s214-e3", evaluation_at=before, observations=(final_high,)),
+    )
+    assert losing_pin.source_quality_ok and losing_pin.nodes["out"].effective == Truth.FALSE
+
+    mark = canonical_sha256(["series", "signal"])
+    evidence = [canonical_sha256([o.observation_id]) for o in observations]
+    imports, runs, rows, originals, reads = [], [], [], [], []
+    for lane, cut in (("before", before), ("exact", deadline)):
+        run_id = f"s214-{lane}"
+        path = ROOT + "/dry-runs/" + run_id
+        started = client.post(
+            ROOT + "/dry-runs",
+            json={
+                "run_id": run_id,
+                "workflow_id": parent.workflow_id,
+                "workflow_version": 1,
+                "approval_hash": parent.approval_hash(),
+            },
+        )
+        prior = RunState(run_id=run_id)
+        assert (started.status_code, started.json()) == (200, prior.model_dump(mode="json"))
+        invocation = canonical_sha256([run_id, 0, "loop", "s214-e1"])
+        second_child_id = canonical_sha256([invocation, 1])
+        history = []
+        for seq, (stamp, sample) in enumerate(
+            zip((start, stamps[1], cut, stamps[3]), observations, strict=True), 1
+        ):
+            assert in_regular_session(stamp, XNYS_VERSION) and fresh(sample, stamp, "index", 10)
+            event = Evaluation(event_id=f"s214-e{seq}", evaluation_at=stamp, observations=(sample,))
+            raw = event.model_dump(mode="json")
+            response = client.post(path + "/evaluate", json=raw)
+            assert response.status_code == 200, response.json()
+            result = response.json()
+            state, nodes = result["state"], result["nodes"]
+            after = RunState.model_validate(state)
+            assert (after.run_id, after.evaluation_seq, after.evaluation_at, after.reset_epoch) == (
+                run_id,
+                seq,
+                stamp,
+                0,
+            )
+            assert not after.stopped and not after.pending and not after.emitted
+            assert result["refresh_requests"] == result["new_intents"] == []
+            original = raw["observations"][0]
+            # The root admits the immutable original before the Loop-specific deadline.
+            assert state["watermarks"] == {
+                mark: [original["source_event_at"], sample.observation_id]
+            }
+            originals.append((run_id, sample.observation_id, canonical_sha256(original)))
+            expired = lane == "exact" and seq >= 3
+            stage = 2 if lane == "before" and seq >= 3 else 1
+            refs = [] if expired else [sample.observation_id]
+            truth = "UNKNOWN" if expired else "TRUE" if stage == 2 else "FALSE"
+            loop = nodes["loop"]
+            assert (
+                loop["raw"],
+                loop["effective"],
+                loop["reason"],
+                loop["hits"],
+                loop["input_refs"],
+            ) == (
+                "UNKNOWN" if expired else "FALSE" if seq == 2 else "TRUE",
+                truth,
+                "loop_timeout" if expired else f"loop:{stage}/2",
+                stage,
+                refs,
+            )
+            out = nodes["out"]
+            assert (out["raw"], out["effective"], out["input_refs"]) == (truth, truth, refs)
+            assert result["source_quality_ok"] is not expired
+            memory = after.memory["loop"]
+            assert (memory.stage, memory.since, memory.loop_invocation, memory.loop_seen_refs) == (
+                stage,
+                start,
+                invocation,
+                (evidence[0], evidence[2]) if stage == 2 else (evidence[0],),
+            )
+            if seq == 1:
+                assert not after.children
+            elif expired:
+                # At the deadline, discard the live second child without resetting the loop.
+                assert not after.children and memory == prior.memory["loop"]
+            elif seq == 4:
+                # A later fresh check does not replace the final child checkpoint.
+                assert after.children == prior.children and memory == prior.memory["loop"]
+            else:
+                assert set(after.children) == {"loop"}
+                inner = after.children["loop"]
+                assert (inner.run_id, inner.evaluation_seq, inner.evaluation_at) == (
+                    second_child_id,
+                    seq - 1,
+                    stamp,
+                )
+                assert inner.watermarks == {mark: (sample.source_event_at, sample.observation_id)}
+                assert (inner.memory["signal"].last_ref, inner.memory["signal"].last_value) == (
+                    evidence[seq - 1],
+                    sample.value,
+                )
+            prior = after
+            history.append(result)
+            rows.append((run_id, event.event_id, seq, canonical_sha256(raw), raw, result))
+
+        detail = client.get(path + "/detail")
+        assert detail.status_code == 200 and detail.headers["Cache-Control"] == "no-store"
+        assert detail.json()["definition"] == parent_pin and detail.json()["state"] == state
+        assert (
+            detail.json()["latest"] == history[-1] and detail.json()["clock"]["status"] == "manual"
+        )
+        page = client.get(path + "/evaluations")
+        assert (page.status_code, page.json()) == (200, {"data": history, "next_cursor": None})
+        reads.append((path, detail.json(), page.json()))
+        imports.append((run_id, OWNER, parent.workflow_id, 1, "imported", payload, digest))
+        runs.append((run_id, OWNER, parent.workflow_id, 1, digest, payload, state, 4, False))
+
+    a, b = rows[2][4], rows[6][4]
+    assert (
+        a["evaluation_at"] != b["evaluation_at"] and {**a, "evaluation_at": b["evaluation_at"]} == b
+    )
+    ledger = sequence_ledger(app, dry)
+    assert ledger == (
+        [(child.workflow_id, OWNER, 2), (parent.workflow_id, OWNER, 1)],
+        versions,
+        imports,
+        runs,
+        rows,
+        sorted(originals),
+        (0, 0, 0, 0, 0),
+    )
+
+    def supplemental():
+        with psycopg.connect(app) as conn:
+            pins = conn.execute(
+                "SELECT workflow_id,workflow_version,child_id,child_version "
+                "FROM control.workflow_references ORDER BY workflow_id,workflow_version,child_id"
+            ).fetchall()
+        with psycopg.connect(dry) as conn:
+            committed = conn.execute(
+                "SELECT run_id,event_id,committed_at FROM workflow.evaluations "
+                "ORDER BY run_id,evaluation_seq"
+            ).fetchall()
+            effects = conn.execute(
+                "SELECT (SELECT count(*) FROM workflow.worker_pool),"
+                "(SELECT count(*) FROM workflow.refresh_snapshots),"
+                "(SELECT count(*) FROM workflow.market_captures)"
+            ).fetchone()
+        return pins, committed, effects
+
+    extra = supplemental()
+    assert extra[0] == [(parent.workflow_id, 1, child.workflow_id, 1)]
+    assert len(extra[1]) == 8 and all(at is not None for _, _, at in extra[1])
+    assert extra[2] == (0, 0, 0)
+    for run_id, _, _, _, raw, result in rows:
+        replay = client.post(ROOT + "/dry-runs/" + run_id + "/evaluate", json=raw)
+        assert (replay.status_code, replay.json()) == (200, result)
+    conflict = client.post(ROOT + "/dry-runs/s214-exact/evaluate", json=a)
+    assert conflict.status_code == 409
+    assert conflict.json()["error"]["message"] == "event idempotency payload mismatch"
+    for path, detail, page in reads:
+        assert client.get(path + "/detail").json() == detail
+        assert client.get(path + "/evaluations").json() == page
+    assert sequence_ledger(app, dry) == ledger and supplemental() == extra
