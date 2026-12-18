@@ -15,6 +15,7 @@ from test_workflow_core import child_graph, event
 from test_workflow_db import IMAGE, ISSUER, ORIGIN, OTHER, OWNER, ROOT, SCOPES
 from testcontainers.postgres import PostgresContainer
 
+from autoaxe.domain.canonical import canonical_sha256
 from autoaxe.entrypoints.api import create_app
 from autoaxe.entrypoints.auth import CSRF_COOKIE, SESSION_COOKIE
 from autoaxe.infrastructure import workflow_lifecycle as lifecycle
@@ -24,7 +25,10 @@ from autoaxe.infrastructure.sessions import create_session
 
 
 @pytest.mark.integration
-def test_complete_retirement_advisory_includes_unlisted_pins(monkeypatch):
+@pytest.mark.parametrize(
+    "commit_release", [False, True], ids=["rollback-serial", "committed-waiter"]
+)
+def test_complete_retirement_advisory_includes_unlisted_pins(monkeypatch, commit_release):
     monkeypatch.setenv("AUTOAXE_DISPOSABLE_DB", "true")
     monkeypatch.setenv("AUTOAXE_PUBLIC_ORIGIN", ORIGIN)
     monkeypatch.setenv("AUTOAXE_OWNER_SUBJECT_REF", OWNER)
@@ -118,6 +122,7 @@ def test_complete_retirement_advisory_includes_unlisted_pins(monkeypatch):
                 "autoaxe_dry_run": (
                     "workflow.runs",
                     "workflow.evaluations",
+                    "workflow.observation_refs",
                     "workflow.intents",
                     "workflow.stop_audit",
                 ),
@@ -180,7 +185,7 @@ def test_complete_retirement_advisory_includes_unlisted_pins(monkeypatch):
 
         archive_denial = "latest or referenced workflow version cannot be archived"
 
-        def roll_back_release_with_archive_waiter(viewer, pinned_page, before):
+        def release_with_archive_waiter(viewer, pinned_page, before, *, commit_release):
             definition = graph.model_copy(update={"workflow_version": 2})
             with (
                 psycopg.connect(app) as holder,
@@ -195,17 +200,23 @@ def test_complete_retirement_advisory_includes_unlisted_pins(monkeypatch):
                     )
                 assert holder.info.transaction_status == TransactionStatus.INTRANS
                 assert provisional.status == "released" and provisional.released_at is not None
-                assert holder.execute(
+                tombstone_sql = (
                     "SELECT disposition,released_at FROM control.run_reference_releases "
-                    "WHERE run_id=%s",
-                    (imported_id,),
-                ).fetchone() == ("released", provisional.released_at)
-                # Fresh owner GET does not take the registry lock and sees only the committed pin.
+                    "WHERE run_id=%s"
+                )
+                tombstone = ("released", provisional.released_at)
+                assert holder.execute(tombstone_sql, (imported_id,)).fetchone() == tombstone
+                # Fresh owner GET doesn't take the registry lock and sees only the committed pin.
                 assert pins(viewer) == pinned_page
                 assert snapshot() == before
 
                 holder_pid, waiter_pid = holder.info.backend_pid, waiter.info.backend_pid
                 assert holder_pid != waiter_pid
+                if commit_release:
+                    assert waiter.execute("SHOW transaction_isolation").fetchone() == (
+                        "read committed",
+                    )
+                    assert store.workflow_blocked(waiter, graph.workflow_id, 2)
                 # Mirror the existing API's statement guard on this test-owned connection.
                 waiter.execute("SET LOCAL statement_timeout='5s'")
                 with ThreadPoolExecutor(max_workers=1) as executor:
@@ -221,24 +232,50 @@ def test_complete_retirement_advisory_includes_unlisted_pins(monkeypatch):
                                 "(h.database,h.classid,h.objid,h.objsubid) "
                                 "WHERE w.pid=%s AND h.pid=%s AND w.locktype='advisory' "
                                 "AND h.locktype='advisory' AND NOT w.granted AND h.granted "
+                                "AND w.objsubid=1 "
+                                "AND ((w.classid::bigint<<32) | w.objid::bigint)"
+                                "=hashtextextended('workflow-registry',0) "
                                 "AND h.pid=ANY(pg_blocking_pids(w.pid)))",
                                 (waiter_pid, holder_pid),
                             ).fetchone()
                             if pending == (True,):
                                 break
-                            assert not competing.done(), "archive completed before release rollback"
+                            assert not competing.done(), (
+                                "archive completed before the release resolved"
+                            )
                             sleep(0.02)
                         else:
-                            pytest.fail(
-                                "did not observe the real archive waiting on the release lock"
-                            )
+                            pytest.fail("did not observe archive waiting on the real registry lock")
                         assert not competing.done()
+                        if commit_release:
+                            holder.commit()
                     finally:
-                        holder.rollback()
-                    with pytest.raises(store.Conflict, match=archive_denial):
-                        competing.result(timeout=5)
-                    waiter.rollback()
-                assert holder.info.transaction_status == TransactionStatus.IDLE
+                        if holder.info.transaction_status != TransactionStatus.IDLE:
+                            holder.rollback()
+                    assert holder.info.transaction_status == TransactionStatus.IDLE
+                    if not commit_release:
+                        with pytest.raises(store.Conflict, match=archive_denial):
+                            competing.result(timeout=5)
+                        waiter.rollback()
+                        return None
+
+                    # This is the same previously blocked store invocation; no second DELETE.
+                    assert competing.result(timeout=5) is None
+                    assert waiter.info.transaction_status == TransactionStatus.INTRANS
+                    assert observer.execute(tombstone_sql, (imported_id,)).fetchone() == tombstone
+                    archive_sql = (
+                        "SELECT workflow_id,workflow_version,archived_at "
+                        "FROM control.workflow_version_archives "
+                        "WHERE workflow_id=%s AND workflow_version=%s"
+                    )
+                    key = (graph.workflow_id, 2)
+                    marker = waiter.execute(archive_sql, key).fetchone()
+                    assert marker is not None and marker[:2] == key
+                    assert observer.execute(archive_sql, key).fetchone() is None
+                    released_only = snapshot()
+                    waiter.commit()
+                    assert observer.execute(archive_sql, key).fetchone() == marker
+                    return released_only
 
         def history_view(viewer):
             result = []
@@ -340,19 +377,46 @@ def test_complete_retirement_advisory_includes_unlisted_pins(monkeypatch):
             assert original_history["data"][0]["state"]["evaluation_seq"] == 1
             assert original_history["data"][0] == original_detail["latest"]
 
-            archive = path + "/versions/2"
-            roll_back_release_with_archive_waiter(owner, imported_page, before_rollback)
-            assert pins(owner) == imported_page
-            blocked = owner.delete(archive)
-            assert (
-                blocked.status_code == 409 and blocked.json()["error"]["reason"] == archive_denial
-            )
-            assert owner.get(path, params={"version": 2}).json() == original_detail["definition"]
-            assert history_view(owner) == [original_detail, original_history]
-            assert snapshot() == before_rollback
+            if commit_release:
+                [(stored,)] = before_rollback["workflow.evaluations"]
+                assert (stored["run_id"], stored["evaluation_seq"], stored["result"]) == (
+                    imported_id,
+                    1,
+                    original_history["data"][0],
+                )
+                assert stored["input_hash"] == canonical_sha256(stored["input"])
+                [observation] = stored["input"]["observations"]
+                assert before_rollback["workflow.observation_refs"] == [
+                    (
+                        {
+                            "run_id": imported_id,
+                            "observation_id": observation["observation_id"],
+                            "content_hash": canonical_sha256(observation),
+                        },
+                    )
+                ]
 
-            release_pin(owner, imported_id, "released")
-            released = snapshot()
+            archive = path + "/versions/2"
+            observed = release_with_archive_waiter(
+                owner, imported_page, before_rollback, commit_release=commit_release
+            )
+            if commit_release:
+                assert observed is not None
+                released = observed
+            else:
+                assert pins(owner) == imported_page
+                blocked = owner.delete(archive)
+                assert (
+                    blocked.status_code == 409
+                    and blocked.json()["error"]["reason"] == archive_denial
+                )
+                assert (
+                    owner.get(path, params={"version": 2}).json() == original_detail["definition"]
+                )
+                assert history_view(owner) == [original_detail, original_history]
+                assert snapshot() == before_rollback
+                release_pin(owner, imported_id, "released")
+                released = snapshot()
             tombstones = "control.run_reference_releases"
             assert {table for table in released if released[table] != before_rollback[table]} == {
                 tombstones
@@ -367,7 +431,8 @@ def test_complete_retirement_advisory_includes_unlisted_pins(monkeypatch):
                 "released",
             )
             assert pins(owner) == empty
-            assert owner.delete(archive).status_code == 204
+            if not commit_release:
+                assert owner.delete(archive).status_code == 204
             assert owner.get(path, params={"version": 2}).status_code == 404
             latest = graph.model_copy(update={"workflow_version": 101})
             latest_response = owner.get(path)
@@ -386,6 +451,48 @@ def test_complete_retirement_advisory_includes_unlisted_pins(monkeypatch):
             assert [
                 (row[0]["workflow_id"], row[0]["workflow_version"]) for row in cleared[archives]
             ] == [(graph.workflow_id, 2)]
+
+            if commit_release:
+                # An exact active definition lookup is not historical access to the pin.
+                request = {
+                    "run_id": imported_id,
+                    "workflow_id": graph.workflow_id,
+                    "workflow_version": 2,
+                    "approval_hash": definition.approval_hash(),
+                }
+                assert (
+                    owner.post(
+                        ROOT + "/dry-runs", json={**request, "run_id": "archived-v2-fresh"}
+                    ).status_code
+                    == 404
+                )
+                terminal = owner.post(ROOT + "/dry-runs", json=request)
+                assert terminal.status_code == 409
+                assert terminal.json()["error"]["reason"] == "run reservation terminal"
+                later = event(1)
+                later = later.model_copy(
+                    update={
+                        "observations": tuple(
+                            o for o in later.observations if o.series_id == "signal"
+                        )
+                    }
+                )
+                unwritable = owner.post(
+                    ROOT + f"/dry-runs/{imported_id}/evaluate", json=later.model_dump(mode="json")
+                )
+                assert unwritable.status_code == 409
+                assert unwritable.json()["error"]["reason"] == "run reference released"
+                release_pin(owner, imported_id, "released")
+                assert owner.delete(archive).status_code == 204
+                assert snapshot() == cleared
+                assert history_view(owner) == [
+                    {
+                        **original_detail,
+                        "reservation_status": "released",
+                        "definition_archived": True,
+                    },
+                    original_history,
+                ]
             assert owner.get(refs).json()["retirement_blocked"] is False
             stale = owner.delete(path, params={"expected_version": 100})
             assert stale.status_code == 409

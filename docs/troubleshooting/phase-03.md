@@ -1011,3 +1011,8 @@
 
 - Compare the canonical schedule and child pin separately from the DB sampled evaluation time. A bounded late consume can clear the expired Latch without a cycle reset or new observation; immutable earlier evidence and next scheduling behavior must be checked independently.
 - [Session 197](../../.ai-context/phases/phase-03/2026-12-18-197.md) uses a reconstructed schedule in a disposable DB, not public historical enrollment or an actual service outage.
+
+## TS-03-198 — Archive eligibility can change when a blocking release commits
+
+- Check the actual advisory-lock waiter/blocker and committed reference disposition separately. Successful archival changes the marker for the old version, not the exact stored definition or its existing audit history.
+- [Session 198](../../.ai-context/phases/phase-03/2026-12-18-198.md) checks the supported, stopped, isolated use case, not live concurrency or general retention/deletion.

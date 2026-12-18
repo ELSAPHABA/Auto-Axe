@@ -437,3 +437,7 @@ The ordinary receipt result no longer updates an editor that has switched away w
 ### Session 197 — P3.4: managed Clock catch-up of pinned two-session Latch
 
 The disposable ordinary Clock worker processes one already-due, reviewed second-session child deadline while the enclosing run remains in its active reset cycle. Stored original history and prior pins remain exact. [Session 197](../../.ai-context/phases/phase-03/2026-12-18-197.md).
+
+### Session 198 — P3.5: exact archive after a contending release commits
+
+An actually waiting exact version archive rechecks the reference outcome after its blocker commits. Older history and immutable version evidence remain, while new use is rejected. [Session 198](../../.ai-context/phases/phase-03/2026-12-18-198.md).
