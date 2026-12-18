@@ -1,4 +1,4 @@
-"""Owner-authorized ordinary Sequence LEVEL versus EDGE on disposable PostgreSQL 17."""
+"""Owner-authorized direct and pinned-child Sequence on disposable PostgreSQL 17."""
 
 import secrets
 from datetime import UTC, datetime, timedelta
@@ -13,7 +13,7 @@ from testcontainers.postgres import PostgresContainer
 
 from autoaxe.domain.canonical import canonical_sha256
 from autoaxe.domain.workflow_calendar import XNYS_VERSION
-from autoaxe.domain.workflow_core import Evaluation, Graph, Observation
+from autoaxe.domain.workflow_core import Evaluation, Graph, Observation, RunState, Truth, evaluate
 from autoaxe.entrypoints.api import create_app
 from autoaxe.infrastructure.db_bootstrap import provision
 from autoaxe.infrastructure.sessions import create_session
@@ -143,40 +143,40 @@ def assert_step(trigger, ordinal, run_id, event, result):
     assert not result["new_intents"] and not result["refresh_requests"]
 
 
-def assert_ordered_conditions(client, app_dsn, dry_dsn, events):
-    def ledger():
-        queries = (
-            "SELECT workflow_id,owner_ref,latest_version "
-            "FROM control.workflows ORDER BY workflow_id",
-            "SELECT workflow_id,version,checksum,definition FROM control.workflow_versions "
-            "ORDER BY workflow_id,version",
-            "SELECT run_id,owner_ref,workflow_id,workflow_version,status,payload,payload_hash "
-            "FROM control.run_imports ORDER BY run_id",
-        )
-        with psycopg.connect(app_dsn) as conn:
-            control = tuple(conn.execute(query).fetchall() for query in queries)
-        with psycopg.connect(dry_dsn) as conn:
-            runs = conn.execute(
-                "SELECT run_id,owner_ref,workflow_id,workflow_version,payload_hash,definition,"
-                "state,evaluation_seq,stopped FROM workflow.runs ORDER BY run_id"
-            ).fetchall()
-            evaluations = conn.execute(
-                "SELECT run_id,event_id,evaluation_seq,input_hash,input,result "
-                "FROM workflow.evaluations ORDER BY run_id,evaluation_seq"
-            ).fetchall()
-            observations = conn.execute(
-                "SELECT run_id,observation_id,content_hash FROM workflow.observation_refs "
-                "ORDER BY run_id,observation_id"
-            ).fetchall()
-            effects = conn.execute(
-                "SELECT (SELECT count(*) FROM workflow.intents),"
-                "(SELECT count(*) FROM workflow.refresh_generations),"
-                "(SELECT count(*) FROM workflow.event_inbox),"
-                "(SELECT count(*) FROM workflow.clock_schedules),"
-                "(SELECT count(*) FROM workflow.stop_audit)"
-            ).fetchone()
-        return (*control, runs, evaluations, observations, effects)
+def sequence_ledger(app_dsn, dry_dsn):
+    queries = (
+        "SELECT workflow_id,owner_ref,latest_version FROM control.workflows ORDER BY workflow_id",
+        "SELECT workflow_id,version,checksum,definition FROM control.workflow_versions "
+        "ORDER BY workflow_id,version",
+        "SELECT run_id,owner_ref,workflow_id,workflow_version,status,payload,payload_hash "
+        "FROM control.run_imports ORDER BY run_id",
+    )
+    with psycopg.connect(app_dsn) as conn:
+        control = tuple(conn.execute(query).fetchall() for query in queries)
+    with psycopg.connect(dry_dsn) as conn:
+        runs = conn.execute(
+            "SELECT run_id,owner_ref,workflow_id,workflow_version,payload_hash,definition,"
+            "state,evaluation_seq,stopped FROM workflow.runs ORDER BY run_id"
+        ).fetchall()
+        evaluations = conn.execute(
+            "SELECT run_id,event_id,evaluation_seq,input_hash,input,result "
+            "FROM workflow.evaluations ORDER BY run_id,evaluation_seq"
+        ).fetchall()
+        observations = conn.execute(
+            "SELECT run_id,observation_id,content_hash FROM workflow.observation_refs "
+            "ORDER BY run_id,observation_id"
+        ).fetchall()
+        effects = conn.execute(
+            "SELECT (SELECT count(*) FROM workflow.intents),"
+            "(SELECT count(*) FROM workflow.refresh_generations),"
+            "(SELECT count(*) FROM workflow.event_inbox),"
+            "(SELECT count(*) FROM workflow.clock_schedules),"
+            "(SELECT count(*) FROM workflow.stop_audit)"
+        ).fetchone()
+    return (*control, runs, evaluations, observations, effects)
 
+
+def assert_ordered_conditions(client, app_dsn, dry_dsn, events):
     definitions, versions, imports, runs, evaluations, observations = [], [], [], [], [], []
     retries = []
     for trigger in ("cross_up", "level"):
@@ -238,7 +238,7 @@ def assert_ordered_conditions(client, app_dsn, dry_dsn, events):
         retries.append((path, raw, originals))
 
     durable = (definitions, versions, imports, runs, evaluations, observations, (0, 0, 0, 0, 0))
-    assert ledger() == durable
+    assert sequence_ledger(app_dsn, dry_dsn) == durable
     for path, raw, originals in retries:
         for index in (1, 3, 5):
             replay = client.post(path + "/evaluate", json=raw[index])
@@ -251,11 +251,11 @@ def assert_ordered_conditions(client, app_dsn, dry_dsn, events):
         conflict = client.post(path + "/evaluate", json=changed)
         assert conflict.status_code == 409
         assert conflict.json()["error"]["message"] == "event idempotency payload mismatch"
-    assert ledger() == durable
+    assert sequence_ledger(app_dsn, dry_dsn) == durable
 
 
-@pytest.mark.integration
-def test_ordinary_sequence_uses_ordered_level_and_edge_evidence(monkeypatch):
+@pytest.fixture
+def sequence_owner(monkeypatch):
     monkeypatch.setenv("AUTOAXE_DISPOSABLE_DB", "true")
     with PostgresContainer(
         IMAGE, username="fixture_admin", password=secrets.token_urlsafe(32), dbname="postgres"
@@ -289,4 +289,238 @@ def test_ordinary_sequence_uses_ordered_level_and_edge_evidence(monkeypatch):
             client.cookies.set("__Host-autoaxe-sid", sid)
             client.cookies.set("__Host-autoaxe-csrf", csrf)
             client.headers.update({"Origin": ORIGIN, "X-CSRF-Token": csrf})
-            assert_ordered_conditions(client, app, dry, timeline())
+            yield client, app, dry
+
+
+@pytest.mark.integration
+def test_ordinary_sequence_uses_ordered_level_and_edge_evidence(sequence_owner):
+    client, app, dry = sequence_owner
+    assert_ordered_conditions(client, app, dry, timeline())
+
+
+def relay_definitions(held):
+    base = definition("cross_up").model_dump(mode="json")
+    a, b, sequence, out = base["nodes"]
+    lane = "held" if held else "bare"
+
+    def child_version(version, latch):
+        return Graph.model_validate(
+            {
+                **base,
+                "workflow_id": f"relay-child-{lane}",
+                "workflow_version": version,
+                "name": f"Sequence child {lane} v{version}",
+                "nodes": [b, node("hold", "latch", hits=1, expires_seconds=8), out]
+                if latch
+                else [b, out],
+                "edges": [edge("b", "hold"), edge("hold", "out")] if latch else [edge("b", "out")],
+            }
+        )
+
+    child = child_version(1, held)
+    parent = Graph.model_validate(
+        {
+            **base,
+            "workflow_id": f"relay-parent-{lane}",
+            "name": f"Sequence parent {lane}",
+            "nodes": [
+                a,
+                node(
+                    "relay",
+                    "workflow_condition",
+                    workflow_id=child.workflow_id,
+                    workflow_version=1,
+                    approval_hash=child.approval_hash(),
+                ),
+                sequence,
+                out,
+            ],
+            "edges": [edge("a", "sequence"), edge("relay", "sequence"), edge("sequence", "out")],
+        }
+    )
+    return parent, child, child_version(2, not held)
+
+
+def assert_child_relay_history(parent, initial, child, rows, *, held):
+    stages = (0, 0, 1, 2, 2, 2, 2) if held else (0, 0, 1, 1, 1, 2, 2)
+    last_refs = (
+        None,
+        canonical_sha256([0, ["a-3"]]),
+        canonical_sha256(
+            [
+                1,
+                [
+                    "b-2" if held else "b-6",
+                ],
+            ]
+        ),
+    )
+    prior = initial
+    held_until = None
+    for row, stage in zip(rows, stages, strict=True):
+        _, _, ordinal, _, raw, durable = row
+        event = Evaluation.model_validate(raw)
+        trace = {}
+        restored = evaluate(
+            parent,
+            prior,
+            event,
+            workflows={(child.workflow_id, 1): child},
+            invocation_trace=trace,
+        )
+        assert restored.model_dump(mode="json") == durable
+        child_eval = trace[("relay",)]
+        assert child_eval.state == restored.state.children["relay"]
+        assert child_eval.state.run_id == canonical_sha256([initial.run_id, "relay"])
+        assert child_eval.state.evaluation_seq == restored.state.evaluation_seq == ordinal
+        assert child_eval.state.evaluation_at == restored.state.evaluation_at == event.evaluation_at
+        assert child_eval.state.reset_epoch == restored.state.reset_epoch == 0
+
+        source = child_eval.nodes["b"]
+        terminal = child_eval.nodes["out"]
+        assert restored.nodes["relay"] == terminal.model_copy(
+            update={"reason": "child:condition_result"}
+        )
+        assert terminal.input_refs == (event.observations[1].observation_id,)
+        assert restored.nodes["a"].effective == (Truth.TRUE if ordinal == 3 else Truth.FALSE)
+
+        if ordinal in (2, 6):
+            assert source.raw == source.effective == terminal.effective == Truth.TRUE
+            assert source.reason == "evaluated"
+        if ordinal == 2 and held:
+            held_until = event.evaluation_at + timedelta(seconds=8)
+            memory = child_eval.state.memory["hold"]
+            assert memory.hits == 1 and memory.expires == held_until
+        if ordinal in (3, 4):
+            assert source.raw == source.effective == Truth.FALSE
+            assert source.reason == "same_observation" and source.input_refs == ("b-2",)
+            result = Truth.TRUE if held else Truth.FALSE
+            assert terminal.raw == terminal.effective == result
+            if held:
+                latch = child_eval.nodes["hold"]
+                assert (latch.raw, latch.effective, latch.reason, latch.hits, latch.input_refs) == (
+                    Truth.FALSE,
+                    Truth.TRUE,
+                    "latched",
+                    1,
+                    ("b-2",),
+                )
+                memory = child_eval.state.memory["hold"]
+                assert held_until and event.evaluation_at < held_until
+                assert memory.hits == 1 and memory.expires == held_until
+
+        sequence = restored.state.memory["sequence"]
+        assert (sequence.stage, sequence.last_ref) == (stage, last_refs[stage])
+        output = Truth.TRUE if stage == 2 else Truth.FALSE
+        assert restored.nodes["sequence"].reason == f"sequence:{stage}/2"
+        assert restored.nodes["sequence"].effective == restored.nodes["out"].effective == output
+        assert child_eval.source_quality_ok and restored.source_quality_ok
+        assert not restored.new_intents and not restored.refresh_requests
+        assert (
+            not restored.state.stopped and not restored.state.pending and not restored.state.emitted
+        )
+        prior = restored.state
+
+
+@pytest.mark.integration
+def test_ordinary_sequence_consumes_only_effective_pinned_child_result(sequence_owner):
+    client, app, dry = sequence_owner
+    events = timeline()
+    early = events[1].observations[1]
+    assert events[2].observations[1] == events[3].observations[1] == early
+    assert early.source_event_at == early.available_at == events[1].evaluation_at
+    assert early.available_at < events[2].evaluation_at
+
+    def saved(graph):
+        return {"data": graph.model_dump(mode="json"), "approval_hash": graph.approval_hash()}
+
+    scans, versions, imports, runs, evaluations, observations, replay_cases = (
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+    )
+    for held in (False, True):
+        parent, child, latest = relay_definitions(held)
+
+        def publish(graph, expected):
+            path = ROOT + "/workflows/" + graph.workflow_id
+            record = saved(graph)
+            response = client.put(
+                path, json={"expected_version": expected, "definition": record["data"]}
+            )
+            assert response.status_code == 200 and response.json() == record
+            versions.append(
+                (graph.workflow_id, graph.workflow_version, record["approval_hash"], record["data"])
+            )
+
+        publish(child, 0)
+        publish(parent, 0)
+        run_id = parent.workflow_id + "-run"
+        started = client.post(
+            ROOT + "/dry-runs",
+            json={
+                "run_id": run_id,
+                "workflow_id": parent.workflow_id,
+                "workflow_version": 1,
+                "approval_hash": parent.approval_hash(),
+            },
+        )
+        assert started.status_code == 200
+        initial = RunState.model_validate(started.json())
+        assert initial.run_id == run_id and initial.evaluation_seq == 0
+        publish(latest, 1)  # The latest definition deliberately has the opposite latch setting.
+        child_path = ROOT + "/workflows/" + child.workflow_id
+        assert client.get(child_path).json() == saved(latest)
+        assert client.get(child_path + "?version=1").json() == saved(child)
+
+        path = ROOT + "/dry-runs/" + run_id
+        inputs, results, refs = [], [], {}
+        for ordinal, event in enumerate(events, 1):
+            raw = event.model_dump(mode="json")
+            response = client.post(path + "/evaluate", json=raw)
+            assert response.status_code == 200, response.json()
+            durable = response.json()
+            inputs.append(raw)
+            results.append(durable)
+            evaluations.append(
+                (run_id, event.event_id, ordinal, canonical_sha256(raw), raw, durable)
+            )
+            for item in event.observations:
+                refs[item.observation_id] = canonical_sha256(item.model_dump(mode="json"))
+        detail = client.get(path + "/detail")
+        assert detail.status_code == 200
+        assert detail.json()["definition"] == saved(parent)
+        assert detail.json()["latest"] == results[-1]
+        assert client.get(path + "/evaluations").json() == {"data": results, "next_cursor": None}
+
+        payload = {"graph": saved(parent)["data"], "children": [saved(child)["data"]], "groups": []}
+        digest = canonical_sha256(payload)
+        scans.extend(((parent.workflow_id, OWNER, 1), (child.workflow_id, OWNER, 2)))
+        imports.append((run_id, OWNER, parent.workflow_id, 1, "imported", payload, digest))
+        runs.append(
+            (run_id, OWNER, parent.workflow_id, 1, digest, payload, results[-1]["state"], 7, False)
+        )
+        observations.extend((run_id, id_, hash_) for id_, hash_ in sorted(refs.items()))
+        replay_cases.append((path, parent, initial, child, held, inputs, results))
+
+    durable = sequence_ledger(app, dry)
+    assert durable == (
+        sorted(scans),
+        sorted(versions),
+        imports,
+        runs,
+        evaluations,
+        observations,
+        (0, 0, 0, 0, 0),
+    )
+    for path, parent, initial, child, held, inputs, results in replay_cases:
+        rows = [row for row in durable[4] if row[0] == initial.run_id]
+        assert_child_relay_history(parent, initial, child, rows, held=held)
+        for index in (1, 3, 5):
+            retry = client.post(path + "/evaluate", json=inputs[index])
+            assert retry.status_code == 200 and retry.json() == results[index]
+    assert sequence_ledger(app, dry) == durable

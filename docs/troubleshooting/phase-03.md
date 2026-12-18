@@ -946,3 +946,8 @@
 
 - A retryable 503 may leave the selected-run live view unavailable until a fresh snapshot; do not present the older result or timestamp as current. It differs from terminal authorization failure. Check the recovered run, source and ordinal before interpreting status.
 - This is one deliberately closed local disposable Mode read connection through the existing error mapping and normal signed browser recovery. It is not database-server, production proxy, arbitrary wire failure, or operating proof. [Session 183](../../.ai-context/phases/phase-03/2026-12-18-183.md).
+
+## TS-03-184 — A held child result and a past crossing pulse have different provenance
+
+- Compare the declared child output, its pinned version, the prior accepted parent stage and exact consumed observation hashes. A valid held effective TRUE from an explicit Latch is not a fresh EDGE. A previously observed bare EDGE does not advance a later stage merely because its original value is still present.
+- [Session 184](../../.ai-context/phases/phase-03/2026-12-18-184.md) checks committed parent history, with child raw/effective details reconstructed from exact inputs and pre-state rather than read from a separate durable child-result row. It does not resolve earlier occurrence first available after A.

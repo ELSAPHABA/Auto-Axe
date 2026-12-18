@@ -385,3 +385,7 @@ An authenticated browser selected B while the actual A live-view recovery respon
 ### Session 183 — P3.7/P3.8: automatic monitor recovery after a transient failed fallback
 
 After the first real selected-run stream ended, one authorized REST live-view failed with the API's existing 503. The live panel displayed neither the previous evaluation nor its timestamps while unavailable. It then automatically subscribed again on the same page and displayed a newer exact persisted evaluation. No browser writes or product changes. [Session 183](../../.ai-context/phases/phase-03/2026-12-18-183.md).
+
+### Session 184 — P3.3/P3.5: pinned child EFFECTIVE TRUE versus a stale EDGE pulse
+
+Two condition-only parent Sequences consume the same timeline with different fixed child v1 contracts. The explicit held child latch advances only when eligible after A; the bare pulse waits for a fresh low/high crossing. Opposite v2 is published in the fixture but never substituted for v1. [Session 184](../../.ai-context/phases/phase-03/2026-12-18-184.md).
