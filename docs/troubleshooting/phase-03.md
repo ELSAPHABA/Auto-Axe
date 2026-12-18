@@ -1036,3 +1036,8 @@
 
 - Check both the active run and captured load identity before applying the result or starting dependent Clock/history reads. Suppressing a stale page update does not undo an already committed original evaluation.
 - [Session 202](../../.ai-context/phases/phase-03/2026-12-18-202.md) covers a supported no-intent synthetic same-owner result, not worker delivery, real Refresh collection, or operating authorization.
+
+## TS-03-203 — Current Group freshness does not preserve a speed Stop's earlier comparison
+
+- Compare the current frames, old speed prior and pending deadline independently; a raw ready capture is not always eligible for follow-up if Stop coverage is uncertain. Inspect the typed generation/action and stop journal separately from no-intent or no-worker counts.
+- [Session 203](../../.ai-context/phases/phase-03/2026-12-18-203.md) is the scoped approved synthetic no-target comparison, not collector acknowledgement or live execution evidence.

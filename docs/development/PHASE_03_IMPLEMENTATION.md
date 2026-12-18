@@ -457,3 +457,7 @@ The shared enqueue response guard now covers `/inbox-refresh` alongside ordinary
 ### Session 202 — P3.7: synchronous Refresh evaluation stays with its original editor
 
 The existing ordinary evaluation context check now also applies to the synchronous Refresh result. It does not cancel an already committed evaluation or change the refresh endpoint, completion policy or order flow. [Session 202](../../.ai-context/phases/phase-03/2026-12-18-202.md).
+
+### Session 203 — P3.6: a stale speed prior can block a committed Mixed Refresh
+
+The independent speed Stop proof becomes uncertain across its own earlier-prior cutoff, even when the current approved group and scalar inputs remain available. A matched level Stop distinguishes that reason from general Market unavailability. [Session 203](../../.ai-context/phases/phase-03/2026-12-18-203.md).

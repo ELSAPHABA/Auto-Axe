@@ -13,6 +13,7 @@ import psycopg
 import pytest
 from _mixed_market_phase_probe import measure_market_poll
 from fastapi.testclient import TestClient
+from psycopg import sql
 from psycopg.pq import TransactionStatus
 from test_workflow_core import edge, graph_data, node
 from test_workflow_db import IMAGE, ISSUER, ORIGIN, OTHER, OWNER, ROOT, SCOPES
@@ -40,6 +41,7 @@ from autoaxe.infrastructure import workflow_mixed_preview as mixed
 from autoaxe.infrastructure import workflow_mixed_readiness as mixed_readiness
 from autoaxe.infrastructure import workflow_mixed_refresh as refresh
 from autoaxe.infrastructure import workflow_mixed_sequence as sequence
+from autoaxe.infrastructure import workflow_scalar_interrupt as interrupt
 from autoaxe.infrastructure import workflow_store as store
 from autoaxe.infrastructure.db_bootstrap import provision
 from autoaxe.infrastructure.market_store import ingest, set_permission
@@ -3878,3 +3880,471 @@ def test_mixed_display_only_latest_never_reuses_allowed_original_and_recovers(mo
                     "SELECT (SELECT count(*) FROM ops.jobs),"
                     "(SELECT count(*) FROM ops.workflow_refresh_admissions)"
                 ).fetchone() == (0, 0)
+
+
+@pytest.mark.integration
+def test_mixed_pending_refresh_rejects_expired_stop_speed_prior_pg17(monkeypatch):
+    monkeypatch.setenv("AUTOAXE_DISPOSABLE_DB", "true")
+    monkeypatch.setenv("AUTOAXE_OWNER_SUBJECT_REF", OWNER)
+    definition = definitions()[0]
+    p = policy()
+    member = definition.members[0].instrument_id
+    body = MixedPreviewInput(
+        policies=(PinnedPolicy(group_id=definition.group_id, version=1, policy=p),)
+    )
+
+    def graph_for(key, metric):
+        return Graph.model_validate(
+            {
+                **graph_data(),
+                "workflow_id": f"s203-{key}-stop",
+                "execution_policy": "repeat_per_activation",
+                "reset_policy": {"calendar_version": XNYS_VERSION},
+                "risk": {
+                    "instrument_ids": [member],
+                    "max_quantity": "2",
+                    "max_notional_usd": "1000",
+                    "max_intents": 2,
+                    "refresh_timeout_seconds": 60,
+                },
+                "nodes": [
+                    node(
+                        "signal", "indicator", series_id="UST_10Y", unit="percent", threshold="4.5"
+                    ),
+                    node(
+                        "halt",
+                        "group_condition",
+                        group_id=definition.group_id,
+                        group_version=1,
+                        group_checksum=definition.checksum(),
+                        policy_checksum=p.checksum(),
+                        metric=metric,
+                        threshold="100",
+                    ),
+                    node("interrupt", "stop"),
+                    node(
+                        "order",
+                        "intent",
+                        instrument_id=member,
+                        price_series_id="NVDA_REGULAR_PRICE",
+                        side="BUY",
+                        quantity="1",
+                    ),
+                ],
+                "edges": [edge("signal", "order"), edge("halt", "interrupt")],
+            }
+        )
+
+    speed, level = "s203-speed-run", "s203-level-run"
+    graphs = {
+        speed: graph_for("speed", "GROUP_RETURN_SPEED"),
+        level: graph_for("level", "GROUP_AVG_RETURN"),
+    }
+    scope = "yahoo-treasury"
+    simulated = NOW
+    real_snapshot = ingress.market_snapshot
+    real_event_clock = market_store.event_clock
+    real_stop = interrupt.poll_path
+    observed_stops = {}
+
+    def snapshot(conn):
+        real_snapshot(conn)  # Keep the actual Market read role, snapshot and timeouts.
+        return simulated
+
+    def observe_stop(mode, market, payload, run, auth, pin, captured, deps, now, stop, *args, **kw):
+        answer = real_stop(
+            mode, market, payload, run, auth, pin, captured, deps, now, stop, *args, **kw
+        )
+        observed_stops[run, now] = answer
+        return answer
+
+    monkeypatch.setattr(ingress, "market_snapshot", snapshot)
+    monkeypatch.setattr(interrupt, "poll_path", observe_stop)
+    with PostgresContainer(
+        IMAGE, username="fixture_admin", password=secrets.token_urlsafe(32), dbname="postgres"
+    ) as pg:
+        opts = dict(host=pg.get_container_host_ip(), port=pg.get_exposed_port(5432))
+        admin = psycopg.conninfo.make_conninfo(
+            **opts, dbname="postgres", user="fixture_admin", password=pg.password
+        )
+        passwords = provision(admin, Path(__file__).resolve().parents[1] / "alembic.ini")
+
+        def dsn(db, role="runtime"):
+            user = f"{db}_{role}"
+            return psycopg.conninfo.make_conninfo(
+                **opts, dbname=db, user=user, password=passwords[user]
+            )
+
+        app, dry = dsn("autoaxe_app"), dsn("autoaxe_dry_run")
+        writer, reader = dsn("autoaxe_market"), dsn("autoaxe_market", "read")
+        market_admin = psycopg.conninfo.make_conninfo(admin, dbname="autoaxe_market")
+        with psycopg.connect(admin, dbname="autoaxe_app") as conn:
+            auth = conn.execute(
+                "INSERT INTO identity.user_grants(subject_ref,role,scopes) "
+                "VALUES (%s,'strategy_editor',%s::jsonb) RETURNING auth_version",
+                (OWNER, SCOPES.replace("]", ',"indicators:read"]')),
+            ).fetchone()[0]
+        with psycopg.connect(market_admin) as conn:
+            for source in (SOURCE, "yfinance"):
+                set_permission(
+                    conn,
+                    source,
+                    approved=True,
+                    evidence="disposable-stop-speed",
+                    fetch=True,
+                    storage=True,
+                    trading=source == "yfinance",
+                )
+
+        def write(*items):
+            originals = []
+            with psycopg.connect(market_admin) as conn:
+                conn.execute("SET LOCAL ROLE autoaxe_market_runtime")
+                for item in items:
+                    stamp = item.available_at + timedelta(milliseconds=1)
+                    # Produce the fixture's logical envelope before INSERT, never rewrite it.
+                    with monkeypatch.context() as emission:
+
+                        def logical_event_clock(c, stamp=stamp):
+                            return real_event_clock(c)[0], stamp
+
+                        emission.setattr(market_store, "event_clock", logical_event_clock)
+                        oid, revision, added = ingest(conn, item)
+                    assert revision == 1 and added
+                    originals.append((oid, stamp))
+                    conn.execute(
+                        "INSERT INTO ops.collector_health(series_id,status,reason,checked_at) "
+                        "VALUES (%s,'healthy','fixture',%s) ON CONFLICT(series_id) "
+                        "DO UPDATE SET status='healthy',checked_at=excluded.checked_at",
+                        (item.series_id, simulated),
+                    )
+                conn.execute("RESET ROLE")
+                # Only logical time on these new still-uncommitted fixture rows is aligned.
+                for oid, stamp in originals:
+                    assert (
+                        conn.execute(
+                            "UPDATE market.observations SET ingested_at=%s WHERE observation_id=%s",
+                            (stamp, oid),
+                        ).rowcount
+                        == 1
+                    )
+            return [oid for oid, _ in originals]
+
+        def pair(label, price_value, scalar_value):
+            at = simulated - timedelta(milliseconds=100)
+            equity, scalar = write(
+                price("NVDA", price_value, at),
+                Candidate("UST_10Y", label, scalar_value, at, at, at),
+            )
+            return at, equity, scalar
+
+        def task(run, **kwargs):
+            return mixed_cli.run_once(app, dry, reader, OWNER, run, **kwargs)
+
+        def evaluate_run(run):
+            return task(
+                run, evaluate=True, poll_scope=scope, dispatch_dsn=writer, intent_enabled=True
+            )
+
+        mode_tables = (
+            "runs",
+            "evaluations",
+            "event_inbox",
+            "intents",
+            "stop_audit",
+            "committed_mixed_history",
+            "committed_mixed_anchors",
+            "committed_mixed_refresh",
+            "committed_mixed_refresh_hits",
+            "committed_mixed_refresh_outcomes",
+            "committed_mixed_action_attempts",
+            "committed_mixed_action_outcomes",
+            "committed_interrupt_enrollments",
+            "committed_scalar_interrupt_history",
+            "committed_mixed_interrupts",
+        )
+
+        def mode_state(run):
+            with psycopg.connect(dry) as conn:
+                return {
+                    table: [
+                        row[0]
+                        for row in conn.execute(
+                            sql.SQL(
+                                "SELECT to_jsonb(r) FROM {} r WHERE run_id=%s ORDER BY to_jsonb(r)"
+                            ).format(sql.Identifier("workflow", table)),
+                            (run,),
+                        ).fetchall()
+                    ]
+                    for table in mode_tables
+                }
+
+        def market_state():
+            tables = (
+                "catalog.source_registry",
+                "catalog.permission_versions",
+                "market.observations",
+                "market.source_events",
+                "market.series_versions",
+                "ops.collector_health",
+                "ops.outbox",
+                "ops.jobs",
+                "ops.workflow_refresh_admissions",
+                "ops.poll_slots",
+                "market.workflow_collection_results",
+            )
+            with psycopg.connect(market_admin) as conn:
+                return {
+                    table: conn.execute(
+                        sql.SQL("SELECT to_jsonb(r) FROM {} r ORDER BY to_jsonb(r)").format(
+                            sql.Identifier(*table.split("."))
+                        )
+                    ).fetchall()
+                    for table in tables
+                }
+
+        def mixed_rows(snapshot_rows):
+            return sorted(snapshot_rows["committed_mixed_history"], key=lambda r: r["ordinal"])
+
+        def stop_rows(snapshot_rows):
+            return sorted(
+                snapshot_rows["committed_scalar_interrupt_history"], key=lambda r: r["ordinal"]
+            )
+
+        imported, digests = {}, {}
+
+        def audit(run, request_id):
+            with psycopg.connect(dry) as mode, psycopg.connect(reader) as market:
+                result = sequence.replay(mode, market, OWNER, run, digests[run], auth, request_id)
+                assert result is not None
+                return result
+
+        [base_id] = write(price("NVDA", "100", REFERENCE - timedelta(seconds=2)))
+        pair("s203-low-seed", "101", "4.4")
+        with psycopg.connect(app) as conn:
+            store.save_definition(conn, OWNER, definition, 0)
+            for graph in graphs.values():
+                store.save_definition(conn, OWNER, graph, 0)
+        for run, graph in graphs.items():
+            with psycopg.connect(app) as conn:
+                imported[run] = store.reserve_run(
+                    conn, OWNER, run, graph.workflow_id, 1, graph.approval_hash()
+                )
+            with psycopg.connect(dry) as conn:
+                store.import_run(conn, OWNER, run, imported[run])
+            with psycopg.connect(app) as conn:
+                store.acknowledge_run(conn, OWNER, run, imported[run])
+                digests[run] = store.check_import(conn, OWNER, run, writable=True)
+            with psycopg.connect(dry) as mode, psycopg.connect(reader) as market:
+                seeded = sequence.replay(
+                    mode, market, OWNER, run, digests[run], auth, "s203-seed", body=body
+                )
+                assert seeded is not None and seeded.ordinal == 1 and seeded.reason == "ready"
+            assert task(run, enroll=True, poll_scope=scope, intent_enabled=True) == "active"
+
+        simulated += timedelta(milliseconds=10)
+        for run in graphs:
+            status = task(run)
+            with psycopg.connect(dry) as conn:
+                assert conn.execute(
+                    "SELECT result FROM workflow.committed_mixed_polls "
+                    "WHERE run_id=%s AND kind='clock'",
+                    (run,),
+                ).fetchone() == (status,)
+                assert mixed_readiness.clock_recent(conn, run, store.db_now(conn))
+        simulated = NOW + timedelta(seconds=1)
+        old_at, old_quote, _ = pair("s203-low", "102", "4.4")
+        for run in graphs:
+            assert evaluate_run(run) == "evaluated"
+        simulated = NOW + timedelta(seconds=5)
+        current_at, current_quote, scalar = pair("s203-high", "103", "4.6")
+        generations, pending_rows, parents = {}, {}, {}
+        for run in graphs:
+            assert evaluate_run(run) == "evaluated"
+            assert observed_stops[run, simulated].effective == "FALSE"
+            pending_rows[run] = mode_state(run)
+            head = mixed_rows(pending_rows[run])[-1]
+            parents[run] = parent = sequence.Frame.model_validate(head["frame"])
+            result = audit(run, head["request_id"])
+            assert result.source_quality_ok and result.nodes["order"].effective == "TRUE"
+            [decision] = result.action_decisions
+            assert decision.status == "awaiting_refresh" and not decision.external_order_allowed
+            assert not pending_rows[run]["committed_mixed_refresh_outcomes"]
+            assert not pending_rows[run]["committed_mixed_action_outcomes"]
+            with psycopg.connect(dry) as conn:
+                generation = refresh.pending(conn, run)
+                assert generation is not None and generation.targets == ()
+                assert generation.parent_ordinal == parent.ordinal
+                assert generation.frame_hash == head["frame_hash"]
+                assert generation.generation == decision.generation
+                assert store.db_now(conn) < generation.deadline_at
+                generations[run] = generation
+
+        old_stop = interrupt.Frame.model_validate(stop_rows(pending_rows[speed])[-1]["frame"])
+        [speed_group] = old_stop.groups
+        speed_prior = speed_group.speed_prior
+        assert old_stop.reason == "ready" and old_stop.coverage == "observed"
+        assert (
+            speed_prior is not None
+            and speed_prior.pairs[member].current.observation_id == old_quote
+        )
+        assert speed_group.pairs[member].current.observation_id == current_quote
+        assert speed_group.pairs[member].current.source_event_at == current_at
+
+        # The same independent Stop stays FALSE through equality. The interrupt-only
+        # worker observes without consuming the genuine pending Refresh generation.
+        simulated = old_at + timedelta(seconds=PRICE_TTL)
+        for run in graphs:
+            assert task(run, interrupt_only=True) == "observed"
+            assert observed_stops[run, simulated].effective == "FALSE"
+            assert mode_state(run) == pending_rows[run]
+
+        simulated += timedelta(milliseconds=1)
+        before_market = market_state()
+        assert (
+            not before_market["ops.jobs"] and not before_market["ops.workflow_refresh_admissions"]
+        )
+        for run in graphs:
+            parent = parents[run]
+            with psycopg.connect(reader) as market:
+                assert ingress.market_snapshot(market) == simulated
+                normalized = sequence.normalized(parent.policies, simulated)
+                assert (
+                    sequence.authority(market, imported[run], normalized) == parent.authority_hash
+                )
+                policies, defs, deps = mixed.contracts(imported[run], normalized)
+                capture = mixed.capture(market, imported[run], run, normalized, simulated)
+                assert capture.scalar_status == {"UST_10Y": "ready"}
+                assert capture.group_status == [
+                    {"group_id": definition.group_id, "version": "1", "status": "ready"}
+                ]
+                current = sequence.capture_frame(
+                    imported[run],
+                    run,
+                    "s203-current-cut",
+                    parent.ordinal + 1,
+                    normalized,
+                    parent.authority_hash,
+                    capture,
+                    deps,
+                    defs,
+                    simulated,
+                )
+                assert current.reason == "ready" and not sequence.continuity_gap(
+                    parent, current, deps
+                )
+                assert current.scalars == parent.scalars
+                assert current.scalars["UST_10Y"].observation_id == scalar
+                [current_group] = current.groups
+                [parent_group] = parent.groups
+                assert current_group.pairs == parent_group.pairs
+                assert current_group.permissions == parent_group.permissions
+                assert current_group.pairs[member].baseline.observation_id == base_id
+                assert current_group.pairs[member].current.observation_id == current_quote
+                assert current_group.policy == policies[(definition.group_id, 1)]
+                assert not group_sequence.comparable_speed(current_group, speed_prior)
+            with psycopg.connect(dry) as conn:
+                assert store.db_now(conn) < generations[run].deadline_at
+
+        request_id = UUID("00000000-0000-0000-0000-000000000203")
+        with monkeypatch.context() as same_request:
+            same_request.setattr(mixed_cli, "uuid4", lambda: request_id)
+            for run in graphs:
+                assert evaluate_run(run) == "evaluated"
+            with psycopg.connect(dry) as conn:
+                assert all(store.db_now(conn) < g.deadline_at for g in generations.values())
+            assert observed_stops[speed, simulated].effective == "UNKNOWN"
+            assert observed_stops[speed, simulated].reason == "interrupt_coverage_uncertain"
+            assert observed_stops[level, simulated].effective == "FALSE"
+            finished = {run: mode_state(run) for run in graphs}
+            for run in graphs:
+                assert (
+                    evaluate_run(run) == "evaluated"
+                )  # Existing request resolves read-only history.
+                assert mode_state(run) == finished[run]
+        assert market_state() == before_market
+
+        for run in graphs:
+            pin, current = pending_rows[run], finished[run]
+            uncertain = run == speed
+            prior = mixed_rows(pin)
+            rows = mixed_rows(current)
+            assert rows[:-1] == prior and len(rows) == len(prior) + 1
+            last = rows[-1]
+            frame = sequence.Frame.model_validate(last["frame"])
+            assert frame.request_id == f"mixed-event-{request_id}"
+            assert frame.ordinal == generations[run].parent_ordinal + 1
+            assert (
+                frame.as_of == simulated and frame.refresh_generation == generations[run].generation
+            )
+            assert last["frame_hash"] == canonical_sha256(frame.model_dump(mode="json"))
+            assert current["committed_mixed_refresh"] == pin["committed_mixed_refresh"]
+            assert current["committed_mixed_refresh_hits"] == pin["committed_mixed_refresh_hits"]
+            assert (
+                current["committed_mixed_action_attempts"] == pin["committed_mixed_action_attempts"]
+            )
+            assert (
+                current["committed_interrupt_enrollments"] == pin["committed_interrupt_enrollments"]
+            )
+            [outcome] = current["committed_mixed_refresh_outcomes"]
+            assert (outcome["generation"], outcome["ordinal"]) == (
+                generations[run].generation,
+                frame.ordinal,
+            )
+            assert (outcome["status"], outcome["reason"]) == (
+                ("rejected", "stop_uncertain")
+                if uncertain
+                else ("applied", "one_followup_evaluation")
+            )
+            [action] = current["committed_mixed_action_outcomes"]
+            assert (action["status"], action["ordinal"], action["generation"]) == (
+                "rejected",
+                frame.ordinal,
+                generations[run].generation,
+            )
+            assert action["reason"] == ("stop_gate" if uncertain else "source_trading_denied")
+            assert action["intent_id"] is action["intent_hash"] is action["price_ref"] is None
+            result = audit(run, frame.request_id)
+            assert (result.frame_hash, result.result_hash) == (
+                last["frame_hash"],
+                last["result_hash"],
+            )
+            assert result.source_quality_ok is (not uncertain) and not result.execution_allowed
+            [decision] = result.action_decisions
+            assert decision.reason == action["reason"] and not decision.external_order_allowed
+            assert decision.generation == frame.refresh_generation and decision.intent_id is None
+            if uncertain:
+                assert frame.reason == "unknown" and not frame.scalars and not frame.groups
+                stop_history = stop_rows(current)
+                assert stop_history[:-1] == stop_rows(pin)
+                stop = interrupt.Frame.model_validate(stop_history[-1]["frame"])
+                assert stop.coverage == "uncertain" and stop.reason == "unknown"
+                assert not stop.refs and not stop.groups
+                assert stop_history[-1]["frame_hash"] == canonical_sha256(
+                    stop.model_dump(mode="json")
+                )
+                assert stop.previous_hash == stop_history[-2]["frame_hash"]
+            else:
+                assert frame.reason == "ready" and not frame.discontinuity
+                assert frame.scalars == parents[run].scalars
+                assert frame.groups[0].pairs == parents[run].groups[0].pairs
+                assert stop_rows(current) == stop_rows(pin)
+            assert current["runs"] == pin["runs"] and not current["runs"][0]["stopped"]
+            assert all(
+                not current[t]
+                for t in (
+                    "stop_audit",
+                    "committed_mixed_interrupts",
+                    "intents",
+                    "evaluations",
+                    "event_inbox",
+                )
+            )
+            replayed = audit(run, prior[-1]["request_id"])
+            assert (replayed.frame_hash, replayed.result_hash) == (
+                prior[-1]["frame_hash"],
+                prior[-1]["result_hash"],
+            )
+            with psycopg.connect(dry) as conn:
+                assert refresh.pending(conn, run) is None
+            assert mode_state(run) == current
