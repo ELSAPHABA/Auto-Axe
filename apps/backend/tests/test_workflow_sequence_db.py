@@ -176,7 +176,9 @@ def sequence_ledger(app_dsn, dry_dsn):
     return (*control, runs, evaluations, observations, effects)
 
 
-def assert_ordered_conditions(client, app_dsn, dry_dsn, events):
+def assert_ordered_conditions(
+    client, app_dsn, dry_dsn, events, *, check_step=assert_step, retry_indices=(1, 3, 5)
+):
     definitions, versions, imports, runs, evaluations, observations = [], [], [], [], [], []
     retries = []
     for trigger in ("cross_up", "level"):
@@ -205,7 +207,7 @@ def assert_ordered_conditions(client, app_dsn, dry_dsn, events):
             response = client.post(path + "/evaluate", json=body)
             assert response.status_code == 200, response.json()
             result = response.json()
-            assert_step(trigger, ordinal, run_id, event, result)
+            check_step(trigger, ordinal, run_id, event, result)
             raw.append(body)
             originals.append(result)
             evaluations.append(
@@ -232,7 +234,17 @@ def assert_ordered_conditions(client, app_dsn, dry_dsn, events):
         versions.append((graph.workflow_id, 1, record["approval_hash"], record["data"]))
         imports.append((run_id, OWNER, graph.workflow_id, 1, "imported", payload, digest))
         runs.append(
-            (run_id, OWNER, graph.workflow_id, 1, digest, payload, originals[-1]["state"], 7, False)
+            (
+                run_id,
+                OWNER,
+                graph.workflow_id,
+                1,
+                digest,
+                payload,
+                originals[-1]["state"],
+                len(events),
+                False,
+            )
         )
         observations.extend((run_id, id_, hash_) for id_, hash_ in sorted(refs.items()))
         retries.append((path, raw, originals))
@@ -240,7 +252,7 @@ def assert_ordered_conditions(client, app_dsn, dry_dsn, events):
     durable = (definitions, versions, imports, runs, evaluations, observations, (0, 0, 0, 0, 0))
     assert sequence_ledger(app_dsn, dry_dsn) == durable
     for path, raw, originals in retries:
-        for index in (1, 3, 5):
+        for index in retry_indices:
             replay = client.post(path + "/evaluate", json=raw[index])
             assert replay.status_code == 200 and replay.json() == originals[index]
         past = raw[1]
@@ -524,3 +536,143 @@ def test_ordinary_sequence_consumes_only_effective_pinned_child_result(sequence_
             retry = client.post(path + "/evaluate", json=inputs[index])
             assert retry.status_code == 200 and retry.json() == results[index]
     assert sequence_ledger(app, dry) == durable
+
+
+def availability_timeline():
+    start = datetime(2026, 11, 27, 15, tzinfo=UTC)
+    available = start + timedelta(seconds=3)
+
+    def sample(series, id_, value, at, release=None):
+        return Observation(
+            series_id=series,
+            observation_id=id_,
+            unit="index",
+            value=value,
+            source_event_at=at,
+            available_at=release or at,
+            quality="fixture",
+        )
+
+    delayed = sample("b", "b-delayed-high", "11", start + timedelta(seconds=1), available)
+    low_at = available + timedelta(seconds=1)
+    high_at = available + timedelta(seconds=2)
+    frames = (
+        (start, sample("b", "b-initial-low", "9", start)),
+        (available - timedelta(milliseconds=1), delayed),
+        (available, delayed),
+        (available + timedelta(milliseconds=1), delayed),
+        (low_at, sample("b", "b-fresh-low", "9", low_at)),
+        (high_at, sample("b", "b-fresh-high", "11", high_at)),
+    )
+    return tuple(
+        Evaluation(
+            event_id=f"availability-{ordinal}",
+            evaluation_at=at,
+            observations=(
+                sample("a", f"a-cut-{ordinal}", "11" if ordinal == 1 else "0", at),
+                b,
+            ),
+        )
+        for ordinal, (at, b) in enumerate(frames, 1)
+    )
+
+
+AVAILABILITY_RESULTS = {
+    "cross_up": (
+        ("UNKNOWN", "evaluated", 1, "UNKNOWN"),
+        ("UNKNOWN", "invalid_input", 1, "UNKNOWN"),
+        ("UNKNOWN", "evaluated", 1, "UNKNOWN"),
+        ("UNKNOWN", "same_observation", 1, "UNKNOWN"),
+        ("FALSE", "evaluated", 1, "FALSE"),
+        ("TRUE", "evaluated", 2, "TRUE"),
+    ),
+    "level": (
+        ("FALSE", "evaluated", 1, "FALSE"),
+        ("UNKNOWN", "invalid_input", 1, "UNKNOWN"),
+        ("TRUE", "evaluated", 2, "TRUE"),
+        ("TRUE", "same_observation", 2, "TRUE"),
+        ("FALSE", "evaluated", 2, "TRUE"),
+        ("TRUE", "evaluated", 2, "TRUE"),
+    ),
+}
+
+
+def assert_availability_step(trigger, ordinal, run_id, event, result, initial_b):
+    b_truth, reason, stage, output = AVAILABILITY_RESULTS[trigger][ordinal - 1]
+    source = event.observations[1]
+    premature = ordinal == 2
+    node_b = result["nodes"]["b"]
+    assert (node_b["raw"], node_b["effective"], node_b["reason"]) == (b_truth, b_truth, reason)
+    assert node_b["value"] == (None if premature else source.value)
+    assert node_b["input_refs"] == ([] if premature else [source.observation_id])
+    assert result["nodes"]["a"]["effective"] == ("TRUE" if ordinal == 1 else "FALSE")
+
+    state = result["state"]
+    assert (state["run_id"], state["evaluation_seq"], state["reset_epoch"], state["stopped"]) == (
+        run_id,
+        ordinal,
+        0,
+        False,
+    )
+    assert state["evaluation_at"] == event.model_dump(mode="json")["evaluation_at"]
+    watermark = (initial_b if premature else source).model_dump(mode="json")
+    assert state["watermarks"][canonical_sha256(["series", "b"])] == [
+        watermark["source_event_at"],
+        watermark["observation_id"],
+    ]
+    memory = state["memory"]["b"]
+    if premature:
+        assert (memory["baseline"], memory["last_value"], memory["last_ref"]) == (None, None, None)
+        assert source.observation_id not in result["nodes"]["sequence"]["input_refs"]
+    elif ordinal <= 4:
+        assert memory["baseline"] == memory["last_value"] == source.value
+        assert memory["last_ref"] == canonical_sha256([source.observation_id])
+
+    consumed = canonical_sha256([0, ["a-cut-1"]])
+    if stage == 2:
+        consumed = canonical_sha256(
+            [1, ["b-fresh-high" if trigger == "cross_up" else "b-delayed-high"]]
+        )
+    sequence = state["memory"]["sequence"]
+    assert (sequence["stage"], sequence["last_ref"]) == (stage, consumed)
+    assert result["nodes"]["sequence"]["reason"] == f"sequence:{stage}/2"
+    assert result["nodes"]["sequence"]["effective"] == result["nodes"]["out"]["effective"] == output
+    assert result["source_quality_ok"] is (not premature)
+    assert not state["emitted"] and not state["pending"]
+    assert not result["new_intents"] and not result["refresh_requests"]
+
+
+@pytest.mark.integration
+def test_ordinary_sequence_requires_source_availability_after_accepted_a(sequence_owner):
+    client, app, dry = sequence_owner
+    events = availability_timeline()
+    initial = events[0].observations[1]
+    delayed = events[1].observations[1]
+    assert delayed == events[2].observations[1] == events[3].observations[1]
+    assert events[0].evaluation_at < delayed.source_event_at < events[1].evaluation_at
+    assert events[1].evaluation_at == delayed.available_at - timedelta(milliseconds=1)
+    assert events[2].evaluation_at == delayed.available_at
+    assert events[3].evaluation_at == delayed.available_at + timedelta(milliseconds=1)
+
+    def check_step(trigger, ordinal, run_id, event, result):
+        assert_availability_step(trigger, ordinal, run_id, event, result, initial)
+        if ordinal != 2:
+            return
+        # A fresh Mode connection sees the submitted original in audit before
+        # any evaluation is run at its availability boundary; it was not used.
+        raw = event.model_dump(mode="json")
+        with psycopg.connect(dry) as conn:
+            assert conn.execute(
+                "SELECT event_id,input_hash,input,result FROM workflow.evaluations "
+                "WHERE run_id=%s AND evaluation_seq=2",
+                (run_id,),
+            ).fetchone() == (event.event_id, canonical_sha256(raw), raw, result)
+            assert conn.execute(
+                "SELECT content_hash FROM workflow.observation_refs "
+                "WHERE run_id=%s AND observation_id=%s",
+                (run_id, delayed.observation_id),
+            ).fetchone() == (canonical_sha256(delayed.model_dump(mode="json")),)
+
+    assert_ordered_conditions(
+        client, app, dry, events, check_step=check_step, retry_indices=(1, 2, 3, 5)
+    )

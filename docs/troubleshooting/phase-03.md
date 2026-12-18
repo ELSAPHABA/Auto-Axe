@@ -951,3 +951,8 @@
 
 - Compare the declared child output, its pinned version, the prior accepted parent stage and exact consumed observation hashes. A valid held effective TRUE from an explicit Latch is not a fresh EDGE. A previously observed bare EDGE does not advance a later stage merely because its original value is still present.
 - [Session 184](../../.ai-context/phases/phase-03/2026-12-18-184.md) checks committed parent history, with child raw/effective details reconstructed from exact inputs and pre-state rather than read from a separate durable child-result row. It does not resolve earlier occurrence first available after A.
+
+## TS-03-185 — An audited input need not be eligible for the current evaluation
+
+- Inspect both source and availability times and compare actual accepted references with the raw submitted event. Before availability the event may be audited while the evaluator reports UNKNOWN. At availability a LEVEL can pass while an EDGE can still require fresh baseline and a new crossing.
+- [Session 185](../../.ai-context/phases/phase-03/2026-12-18-185.md) fixes B occurrence strictly after A, and does not resolve the earlier-occurrence/late-availability policy or production transport.

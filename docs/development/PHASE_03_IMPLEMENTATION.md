@@ -389,3 +389,7 @@ After the first real selected-run stream ended, one authorized REST live-view fa
 ### Session 184 — P3.3/P3.5: pinned child EFFECTIVE TRUE versus a stale EDGE pulse
 
 Two condition-only parent Sequences consume the same timeline with different fixed child v1 contracts. The explicit held child latch advances only when eligible after A; the bare pulse waits for a fresh low/high crossing. Opposite v2 is published in the fixture but never substituted for v1. [Session 184](../../.ai-context/phases/phase-03/2026-12-18-184.md).
+
+### Session 185 — P3.3: ordinary Sequence separates submitted originals from available evidence
+
+Isolated PG17 compares the same post-A original just before its availability and exactly at it. Before eligibility it can be audited but does not count; at equality LEVEL accepts it, while EDGE requires the later fresh crossing. [Session 185](../../.ai-context/phases/phase-03/2026-12-18-185.md).
