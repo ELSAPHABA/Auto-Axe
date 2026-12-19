@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router";
 import {
   type GraphNode,
@@ -1264,11 +1264,13 @@ export function RunLiveMonitor({
   pinned,
   suppressLevelComparison = false,
   onCommitted,
+  onOrdinaryStop,
 }: {
   runId: string;
   pinned?: GraphRecord;
   suppressLevelComparison?: boolean;
   onCommitted?: (committed: boolean) => void;
+  onOrdinaryStop?: (view: RunLiveView) => void;
 }) {
   const path = "/dry-runs/" + encodeURIComponent(runId);
   const { data, status, asOf, viewAsOf } = useWorkflowStream(
@@ -1293,6 +1295,15 @@ export function RunLiveMonitor({
   useEffect(() => {
     if (v?.committed_enrolled) onCommitted?.(true);
   }, [v?.committed_enrolled, onCommitted]);
+  useLayoutEffect(() => {
+    if (
+      v?.stopped === true &&
+      v.committed_enrolled === false &&
+      pinned &&
+      validFixturePin(v, pinned)
+    )
+      onOrdinaryStop?.(v);
+  }, [v, pinned, onOrdinaryStop]);
   return (
     <div className="strategy-stack" aria-label="실시간 실행 상태">
       <h3>실시간 실행 상태</h3>

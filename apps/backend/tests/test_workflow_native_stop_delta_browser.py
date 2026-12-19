@@ -178,6 +178,20 @@ def assert_exact_delta(before, after, record, wire, first, stopped):
 def test_signed_ordinary_operator_stop_delta_masks_current_view_not_history(
     monkeypatch, tmp_path, sequence_owner
 ):
+    signed_stop_roundtrip(monkeypatch, tmp_path, sequence_owner)
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(
+    os.getenv("AUTOAXE_PHASE3_BROWSER") != "1", reason="explicit local browser opt-in"
+)
+def test_signed_ordinary_terminal_delta_disables_only_plain_evaluation_controls(
+    monkeypatch, tmp_path, sequence_owner
+):
+    signed_stop_roundtrip(monkeypatch, tmp_path, sequence_owner, terminal_controls=True)
+
+
+def signed_stop_roundtrip(monkeypatch, tmp_path, sequence_owner, *, terminal_controls=False):
     owner, app, mode = sequence_owner
     assert_disposable(app, mode)
 
@@ -281,6 +295,7 @@ def test_signed_ordinary_operator_stop_delta_masks_current_view_not_history(
                     "snapshot": snapshot,
                     "masked": masked,
                     "expiry": EXPIRY,
+                    "terminalControls": terminal_controls,
                 }
             ),
             capture_output=True,
@@ -314,3 +329,9 @@ def test_signed_ordinary_operator_stop_delta_masks_current_view_not_history(
     assert owner.get(PATH + "/evaluations").json() == history
     assert owner.get(PATH + "/detail").json() == {**detail, "state": stopped}
     assert ledger() == stop["after"]
+    if terminal_controls:
+        # Compare presentation only, after authentic Stop, stream, history and DB evidence.
+        assert native["terminalControls"] == {"evaluateDisabled": True, "enqueueDisabled": True}, (
+            "Exact saved ordinary run has an accepted terminal view, but its plain controls are "
+            "still enabled (native disabled flags)"
+        )

@@ -41,6 +41,7 @@ import {
   type GroupRecord,
   type GroupSnapshot,
   type RunState,
+  type RunLiveView,
   type RunSummary,
   type RunDetail,
   type MigratedDraft,
@@ -68,6 +69,10 @@ import {
   checkedOrdinaryHistoryPage,
   createOrdinaryHistoryReads,
 } from "./strategy-ordinary-history";
+import {
+  createOrdinaryStopFence,
+  ordinaryRunContext,
+} from "./strategy-ordinary-stop";
 import { SequenceInputOrder } from "./strategy-sequence-input-order";
 import { WorkflowChildPreview } from "./strategy-child-preview";
 import {
@@ -1184,6 +1189,35 @@ export function WorkflowsPage() {
   const busy = working || retirementPending;
   const receiptId = receipt?.event_id;
   const currentRunId = run?.run_id;
+  const ordinaryEditor = editorLoad.current;
+  const ordinaryContext = useMemo(
+    () => ordinaryRunContext(ordinaryEditor, currentRunId, saved, canvasRun),
+    [ordinaryEditor, currentRunId, saved, canvasRun],
+  );
+  const [ordinaryStop] = useState(createOrdinaryStopFence);
+  const [, showOrdinaryStop] = useReducer(
+    (revision: number) => revision + 1,
+    0,
+  );
+  const onOrdinaryStop = useCallback(
+    (view: RunLiveView) => {
+      if (
+        ordinaryStop.observe(
+          ordinaryContext,
+          view,
+          editorLoad.current,
+          activeRunId.current,
+        )
+      )
+        showOrdinaryStop();
+    },
+    [ordinaryContext, ordinaryStop],
+  );
+  const plainEvaluationBlocked = ordinaryStop.blocks(
+    ordinaryContext,
+    ordinaryEditor,
+    currentRunId ?? null,
+  );
   const displayedOpenRun =
     openedRun &&
     currentRunId === openedRun.run_id &&
@@ -1290,8 +1324,18 @@ export function WorkflowsPage() {
     setDraft(next);
   }
   function setRun(next: RunState | null) {
-    activeRunId.current = next?.run_id ?? null;
+    const nextId = next?.run_id ?? null;
+    if (nextId !== activeRunId.current) ordinaryStop.reset();
+    activeRunId.current = nextId;
     setRunState(next);
+  }
+  function plainEvaluationDispatchBlocked(generation?: string) {
+    return ordinaryStop.blocks(
+      ordinaryContext,
+      editorLoad.current,
+      activeRunId.current,
+      generation,
+    );
   }
   function setRunId(value: string) {
     // Pair the exact field value with a new identity, even across A → B → A.
@@ -1672,7 +1716,14 @@ export function WorkflowsPage() {
     generation?: string,
     status: "completed" | "failed" = "completed",
   ) {
-    if (!run || run.stopped || committedEnrolled || runReadOnly) return;
+    if (
+      !run ||
+      run.stopped ||
+      committedEnrolled ||
+      runReadOnly ||
+      plainEvaluationDispatchBlocked(generation)
+    )
+      return;
     const targetRunId = run.run_id;
     // Only load changes the saved pin. Local edits do not supersede this run.
     const editorAtRequest = editorLoad.current;
@@ -1717,7 +1768,14 @@ export function WorkflowsPage() {
     generation?: string,
     status: "completed" | "failed" = "completed",
   ) {
-    if (!run || run.stopped || committedEnrolled || runReadOnly) return;
+    if (
+      !run ||
+      run.stopped ||
+      committedEnrolled ||
+      runReadOnly ||
+      plainEvaluationDispatchBlocked(generation)
+    )
+      return;
     const targetRunId = run.run_id;
     // Both queue routes return a receipt for the requesting editor and run.
     const editorAtRequest = editorLoad.current;
@@ -2853,6 +2911,7 @@ export function WorkflowsPage() {
               runReadOnly || run.stopped !== false || committedEnrolled
             }
             onCommitted={setCommittedEnrolled}
+            onOrdinaryStop={onOrdinaryStop}
           />
         )}
         {run && !committedEnrolled && (
@@ -2944,7 +3003,12 @@ export function WorkflowsPage() {
               </button>
               <button
                 disabled={
-                  !run || run.stopped || runReadOnly || !evaluation || busy
+                  !run ||
+                  run.stopped ||
+                  runReadOnly ||
+                  !evaluation ||
+                  busy ||
+                  plainEvaluationBlocked
                 }
                 onClick={() => void act(() => evaluateEvent())}
               >
@@ -2957,6 +3021,7 @@ export function WorkflowsPage() {
                   runReadOnly ||
                   !evaluation ||
                   busy ||
+                  plainEvaluationBlocked ||
                   clock?.status === "active" ||
                   receiptPending
                 }

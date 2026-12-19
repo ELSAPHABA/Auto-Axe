@@ -4,9 +4,17 @@ import { readFileSync } from "node:fs";
 import console from "node:console";
 import { chromium, expect } from "@playwright/test";
 
-const { origin, spki, a, b, detail, snapshot, masked, expiry } = JSON.parse(
-  readFileSync(0, "utf8"),
-);
+const {
+  origin,
+  spki,
+  a,
+  b,
+  detail,
+  snapshot,
+  masked,
+  expiry,
+  terminalControls,
+} = JSON.parse(readFileSync(0, "utf8"));
 if (!/^https:\/\/127\.0\.0\.1:\d+$/.test(origin))
   throw Error("fixture origin required");
 expect(snapshot.run_id).toBe("s282-native-stop-delta");
@@ -141,6 +149,35 @@ try {
     await expect(nodeCard(node).locator("strong")).toHaveText("TRUE / TRUE");
   await expect(latch).toContainText("latched · hit 1/1");
   await expect(expiryText).toBeVisible();
+  const evaluateButton = page.getByRole("button", {
+    name: "평가",
+    exact: true,
+  });
+  const enqueueButton = page.getByRole("button", {
+    name: "합성 평가 대기열 등록",
+    exact: true,
+  });
+  const form = page.getByRole("textbox", {
+    name: "합성 평가 입력 JSON",
+    exact: true,
+  });
+  let unsent;
+  if (terminalControls) {
+    // This is a local input example, not a submitted evaluation or queue request.
+    await expect(form).toHaveValue("");
+    await page
+      .getByRole("button", { name: "합성 이벤트 예제", exact: true })
+      .click();
+    unsent = await form.inputValue();
+    const local = JSON.parse(unsent);
+    expect(Date.parse(local.evaluation_at)).toBe(
+      Date.parse(snapshot.evaluation_at) + 1000,
+    );
+    expect(local.refresh).toBeNull();
+    expect(local.observations).toHaveLength(1);
+    await expect(evaluateButton).toBeEnabled();
+    await expect(enqueueButton).toBeEnabled();
+  }
   expect(frames.every((frame) => frame.body.sequence === 0)).toBe(true);
   expect(ended).toEqual([]);
   expect(writes).toEqual([]);
@@ -238,6 +275,19 @@ try {
     JSON.parse(await disclosure.locator("..").locator("pre").innerText()),
   ).toEqual(history.data);
   await stoppedUi();
+  let terminalFlags = null;
+  if (terminalControls) {
+    await expect(form).toHaveValue(unsent);
+    await expect(form).toBeEditable();
+    await expect(
+      page.getByRole("button", { name: "이력 조회", exact: true }),
+    ).toBeEnabled();
+    // Sample both controls without clicking, dispatching or sending either action.
+    terminalFlags = {
+      evaluateDisabled: await evaluateButton.isDisabled(),
+      enqueueDisabled: await enqueueButton.isDisabled(),
+    };
+  }
 
   const dataFrames = frames
     .filter((f) => f.eventName !== "heartbeat")
@@ -263,6 +313,7 @@ try {
       streamId: streamHeader["x-request-id"],
       dataFrames,
       heartbeat: [heartbeat.eventName, heartbeat.data],
+      terminalControls: terminalFlags,
     }),
   );
 } finally {
