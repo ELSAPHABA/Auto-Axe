@@ -64,6 +64,7 @@ import {
   sameDefinition,
 } from "./strategy-paths";
 import { NodeSettings } from "./strategy-node-settings";
+import { SequenceInputOrder } from "./strategy-sequence-input-order";
 import { WorkflowChildPreview } from "./strategy-child-preview";
 import {
   appliedWorkflowReference,
@@ -2583,6 +2584,12 @@ export function WorkflowsPage() {
                     setError(message(e));
                   }
                 }}
+              />
+            )}
+            {selectedNode?.node_type === "sequence" && (
+              <SequenceInputOrder
+                definition={draft}
+                nodeId={selectedNode.node_id}
               />
             )}
             {selectedNode?.node_type === "workflow_condition" && (
