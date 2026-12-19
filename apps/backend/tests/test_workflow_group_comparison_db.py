@@ -17,30 +17,49 @@ from autoaxe.domain.workflow_core import Evaluation, Graph, GroupFrame, RunState
 
 @pytest.mark.integration
 def test_ordinary_group_comparison_rejects_only_cross_group_skew(sequence_owner):
+    _assert_ordinary_group_comparison_boundary(sequence_owner, label="s215", skew_caps=(5, 5))
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    "skew_caps",
+    [pytest.param((2, 7), id="left-stricter"), pytest.param((7, 2), id="right-stricter")],
+)
+def test_ordinary_group_comparison_uses_stricter_pinned_skew(sequence_owner, skew_caps):
+    _assert_ordinary_group_comparison_boundary(sequence_owner, label="s237", skew_caps=skew_caps)
+
+
+def _assert_ordinary_group_comparison_boundary(sequence_owner, *, label, skew_caps):
     client, app, dry = sequence_owner
     now = datetime(2026, 11, 27, 15, tzinfo=UTC)
     reference = now - timedelta(minutes=1)
-    policy = GroupPolicy(
-        as_of=now,
-        reference_at=reference,
-        session_id="2026-11-27",
-        max_age_seconds=20,
-        max_skew_seconds=5,
-        min_count=2,
-    )
+    policies = {
+        key: GroupPolicy(
+            as_of=now,
+            reference_at=reference,
+            session_id="2026-11-27",
+            max_age_seconds=20,
+            max_skew_seconds=cap,
+            min_count=2,
+        )
+        for key, cap in zip(("left", "right"), skew_caps, strict=True)
+    }
     groups = {
         key: StockGroup.model_validate(
             {
-                "group_id": f"s215-{key}",
+                "group_id": f"{label}-{key}",
                 "version": 1,
                 "name": f"Skew fixture {key}",
                 "members": [
-                    {"instrument_id": f"XNYS:S215-{key}-{i}:equity", "exchange": "XNYS"}
+                    {
+                        "instrument_id": f"XNYS:{label.upper()}-{key}-{i}:equity",
+                        "exchange": "XNYS",
+                    }
                     for i in (2, 1)
                 ],
             }
         )
-        for key in ("left", "right")
+        for key in policies
     }
     group_records, pins = {}, {}
     for key, group in groups.items():
@@ -56,12 +75,13 @@ def test_ordinary_group_comparison_rejects_only_cross_group_skew(sequence_owner)
             "group_id": group.group_id,
             "group_version": 1,
             "group_checksum": record["checksum"],
-            "policy_checksum": policy.checksum(),
+            "policy_checksum": policies[key].checksum(),
         }
+    assert len({pin["policy_checksum"] for pin in pins.values()}) == len(set(skew_caps))
 
     graph = Graph.model_validate(
         {
-            "workflow_id": "s215-compare",
+            "workflow_id": f"{label}-compare",
             "workflow_version": 1,
             "name": "Comparable only within the merged skew limit",
             "reset_policy": {"calendar_version": XNYS_VERSION},
@@ -102,8 +122,9 @@ def test_ordinary_group_comparison_rejects_only_cross_group_skew(sequence_owner)
 
     imports, runs, evaluations, observations, reads = [], [], [], [], []
     sections = {"baseline", "baseline_id", "baseline_at", "baseline_available_at"}
-    for lane, skew in (("equal", 5000), ("over", 5001)):
-        run_id = f"s215-{lane}"
+    limit_ms = min(skew_caps) * 1000
+    for lane, skew in (("equal", limit_ms), ("over", limit_ms + 1)):
+        run_id = f"{label}-{lane}"
         path = ROOT + "/dry-runs/" + run_id
         response = client.post(
             ROOT + "/dry-runs",
@@ -129,15 +150,17 @@ def test_ordinary_group_comparison_rejects_only_cross_group_skew(sequence_owner)
         assert all(timedelta(0) < now - t < timedelta(seconds=20) for t in stamps.values())
         frames, refs, watermarks = [], {}, {}
         for key, group in groups.items():
+            policy = policies[key]
+            available_at = now - timedelta(milliseconds=500 if key == "left" else limit_ms + 500)
             samples = tuple(
                 PriceSample(
                     instrument_id=member.instrument_id,
-                    observation_id=f"s215-{key}-current-{i}",
-                    baseline_id=f"s215-{key}-baseline-{i}",
+                    observation_id=f"{label}-{key}-current-{i}",
+                    baseline_id=f"{label}-{key}-baseline-{i}",
                     price="101" if key == "left" else "100",
                     baseline="100",
                     source_event_at=stamps[key],
-                    available_at=now - timedelta(milliseconds=500 if key == "left" else 5500),
+                    available_at=available_at,
                     baseline_at=reference,
                     baseline_available_at=reference + timedelta(milliseconds=200),
                     session_id=policy.session_id,
@@ -147,6 +170,7 @@ def test_ordinary_group_comparison_rejects_only_cross_group_skew(sequence_owner)
                 for i, member in enumerate(group.members, 1)
             )
             assert {sample.source_event_at for sample in samples} == {stamps[key]}
+            assert reference < stamps[key] <= available_at <= now
             frame = GroupFrame(group_id=group.group_id, version=1, policy=policy, samples=samples)
             frames.append(frame)
             body = frame.model_dump(mode="json")
@@ -179,6 +203,9 @@ def test_ordinary_group_comparison_rejects_only_cross_group_skew(sequence_owner)
             view = preview.json()
             assert (view["quality"], view["reason"], view["excluded"]) == ("fixture", None, {})
             assert (view["valid_count"], view["total_count"], view["coverage"]) == (2, 2, "100")
+            assert view["weight_coverage"] == "100"
+            assert view["policy"] == body["policy"]
+            assert view["policy_checksum"] == pins[key]["policy_checksum"]
             assert (
                 view["group_checksum"] == group.checksum() and view["input_refs"] == refs_by_member
             )
@@ -187,7 +214,7 @@ def test_ordinary_group_comparison_rejects_only_cross_group_skew(sequence_owner)
             }
             assert view["metrics"]["GROUP_AVG_RETURN"] == ("1" if key == "left" else "0")
 
-        event = Evaluation(event_id="s215-cut", evaluation_at=now, groups=frames)
+        event = Evaluation(event_id=f"{label}-cut", evaluation_at=now, groups=frames)
         raw = event.model_dump(mode="json")
         response = client.post(path + "/evaluate", json=raw)
         assert response.status_code == 200, response.json()
@@ -304,7 +331,7 @@ def test_ordinary_group_comparison_rejects_only_cross_group_skew(sequence_owner)
     for run_id, _, _, _, raw, result in evaluations:
         retry = client.post(ROOT + "/dry-runs/" + run_id + "/evaluate", json=raw)
         assert (retry.status_code, retry.json()) == (200, result)
-    conflict = client.post(ROOT + "/dry-runs/s215-over/evaluate", json=equal)
+    conflict = client.post(ROOT + f"/dry-runs/{label}-over/evaluate", json=equal)
     assert conflict.status_code == 409
     assert conflict.json()["error"]["message"] == "event idempotency payload mismatch"
     for path, detail, page in reads:
