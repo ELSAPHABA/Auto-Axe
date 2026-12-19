@@ -57,6 +57,7 @@ def observe_retirement(app, app_dsn, dry_dsn, target_path, draft_path, observed,
     tracked = {
         ("GET", target_path + "/references"): "advisory",
         ("PUT", draft_path): "draft",
+        ("GET", draft_path): "readback",
         ("DELETE", target_path): "retirement",
     }
 
@@ -83,11 +84,25 @@ def observe_retirement(app, app_dsn, dry_dsn, target_path, draft_path, observed,
     return wrapped
 
 
-@pytest.mark.integration
-@pytest.mark.skipif(
-    os.getenv("AUTOAXE_PHASE3_BROWSER") != "1", reason="explicit local browser opt-in"
-)
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.skipif(
+        os.getenv("AUTOAXE_PHASE3_BROWSER") != "1", reason="explicit local browser opt-in"
+    ),
+]
+
+
 def test_signed_retirement_refusal_preserves_dirty_workflow(monkeypatch, tmp_path, sequence_owner):
+    check_retirement_refusal(monkeypatch, tmp_path, sequence_owner, pin_during_confirm=False)
+
+
+def test_signed_open_confirmation_preserves_new_draft_reference(
+    monkeypatch, tmp_path, sequence_owner
+):
+    check_retirement_refusal(monkeypatch, tmp_path, sequence_owner, pin_during_confirm=True)
+
+
+def check_retirement_refusal(monkeypatch, tmp_path, sequence_owner, *, pin_during_confirm):
     seed, app_dsn, dry_dsn = sequence_owner
     target, draft = fixtures()
     target_path = ROOT + "/workflows/" + target.workflow_id
@@ -125,6 +140,7 @@ def test_signed_retirement_refusal_preserves_dirty_workflow(monkeypatch, tmp_pat
                 "registrar": [sid, csrf],
                 "saved": saved,
                 "draftId": DRAFT_ID,
+                "pinDuringConfirm": pin_during_confirm,
                 "draft": draft_wire,
             }
         )
@@ -149,6 +165,11 @@ def test_signed_retirement_refusal_preserves_dirty_workflow(monkeypatch, tmp_pat
             )
     assert finished.returncode == 0, (finished.stderr[-4200:], [row[:4] for row in observed])
     result = json.loads(finished.stdout)
+    assert result["steps"] == (
+        ["confirm", "registered", "readback", "accept"]
+        if pin_during_confirm
+        else ["registered", "readback", "confirm", "accept"]
+    )
     record = DraftRecord.model_validate(result["registered"])
     assert (record.draft_id, record.status, record.revision, record.base_version) == (
         DRAFT_ID,
@@ -249,6 +270,8 @@ def test_signed_retirement_refusal_preserves_dirty_workflow(monkeypatch, tmp_pat
         ("advisory", "response", 200, "", before),
         ("draft", "entry", None, "", before),
         ("draft", "response", 200, "", after),
+        ("readback", "entry", None, "", after),
+        ("readback", "response", 200, "", after),
         ("retirement", "entry", None, "expected_version=1", after),
         ("retirement", "response", 409, "expected_version=1", after),
         ("advisory", "entry", None, "", after),

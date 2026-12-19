@@ -4,9 +4,16 @@ import { readFileSync } from "node:fs";
 import console from "node:console";
 import { chromium, expect } from "@playwright/test";
 
-const { origin, spki, editor, registrar, saved, draftId, draft } = JSON.parse(
-  readFileSync(0, "utf8"),
-);
+const {
+  origin,
+  spki,
+  editor,
+  registrar,
+  saved,
+  draftId,
+  draft,
+  pinDuringConfirm,
+} = JSON.parse(readFileSync(0, "utf8"));
 if (!/^https:\/\/127\.0\.0\.1:\d+$/.test(origin))
   throw Error("fixture origin required");
 expect(editor[0]).not.toBe(registrar[0]);
@@ -155,52 +162,76 @@ try {
     data: [],
     next_cursor: null,
   });
-  const registered = await sameOriginRequest(
-    other,
-    draftUrl,
-    {
-      expected_revision: 0,
+  const steps = [];
+  let registered;
+  async function registerDraft() {
+    registered = await sameOriginRequest(
+      other,
+      draftUrl,
+      { expected_revision: 0, base_version: 0, definition: draft },
+      registrar[1],
+    );
+    expect(registered).toMatchObject({
+      draft_id: draftId,
+      revision: 1,
+      status: "draft",
       base_version: 0,
       definition: draft,
-    },
-    registrar[1],
-  );
-  console.error("stage: draft PUT response");
-  expect(registered).toMatchObject({
-    draft_id: draftId,
-    revision: 1,
-    status: "draft",
-    base_version: 0,
-    definition: draft,
-    execution_allowed: false,
-  });
-  console.error("stage: draft GET request");
-  expect(await sameOriginRequest(other, draftUrl)).toEqual(registered);
-  expect(timeline).toEqual([
-    ["editor", "GET", refs],
-    ["registrar", "PUT", draftUrl],
-    ["registrar", "GET", draftUrl],
-  ]);
-  await expect(retire).toBeEnabled();
+      execution_allowed: false,
+    });
+    steps.push("registered");
+    expect(await sameOriginRequest(other, draftUrl)).toEqual(registered);
+    steps.push("readback");
+    expect(timeline).toEqual([
+      ["editor", "GET", refs],
+      ["registrar", "PUT", draftUrl],
+      ["registrar", "GET", draftUrl],
+    ]);
+    expect(writes).toEqual([["registrar", "PUT", draftUrl]]);
+  }
 
-  const dialogs = [];
-  page.on("dialog", async (dialog) => {
-    dialogs.push([dialog.type(), dialog.message()]);
-    await dialog.accept();
+  if (!pinDuringConfirm) {
+    await registerDraft();
+    await expect(retire).toBeEnabled();
+  }
+  let dialogCount = 0;
+  page.on("dialog", (dialog) => {
+    if (++dialogCount > 1) return dialog.dismiss();
   });
-  const denialReply = response(page, "DELETE", retireUrl);
-  const lockedReply = response(page, "GET", refs);
-  console.error("stage: retire click");
-  await retire.click();
-  console.error("stage: retire click returned");
+  const confirmation = page.waitForEvent("dialog").then(async (dialog) => {
+    let accepted = false;
+    try {
+      expect(dialog.type()).toBe("confirm");
+      expect(dialog.message()).toBe(
+        "Workflow를 보관 처리하시겠습니까? 보관에 성공하면 현재 미저장 편집이 닫힙니다.",
+      );
+      steps.push("confirm");
+      if (pinDuringConfirm) {
+        expect(timeline).toEqual([["editor", "GET", refs]]);
+        expect(writes).toEqual([]);
+        // A is blocked in its real confirmation dialog; only use independent B here.
+        await registerDraft();
+      }
+      steps.push("accept");
+      await dialog.accept();
+      accepted = true;
+    } finally {
+      if (!accepted) await dialog.dismiss();
+    }
+  });
+  const [denial, locked] = await Promise.all([
+    response(page, "DELETE", retireUrl),
+    response(page, "GET", refs),
+    confirmation,
+    retire.click(),
+  ]);
   // The product does not read the 409 body. The harness checks the same response's
   // exact pass-through bytes independently, linked by Chromium's request ID.
-  const denial = await denialReply;
   checkResponse(denial, 409);
   const denialRequestId = denial.headers()["x-request-id"];
   expect(denialRequestId).toMatch(/^[0-9a-f]{32}$/);
   console.error("stage: retire 409 headers");
-  const blocked = await readResponse(await lockedReply, 200);
+  const blocked = await readResponse(locked, 200);
   console.error("stage: locked 200 body");
   await expect(referencePanel.getByRole("alert")).toHaveText(
     "보관하지 못했습니다. 다시 조회한 버전과 참조 상태를 확인하세요.",
@@ -213,13 +244,6 @@ try {
       { exact: true },
     ),
   ).toBeVisible();
-  expect(dialogs).toEqual([
-    [
-      "confirm",
-      "Workflow를 보관 처리하시겠습니까? 보관에 성공하면 현재 미저장 편집이 닫힙니다.",
-    ],
-  ]);
-
   await expect(name).toHaveValue(dirty.name);
   expect(await exportGraph()).toEqual(dirty);
   await undo.click();
@@ -240,9 +264,17 @@ try {
     ["registrar", "PUT", draftUrl],
     ["editor", "DELETE", retireUrl],
   ]);
+  expect(dialogCount).toBe(1);
   console.error("stage: proof complete");
   console.log(
-    JSON.stringify({ clear, blocked, denialRequestId, registered, retained }),
+    JSON.stringify({
+      clear,
+      blocked,
+      denialRequestId,
+      registered,
+      retained,
+      steps,
+    }),
   );
 } finally {
   console.error("stage: browser teardown");
