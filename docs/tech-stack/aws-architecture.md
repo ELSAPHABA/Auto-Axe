@@ -1,12 +1,13 @@
 # Auto-Axe AWS 배포 아키텍처 설계안
 
-상태: 검토용 설계안. 기준: Auto-Axe main d8490248e81931aaec795437115814b6718a7cba, 2026-12-20 KST. 이 문서는 AWS 리소스 생성, 운영·외부 수집 승인, Phase 4 착수 또는 LIVE 승인이 아니다. 현재 기준선인 Linux/홈서버/VM + Docker Compose를 대체하지 않는다. AWS 리전·계정·도메인·예산은 승인 전 미확정이다.
+상태: 검토용 설계안. 기준: Auto-Axe main d8490248e81931aaec795437115814b6718a7cba, 2026-12-20 KST. 이 문서는 AWS 리소스 생성, 운영·외부 수집 승인, Phase 4 착수 또는 LIVE 승인이 아니다. 현재 기준선인 Linux/홈서버/VM + Docker Compose를 대체하지 않는다. AWS 리전·계정·도메인·예산은 승인 전 미확정이다. 2026-12-20 사용자 결정: 웹/API는 Fargate 후보를 유지하고, Chromium은 전용 EC2의 Docker Compose로 분리하는 설계를 채택한다. 설계 결정이며 생성·기동 승인이 아니다.
 
 근거: [일반 아키텍처](architecture.md), [인프라 운영 설계](infrastructure.md), [공통 기술 계약](contracts.md), [보안](security.md), [Phase 계획](../development/PHASE_PLAN.md), [Phase 3 종료 기준](../development/PHASE_03_EXIT_CHECKLIST.md), [현재 운영 Compose 정의](../../infra/compose/phase2-operational.yaml). 기존 API/BFF 모듈러 모놀리스, PostgreSQL 원장과 논리 DB/역할, 애플리케이션의 사용자 승인, 스크래퍼/주문 실행기의 격리는 그대로 적용한다.
 
 ## 1. 선택안
 
 - 초기 AWS 후보: 1개 리전, 2개 AZ에 사설 VPC. 컨테이너는 ECR에 이미지 digest로 고정하고, 요구사항을 충족하는 역할만 ECS/Fargate에 배치한다. 인터넷에 공개되는 웹/API/DB는 없다. 소유자는 승인된 VPN/사설망에서만 접속하고, 앱의 OIDC·소유자 확인·CSRF도 그대로 적용한다.
+- Chromium은 전용 private Linux EC2에서 Docker Engine/Compose로만 실행하는 계획이다. ECS EC2 태스크나 Fargate로 옮기지 않는다. 인스턴스와 스크래퍼 모두 기본 미프로비저닝·미기동이다.
 - 상태가 있는 저장소는 private RDS for PostgreSQL 17을 기본 후보로 한다. 검증 환경은 Single-AZ로 시작할 수 있으나 HA로 표시하지 않는다. 운영 후보 Multi-AZ의 비용·장애 전환·복구 증거는 별도 결정한다. ECS 태스크 로컬 스토리지는 원장·백업이 아니다.
 - Terraform은 환경별 네트워크·데이터·신뢰 기반을, CDK v2/CloudFormation은 그 위의 런타임을 관리한다. 동일한 AWS 객체를 두 도구에서 소유하지 않는다.
 - Phase 3 AWS 검증은 fixture/BACKTEST 및 승인 범위의 합성 DRY_RUN만 허용한다. 외부 MCP와 브로커 읽기, 모의 브로커 및 LIVE 주문 경로는 기본 없음. Phase 2 Direct 기본, Pool NO-GO 및 Phase 3 지정 원본 정책을 유지한다. 장애 시 호환 원본 선택은 별도 계획이며, 이 설계로 구현·활성화되지 않는다.
@@ -28,7 +29,13 @@ flowchart LR
         AWS["Private endpoints / ECR·S3·Logs·Secrets"]
         Edge -. 기동 .-> AWS
         Worker -. 기동 .-> AWS
-        Capture["스크래퍼·외부 수집·브로커: 기본 미기동"]
+        subgraph Optional["별도 승인 전 미생성·미기동"]
+            Browser["전용 private EC2 / Compose Chromium worker만"]
+            Broker["Private typed scrape broker"]
+            Gate["승인된 목적지만 허용하는 egress"]
+            Browser -. "mTLS 작업 pull / 결과" .-> Broker
+            Browser -. "승인된 소스 요청" .-> Gate
+        end
     end
 ```
 
@@ -50,10 +57,16 @@ flowchart LR
 | Keycloak | 별도 private ECS Service 후보 | 별도 DB/role, 고정 issuer, HTTPS/OIDC, 관리 인터페이스 비공개. 단일 태스크 HA 주장은 하지 않으며 복제·세션 동작 별도 검증. |
 | Scheduler, Workflow, Relay, Worker | 같은 backend 이미지의 역할별 실행 명령/태스크 | 역할별 최소 DB 권한만 부여. 역할마다 기존 durable job, lease/fencing, 재시도/중복 제거 유지. desiredCount=1은 배포·복구 시 단일 실행 보장이 아니다. 수평 확장은 기존 순서/동시성 검증 이후. |
 | Migration/관리 검증 | 사설 서브넷의 one-shot task | 장기 서비스와 권한 분리. 환경·digest 확인, DB lock/단일 writer, 앱 배포 전 완료 여부 확인. 일반 태스크에 migration 자격을 배포하지 않는다. |
-| 수집·스크래퍼 | 합성 입구만 후보, 실수집 및 Chromium 미기동 | 기존 Compose의 non-root, 읽기 전용 root, custom seccomp, no-new-privileges, tmpfs와 네트워크 경계를 줄이지 않는다. Fargate는 동일 Docker 보안 옵션·tmpfs·sharedMemorySize를 제공하지 않아 현재 브라우저 태스크를 그대로 옮기지 않는다. 별도 승인 및 실증이 있을 때 전용 ECS EC2/격리 호스트를 비교한다. 일반 서비스 또는 자격증명 보유 태스크와 같은 호스트에 배치하지 않는다. |
+| 수집·스크래퍼 | 합성 입구만 후보. Chromium은 전용 private EC2의 **Docker Compose 직접 실행**으로 분리 | worker만 배치하며 기존 비루트·읽기 전용 root·제한된 tmpfs·capability drop·no-new-privileges·정확한 custom seccomp와 PID/메모리 제한을 보존한다. 사설 typed broker와 허가된 egress 외 연결 금지. 별도 승인·격리 검증 전에는 인스턴스와 worker 모두 미생성·미기동. |
 | MCP·NHPLUG·Executor | 기본 미배포 | 필요할 때 별도 SG/role/승인. 합성 내부 주문 의도는 실제 거래가 아니다. LIVE 태스크 정의·IAM·브로커 비밀·주문 네트워크를 이번 범위에 두지 않는다. |
 
 [Fargate 태스크 파라미터 차이](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/fargate-tasks-services.html)는 Chromium에만 해당하지 않는다. 기존 Compose의 공통 backend에도 tmpfs, no-new-privileges, pids 제한 등 운영 통제가 있다. 역할별 호환 표와 테스트에서 필수 통제의 동등성(비루트, 읽기 전용 root, 임시 쓰기 영역/보존, 권한 상승 차단, PID/자원, 비밀 및 egress)을 입증하지 못하면 해당 역할은 Fargate에 배치하지 않는다. 암호화된 ephemeral volume을 메모리 tmpfs와 동등하다고 가정하지 않는다. 운영 통제 완화 대신 승인된 기존 Compose 또는 별도 격리 호스트를 유지한다.
+
+### 3.1 Chromium 전용 EC2 경계
+
+- Linux EC2에 고정된 이미지 digest와 보안 프로필을 사용해 worker 전용 Compose 정의를 구동한다. [기존 scrape-broker Compose](../../infra/compose/scrape-broker.yaml) 전체를 그대로 실행하는 뜻이 아니다. DB 권한을 가진 broker나 일반 앱·주문 서비스를 호스트에 함께 두지 않는다. [ECS on EC2](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task_definition_parameters_ec2.html)는 tmpfs와 no-new-privileges를 지원하지만, 공식 task 옵션에 custom seccomp 지정은 없다. 그래서 EC2를 ECS 클러스터에 등록하지 않고 기존 Docker 보안 규칙을 직접 재현한다. [기존 격리 명세](../../infra/compose/security/README.md)를 보존한다.
+- public IP·외부 ingress·공개 SSH·worker 포트 게시·Docker socket/host network 모두 없음. worker가 private broker에 mTLS로 연결해 허용된 작업을 가져오고 검증 가능한 결과를 보낸다. broker는 edge ALB에 노출하지 않는다. worker에 DB/계좌 자격·EC2 인스턴스 역할 접근을 주지 않는다. 호스트 관리 및 ECR·패치 경로는 컨테이너 경로와 분리하고, IPv4/IPv6 metadata·관리망·다른 태스크·직접 인터넷에 도달하지 못함을 실증한다. [EC2 메타데이터 옵션](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/configuring-instance-metadata-options.html)만으로 컨테이너 차단을 입증했다고 보지 않는다.
+- 합성 fixture에서 보호 설정·mTLS·목적지 거부를 확인하고, worker 재기동·EC2 재부팅/교체 뒤에도 동일한지 재검증한다. 실패한 worker의 lease/fence 및 늦은 결과 거부, 검증된 이전 digest로의 롤백을 확인한다. 평상시에는 실제 자료 수집을 켜지 않으며, 기존 별도 one-shot 브라우저 작업은 이번 배치에 포함하지 않는다. 단일 전용 호스트는 HA가 아니다.
 
 ## 4. 데이터, 장기 연결 및 복구
 
@@ -68,8 +81,8 @@ flowchart LR
 | 소유자 | 관리 영역 | 변경 계약 |
 |---|---|---|
 | Terraform bootstrap | IaC state용 독립 S3/KMS/최소 IAM | public block, 버전·암호화, 환경별 state key 및 권한, 지원되는 Terraform 버전에서 S3 lockfile. 실행용 app data와 분리, state/plan을 비밀 자료로 관리. |
-| Terraform foundation | VPC/AZ/subnets/routes, VPN·private DNS·인증서 기반, SG와 모든 SG rule, endpoints, PG17 RDS/backup, KMS, Secrets Manager 이름·정책, S3, ECR registry, CI OIDC 신뢰, 배포 permission boundary | DB 교체·삭제 방지. 비밀 본문은 IaC 변수/출력/로그에 쓰지 않는다. 키 정책과 런타임 역할이 변경될 때 상호 승인. |
-| AWS CDK v2 / CloudFormation | ECS cluster, services/tasks, ALB/listeners/target groups, CloudWatch log groups·alarms, task execution/task IAM roles, 서비스 스케일, migration 정의 | Terraform이 제공한 SG·서브넷·인증서·키·저장소·secret ARN을 참조만 한다. SG import를 immutable로 하고 CDK 자동 ingress나 grant가 Terraform의 정책을 덮지 않도록 synth diff 검사. 개발·스테이징 분리. 초기에는 CDK가 task revision/image digest의 유일한 배포 기록을 관리. |
+| Terraform foundation | VPC/AZ/subnets/routes, VPN·private DNS·인증서 기반, SG와 모든 SG rule, endpoints, PG17 RDS/backup, KMS, Secrets Manager 이름·정책, S3, ECR registry, CI OIDC 신뢰, 배포 permission boundary | DB 교체·삭제 방지. 비밀 본문은 IaC 변수/출력/로그에 쓰지 않는다. 키 정책과 런타임 역할이 변경될 때 상호 승인. 승인 시 전용 EC2·격리 SG·호스트 전용 역할을 기본 OFF의 별도 모듈에서 관리한다. 부팅 스크립트·state에 비밀 값을 쓰지 않는다. |
+| AWS CDK v2 / CloudFormation | ECS cluster, services/tasks, ALB/listeners/target groups, CloudWatch log groups·alarms, task execution/task IAM roles, 서비스 스케일, migration 정의 | Terraform이 제공한 SG·서브넷·인증서·키·저장소·secret ARN을 참조만 한다. SG import를 immutable로 하고 CDK 자동 ingress나 grant가 Terraform의 정책을 덮지 않도록 synth diff 검사. 개발·스테이징 분리. CDK는 Fargate 런타임만 관리하며 Chromium EC2를 ECS에 등록하지 않는다. EC2의 worker 전용 Compose 이미지/프로필 릴리스와 롤백 기록은 ECS task revision과 분리한다. |
 | 운영자 | 배포 승인, Secret 값 주입 및 회전, 백업 복원 승인, 비용·네트워크·브로커 승인 | CDKToolkit 스택은 계정·리전별 별도 bootstrap이고 앱 ECR/state bucket과 동일 객체가 아니다. 범용 관리자 실행 정책을 기본으로 부여하지 않는다. |
 
 인터페이스: Terraform이 /auto-axe/<env>/foundation/v1 아래에 비밀 값 없는 버전 계약(account/region/env/version, VPC/AZ↔subnet, SG, DB endpoint/port/CA 식별자, ECR/KMS/S3/인증서/secret ARN)을 게시한다. CDK는 raw Terraform state에 접근하지 않는다. 계정·리전·환경·버전·필드 타입 불일치 시 중단한다. 승인된 배포 과정에서만 데이터를 읽고 synth에 정규화된 입력을 주며, 외부 PR은 합성 계약을 사용한다. 식별자 스키마 변경은 양쪽을 같은 계약 테스트로 검증한다.
@@ -85,7 +98,7 @@ flowchart LR
 
 | 단계 | 필요한 증거 | 실패 시 |
 |---|---|---|
-| A. 설계·비용 승인 | 리전(서울 후보 포함)별 PG17/확장·Fargate/엔드포인트 가용성, VPN 경로·도메인·인증, 상시 태스크 및 비용 견적. Fargate vCPU·메모리/시간, RDS와 스토리지/백업, ALB, 엔드포인트×AZ, VPN/NAT/전송, Logs/ECR/S3까지 분리 산출. | 미확정이면 apply 금지. [AWS Pricing Calculator](https://calculator.aws/)는 추정 도구이고 예산 경보는 하드 상한이 아니다. |
+| A. 설계·비용 승인 | 리전(서울 후보 포함)별 PG17/확장·Fargate/엔드포인트 가용성, VPN 경로·도메인·인증, 상시 태스크 및 비용 견적. Fargate vCPU·메모리/시간, RDS와 스토리지/백업, ALB, 엔드포인트×AZ, VPN/NAT/전송, Logs/ECR/S3, 옵션 EC2/EBS·호스트 패치 비용까지 분리 산출. | 미확정이면 apply 금지. [AWS Pricing Calculator](https://calculator.aws/)는 추정 도구이고 예산 경보는 하드 상한이 아니다. |
 | B. IaC 검증 | Terraform validate/plan, CDK synth/diff, 역할·SG·출력의 소유권 불중복, 두 AZ 태스크 기동/이미지 pull, SG·Secret 접근 음성 테스트, 외부 네트워크 차단. | 위반 역할만 중지; SG나 auth를 넓혀 통과시키지 않는다. |
 | C. 앱·런타임 | 소유자 TLS/OIDC→API→PG17 경로, 권한 없는 접근 거부, SSE 드레인·재연결과 기존 버전·내역 일치, 한 writer/lock과 동시 배포의 fence, 비밀 회전 및 역할별 운영 통제 검사. 기존 R1/R2 합성 검증을 새 환경에서 독립 재검증한다. | 기존 Compose 유지. 로컬 green을 AWS green으로 대체하지 않는다. |
 | D. 장애·복구 | 비권위 fixture로 태스크 강제 종료, RDS DNS/재접속 및 PITR 별도 복원, 원장/이력 일치와 duplicate/no-order, 운영 관측·경보·롤백 및 RPO/RTO 실측. OS/호스트별 clock/skew·Windows 종료 오류는 별도 검증. | 안전 중지 및 재조정. 운영·승격 결정과 LIVE는 별도다. |
@@ -95,6 +108,7 @@ flowchart LR
 | 조사 항목 | 확인한 사실 | 기록한 결정 |
 |---|---|---|
 | Compose → Fargate 이식 | AWS 파라미터와 저장소 Compose 통제가 1:1 대응하지 않는다. | 역할별 승인/동등성 매트릭스를 구현 작업의 첫 산출물로 삼고 브라우저는 미기동. |
+| EC2 기반 ECS와 직접 Compose 차이 | ECS EC2 태스크 설정만으로 기존 custom seccomp의 동등성을 입증할 수 없다. | 사용자가 웹/API 후보 Fargate 유지 및 Chromium 전용 EC2 + Compose 분리를 승인했다. AWS 실행 승인과 구분한다. |
 | CDK와 Terraform 동시 사용 | 각 도구의 자동 정책·참조가 겹치면 drift 및 삭제 위험이 생긴다. | Terraform은 SG rule까지 소유. CDK는 immutable import와 버전 계약만 사용. |
 | 한 작업만 실행 및 롤백 | ECS desired count는 단일 작성 보장이 아니며 앱 rollback은 DB 복원이 아니다. | DB lease/fence와 명시적 PITR/단일 writer 승인 분리. |
 | 현재 개발 CI 및 Phase 상태 | 이 문서는 AWS 런타임을 검증하지 않는 별도 설계 산출물이다. | 설계 브랜치에 저장하며 main 코드/CI·Phase 상태·운영 배포를 변경하지 않는다. |
