@@ -2,12 +2,24 @@ import { useState } from "react";
 import {
   strategyRequest,
   type Graph,
+  type GraphEdge,
   type GraphRecord,
   type ReferenceView,
 } from "./strategy-api";
+import { activationKinds } from "./strategy-connections";
+import {
+  configuredInputs,
+  SequenceInputList,
+  sequenceInputOrderNote,
+} from "./strategy-sequence-input-order";
 
 type Pin = ReferenceView["versions"][number];
 type Changes = { execution: string[]; metadata: string[]; layout: string[] };
+type SequenceOrder = {
+  nodeId: string;
+  before: GraphEdge[];
+  after: GraphEdge[];
+};
 
 function object(value: unknown): value is object {
   return value !== null && typeof value === "object";
@@ -102,6 +114,75 @@ function validId(value: unknown) {
   return typeof value === "string" && /^[A-Za-z0-9_.:-]{1,128}$/.test(value);
 }
 
+// Only recognized condition-producing node types qualify for the extra comparison detail.
+const sequenceSourceKinds = new Set([
+  ...activationKinds,
+  "logic",
+  "sequence",
+  "branch",
+  "switch",
+  "fork",
+  "join",
+]);
+
+export function compareSequenceInputOrders(
+  before: Graph,
+  after: Graph,
+): SequenceOrder[] {
+  const nodesById = (graph: Graph) =>
+    new Map(graph.nodes.map((node) => [node.node_id, node]));
+  const previous = nodesById(before);
+  const next = nodesById(after);
+  const usable = (edge: GraphEdge, nodes: ReturnType<typeof nodesById>) => {
+    const source = nodes.get(edge.source_node_id);
+    return (
+      validId(edge.edge_id) &&
+      !!source &&
+      validId(source.node_id) &&
+      source.node_schema_version === 1 &&
+      sequenceSourceKinds.has(source.node_type)
+    );
+  };
+  return before.nodes.flatMap((node) => {
+    const nodeId = node.node_id;
+    const peer = next.get(nodeId);
+    if (
+      node.node_type !== "sequence" ||
+      node.node_schema_version !== 1 ||
+      !validId(nodeId) ||
+      peer?.node_type !== "sequence" ||
+      fields(node, peer).length
+    )
+      return [];
+    const left = configuredInputs(before, nodeId);
+    const right = configuredInputs(after, nodeId);
+    if (
+      !left ||
+      !right ||
+      left.length < 2 ||
+      left.length !== right.length ||
+      left.some((edge) => !usable(edge, previous)) ||
+      right.some((edge) => !usable(edge, next))
+    )
+      return [];
+    const original = new Map(left.map((edge) => [edge.edge_id, edge]));
+    if (
+      right.some((edge) => {
+        const prior = original.get(edge.edge_id);
+        return (
+          !prior ||
+          fields(prior, edge).length > 0 ||
+          previous.get(edge.source_node_id)?.node_type !==
+            next.get(edge.source_node_id)?.node_type
+        );
+      }) ||
+      right.every((edge, i) => edge.edge_id === left[i]?.edge_id)
+    )
+      return [];
+    return [{ nodeId, before: left, after: right }];
+  });
+}
+
 function record(value: unknown) {
   return object(value) && !Array.isArray(value);
 }
@@ -170,9 +251,9 @@ function ComparePair({
   from?: Pin;
   to?: Pin;
 }) {
-  const [result, setResult] = useState<Changes | "pending" | "error" | null>(
-    null,
-  );
+  const [result, setResult] = useState<
+    (Changes & { sequenceOrders: SequenceOrder[] }) | "pending" | "error" | null
+  >(null);
   async function compare() {
     if (!from || !to || from.version === to.version || result === "pending")
       return;
@@ -182,7 +263,10 @@ function ComparePair({
         read(workflowId, from),
         read(workflowId, to),
       ]);
-      setResult(compareVersions(a, b));
+      setResult({
+        ...compareVersions(a, b),
+        sequenceOrders: compareSequenceInputOrders(a, b),
+      });
     } catch {
       setResult("error");
     }
@@ -222,6 +306,32 @@ function ComparePair({
           <ChangeList title="실행 정의" changes={result.execution} />
           <ChangeList title="메타데이터" changes={result.metadata} />
           <ChangeList title="배치" changes={result.layout} />
+          {result.sequenceOrders.length > 0 && (
+            <section
+              className="strategy-stack"
+              aria-label="순차 입력 순서 변경"
+            >
+              <h5>순차 입력 순서 변경</h5>
+              <small>{sequenceInputOrderNote}</small>
+              {result.sequenceOrders.map(({ nodeId, before, after }) => (
+                <div key={nodeId} className="strategy-stack">
+                  <strong>
+                    Sequence <code>{nodeId}</code>
+                  </strong>
+                  <small>기준 v{from.version}</small>
+                  <SequenceInputList
+                    inputs={before}
+                    label={"기준 순차 입력 순서 · " + nodeId}
+                  />
+                  <small>대상 v{to.version}</small>
+                  <SequenceInputList
+                    inputs={after}
+                    label={"대상 순차 입력 순서 · " + nodeId}
+                  />
+                </div>
+              ))}
+            </section>
+          )}
         </section>
       )}
     </>

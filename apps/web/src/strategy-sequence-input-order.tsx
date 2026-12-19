@@ -3,7 +3,7 @@ import { workflowPorts } from "./strategy-connections";
 
 type Draft = Pick<Graph, "nodes" | "edges">;
 
-function configuredInputs({ nodes, edges }: Draft, nodeId: string) {
+export function configuredInputs({ nodes, edges }: Draft, nodeId: string) {
   const incoming = edges.filter((edge) => edge?.target_node_id === nodeId);
   const sources = new Map(nodes.map((node) => [node.node_id, node]));
   if (sources.size !== nodes.length) return null;
@@ -38,6 +38,27 @@ function configuredInputs({ nodes, edges }: Draft, nodeId: string) {
   return incoming;
 }
 
+export const sequenceInputOrderNote =
+  "설정된 연결 순서입니다. 평가 결과가 아닙니다.";
+
+export function SequenceInputList({
+  inputs,
+  label,
+}: {
+  inputs: Graph["edges"];
+  label: string;
+}) {
+  return (
+    <ol aria-label={label} className="list-decimal pl-5">
+      {inputs.map((edge) => (
+        <li key={edge.edge_id}>
+          <code>{edge.source_node_id}</code> · <code>{edge.source_port}</code>
+        </li>
+      ))}
+    </ol>
+  );
+}
+
 export function SequenceInputOrder({
   definition,
   nodeId,
@@ -51,15 +72,8 @@ export function SequenceInputOrder({
       <h4>순차 입력 순서</h4>
       {inputs?.length ? (
         <>
-          <ol aria-label="순차 입력 순서" className="list-decimal pl-5">
-            {inputs.map((edge) => (
-              <li key={edge.edge_id}>
-                <code>{edge.source_node_id}</code> ·{" "}
-                <code>{edge.source_port}</code>
-              </li>
-            ))}
-          </ol>
-          <small>설정된 연결 순서입니다. 평가 결과가 아닙니다.</small>
+          <SequenceInputList inputs={inputs} label="순차 입력 순서" />
+          <small>{sequenceInputOrderNote}</small>
         </>
       ) : (
         <small>
