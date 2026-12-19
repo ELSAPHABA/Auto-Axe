@@ -1,5 +1,10 @@
 # Phase 3 트러블슈팅
 
+## Session 297 — hosted CI 30-minute job budget
+
+- [#424](https://github.com/ELSAPHABA/Auto-Axe/actions/runs/50505886722) and [#425](https://github.com/ELSAPHABA/Auto-Axe/actions/runs/50506568087) both had three green jobs, then `contracts-backend` was cancelled at ~30m12s runner time (~30m15s including cleanup). Backend/Executor and the Chromium image build passed; browser pytest did not report a result and NHPLUG was skipped. The same Chromium stage took ~4m03s on successful #423; the affected runners reached it with roughly three minutes left. The exact workflow had a 30-minute total job limit and no concurrency cancellation rule. This supports exhaustion of the aggregate budget, not a failed scraper assertion; no cancellation actor is identified.
+- Changed only the hosted job limit to 45 minutes. The four check names, steps, test clocks, sandbox and permissions are unchanged. Do not rerun old SHAs to validate the fix. Require all four checks, including successful Chromium and NHPLUG steps, on the new SHA. See [Session 297](../../.ai-context/phases/phase-03/2026-12-20-297.md).
+
 ## TS-03-102 — Session 103 native loopback regression stall
 
 - The first selected native Windows wide suite stopped making progress after 1,032 test completions; collection order points to the unchanged `test_r15_sse_backpressure.py::test_loopback_socket_backpressure_and_abrupt_disconnect`. The test file, SSE runtime and Windows socket configuration were not changed. No assertion, stack traceback, or exact failed stage emitted during that first run; stop only the identified diagnostic process, not an application service.
