@@ -1067,3 +1067,8 @@
 
 - A prior clear reference advisory and an already open confirmation do not reserve archive eligibility. If a legitimate draft starts referencing the target while the dialog is open, reproduce using a separate disposable signed fixture, verify the new draft readback before accepting, then check the real 409 and single automatic advisory fetch. Preserve the original edit and audit separately. This is a serial request observation, not a database concurrency test. [Session 236](../../.ai-context/phases/phase-03/2026-12-19-236.md).
 - If the Windows fixture runner cannot create its temp children under an old root `.pytest_cache`, distinguish setup ACL failure before pytest from a product or loopback failure. Use the existing ignored project-local test-results path with fresh explicit TEMP/TMP/basetemp/cache and keep permissions, fixture roles, and test limits unchanged. The exact native suite and static controls then passed.
+
+## TS-03-240 — Empty activation state is optional on the wire
+
+- When an otherwise successful condition-only ordinary evaluation returns 200 in a fixture, an absent `action_activations` field does not indicate a backend/state regression; the current serializer omits this field when empty. Keep required state keys exact, and separately assert that activations are absent or empty instead of indexing that optional field directly.
+- The first S240 fixture stopped at this assertion before reaching the cycle reset. The corrected exact PostgreSQL suite passed without product, authorization, timeout, or Windows support changes. See [Session 240](../../.ai-context/phases/phase-03/2026-12-19-240.md).
