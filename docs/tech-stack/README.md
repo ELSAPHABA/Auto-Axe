@@ -52,7 +52,8 @@
 | [mcp-security.md](./mcp-security.md) | MCP SDK, 외부 인증·인가·네트워크 |
 | [security.md](./security.md) | 전체 플랫폼 위협 모델, Zero Trust 경계, 비밀, 스크래핑·주문 안전, 운영·사고 대응 |
 | [infrastructure.md](./infrastructure.md) | Compose, CI/CD, 운영, 확장 |
-| [aws-architecture.md](./aws-architecture.md) | AWS 제안: ECS/Fargate, Terraform/CDK 관리 경계, 보안·검증 기준 (미배포) |
+| [aws-architecture.md](./aws-architecture.md) | 개인용 EC2 + Compose, Lambda 보고서, 보안·복구 기준 (미배포) |
+| [aws-architecture-ecs-alternative.md](./aws-architecture-ecs-alternative.md) | 이전 ECS/Fargate 및 Chromium 격리 비교 기록 (기본안 아님) |
 | [testing-roadmap.md](./testing-roadmap.md) | 테스트 전략, 단계별 개발, 검수·미결정 사항 |
 
 ## 4. 기존 설계와 연결
