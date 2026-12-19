@@ -2,6 +2,8 @@
 
 현재 종료 판단과 확정 필수 잔여 항목은 [Session 293 종료 체크리스트](PHASE_03_EXIT_CHECKLIST.md)에서 시작한다. 이 교차표의 역사적 OPEN이나 운영·후속 단계 항목을 전부 Phase 3 필수 건수로 합산하지 않는다.
 
+[Session 294](../../.ai-context/phases/phase-03/2026-12-20-294.md)의 `test_workflow_shared_refresh_db.py::test_managed_shared_refresh_coalesces_and_keeps_run_local_barriers`를 참조한다. 이전 S225의 OPEN은 과거 증거 범위이다. 새 사례에서는 합성 PostgreSQL 17의 실제 owner/CSRF API, Scalar Ingress 자동 조건 hit 및 한 Market job을 통한 두 run의 인증·커밋·재평가 계약을 확인한다. 운영 공급자 또는 실제 주문, native HTTPS 브라우저, 분산 장애를 포함하지 않는다.
+
 상태: **IN_PROGRESS**. 원래 기준 스냅샷은 Session 163 (`021c92174deab29ea93f47e6a6787a880aa87592`)이다. Session 195에서 지정 행을 Session 194 (`0ebd4203bf38c4990b6ec4650ef946b31908971e`)까지의 이력과 대조했다. S196에서 P3.7 일반 Inbox 응답, S197에서 P3.4 관리 Clock 지연 처리, S198에서 P3.5 반납 커밋과 보관 대기, S199에서 P3.6 일반 Refresh Stop 불확실, S200에서 G2 커밋 후 프로세스 종료, S201에서 P3.7 대기열 Refresh 응답, S202에서 동기 Refresh 성공 응답, S203에서 P3.6 committed Mixed 속도 기준 만료, S204에서 P3.1-B 장중 구성원 표, S205에서 halted 가격 후보의 저장 전 거부, S206에서 수동 Stop 성공 응답, S207에서 수동 Clock 등록 성공 응답, S208에서 합성 실행 시작 성공 응답, S209에서 저장된 다중 포트 정의 왕복, S210에서 미가져오기 실행 예약과 보관 대기, S211에서 버전 저장 성공 응답, S212에서 우선 CASE 결측의 실제 일반 평가, S213에서 일반 실행 이력 조회 응답, S214에서 실제 일반 Loop의 두 번째 자식 만료, S215에서 두 유효 그룹의 관측 시각 정렬 경계, S216에서 그룹 보관과 신규 구버전 참조의 동시 처리, S217에서 그룹 순서·가중치 저장과 기존 v1 실행 고정, S218에서 일반 하락 반전의 이전 원본 유효기간 경계를 추가했다. 지정 외 행은 전수 재검증하지 않았으므로 아래 후속 증거도 함께 읽는다. 이 문서는 증거 범위와 미확인 조합을 보여 주며 완료율이나 운영 승인서는 아니다.
 
 ## 기준과 증거 수준
