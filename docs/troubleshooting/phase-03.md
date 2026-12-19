@@ -1072,3 +1072,8 @@
 
 - When an otherwise successful condition-only ordinary evaluation returns 200 in a fixture, an absent `action_activations` field does not indicate a backend/state regression; the current serializer omits this field when empty. Keep required state keys exact, and separately assert that activations are absent or empty instead of indexing that optional field directly.
 - The first S240 fixture stopped at this assertion before reaching the cycle reset. The corrected exact PostgreSQL suite passed without product, authorization, timeout, or Windows support changes. See [Session 240](../../.ai-context/phases/phase-03/2026-12-19-240.md).
+
+## TS-03-245 — Shape success is not storage success for an archived child
+
+- Shape validation deliberately does not resolve version pins. A draft pinned to a now-archived exact child v1 can validate structurally yet fail ordinary save with 404. Compare the physical v1 row and lifecycle marker, current visible v2, exact draft pin, and absence of new stored parent rather than assuming latest fallback.
+- Initial native fixture exceeded its existing Node subprocess limit without a conclusive blocked step. The later narrower fixture observes actual Chromium request/404/no-store/alert and checks the original route's error bytes independently by the same request ID, rather than requiring browser-side 404-body parse. This passed without raising limits, changing product, or diagnosing a platform defect. See [Session 245](../../.ai-context/phases/phase-03/2026-12-19-245.md).
