@@ -64,6 +64,10 @@ import {
   sameDefinition,
 } from "./strategy-paths";
 import { NodeSettings } from "./strategy-node-settings";
+import {
+  checkedOrdinaryHistoryPage,
+  createOrdinaryHistoryReads,
+} from "./strategy-ordinary-history";
 import { SequenceInputOrder } from "./strategy-sequence-input-order";
 import { WorkflowChildPreview } from "./strategy-child-preview";
 import {
@@ -1169,6 +1173,11 @@ export function WorkflowsPage() {
   const [evaluation, setEvaluation] = useState("");
   const [result, setResult] = useState<EvaluationResult | null>(null);
   const [history, setHistory] = useState<EvaluationResult[]>([]);
+  const [ordinaryHistoryCursor, setOrdinaryHistoryCursor] = useState<
+    number | null
+  >(null);
+  const [historyPaging, setHistoryPaging] = useState(false);
+  const [historyReads] = useState(createOrdinaryHistoryReads);
   const [error, setError] = useState("");
   const [working, setBusy] = useState(false);
   const [retirementPending, setRetirementPending] = useState(false);
@@ -1293,6 +1302,11 @@ export function WorkflowsPage() {
     runOpenAttempt.current++;
     setOpenedRun(null);
   }
+  function invalidateOrdinaryHistoryPage() {
+    historyReads.invalidate();
+    setOrdinaryHistoryCursor(null);
+    setHistoryPaging(false);
+  }
   function load(next: Graph, record: GraphRecord | null) {
     editorLoad.current++;
     clearOpenedRun();
@@ -1318,6 +1332,7 @@ export function WorkflowsPage() {
     setClock(null);
     setReceipt(null);
     setRunId("");
+    invalidateOrdinaryHistoryPage();
     setHistory([]);
     invalidateMigration();
   }
@@ -1677,6 +1692,7 @@ export function WorkflowsPage() {
       if (!evaluationIsCurrent()) return;
       if (answer?.state?.run_id !== targetRunId)
         throw Error("실행 ID 확인 불가");
+      invalidateOrdinaryHistoryPage();
       setResult(answer);
       setRun(answer.state);
       const nextClock = await strategyRequest<ClockStatus>(
@@ -1684,6 +1700,7 @@ export function WorkflowsPage() {
       );
       if (!evaluationIsCurrent()) return;
       setClock(nextClock);
+      invalidateOrdinaryHistoryPage();
       setHistory((h) =>
         [
           ...h.filter(
@@ -1823,27 +1840,37 @@ export function WorkflowsPage() {
       if (owningEditor === editorLoad.current) throw error;
     }
   }
-  async function readOrdinaryHistory() {
-    if (!run) return;
+  async function readOrdinaryHistory(after?: number) {
+    if (!run || activeRunId.current !== run.run_id) return;
     const targetRunId = run.run_id;
     const editorAtRequest = editorLoad.current;
+    const request = historyReads.begin(after);
+    if (request === null) return;
+    setHistoryPaging(after !== undefined);
+    if (after !== undefined) setError("");
+
     const historyIsCurrent = () =>
       editorAtRequest === editorLoad.current &&
-      activeRunId.current === targetRunId;
-    if (!historyIsCurrent()) return;
+      activeRunId.current === targetRunId &&
+      historyReads.current(request);
     try {
       const page = await strategyRequest<EvaluationPage>(
-        "/dry-runs/" + enc(targetRunId) + "/evaluations",
+        "/dry-runs/" +
+          enc(targetRunId) +
+          "/evaluations" +
+          (after === undefined ? "" : "?after=" + after),
       );
       if (!historyIsCurrent()) return;
-      if (
-        !Array.isArray(page?.data) ||
-        page.data.some((row) => row?.state?.run_id !== targetRunId)
-      )
-        throw Error("실행 이력 확인 불가");
-      setHistory(page.data);
+      const accepted = checkedOrdinaryHistoryPage(page, targetRunId, after);
+      if (!historyReads.accept(request, accepted.next_cursor)) return;
+      setHistory(accepted.data);
+      setOrdinaryHistoryCursor(accepted.next_cursor);
     } catch (error) {
-      if (historyIsCurrent()) throw error;
+      if (!historyIsCurrent()) return;
+      if (after === undefined) throw error;
+      setError(message(error));
+    } finally {
+      if (historyReads.finish(request)) setHistoryPaging(false);
     }
   }
   async function startRun() {
@@ -1874,6 +1901,7 @@ export function WorkflowsPage() {
       setClock(null);
       setReceipt(null);
       setResult(null);
+      invalidateOrdinaryHistoryPage();
       setHistory([]);
     } catch (error) {
       if (startIsCurrent()) throw error;
@@ -1985,6 +2013,8 @@ export function WorkflowsPage() {
       load(detail.definition.data, detail.definition);
       setRunId(id);
       setEvaluation("");
+    } else {
+      invalidateOrdinaryHistoryPage();
     }
     setRun(detail.state);
     if (accepted) setOpenedRun(accepted);
@@ -2940,6 +2970,16 @@ export function WorkflowsPage() {
               >
                 이력 조회
               </button>
+              {ordinaryHistoryCursor !== null && (
+                <button
+                  disabled={!run || busy || historyPaging}
+                  onClick={() =>
+                    void readOrdinaryHistory(ordinaryHistoryCursor)
+                  }
+                >
+                  다음 이력
+                </button>
+              )}
             </div>
             <textarea
               aria-label="합성 평가 입력 JSON"
