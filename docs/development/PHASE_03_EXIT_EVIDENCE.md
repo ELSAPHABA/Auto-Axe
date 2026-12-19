@@ -2,6 +2,8 @@
 
 현재 종료 판단과 확정 필수 잔여 항목은 [Session 293 종료 체크리스트](PHASE_03_EXIT_CHECKLIST.md)에서 시작한다. 이 교차표의 역사적 OPEN이나 운영·후속 단계 항목을 전부 Phase 3 필수 건수로 합산하지 않는다.
 
+[S296](../../.ai-context/phases/phase-03/2026-12-20-296.md)은 Phase 3의 지정 원본 범위를 확정했다. 원본 장애 시 호환 원본 사용은 기본 꺼짐 후속 선택 옵션이며, 현재 Workflow 동작 또는 양의 대체 검증으로 보지 않는다.
+
 [Session 294](../../.ai-context/phases/phase-03/2026-12-20-294.md)의 `test_workflow_shared_refresh_db.py::test_managed_shared_refresh_coalesces_and_keeps_run_local_barriers`를 참조한다. 이전 S225의 OPEN은 과거 증거 범위이다. 새 사례에서는 합성 PostgreSQL 17의 실제 owner/CSRF API, Scalar Ingress 자동 조건 hit 및 한 Market job을 통한 두 run의 인증·커밋·재평가 계약을 확인한다. 운영 공급자 또는 실제 주문, native HTTPS 브라우저, 분산 장애를 포함하지 않는다.
 
 [S295](../../.ai-context/phases/phase-03/2026-12-20-295.md)에서 P3.1/R2를 별도로 검증했다. exact v1의 읽기 전용 일별 비교는 같은 가격의 최신 조정세대 불일치를 엄격히 제외하고 원본을 대체하지 않았다. 별도 합성 ordinary E2에서는 정지 종목의 원본을 감사에 남기되 조건은 UNKNOWN으로 유지했고 동일한 적격 대조는 TRUE였다. 이것은 승인된 이종 원본 간 양의 fallback 증거가 아니다.
