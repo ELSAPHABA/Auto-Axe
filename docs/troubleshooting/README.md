@@ -6,3 +6,4 @@
 - [Phase 1](phase-01.md): 데이터 수집·저장 개발 문제
 - [Phase 2](phase-02.md): 지표·스크래퍼·대시보드 및 보안 계약의 구현 문제
 - [Phase 3](phase-03.md): 그룹·Workflow 및 DRY_RUN 원장
+- [Phase 4](phase-04.md): 주간 합성 데이터와 재현성 검증
