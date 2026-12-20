@@ -123,7 +123,11 @@ FR-501~505,506~508 기초,511,517~518,522~532 중심; 주문은 intent-only. FR-
 
 Exit: graph contracts §2,10; complete relevant workflow/group acceptance sections; reset, reference deletion/concurrency, refresh race, stop race, stale and UNKNOWN tests with evidence. No SDK/order credential.
 
+상태: **VERIFIED (승인된 합성 개발 범위)**. [Phase 3 종료 기록](../../.ai-context/phases/phase-03/2026-12-20-298.md). 운영·Phase 2 이월 항목은 별개다.
+
 ## 7. Phase 4 — 전체 트리거 및 퀀트 분석
+
+상태: **IN_PROGRESS**. [Session 01](../../.ai-context/phases/phase-04/2026-12-20-01.md)에서 합성 P4.3/P4.5 시점 경계만 검증했다. 후속 구현 순서·조건은 세션 인계를 참고한다.
 
 기준: FR-509,512~515,519~521의 비브로커 기능, FR-601~610, remaining FR-506~508/511/523~524; function/friday-close-strategy.md, tech-stack/quant-analytics.md.
 

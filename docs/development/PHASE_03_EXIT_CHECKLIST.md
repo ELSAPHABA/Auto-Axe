@@ -1,6 +1,6 @@
 # Phase 3 종료 체크리스트 (Session 293)
 
-기준: Session 292 `57c9867434c1e7cbcedd7ed26288ddcf8c4f24be`. **Phase 3 IN_PROGRESS**. 이 문서는 [기존 검증 증거 교차표](PHASE_03_EXIT_EVIDENCE.md)의 OPEN을 모두 필수로 간주하지 않고, [개발 계획 §6](PHASE_PLAN.md#6-phase-3--그룹-및-workflow-core), [계약 §2](../tech-stack/contracts.md#2-workflow-그래프-json-계약)·[§10](../tech-stack/contracts.md#10-구현-단계-및-계약-검수), [Workflow §10](../function/trading-workflow.md#10-수용-테스트) 및 [그룹 §7](../function/stock-groups.md#7-수용-테스트)에 직접 대조한 결과다. PG-HTTP는 격리 PG17 실제 DB + 인증된 TestClient, SIGNED는 네이티브 Chromium→HTTPS→격리 PG17, PURE는 순수·모의·routed 검증이다.
+기준: Session 292 `57c9867434c1e7cbcedd7ed26288ddcf8c4f24be`. **Phase 3 VERIFIED (승인된 합성 개발 범위)**. 이 문서는 [기존 검증 증거 교차표](PHASE_03_EXIT_EVIDENCE.md)의 OPEN을 모두 필수로 간주하지 않고, [개발 계획 §6](PHASE_PLAN.md#6-phase-3--그룹-및-workflow-core), [계약 §2](../tech-stack/contracts.md#2-workflow-그래프-json-계약)·[§10](../tech-stack/contracts.md#10-구현-단계-및-계약-검수), [Workflow §10](../function/trading-workflow.md#10-수용-테스트) 및 [그룹 §7](../function/stock-groups.md#7-수용-테스트)에 직접 대조한 결과다. PG-HTTP는 격리 PG17 실제 DB + 인증된 TestClient, SIGNED는 네이티브 Chromium→HTTPS→격리 PG17, PURE는 순수·모의·routed 검증이다.
 
 ## 계획에서 직접 지명한 다섯 검증군
 
@@ -25,11 +25,11 @@
 
 2. **R2 — 합성 그룹의 동일 종목 분할·조정 세대 전환과 오발동 방지 (합성 런타임 충족).** [S295](../../.ai-context/phases/phase-03/2026-12-20-295.md)에서 실제 고정 v1 일별 미리보기와 별도 ordinary 합성 평가를 분리해 2/2 통과했다. 읽기 전용 경로의 동세대 100%와 교차 세대 50% UNKNOWN, 별도 평가의 정상 TRUE와 halted UNKNOWN을 확인했다. [그룹 §7](../function/stock-groups.md#7-수용-테스트)은 분할·장 정지 등 데이터 단절에서 오발동을 금지한다. S205는 후보 자체의 저장 거부이고 S261은 그룹 간 태그 불일치 검증이다. `test_workflow_db.py`의 저장 단위 fixture는 고정 `adjustment_generation`만 쓰므로 동일 pinned Group의 기준일·현재 샘플에 다른 조정 세대가 실제로 들어올 때 반환값·품질·평가·과거 원본을 확인하지 않는다. 기존 읽기 전용 daily Group preview에서 합성 동일 종목의 서로 다른 세대 쌍은 계산에서 제외되어야 하고, 동세대 대조군만 유효해야 한다. 이 endpoint는 `execution_allowed=false`이며 Mode를 변경하거나 신호를 발동하지 않는다. 새 daily-price 실행 경로를 추가하지 않는다. 별도로 정상 합성 평가 입력에서 허용되는 `PriceSample.quality=halted`를 써서, 수치만 적격 대조군과 같아도 집계에서 제외되어 신호를 만들지 않는지 확인한다. 실제 가격 수집이나 공급자 통합을 추가하지 않는다. P3.1이 명시하되 그룹 §7의 고정 예제에서는 별도 수치를 지정하지 않은 횡단면 분산은 이 작업에서 소규모 순수 산식 대조로 함께 닫을 수 있다(별도 네이티브 경합으로 계산하지 않음).
 
-처음 확인한 필수 작업 R1·R2는 각각 S294·S295에서 합성 런타임을 검증했다. 확인된 필수 합성 테스트 묶음의 미실행 건수는 0이다. 이는 Phase 3 완료 선언이 아니다. 원본 사용 범위는 아래와 같이 결정됐다. 정확한 게시 커밋 CI를 확인한 뒤에만 종료 여부를 판단한다. 검증 증거가 불완전하거나 CI가 미완료면 완료로 바꾸지 않는다.
+처음 확인한 필수 작업 R1·R2는 각각 S294·S295에서 합성 런타임을 검증했다. 확인된 필수 합성 테스트 묶음의 미실행 건수는 0이다. 원본 사용 범위는 아래와 같이 결정됐다. [S298 종료 기록](../../.ai-context/phases/phase-03/2026-12-20-298.md)에서 게시 검증과 합성 범위를 구분하여 기술 종료를 기록했다.
 
 ## 최신 게시 CI 검증 (Session 297)
 
-- #424·#425가 30분 전체 CI 작업 한도에 도달해 격리 Chromium 단계에서 취소됐다. R1·R2 합성 결과와 분리한다. [S297](../../.ai-context/phases/phase-03/2026-12-20-297.md)에서 전체 CI 작업 한도만 45분으로 변경했다. 변경 SHA의 네 작업과 Chromium·NHPLUG 단계의 성공이 확인될 때까지 이 게시 검증은 미완료다.
+- #424·#425가 30분 전체 CI 작업 한도에 도달해 격리 Chromium 단계에서 취소됐다. R1·R2 합성 결과와 분리한다. [S297](../../.ai-context/phases/phase-03/2026-12-20-297.md)에서 전체 CI 작업 한도만 45분으로 변경했다. [CI #426](https://github.com/ELSAPHABA/Auto-Axe/actions/runs/50510969829)과 [CI #427](https://github.com/ELSAPHABA/Auto-Axe/actions/runs/50516635513)은 각각 4/4 통과했고, 격리 Chromium과 NHPLUG 스모크도 성공했다. 운영 승인과 별개다.
 
 ## 승인된 지정 원본 범위와 후속 옵션
 
