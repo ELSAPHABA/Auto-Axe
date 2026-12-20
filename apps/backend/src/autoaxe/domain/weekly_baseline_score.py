@@ -28,6 +28,12 @@ def score_baseline_fold(
     fold: BaselineFold, rows: tuple[PriceFix, ...], score_at: datetime
 ) -> BaselineScore:
     """Score only matching held-out targets with facts known at the separate as-of cut."""
+    return _score_with_up_count(fold, rows, score_at)[0]
+
+
+def _score_with_up_count(
+    fold: BaselineFold, rows: tuple[PriceFix, ...], score_at: datetime
+) -> tuple[BaselineScore, int]:
     cut = utc_datetime(score_at)
     fit = utc_datetime(fold.window.fit_at)
     end = utc_datetime(fold.window.validation_end)
@@ -48,17 +54,20 @@ def score_baseline_fold(
     if probability is None:
         if predictions or fold.fit.abstention != "no_training_rows":
             raise ValueError("invalid baseline abstention")
-        return BaselineScore(
-            fold.series_id,
-            fold.target,
-            fold.window,
-            cut,
-            len(anchors),
+        return (
+            BaselineScore(
+                fold.series_id,
+                fold.target,
+                fold.window,
+                cut,
+                len(anchors),
+                0,
+                0,
+                len(anchors),
+                None,
+                None,
+            ),
             0,
-            0,
-            len(anchors),
-            None,
-            None,
         )
     if (
         fold.fit.abstention is not None
@@ -99,15 +108,18 @@ def score_baseline_fold(
             brier = ((1 - probability) ** 2 * up + probability**2 * down) / scored
             # The fixture uses non-up at an exactly even prediction.
             accuracy = Decimal(up if probability > Decimal("0.5") else down) / scored
-    return BaselineScore(
-        fold.series_id,
-        fold.target,
-        fold.window,
-        cut,
-        len(anchors),
-        scored,
-        len(anchors) - scored,
-        0,
-        brier,
-        accuracy,
+    return (
+        BaselineScore(
+            fold.series_id,
+            fold.target,
+            fold.window,
+            cut,
+            len(anchors),
+            scored,
+            len(anchors) - scored,
+            0,
+            brier,
+            accuracy,
+        ),
+        up,
     )
