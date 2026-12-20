@@ -38,6 +38,7 @@ class KNNFold:
     series_id: str
     target: Target
     window: BaselineWindow
+    holdout_start: datetime
     train_count: int
     preprocessing: WeeklyPreprocessing | None
     validation_anchors: tuple[WeeklyAnchor, ...]
@@ -79,6 +80,7 @@ def fit_development_knn(
                     series_id,
                     target,
                     window,
+                    boundary,
                     train_count,
                     None,
                     validation_anchors,
@@ -127,6 +129,7 @@ def fit_development_knn(
                 series_id,
                 target,
                 window,
+                boundary,
                 train_count,
                 fitted,
                 validation_anchors,
