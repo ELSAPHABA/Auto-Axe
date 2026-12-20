@@ -97,14 +97,35 @@ def _label(target: Target, entry: PriceFix | None, exit_: PriceFix | None) -> Re
     )
 
 
-def weekly_labels(
+@dataclass(frozen=True)
+class WeeklyInputs:
+    session_mask: tuple[bool, ...]
+    excluded_reason: str | None
+    friday_close: PriceFix | None = None
+    monday_open: PriceFix | None = None
+    monday_close: PriceFix | None = None
+
+    def research(self) -> WeeklyResearch:
+        candidates = (
+            _label("MONDAY_CLOSE", self.friday_close, self.monday_close),
+            _label("MONDAY_GAP", self.friday_close, self.monday_open),
+            _label("MONDAY_INTRADAY", self.monday_open, self.monday_close),
+        )
+        return WeeklyResearch(
+            self.session_mask,
+            self.excluded_reason,
+            tuple(label for label in candidates if label is not None),
+        )
+
+
+def resolve_weekly_inputs(
     friday: date,
     series_id: str,
     friday_cutoff: datetime,
     label_cutoff: datetime,
     rows: tuple[PriceFix, ...],
-) -> WeeklyResearch:
-    """Freeze the Friday anchor; expose each outcome only after its needed fixes."""
+) -> WeeklyInputs:
+    """Resolve exact pinned facts shared by labels and their manifest."""
     utc_datetime(friday_cutoff)
     utc_datetime(label_cutoff)
     if (
@@ -119,17 +140,23 @@ def weekly_labels(
     mask = tuple(session is not None for session in week)
     friday_session = week[-1]
     if friday_session is None or monday is None:
-        return WeeklyResearch(mask, "target_session_closed")
+        return WeeklyInputs(mask, "target_session_closed")
     if not all(mask):
-        return WeeklyResearch(mask, "incomplete_feature_week")
+        return WeeklyInputs(mask, "incomplete_feature_week")
     if friday_cutoff < friday_session[1]:
         raise ValueError("Friday close not yet reached")
     friday_close = _select(rows, series_id, friday_session[1], friday_cutoff)
     monday_open = _select(rows, series_id, monday[0], label_cutoff)
     monday_close = _select(rows, series_id, monday[1], label_cutoff)
-    candidates = (
-        _label("MONDAY_CLOSE", friday_close, monday_close),
-        _label("MONDAY_GAP", friday_close, monday_open),
-        _label("MONDAY_INTRADAY", monday_open, monday_close),
-    )
-    return WeeklyResearch(mask, None, tuple(label for label in candidates if label is not None))
+    return WeeklyInputs(mask, None, friday_close, monday_open, monday_close)
+
+
+def weekly_labels(
+    friday: date,
+    series_id: str,
+    friday_cutoff: datetime,
+    label_cutoff: datetime,
+    rows: tuple[PriceFix, ...],
+) -> WeeklyResearch:
+    """Freeze the Friday anchor; expose each outcome only after its needed fixes."""
+    return resolve_weekly_inputs(friday, series_id, friday_cutoff, label_cutoff, rows).research()
