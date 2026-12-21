@@ -1,11 +1,11 @@
 # Phase 4: Workflow 조건 재생 지원 범위
 
-이 문서는 [Phase 4 계획 P4.7][plan]의 일부인 노드 누락 점검이다. 기준은 Session 27 종료 커밋 `d37112aa3afa174cf367edad79c2385cb9a629e5`의 [Graph v2 계약][schema], [서버 Graph 검증][graph] 및 [조건 재생 구현][replay-allowlist]이다. S28에서 범위를 대조했고 S29~31에서 Latch·Wait, Timeout, Cooldown의 합성 동작 증거를 추가했다. 허용 목록과 백테스트 실행 범위는 변경하지 않았다.
+이 문서는 [Phase 4 계획 P4.7][plan]의 일부인 노드 누락 점검이다. 기준은 Session 27 종료 커밋 `d37112aa3afa174cf367edad79c2385cb9a629e5`의 [Graph v2 계약][schema], [서버 Graph 검증][graph] 및 [조건 재생 구현][replay-allowlist]이다. S28에서 범위를 대조했고 S29~32에서 Latch·Wait, Timeout, Cooldown, Switch의 합성 동작 증거를 추가했다. 허용 목록과 백테스트 실행 범위는 변경하지 않았다.
 
 ## 조회 기준
 
 - 인벤토리는 Graph v2의 `properties.nodes.items.discriminator.mapping`에 정의된 `node_type` 19개다. 이는 [승인된 기능 카탈로그][catalog] 전체와 같지 않다. 시작 이벤트·데이터 공급자·위험 정책·작업과 화면처럼 노드 종류가 아닌 기능도 별도로 매핑해야 한다. 예를 들어 Clock과 Refresh는 이 Graph v2의 `node_type`이 아니다.
-- `ADMITTED` 12개는 해당 종류만으로는 이 재생 입장 검사에서 거절하지 않는다는 뜻이다. 유효한 포트·입력 수·종료 노드·비순환 그래프, 고정 시계열 등 다른 조건은 그대로 적용한다. 12개가 모두 들어간 합성 Graph를 한 번 재생·재개했지만, 노드의 출력과 상태 변화를 별도로 단정한 회귀 증거는 아래의 8개에 한정된다. 나머지 4개는 입장 및 공통 동작 확인에 그치며, 개별 결과·조합·경계 규칙은 미검증이다.
+- `ADMITTED` 12개는 해당 종류만으로는 이 재생 입장 검사에서 거절하지 않는다는 뜻이다. 유효한 포트·입력 수·종료 노드·비순환 그래프, 고정 시계열 등 다른 조건은 그대로 적용한다. 12개가 모두 들어간 합성 Graph를 한 번 재생·재개했지만, 노드의 출력과 상태 변화를 별도로 단정한 회귀 증거는 아래의 9개에 한정된다. 나머지 3개는 입장 및 공통 동작 확인에 그치며, 개별 결과·조합·경계 규칙은 미검증이다.
 - `BLOCKED` 7개는 Graph v2에서 표현할 수 있지만 조건 재생에는 넣을 수 없다. 다른 조건이 정상인 Graph라도 하나라도 포함하면 `ValueError`(`replay requires a scalar condition-only graph`)로 평가 전에 전체 요청을 거부한다. 노드를 빼거나, `UNKNOWN`으로 바꿔 진행하거나, 실제 서비스로 대신 보내지 않는다.
 - [공통 입장 검사][prepare]는 `replay_workflow_conditions`, `build_workflow_replay_checkpoint`, `resume_workflow_replay_conditions`에 함께 적용된다. Graph 모델 자체는 `DRY_RUN`과 `fixture_only=True`만 받는다. 이 모델 표기는 운영 Workflow 활성화나 주문 의도 생성을 허용한다는 뜻이 아니다.
 
@@ -28,7 +28,7 @@
 | `logic` | ADMITTED | [S17][s17-logic]의 동일 시계열 조건과 Sequence를 결합한 AND 한 경로를 검증했다. OR·NOT·N-of-M과 모든 입력 조합은 아님 (FR-503~504, FR-511). |
 | `sequence` | ADMITTED | [S17][s17-sequence]에서 같은 시계열의 두 조건이 단계를 순서대로 진행하며, 네 분할 지점에서 재개 후 전체 재생과 같은 상태·출력을 보였다. 일반 실행 분기나 주문 단계까지 검증한 것은 아니다 (FR-502). |
 | `stop` | BLOCKED | 독립 Stop은 현재 조건 결과와 별개인 실행 상태 변경이라 제외한다. 운영 중단이나 자동 청산을 재현하지 않는다 (FR-505). |
-| `switch` | ADMITTED | 공통 합성 시험만 확인. 케이스 우선순위·UNKNOWN/default·미선택 경로 재개 미검증 (FR-526). [공용 평가기 테스트][core-switch]는 조건 재생 증거가 아니다. |
+| `switch` | ADMITTED | [S32][s32-switch]의 고정 2케이스에서 둘 다 TRUE면 `case_1`, 앞선 케이스가 UNKNOWN이고 두 번째가 TRUE면 `unknown`만 선택한다. 첫 케이스 FALSE·둘째 TRUE면 `case_2`, 둘 다 FALSE면 `default`다. `unknown`으로 연결된 진단 노드의 TRUE는 경로 선택 표시이며 Switch의 결과는 UNKNOWN을 유지한다. 다른 케이스 수·그래프·운영 분기는 검증하지 않았다 (FR-526). |
 | `timeout` | ADMITTED | [S30][s30-timeout]에서 계속 활성인 Timeout은 첫 가상 평가 시각에 기산한다. 초기 입력이 FALSE이거나 채택할 관측이 없어 UNKNOWN이어도 같다. 처음 채택된 TRUE는 3초 경계 1µs 전에는 통과하지만 정확히 3초부터는 처음 채택됐더라도 유효 결과가 UNKNOWN이다. 선택 변경·재진입과 세션 리셋은 미검증 (FR-511). |
 | `wait` | ADMITTED | [S29][s29-latch-wait]에서 래치 달성 후 2초 경계 1µs 전에는 FALSE, 정확히 2초에는 TRUE다. 원시 조건이 FALSE로 바뀌어도 유지된 래치가 Wait을 이어가며, 달성 후 정확히 6초가 되는 상대 만료 경계에서 Wait이 해제된다. 다른 활성 경로와 거래 세션 경계는 미검증 (FR-511). |
 | `workflow_condition` | BLOCKED | 핀된 하위 Workflow 정의·버전·호출 경로별 상태를 제공하거나 조회하지 않는다. `condition_result`가 허용된다고 하위 호출을 허용하는 것은 아니다 (FR-527~528). |
@@ -40,6 +40,8 @@
 [S30 경계 시험][s30-timeout]은 네 가지 합성 입력 조합을 아홉 가상 평가 시각에서 재생했다. 첫 관측의 존재 여부와 지연된 TRUE의 가용 시각만 바꿨다. 제한 시각에 원시 TRUE와 관측 참조는 실제 채택되지만 Timeout과 종료 결과는 UNKNOWN이다. 이후 같은 관측을 제공하거나 새 FALSE·TRUE가 채택되어도 처음 시각을 다시 설정하지 않는다. [재개 대조][s30-resume]는 조합당 여섯 분할 지점(총 24개)에서 체크포인트 재개와 연속 상태가 같음을 확인했다. 경계 1µs 전 체크포인트에는 그때 가용해진 행만 포함됐다. 이 검증은 가상 시계에서 조건 결과를 계산한 것이고, 운영 Clock·Refresh 요청 만료·작업 취소나 제한 시간은 검증하지 않았다.
 
 [S31 경계 시험][s31-cooldown]은 FALSE가 관측된 뒤 새 TRUE의 가용 시각을 만료 1µs 전·정확한 만료·만료 1µs 후로 옮겨, 각 경우 12개 가상 평가 시각을 확인했다. 일찍 채택돼 억제된 TRUE를 만료 때 재발생시키지 않았고, 경계 또는 직후 처음 채택된 새 TRUE는 한 번만 유효했다. 이후 별도로 확인된 FALSE 다음의 TRUE는 세 경우 모두 다시 한 번 통과했다. [동일 원본 시각 수정 대조][s31-correction]에서는 새 개정이 만료 시각에 프레임으로 제공됐지만 기존 워터마크로 인해 채택되지 않았다. 결과는 UNKNOWN이고 쿨다운 시작 시각은 그대로였다. [재개 대조][s31-resume]는 세 가용 시각마다 여섯 분할 지점(총 18개)에서 같은 전체 상태를 확인했다. 이 증거는 계속 활성인 경로에 한정되며, UNKNOWN 뒤의 재무장 정책·선택 변경·운영 주문 중복 방지는 확인하지 않았다.
+
+[S32 우선순위 시험][s32-switch]은 같은 지정 시계열의 합성 개정 네 개를 13개 시각에서 재생했다. 케이스 1은 10 이상·신선도 3초, 케이스 2는 5 이상·20초다. 첫 관측의 3초 경계에서는 두 케이스가 여전히 TRUE이지만, 1µs 뒤에는 케이스 1의 참조만 신선도에서 제외됐다. 케이스 2가 TRUE여도 이때 `unknown` 외의 세 진단 노드는 `SKIPPED`였다. 뒤늦게 가용해진 값 10은 정확한 임계값에서 케이스 1로 돌아갔다. 이 관측도 가용 시각이 아니라 공개 시각부터 신선도를 잰다. 연결과 테이프의 배열 순서를 뒤집어도 평가·상태는 같았으나, 서로 다르게 작성된 Graph의 체크포인트 바이트까지 호환된다는 검증은 아니다. [미래 증거 대조][s32-prefix]는 지연 개정 두 건을 각각 빼거나 값을 바꿔도 가용 전 구간과 체크포인트가 같고, 가용 뒤에는 값 차이에 따라 경로가 달라짐을 확인했다. [재개 대조][s32-resume]는 같은 Graph의 여덟 분할 지점에서 가상 시계의 뒤 구간과 상태를 그대로 재현했다. 실제 실행 분기나 주문 부작용을 검증한 것은 아니다.
 
 ## 재생과 합성 보고서의 경계
 
@@ -87,8 +89,10 @@ P4.7과 Phase 4는 완료로 판단하지 않는다. 이 대조표는 운영 BAC
 [s31-cooldown]: ../../apps/backend/tests/test_phase4_replay_cooldown_boundary.py#L133-L181
 [s31-correction]: ../../apps/backend/tests/test_phase4_replay_cooldown_boundary.py#L184-L214
 [s31-resume]: ../../apps/backend/tests/test_phase4_replay_cooldown_boundary.py#L217-L255
+[s32-switch]: ../../apps/backend/tests/test_phase4_replay_switch_priority.py#L155-L224
+[s32-prefix]: ../../apps/backend/tests/test_phase4_replay_switch_priority.py#L227-L256
+[s32-resume]: ../../apps/backend/tests/test_phase4_replay_switch_priority.py#L259-L292
 [core-fork-join]: ../../apps/backend/tests/test_workflow_fork_join_db.py#L261-L295
-[core-switch]: ../../apps/backend/tests/test_workflow_switch.py#L56-L80
 [s25]: ../../.ai-context/phases/phase-04/2026-12-21-25.md
 [s26]: ../../.ai-context/phases/phase-04/2026-12-21-26.md
 [s27]: ../../.ai-context/phases/phase-04/2026-12-21-27.md
