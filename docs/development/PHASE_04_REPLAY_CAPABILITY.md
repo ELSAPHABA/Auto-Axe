@@ -1,11 +1,11 @@
 # Phase 4: Workflow 조건 재생 지원 범위
 
-이 문서는 [Phase 4 계획 P4.7][plan]의 일부인 노드 누락 점검이다. 기준은 Session 27 종료 커밋 `d37112aa3afa174cf367edad79c2385cb9a629e5`의 [Graph v2 계약][schema], [서버 Graph 검증][graph] 및 [조건 재생 구현][replay-allowlist]이다. S28에서 범위를 대조했고 S29~33에서 Latch·Wait, Timeout, Cooldown, Switch, Branch·Join의 합성 동작 증거를 추가했다. 허용 목록과 백테스트 실행 범위는 변경하지 않았다.
+이 문서는 [Phase 4 계획 P4.7][plan]의 일부인 노드 누락 점검이다. 기준은 Session 27 종료 커밋 `d37112aa3afa174cf367edad79c2385cb9a629e5`의 [Graph v2 계약][schema], [서버 Graph 검증][graph] 및 [조건 재생 구현][replay-allowlist]이다. S28에서 범위를 대조했고 S29~34에서 Latch·Wait, Timeout, Cooldown, Switch, Branch·Join, Fork의 합성 동작 증거를 추가했다. 허용 목록과 백테스트 실행 범위는 변경하지 않았다.
 
 ## 조회 기준
 
 - 인벤토리는 Graph v2의 `properties.nodes.items.discriminator.mapping`에 정의된 `node_type` 19개다. 이는 [승인된 기능 카탈로그][catalog] 전체와 같지 않다. 시작 이벤트·데이터 공급자·위험 정책·작업과 화면처럼 노드 종류가 아닌 기능도 별도로 매핑해야 한다. 예를 들어 Clock과 Refresh는 이 Graph v2의 `node_type`이 아니다.
-- `ADMITTED` 12개는 해당 종류만으로는 이 재생 입장 검사에서 거절하지 않는다는 뜻이다. 유효한 포트·입력 수·종료 노드·비순환 그래프, 고정 시계열 등 다른 조건은 그대로 적용한다. 12개가 모두 들어간 합성 Graph를 한 번 재생·재개했지만, 노드의 출력과 상태 변화를 별도로 단정한 회귀 증거는 아래의 11개에 한정된다. 나머지 `fork`는 입장 및 공통 동작 확인에 그치며, 개별 결과·조합·경계 규칙은 미검증이다.
+- `ADMITTED` 12개는 해당 종류만으로는 이 재생 입장 검사에서 거절하지 않는다는 뜻이다. 유효한 포트·입력 수·종료 노드·비순환 그래프, 고정 시계열 등 다른 조건은 그대로 적용한다. S28의 공통 시험에 더해, 현재 허용 12개 모두에서 적어도 한 가지 합성 경로의 노드별 출력 또는 상태를 직접 검증했다. 이 수는 종류별 좁은 증거가 하나 이상 있다는 뜻이지, 모든 설정·조합·경계나 승인된 기능 우선순위 P0~P2 전체를 검증했다는 뜻이 아니다.
 - `BLOCKED` 7개는 Graph v2에서 표현할 수 있지만 조건 재생에는 넣을 수 없다. 다른 조건이 정상인 Graph라도 하나라도 포함하면 `ValueError`(`replay requires a scalar condition-only graph`)로 평가 전에 전체 요청을 거부한다. 노드를 빼거나, `UNKNOWN`으로 바꿔 진행하거나, 실제 서비스로 대신 보내지 않는다.
 - [공통 입장 검사][prepare]는 `replay_workflow_conditions`, `build_workflow_replay_checkpoint`, `resume_workflow_replay_conditions`에 함께 적용된다. Graph 모델 자체는 `DRY_RUN`과 `fixture_only=True`만 받는다. 이 모델 표기는 운영 Workflow 활성화나 주문 의도 생성을 허용한다는 뜻이 아니다.
 
@@ -17,13 +17,13 @@
 | `condition_result` | ADMITTED | [S16][s16-level]에서 같은 종료 노드가 공개 전 UNKNOWN, 공개~TTL 경계 TRUE, 만료 후 UNKNOWN을 반환했다. [S17][s17-sequence]도 이어서 재생한 출력이 전체 재생과 같음을 보여준다. 다른 Workflow에서 이 노드를 호출하는 검증은 아니다 (FR-527). |
 | `controlled_loop` | BLOCKED | 참조 조건과 반복 시점·횟수 상태는 현재 단일 테이프 재생에 제공하지 않는다. 정상 Graph에서도 차단한다 (FR-511). |
 | `cooldown` | ADMITTED | [S31][s31-cooldown]에서 최초 TRUE가 3초 쿨다운을 시작했다. 확인된 FALSE 뒤의 TRUE가 기간 안에 채택되면 억제되고, 그 TRUE가 계속되면 만료 시각에도 통과하지 않는다. 같은 조건에서 TRUE가 만료 시각 또는 그 뒤에 처음 채택되면 한 번 통과하고 새 기간을 시작한다. 단일 활성 합성 경로의 결과이며 주문 중복 방지나 운영 타이머의 증거가 아니다 (FR-511). |
-| `fork` | ADMITTED | 공통 합성 시험만 확인. 복수 출력의 활성 경로와 재개 미검증 (FR-526). 일반 Workflow의 [Fork/Join DB 테스트][core-fork-join]는 별도 경로다. |
+| `fork` | ADMITTED | [S34][s34-fork-join]에서 한 지정 조건의 동일한 값과 참조가 한 가상 평가 안에서 1초·3초 Wait 두 노드로 전달됐다. 두 Wait는 각자의 시간을 판정했다. 논리 경로를 나누는 검증이며 Worker 병렬 실행이나 운영 작업 동시성의 증거는 아니다 (FR-526). 일반 Workflow의 [Fork/Join DB 테스트][core-fork-join]와 구별한다. |
 | `group_comparison` | BLOCKED | 두 그룹의 고정 버전과 동일한 시점·가격 정합성을 평가할 재생 입력이 없다 (FR-523~525). |
 | `group_condition` | BLOCKED | 그룹 정의·집계·출처 참조·품질 정책이 포함된 재생 입력이 없다 (FR-523~525). |
 | `group_member_condition` | BLOCKED | 구성종목별 시점 증거와 집계 정족수를 검증할 재생 입력이 없다 (FR-524~525). |
 | `indicator` | ADMITTED | [S01 순수 시점 시험][s01-pit], [S16][s16-level]의 지정 시계열 수준 비교·TTL·워터마크, [지연 공개 후 crossing][s16-cross]과 [변화율][s16-pct] 확인. 단일 합성 시계열 동작이며 가격·뉴스·기술지표 전체를 검증하지 않았다 (FR-506~509, FR-512~513). |
 | `intent` | BLOCKED | 주문 의도 생성을 재생 범위에서 제외한다. 외부 주문뿐 아니라 내부 의도도 생성하지 않는다 (FR-510, FR-515~516). |
-| `join` | ADMITTED | [S33][s33-branch-join]의 ALL 합류는 미선택 `SKIPPED` 쪽을 거짓으로 세지 않고 선택된 한쪽 Wait을 따른다. 어느 쪽도 선택되지 않으면 Join과 주 결과도 `SKIPPED`다. 여러 입력이 동시에 선택되는 경우 또는 ANY·Fork는 이 시험의 범위가 아니다 (FR-526). |
+| `join` | ADMITTED | [S33][s33-branch-join]의 ALL은 미선택 쪽을 거짓으로 세지 않고 선택된 Wait을 따른다. 둘 다 미선택이면 결과도 `SKIPPED`다. [S34][s34-fork-join]에서 두 Wait가 모두 활성일 때, 1초 경계에는 ANY만 TRUE이고 정확히 3초에는 ALL도 TRUE다. 모든 입력 조합이나 운영 합류의 증거는 아니다 (FR-526). |
 | `latch` | ADMITTED | [S29][s29-latch-wait] 단일 지정 시계열에서 첫 참을 반복 제공해도 한 번만 집계하고, 확인된 거짓으로 재무장한다. 두 번째 참은 공개됐어도 가용해지기 전에는 집계하지 않으며, 가용 시각에 래치가 달성된다. 합성 상대 만료만 확인했으며 절대/영업일 만료와 리셋 조합은 미검증 (FR-531~532). |
 | `logic` | ADMITTED | [S17][s17-logic]의 동일 시계열 조건과 Sequence를 결합한 AND 한 경로를 검증했다. OR·NOT·N-of-M과 모든 입력 조합은 아님 (FR-503~504, FR-511). |
 | `sequence` | ADMITTED | [S17][s17-sequence]에서 같은 시계열의 두 조건이 단계를 순서대로 진행하며, 네 분할 지점에서 재개 후 전체 재생과 같은 상태·출력을 보였다. 일반 실행 분기나 주문 단계까지 검증한 것은 아니다 (FR-502). |
@@ -45,6 +45,8 @@
 
 [S33 경로 시험][s33-branch-join]은 단일 지정 시계열의 합성 개정 세 개를 13개 시각에서 재생했다. 최초 TRUE 경로는 1초 만에 미선택되어 대기 상태가 사라졌다. 뒤이어 선택된 FALSE 경로는 자기 2초가 끝난 평가에서만 Join을 통과했다. 이때 주 결과 TRUE는 FALSE 경로의 Wait가 끝났다는 뜻이며, 원본 Branch의 FALSE를 TRUE로 바꾼 것이 아니다. 재진입용 TRUE는 기준 시각에서 4초 뒤 공개됐지만 4.2초에야 채택됐다. TRUE 경로의 Wait는 4.2초부터 새로 시작해 6.2초 1µs 전에는 미완료, 정확히 6.2초에 완료됐다. [신선도 공백 대조][s33-prefix]는 이전 관측이 만료되고 새 관측이 아직 미가용인 평가 시각을 추가했다. 두 Wait가 모두 미선택되어 상태가 사라졌고, 지연 행을 빼거나 값만 바꿔도 가용 전 구간과 체크포인트는 같았다. 값이 낮은 대조 입력이 채택된 뒤에는 FALSE 경로도 이전 완료 상태를 쓰지 않고 처음부터 대기했다. [재개 대조][s33-resume]는 아홉 분할 지점에서 같은 가상 평가 상태가 복구됐는지 확인했다. Join(ANY), Fork, 실제 실행 분기나 주문은 범위에 포함하지 않았다.
 
+[S34 Fork·합류 시험][s34-fork-join]은 합성 개정 세 개와 14개 가상 평가 시각을 사용했다. 원본 관측이 없을 때는 두 Wait와 합류가 모두 UNKNOWN이다. 같은 TRUE가 두 Wait를 시작하면, 1초 경계 1µs 전에는 둘 다 미완료, 정확히 1초에는 ANY만 TRUE, 정확히 3초에는 ALL도 TRUE였다. 합류에 기록되는 공통 입력 참조는 한 번만 남았다. 관측된 FALSE에서는 두 경로 모두 활성인 채 대기 시작 시각이 비워졌다(`SKIPPED`가 아님). 뒤이은 참은 기준 시각에서 6초에 공개돼 7.2초에 채택됐으며, 두 Wait 모두 7.2초를 새 기준으로 삼았다. [지연 입력 대조][s34-prefix]는 그 행을 빼거나 낮은 값으로 바꿔도 가용 전 재생과 체크포인트가 같고, 가용 뒤 낮은 값은 두 대기를 시작하지 않음을 확인했다. [재개 대조][s34-resume]는 아홉 분할 지점에서 두 대기 시작 시각과 ANY/ALL 상태를 포함한 평가 전체가 연속 재생과 같음을 확인했다. 논리 분기와 합류에 대한 이 한 사례의 근거이며 작업 동시성이나 전체 기능 수용 검증은 아니다.
+
 ## 재생과 합성 보고서의 경계
 
 1. [S16 재생][replay-clock]은 고정된 Graph 하나, 시계열·원본·이벤트 키 각 하나, UTC로 환산해 엄격히 증가하는 1~256개 평가 시각 및 합성 원본 행 최대 1,024개를 받는다. 공개 시각과 가용 시각을 모두 통과한 증거 중 지정 범위의 개정을 선택한다. 공개 시각 또는 실제값이 없는 행은 관측값이 되지 않는다. 프레임에 표시된 제공 참조는 신선도·세션·워터마크 검사 후 실제 채택된 참조와 다를 수 있다.
@@ -56,7 +58,7 @@
 | 게이트 | 종료 판단에 필요한 증거 |
 |---|---|
 | 승인 카탈로그 전체 대조 | [Workflow 명세의 P0~P2 우선순위][priorities]는 프로젝트 Phase 0~2와 별개다. 이 목록을 [기능 요구사항(FR)][fr]과 대조해 노드·트리거·어댑터별로 매핑한다. 각각의 지원 여부, 필요한 시점 자료와 검증 경로, 거부 이유를 기록한다. 위 19종 표나 12종 입장 검사만으로 통과 처리하지 않는다. |
-| 재생 동작과 시뮬레이터 일치 | 공통 시험만 거친 경로와 아직 확인하지 않은 개별 경계를 가상 시계·UNKNOWN·미선택·만료/리셋·연속/분할 재개로 검증한다. 현재 차단 경로는 유지하며, 범위를 별도로 승인할 때만 필요한 증거·상태 격리·실행 모형을 정의한다. 전략 결과에서 합성 주문·체결·비용·부분체결로 이어지는 검증이나 실제 데이터에서의 누수·권한 검증은 여기서 확인하지 않았다. |
+| 재생 동작과 시뮬레이터 일치 | 종류별 시험에 포함되지 않은 조합과 개별 경계 정책을 가상 시계·UNKNOWN·미선택·만료/리셋·연속/분할 재개로 검증한다. 현재 차단 경로는 유지하며, 범위를 별도로 승인할 때만 필요한 증거·상태 격리·실행 모형을 정의한다. 전략 결과에서 합성 주문·체결·비용·부분체결로 이어지는 검증이나 실제 데이터에서의 누수·권한 검증은 여기서 확인하지 않았다. |
 | 실행 작업과 결과 전달 | 권한이 있는 백테스트 요청의 실행 단위, 진행률·취소·재시작, 멱등성, Worker 자원 격리, 입력·데이터셋·모델·코드 버전의 보존을 증명한다. API 및 UI에서 거부 이유, 거래/데이터 공백, 결과와 재현 식별을 같은 범위로 보여주는 검증이 필요하다. |
 
 P4.7과 Phase 4는 완료로 판단하지 않는다. 이 대조표는 운영 BACKTEST 작업/API/UI, 실제 데이터·계좌·주문, AWS 배포 또는 LIVE 권한을 열지 않는다.
@@ -97,6 +99,9 @@ P4.7과 Phase 4는 완료로 판단하지 않는다. 이 대조표는 운영 BAC
 [s33-branch-join]: ../../apps/backend/tests/test_phase4_replay_branch_join.py#L179-L227
 [s33-prefix]: ../../apps/backend/tests/test_phase4_replay_branch_join.py#L230-L259
 [s33-resume]: ../../apps/backend/tests/test_phase4_replay_branch_join.py#L262-L296
+[s34-fork-join]: ../../apps/backend/tests/test_phase4_replay_fork_join_modes.py#L146-L216
+[s34-prefix]: ../../apps/backend/tests/test_phase4_replay_fork_join_modes.py#L219-L239
+[s34-resume]: ../../apps/backend/tests/test_phase4_replay_fork_join_modes.py#L242-L276
 [core-fork-join]: ../../apps/backend/tests/test_workflow_fork_join_db.py#L261-L295
 [s25]: ../../.ai-context/phases/phase-04/2026-12-21-25.md
 [s26]: ../../.ai-context/phases/phase-04/2026-12-21-26.md
