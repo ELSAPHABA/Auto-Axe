@@ -99,7 +99,10 @@ def test_zero_friction_keeps_a_negative_gross_negative_and_exact():
     assert result.spread_cost == result.slippage_cost == result.fee_cost == result.total_cost == 0
 
 
-def test_exact_amounts_at_supported_decimal_range_ignore_caller_rounding_and_limits():
+@pytest.mark.parametrize("caller_inexact", [False, True], ids=["clear-flag", "sticky-flag"])
+def test_exact_amounts_at_supported_decimal_range_ignore_caller_rounding_and_limits(
+    caller_inexact: bool,
+):
     # This is an arithmetic bound witness, not a meaningful hypothetical trade size.
     # 10**256 less 10**-128 requires all 384 nines, not a rounded 10**256.
     expected_net = MONEY("9" * 256 + "." + "9" * 128)
@@ -110,11 +113,17 @@ def test_exact_amounts_at_supported_decimal_range_ignore_caller_rounding_and_lim
         context.Emax = 9
         context.Emin = -9
         context.traps[Inexact] = True
+        # Flags are sticky: localcontext() copies prior work, including an existing Inexact.
+        context.clear_flags()
+        context.flags[Inexact] = caller_inexact
+        original_flags, original_traps = dict(context.flags), dict(context.traps)
         buy = _fill("BUY", "1e128", "1e128", quantity="1e128", half_spread="1e-128", fee="1e-128")
         sell = _fill("SELL", "2e128", "2e128", quantity="1e128", half_spread="2e-128")
         result = account_round_trip(buy, sell)
-        assert context.prec == 3 and context.Emax == 9 and context.traps[Inexact]
-        assert not context.flags[Inexact]
+        assert (context.prec, context.rounding) == (3, ROUND_DOWN)
+        assert (context.Emin, context.Emax) == (-9, 9)
+        assert dict(context.traps) == original_traps
+        assert dict(context.flags) == original_flags
 
     assert result.reference_gross == result.execution_gross == MONEY("1e256")
     assert result.spread_cost == MONEY("3")
