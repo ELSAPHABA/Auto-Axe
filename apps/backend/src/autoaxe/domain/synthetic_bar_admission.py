@@ -54,6 +54,18 @@ class _Eligible:
     prices: _Prices
 
 
+@dataclass(frozen=True)
+class _FinalBarEvidence:
+    source_id: str
+    series_id: str
+    start_at: datetime
+    end_at: datetime
+    cutoff: datetime
+    prices: tuple[Decimal, Decimal, Decimal, Decimal]
+    lower: Decimal
+    upper: Decimal
+
+
 def _utc(value: datetime) -> datetime:
     if not isinstance(value, datetime):
         raise ValueError("timezone-aware synthetic bar datetime required")
@@ -118,6 +130,31 @@ def classify_synthetic_bar_at_cut(
     final revision is not a fallback. This is synthetic fixture admission,
     not proof of actual provider finality or evidence authentication.
     """
+    result, _ = _classify_bar_at_cut(
+        source_id=source_id,
+        series_id=series_id,
+        start_at=start_at,
+        end_at=end_at,
+        cutoff=cutoff,
+        revisions=revisions,
+        lower=lower,
+        upper=upper,
+    )
+    return result
+
+
+def _classify_bar_at_cut(
+    *,
+    source_id: str,
+    series_id: str,
+    start_at: datetime,
+    end_at: datetime,
+    cutoff: datetime,
+    revisions: Sequence[SyntheticBarRevision],
+    lower: Decimal,
+    upper: Decimal,
+) -> tuple[SyntheticBarAdmission, _FinalBarEvidence | None]:
+    """Return the exact validated FINAL evidence without a second tape traversal."""
     source, series = _pin(source_id), _pin(series_id)
     start, end, cut = _utc(start_at), _utc(end_at), _utc(cutoff)
     if start >= end:
@@ -131,7 +168,7 @@ def classify_synthetic_bar_at_cut(
     if len(tape) > MAX_BAR_REVISIONS:
         raise ValueError("synthetic bar revision tape exceeds fixture bound")
     if cut < end:
-        return SyntheticBarAdmission("NO_ELIGIBLE_REVISION", None, None)
+        return SyntheticBarAdmission("NO_ELIGIBLE_REVISION", None, None), None
 
     known: dict[int, _Eligible] = {}
     for row in tape:
@@ -162,11 +199,11 @@ def classify_synthetic_bar_at_cut(
         elif not _same_revision(prior, item):
             raise ValueError("conflicting eligible synthetic bar revision")
     if not known:
-        return SyntheticBarAdmission("NO_ELIGIBLE_REVISION", None, None)
+        return SyntheticBarAdmission("NO_ELIGIBLE_REVISION", None, None), None
     version = max(known)
     chosen = known[version]
     if chosen.status != "FINAL":
-        return SyntheticBarAdmission(chosen.status, version, None)
+        return SyntheticBarAdmission(chosen.status, version, None), None
 
     opening, high, low, close = chosen.prices
     if opening is None or high is None or low is None or close is None:
@@ -174,4 +211,14 @@ def classify_synthetic_bar_at_cut(
     touch = classify_synthetic_bar_touch(
         open=opening, high=high, low=low, close=close, lower=lower, upper=upper
     )
-    return SyntheticBarAdmission("ADMITTED", version, touch)
+    evidence = _FinalBarEvidence(
+        source,
+        series,
+        start,
+        end,
+        cut,
+        (Decimal(opening), Decimal(high), Decimal(low), Decimal(close)),
+        lower,
+        upper,
+    )
+    return SyntheticBarAdmission("ADMITTED", version, touch), evidence
