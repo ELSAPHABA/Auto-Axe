@@ -1,0 +1,82 @@
+# Phase 4 S28: Workflow 조건 재생 지원 범위
+
+이 문서는 [Phase 4 계획 P4.7][plan]의 일부인 노드 누락 점검이다. 기준은 Session 27 종료 커밋 `d37112aa3afa174cf367edad79c2385cb9a629e5`의 [Graph v2 계약][schema], [서버 Graph 검증][graph] 및 [조건 재생 구현][replay-allowlist]이다. S28은 범위를 대조하고 회귀 테스트를 추가하는 세션이며, 허용 목록을 변경하거나 백테스트 실행을 켜지 않는다.
+
+## 조회 기준
+
+- 인벤토리는 Graph v2의 `properties.nodes.items.discriminator.mapping`에 정의된 `node_type` 19개다. 이는 [승인된 기능 카탈로그][catalog] 전체와 같지 않다. 시작 이벤트·데이터 공급자·위험 정책·작업과 화면처럼 노드 종류가 아닌 기능도 별도로 매핑해야 한다. 예를 들어 Clock과 Refresh는 이 Graph v2의 `node_type`이 아니다.
+- `ADMITTED` 12개는 해당 종류만으로는 이 재생 입장 검사에서 거절하지 않는다는 뜻이다. 유효한 포트·입력 수·종료 노드·비순환 그래프, 고정 시계열 등 다른 조건은 그대로 적용한다. 12개가 모두 들어간 합성 Graph를 한 번 재생·재개했지만, 노드의 출력과 상태 변화를 별도로 단정한 회귀 증거는 아래의 4개에 한정된다. 나머지 8개는 입장 및 공통 동작 확인에 그치며, 개별 결과·조합·경계 규칙은 미검증이다.
+- `BLOCKED` 7개는 Graph v2에서 표현할 수 있지만 조건 재생에는 넣을 수 없다. 다른 조건이 정상인 Graph라도 하나라도 포함하면 `ValueError`(`replay requires a scalar condition-only graph`)로 평가 전에 전체 요청을 거부한다. 노드를 빼거나, `UNKNOWN`으로 바꿔 진행하거나, 실제 서비스로 대신 보내지 않는다.
+- [공통 입장 검사][prepare]는 `replay_workflow_conditions`, `build_workflow_replay_checkpoint`, `resume_workflow_replay_conditions`에 함께 적용된다. Graph 모델 자체는 `DRY_RUN`과 `fixture_only=True`만 받는다. 이 모델 표기는 운영 Workflow 활성화나 주문 의도 생성을 허용한다는 뜻이 아니다.
+
+## Graph v2 종류별 대조
+
+| `node_type` | 입장 | 재생 증거 및 제한 |
+|---|---|---|
+| `branch` | ADMITTED | 공통 합성 시험만 확인. TRUE/FALSE/UNKNOWN 포트 선택과 미선택 경로가 재생·재개에서 유지되는지는 미검증 (FR-526). |
+| `condition_result` | ADMITTED | [S16][s16-level]에서 같은 종료 노드가 공개 전 UNKNOWN, 공개~TTL 경계 TRUE, 만료 후 UNKNOWN을 반환했다. [S17][s17-sequence]도 이어서 재생한 출력이 전체 재생과 같음을 보여준다. 다른 Workflow에서 이 노드를 호출하는 검증은 아니다 (FR-527). |
+| `controlled_loop` | BLOCKED | 참조 조건과 반복 시점·횟수 상태는 현재 단일 테이프 재생에 제공하지 않는다. 정상 Graph에서도 차단한다 (FR-511). |
+| `cooldown` | ADMITTED | 공통 합성 시험만 확인. 만료·재무장과 재개 시 상태 보존 미검증 (FR-511). |
+| `fork` | ADMITTED | 공통 합성 시험만 확인. 복수 출력의 활성 경로와 재개 미검증 (FR-526). 일반 Workflow의 [Fork/Join DB 테스트][core-fork-join]는 별도 경로다. |
+| `group_comparison` | BLOCKED | 두 그룹의 고정 버전과 동일한 시점·가격 정합성을 평가할 재생 입력이 없다 (FR-523~525). |
+| `group_condition` | BLOCKED | 그룹 정의·집계·출처 참조·품질 정책이 포함된 재생 입력이 없다 (FR-523~525). |
+| `group_member_condition` | BLOCKED | 구성종목별 시점 증거와 집계 정족수를 검증할 재생 입력이 없다 (FR-524~525). |
+| `indicator` | ADMITTED | [S01 순수 시점 시험][s01-pit], [S16][s16-level]의 지정 시계열 수준 비교·TTL·워터마크, [지연 공개 후 crossing][s16-cross]과 [변화율][s16-pct] 확인. 단일 합성 시계열 동작이며 가격·뉴스·기술지표 전체를 검증하지 않았다 (FR-506~509, FR-512~513). |
+| `intent` | BLOCKED | 주문 의도 생성을 재생 범위에서 제외한다. 외부 주문뿐 아니라 내부 의도도 생성하지 않는다 (FR-510, FR-515~516). |
+| `join` | ADMITTED | 공통 합성 시험만 확인. 미선택 입력을 포함한 ALL/ANY 및 재개 동작 미검증 (FR-526). 일반 Workflow의 [Fork/Join DB 테스트][core-fork-join]와 구별한다. |
+| `latch` | ADMITTED | 공통 합성 시험만 확인. 히트·중복·상대/절대 만료·리셋·재개 조합은 미검증 (FR-531~532). [공용 평가기 래치 테스트][core-latch]만으로 조건 재생을 증명하지 않는다. |
+| `logic` | ADMITTED | [S17][s17-logic]의 동일 시계열 조건과 Sequence를 결합한 AND 한 경로를 검증했다. OR·NOT·N-of-M과 모든 입력 조합은 아님 (FR-503~504, FR-511). |
+| `sequence` | ADMITTED | [S17][s17-sequence]에서 같은 시계열의 두 조건이 단계를 순서대로 진행하며, 네 분할 지점에서 재개 후 전체 재생과 같은 상태·출력을 보였다. 일반 실행 분기나 주문 단계까지 검증한 것은 아니다 (FR-502). |
+| `stop` | BLOCKED | 독립 Stop은 현재 조건 결과와 별개인 실행 상태 변경이라 제외한다. 운영 중단이나 자동 청산을 재현하지 않는다 (FR-505). |
+| `switch` | ADMITTED | 공통 합성 시험만 확인. 케이스 우선순위·UNKNOWN/default·미선택 경로 재개 미검증 (FR-526). [공용 평가기 테스트][core-switch]는 조건 재생 증거가 아니다. |
+| `timeout` | ADMITTED | 공통 합성 시험만 확인. 제한 시각의 정확 경계, 선택 변경과 재개 미검증 (FR-511). |
+| `wait` | ADMITTED | 공통 합성 시험만 확인. 연속 TRUE 시간과 시계열/활성 구간 단절, 재개 동작은 미검증 (FR-511). [공용 평가기 Wait 테스트][core-wait]와 구별한다. |
+| `workflow_condition` | BLOCKED | 핀된 하위 Workflow 정의·버전·호출 경로별 상태를 제공하거나 조회하지 않는다. `condition_result`가 허용된다고 하위 호출을 허용하는 것은 아니다 (FR-527~528). |
+
+세션 기준에서 저장된 Graph v2 JSON과 서버 모델의 19개 키가 일치함을 별도로 대조했다. 기존 [CI 계약 생성 점검][schema-ci]은 저장된 계약과 코드에서 생성한 계약의 차이를 검사한다. [S28 모델 분할 회귀][s28-partition]는 런타임 모델과 허용 목록이 12개 허용·7개 차단으로 빠짐없이 분할되는지 검사한다. [거부 시험][s28-blocked]은 [S16의 세 종류 거부 시험][s16-reject]을 7개 전체와 세 진입점으로 확대했다. 유효한 Graph 종류 7개와 진입점 3개의 조합 21개 모두에서 평가기가 한 번도 호출되지 않았다. [공통 합성 시험][s28-allowed]은 12종이 들어간 한 Graph를 세 평가 시각에 재생했으며, 첫 시각 후 재개한 결과가 연속 재생 뒤 구간과 같고 Refresh·의도·하위 호출·중단 상태가 없음을 검사했다. 이 시험은 각 노드의 모든 출력과 경계 규칙을 확인하지는 않는다.
+
+## 재생과 합성 보고서의 경계
+
+1. [S16 재생][replay-clock]은 고정된 Graph 하나, 시계열·원본·이벤트 키 각 하나, UTC로 환산해 엄격히 증가하는 1~256개 평가 시각 및 합성 원본 행 최대 1,024개를 받는다. 공개 시각과 가용 시각을 모두 통과한 증거 중 지정 범위의 개정을 선택한다. 공개 시각 또는 실제값이 없는 행은 관측값이 되지 않는다. 프레임에 표시된 제공 참조는 신선도·세션·워터마크 검사 후 실제 채택된 참조와 다를 수 있다.
+2. [효과 검사][effect-guard]는 공용 평가기를 재사용하더라도 Refresh 요청, 새 의도, 보류·발행·Refresh 시도·액션 활성화 상태, 하위 실행 상태, 중단 상태가 생기면 실패시킨다. [S17 체크포인트][resume]는 호출자가 준 상태를 신뢰해 실행하지 않는다. 같은 고정 증거와 가상 시각으로 앞 구간을 재평가해 바이트를 비교한 뒤, 그 결과로 뒤 구간을 이어간다. 영속 저장, 빠른 복구, 서명 검증이나 운영 장애 복원에 대한 증거가 아니다.
+3. [S25 보고서][s25], [S26 JSON][s26], [S27 재현 확인][s27]은 입력으로 이미 받은 합성 청산만 집계한다. 미확정 주차의 범위와 완전성 표시는 남기되, 그 주차에 제공된 부분 청산 행은 거래 로그와 공개 입력 식별에 포함하지 않는다. 미확정 주차가 하나라도 있으면 전체 기간 자산곡선·낙폭·손익비를 보류한다. S16/S17 조건 프레임을 주문, 체결 또는 S25의 청산 원장으로 변환하는 경로는 없다. 체크섬과 입력 식별자는 승인·서명·원본 공급자 증명이 아니다.
+
+## P4.7에서 남은 검증
+
+| 게이트 | 종료 판단에 필요한 증거 |
+|---|---|
+| 승인 카탈로그 전체 대조 | [Workflow 명세의 P0~P2 우선순위][priorities]는 프로젝트 Phase 0~2와 별개다. 이 목록을 [기능 요구사항(FR)][fr]과 대조해 노드·트리거·어댑터별로 매핑한다. 각각의 지원 여부, 필요한 시점 자료와 검증 경로, 거부 이유를 기록한다. 위 19종 표나 12종 입장 검사만으로 통과 처리하지 않는다. |
+| 재생 동작과 시뮬레이터 일치 | 입장만 확인된 경로를 가상 시계·UNKNOWN·미선택·만료/리셋·연속/분할 재개로 검증한다. 현재 차단 경로는 유지하며, 범위를 별도로 승인할 때만 필요한 증거·상태 격리·실행 모형을 정의한다. 전략 결과에서 합성 주문·체결·비용·부분체결로 이어지는 검증이나 실제 데이터에서의 누수·권한 검증은 여기서 확인하지 않았다. |
+| 실행 작업과 결과 전달 | 권한이 있는 백테스트 요청의 실행 단위, 진행률·취소·재시작, 멱등성, Worker 자원 격리, 입력·데이터셋·모델·코드 버전의 보존을 증명한다. API 및 UI에서 거부 이유, 거래/데이터 공백, 결과와 재현 식별을 같은 범위로 보여주는 검증이 필요하다. |
+
+P4.7과 Phase 4는 완료로 판단하지 않는다. 이 대조표는 운영 BACKTEST 작업/API/UI, 실제 데이터·계좌·주문, AWS 배포 또는 LIVE 권한을 열지 않는다.
+
+[plan]: PHASE_PLAN.md#L128-L144
+[catalog]: ../function/trading-workflow.md#L187-L203
+[priorities]: ../function/trading-workflow.md#L383-L425
+[fr]: ../function/specification.md#L132-L166
+[schema]: ../../packages/contracts/workflow/v2.schema.json#L1408-L1430
+[graph]: ../../apps/backend/src/autoaxe/domain/workflow_core.py#L369-L510
+[replay-allowlist]: ../../apps/backend/src/autoaxe/domain/workflow_replay.py#L23-L42
+[prepare]: ../../apps/backend/src/autoaxe/domain/workflow_replay.py#L122-L150
+[replay-clock]: ../../apps/backend/src/autoaxe/domain/workflow_replay.py#L77-L150
+[effect-guard]: ../../apps/backend/src/autoaxe/domain/workflow_replay.py#L153-L191
+[resume]: ../../apps/backend/src/autoaxe/domain/workflow_replay.py#L271-L306
+[s01-pit]: ../../apps/backend/tests/test_phase4_pit_fixture.py#L74-L126
+[s16-level]: ../../apps/backend/tests/test_phase4_workflow_replay.py#L51-L93
+[s16-cross]: ../../apps/backend/tests/test_phase4_workflow_replay.py#L96-L126
+[s16-pct]: ../../apps/backend/tests/test_phase4_workflow_replay.py#L181-L198
+[s16-reject]: ../../apps/backend/tests/test_phase4_workflow_replay.py#L251-L291
+[s17-logic]: ../../apps/backend/tests/test_phase4_workflow_replay_checkpoint.py#L42-L61
+[s17-sequence]: ../../apps/backend/tests/test_phase4_workflow_replay_checkpoint.py#L104-L153
+[schema-ci]: ../../.github/workflows/phase0.yml#L24-L27
+[s28-partition]: ../../apps/backend/tests/test_phase4_replay_node_capability.py#L170-L178
+[s28-blocked]: ../../apps/backend/tests/test_phase4_replay_node_capability.py#L188-L218
+[s28-allowed]: ../../apps/backend/tests/test_phase4_replay_node_capability.py#L221-L277
+[core-fork-join]: ../../apps/backend/tests/test_workflow_fork_join_db.py#L261-L295
+[core-latch]: ../../apps/backend/tests/test_workflow_core.py#L330-L431
+[core-switch]: ../../apps/backend/tests/test_workflow_switch.py#L56-L80
+[core-wait]: ../../apps/backend/tests/test_workflow_core.py#L536-L584
+[s25]: ../../.ai-context/phases/phase-04/2026-12-21-25.md
+[s26]: ../../.ai-context/phases/phase-04/2026-12-21-26.md
+[s27]: ../../.ai-context/phases/phase-04/2026-12-21-27.md
