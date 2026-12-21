@@ -1,8 +1,17 @@
 """Paired, synthetic development scoring on the intersection of model support."""
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime
-from decimal import ROUND_HALF_EVEN, Context, Decimal, localcontext
+from decimal import (
+    ROUND_HALF_EVEN,
+    Context,
+    Decimal,
+    DivisionByZero,
+    InvalidOperation,
+    Overflow,
+    localcontext,
+)
 from fractions import Fraction
 from itertools import pairwise
 from typing import get_args
@@ -56,6 +65,45 @@ class MatchedDevelopmentReport:
     pending_target_count: int
     baseline: PooledMatchedModelScore
     knn: PooledMatchedModelScore
+
+
+@dataclass(frozen=True)
+class MatchedModelLogLoss:
+    """Mean natural log loss; None is empty, Infinity is a wrong exact endpoint."""
+
+    abstained_count: int
+    unbounded_count: int
+    log_loss: Decimal | None
+
+
+@dataclass(frozen=True)
+class MatchedDevelopmentLogLossScore:
+    series_id: str
+    target: Target
+    window: BaselineWindow
+    score_at: datetime
+    holdout_start: datetime
+    validation_count: int
+    mutual_prediction_count: int
+    scored_count: int
+    pending_target_count: int
+    baseline: MatchedModelLogLoss
+    knn: MatchedModelLogLoss
+
+
+@dataclass(frozen=True)
+class MatchedDevelopmentLogLossReport:
+    series_id: str
+    target: Target
+    score_at: datetime
+    holdout_start: datetime
+    fold_scores: tuple[MatchedDevelopmentLogLossScore, ...]
+    validation_count: int
+    mutual_prediction_count: int
+    scored_count: int
+    pending_target_count: int
+    baseline: MatchedModelLogLoss
+    knn: MatchedModelLogLoss
 
 
 def _valid_probability(p: Decimal | None) -> bool:
@@ -191,13 +239,11 @@ def _visible_rows(rows: tuple[PriceFix, ...], series: str, cut: datetime) -> tup
     )
 
 
-def _score_pair(
-    pair: _PreparedPair, visible: tuple[PriceFix, ...], cut: datetime, holdout: datetime
-) -> tuple[MatchedDevelopmentScore, _MetricTally, _MetricTally]:
-    baseline = pair.baseline
-    series, target = baseline.series_id, baseline.target
-    constant_rows: list[tuple[Decimal, bool]] = []
-    neighbor_rows: list[tuple[Decimal, bool]] = []
+def _matched_outcomes(
+    pair: _PreparedPair, visible: tuple[PriceFix, ...], cut: datetime
+) -> list[tuple[Decimal, Decimal, bool]]:
+    series, target = pair.baseline.series_id, pair.baseline.target
+    outcomes: list[tuple[Decimal, Decimal, bool]] = []
     for constant, neighbor in pair.mutual:
         anchor = constant.anchor
         fixed = resolve_weekly_inputs(anchor.friday, series, anchor.cutoff, cut, visible)
@@ -207,11 +253,19 @@ def _score_pair(
             (label.up for label in fixed.research().labels if label.target_id == target), None
         )
         if actual is not None:
-            constant_rows.append((constant.probability, actual))
-            neighbor_rows.append((neighbor.probability, actual))
+            outcomes.append((constant.probability, neighbor.probability, actual))
+    return outcomes
 
-    constant_tally, neighbor_tally = _tally(constant_rows), _tally(neighbor_rows)
-    scored_count = len(constant_rows)
+
+def _score_pair(
+    pair: _PreparedPair, visible: tuple[PriceFix, ...], cut: datetime, holdout: datetime
+) -> tuple[MatchedDevelopmentScore, _MetricTally, _MetricTally]:
+    baseline = pair.baseline
+    series, target = baseline.series_id, baseline.target
+    outcomes = _matched_outcomes(pair, visible, cut)
+    constant_tally = _tally([(constant, up) for constant, _, up in outcomes])
+    neighbor_tally = _tally([(neighbor, up) for _, neighbor, up in outcomes])
+    scored_count = len(outcomes)
     return (
         MatchedDevelopmentScore(
             series,
@@ -260,13 +314,22 @@ def _pool(
     )
 
 
-def score_matched_development_report(
+@dataclass(frozen=True)
+class _PreparedReport:
+    series_id: str
+    target: Target
+    cut: datetime
+    holdout: datetime
+    pairs: tuple[_PreparedPair, ...]
+    visible: tuple[PriceFix, ...]
+
+
+def _prepare_report(
     pairs: tuple[tuple[BaselineFold, KNNFold], ...],
     rows: tuple[PriceFix, ...],
     score_at: datetime,
     holdout_start: datetime,
-) -> MatchedDevelopmentReport:
-    """Pool exact losses across matched development windows without refitting."""
+) -> _PreparedReport:
     cut, holdout = utc_datetime(score_at), utc_datetime(holdout_start)
     if not pairs:
         raise ValueError("comparison report requires at least one pair")
@@ -287,14 +350,27 @@ def score_matched_development_report(
     # the malformed pair lies beyond otherwise valid early development folds.
     prepared = tuple(_prepare_pair(baseline, knn, cut, holdout) for baseline, knn in pairs)
     visible = _visible_rows(rows, series, cut) if any(pair.mutual for pair in prepared) else ()
-    evaluated = tuple(_score_pair(pair, visible, cut, holdout) for pair in prepared)
+    return _PreparedReport(series, target, cut, holdout, prepared, visible)
+
+
+def score_matched_development_report(
+    pairs: tuple[tuple[BaselineFold, KNNFold], ...],
+    rows: tuple[PriceFix, ...],
+    score_at: datetime,
+    holdout_start: datetime,
+) -> MatchedDevelopmentReport:
+    """Pool exact losses across matched development windows without refitting."""
+    report = _prepare_report(pairs, rows, score_at, holdout_start)
+    evaluated = tuple(
+        _score_pair(pair, report.visible, report.cut, report.holdout) for pair in report.pairs
+    )
     scores = tuple(score for score, _, _ in evaluated)
     scored_count = sum(score.scored_count for score in scores)
     return MatchedDevelopmentReport(
-        series,
-        target,
-        cut,
-        holdout,
+        report.series_id,
+        report.target,
+        report.cut,
+        report.holdout,
         scores,
         sum(score.validation_count for score in scores),
         sum(score.mutual_prediction_count for score in scores),
@@ -306,6 +382,133 @@ def score_matched_development_report(
             scored_count,
         ),
         _pool(
+            tuple(score.knn for score in scores),
+            tuple(neighbor for _, _, neighbor in evaluated),
+            scored_count,
+        ),
+    )
+
+
+@dataclass(frozen=True)
+class _LogLossTally:
+    finite_sum: Fraction
+    unbounded_count: int
+
+
+def _log_context(precision: int) -> Context:
+    return Context(
+        prec=precision,
+        rounding=ROUND_HALF_EVEN,
+        Emin=-999_999,
+        Emax=999_999,
+        traps=[InvalidOperation, DivisionByZero, Overflow],
+    )
+
+
+def _log_loss_tally(rows: Iterable[tuple[Decimal, bool]]) -> _LogLossTally:
+    work = _log_context(80)
+    finite_sum = Fraction(0)
+    unbounded_count = 0
+    for probability, up in rows:
+        canonical = decimal_string(probability)
+        p = Decimal(canonical)
+        if p in (0, 1):
+            unbounded_count += bool(p) != up
+            continue
+
+        # The fixed-point spelling is long enough to compute the exact complement.
+        # Subtraction at output precision would erase e.g. 1 - 1E-128 before ln.
+        q = p if up else _log_context(len(canonical)).subtract(Decimal(1), p)
+        # Retain each guarded log exactly while summing, including across folds.
+        finite_sum += Fraction(work.ln(q).copy_negate())
+    return _LogLossTally(finite_sum, unbounded_count)
+
+
+def _model_log_loss(
+    abstained_count: int, tally: _LogLossTally, scored_count: int
+) -> MatchedModelLogLoss:
+    if not scored_count:
+        mean: Decimal | None = None
+    elif tally.unbounded_count:
+        mean = Decimal("Infinity")
+    else:
+        mean = _log_context(34).divide(
+            Decimal(tally.finite_sum.numerator),
+            Decimal(tally.finite_sum.denominator * scored_count),
+        )
+    return MatchedModelLogLoss(abstained_count, tally.unbounded_count, mean)
+
+
+def _score_log_loss_pair(
+    pair: _PreparedPair, visible: tuple[PriceFix, ...], cut: datetime, holdout: datetime
+) -> tuple[MatchedDevelopmentLogLossScore, _LogLossTally, _LogLossTally]:
+    outcomes = _matched_outcomes(pair, visible, cut)
+    constant_tally = _log_loss_tally((constant, up) for constant, _, up in outcomes)
+    neighbor_tally = _log_loss_tally((neighbor, up) for _, neighbor, up in outcomes)
+    baseline = pair.baseline
+    scored = len(outcomes)
+    return (
+        MatchedDevelopmentLogLossScore(
+            baseline.series_id,
+            baseline.target,
+            baseline.window,
+            cut,
+            holdout,
+            len(baseline.validation_anchors),
+            len(pair.mutual),
+            scored,
+            len(pair.mutual) - scored,
+            _model_log_loss(pair.baseline_abstained_count, constant_tally, scored),
+            _model_log_loss(pair.knn_abstained_count, neighbor_tally, scored),
+        ),
+        constant_tally,
+        neighbor_tally,
+    )
+
+
+def _pool_log_loss(
+    scores: tuple[MatchedModelLogLoss, ...], tallies: tuple[_LogLossTally, ...], scored_count: int
+) -> MatchedModelLogLoss:
+    return _model_log_loss(
+        sum(score.abstained_count for score in scores),
+        _LogLossTally(
+            sum((tally.finite_sum for tally in tallies), Fraction(0)),
+            sum(tally.unbounded_count for tally in tallies),
+        ),
+        scored_count,
+    )
+
+
+def score_matched_development_log_loss_report(
+    pairs: tuple[tuple[BaselineFold, KNNFold], ...],
+    rows: tuple[PriceFix, ...],
+    score_at: datetime,
+    holdout_start: datetime,
+) -> MatchedDevelopmentLogLossReport:
+    """Pool log loss on the same matched development support as Brier, with no clipping."""
+    report = _prepare_report(pairs, rows, score_at, holdout_start)
+    evaluated = tuple(
+        _score_log_loss_pair(pair, report.visible, report.cut, report.holdout)
+        for pair in report.pairs
+    )
+    scores = tuple(score for score, _, _ in evaluated)
+    scored_count = sum(score.scored_count for score in scores)
+    return MatchedDevelopmentLogLossReport(
+        report.series_id,
+        report.target,
+        report.cut,
+        report.holdout,
+        scores,
+        sum(score.validation_count for score in scores),
+        sum(score.mutual_prediction_count for score in scores),
+        scored_count,
+        sum(score.pending_target_count for score in scores),
+        _pool_log_loss(
+            tuple(score.baseline for score in scores),
+            tuple(constant for _, constant, _ in evaluated),
+            scored_count,
+        ),
+        _pool_log_loss(
             tuple(score.knn for score in scores),
             tuple(neighbor for _, _, neighbor in evaluated),
             scored_count,
