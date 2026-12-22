@@ -350,6 +350,33 @@ def _join(
     return sorted(joined, key=lambda item: item[0].cutoff)
 
 
+@dataclass(frozen=True)
+class _Forecast:
+    anchor: WeeklyAnchor
+    friday: PriceFix | None  # None only for a dropped feature vector.
+    probability: Fraction | None
+    reason: str | None
+
+
+@dataclass(frozen=True)
+class _ScoreInput:
+    series_id: str
+    target: Target
+    window: BaselineWindow
+    holdout_start: datetime
+    baseline: Fraction | None
+    forecasts: tuple[_Forecast, ...]
+
+
+def _checked_join(
+    issue: WeeklyDailyComparisonIssue,
+) -> list[tuple[WeeklyAnchor, DailyKNNPrediction | None]]:
+    try:
+        return _join(issue)
+    except (AttributeError, TypeError, OverflowError) as exc:
+        raise ValueError("malformed frozen comparison issue") from exc
+
+
 def _events(anchor: WeeklyAnchor, target: Target) -> tuple[datetime, ...]:
     monday = bounds(anchor.friday + timedelta(days=3), XNYS_VERSION)
     if monday is None:
@@ -360,20 +387,21 @@ def _events(anchor: WeeklyAnchor, target: Target) -> tuple[datetime, ...]:
 
 
 def _truth(
-    pred: DailyKNNPrediction,
+    friday: PriceFix,
+    target: Target,
     events: tuple[datetime, ...],
     index: dict[datetime, list[PriceFix]],
     cut: datetime,
 ) -> ResearchLabel | str:
-    picks = tuple(_admit(index, at, pred.series_id, cut) for at in events)
-    start = picks[0] if pred.target == "MONDAY_INTRADAY" else pred.feature_fixes[-1]
+    picks = tuple(_admit(index, at, friday.series_id, cut) for at in events)
+    start = picks[0] if target == "MONDAY_INTRADAY" else friday
     end = picks[-1]
     if start is None or end is None:
         return "target_unavailable_at_score"
-    basis = _basis(pred.feature_fixes[-1])
+    basis = _basis(friday)
     if _basis(start) != basis or _basis(end) != basis:
         return "target_basis_mismatch"
-    label = _label(pred.target, start, end)
+    label = _label(target, start, end)
     if label is None or label.known_at > cut:
         raise ValueError("inconsistent comparison target receipts")
     return label
@@ -393,56 +421,71 @@ def score_weekly_daily_comparison(
 ) -> WeeklyDailyComparisonScore:
     """Score frozen probabilities on the same mutually issued, knowable outcomes."""
     cut = _cut(score_at)
-    try:
-        joined = _join(issue)
-    except (AttributeError, TypeError, OverflowError) as exc:
-        raise ValueError("malformed frozen comparison issue") from exc
+    joined = _checked_join(issue)
     fold = issue.knn.scaling.fold
-    if not fold.window.fit_at < cut < fold.holdout_start:
+    frozen = _ScoreInput(
+        fold.series_id,
+        fold.target,
+        fold.window,
+        fold.holdout_start,
+        issue.baseline_probability_exact,
+        tuple(
+            _Forecast(a, p.feature_fixes[-1], p.probability_exact, p.reason)
+            if p is not None
+            else _Forecast(a, None, None, "incomplete_features")
+            for a, p in joined
+        ),
+    )
+    return _score_frozen(frozen, cut, rows)
+
+
+def _score_frozen(
+    frozen: _ScoreInput, cut: datetime, rows: Sequence[PriceFix]
+) -> WeeklyDailyComparisonScore:
+    """Shared matched-score kernel; callers have already verified their issue representation."""
+    if not frozen.window.fit_at < cut < frozen.holdout_start:
         raise ValueError("score cut must follow fitting and precede the final holdout")
     raw = _bounded(rows, MAX_DATASET_ROWS, "score price rows")
     if any(not isinstance(r, PriceFix) for r in raw):
         raise ValueError("weekly comparison requires score price fixes")
-    base = issue.baseline_probability_exact
+    base = frozen.baseline
     # Do not even select target receipts for future, dropped or unpaired rows.
     slots = {
-        a: _events(a, fold.target)
-        for a, p in joined
-        if a.cutoff <= cut
-        and base is not None
-        and p is not None
-        and p.probability_exact is not None
+        p.anchor: _events(p.anchor, frozen.target)
+        for p in frozen.forecasts
+        if p.anchor.cutoff <= cut and base is not None and p.probability is not None
     }
     index: dict[datetime, list[PriceFix]] = {at: [] for events in slots.values() for at in events}
     if index:
         for r in raw:
-            if r.series_id == fold.series_id and r.event_at in index:
+            if r.series_id == frozen.series_id and r.event_at in index:
                 index[r.event_at].append(r)
     results: list[DailyComparisonRow] = []
     base_abstained = knn_abstained = 0
     loss_b = loss_k = Fraction(0)
     good_b = good_k = 0
-    for anchor, pred in joined:
+    for pred in frozen.forecasts:
+        anchor = pred.anchor
         if anchor.cutoff > cut:
             row = DailyComparisonRow(anchor, "NOT_YET_ISSUED", None, None, None, None)
-        elif pred is None:
+        elif pred.friday is None:
             row = DailyComparisonRow(
                 anchor, "FEATURE_DROPPED", "incomplete_features", None, None, None
             )
-        elif base is None or pred.probability_exact is None:
+        elif base is None or pred.probability is None:
             base_abstained += base is None
-            knn_abstained += pred.probability_exact is None
+            knn_abstained += pred.probability is None
             row = DailyComparisonRow(
                 anchor,
                 "ABSTAINED",
                 "no_training_rows" if base is None else pred.reason,
                 base,
-                pred.probability_exact,
+                pred.probability,
                 None,
             )
         else:
-            other = pred.probability_exact
-            actual = _truth(pred, slots[anchor], index, cut)
+            other = pred.probability
+            actual = _truth(pred.friday, frozen.target, slots[anchor], index, cut)
             if isinstance(actual, str):
                 row = DailyComparisonRow(anchor, "UNRESOLVED", actual, base, other, None)
             else:
@@ -457,10 +500,10 @@ def score_weekly_daily_comparison(
     scored = sum(r.status == "SCORED" for r in out)
     unresolved = sum(r.status == "UNRESOLVED" for r in out)
     return WeeklyDailyComparisonScore(
-        fold.series_id,
-        fold.target,
-        fold.window,
-        fold.holdout_start,
+        frozen.series_id,
+        frozen.target,
+        frozen.window,
+        frozen.holdout_start,
         cut,
         len(out),
         sum(r.status == "NOT_YET_ISSUED" for r in out),
