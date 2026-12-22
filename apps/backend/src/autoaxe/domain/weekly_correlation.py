@@ -9,7 +9,7 @@ from typing import Literal, get_args
 
 from autoaxe.domain.synthetic_weekly_sharpe import _sqrt34
 from autoaxe.domain.weekly_baseline import BaselineWindow
-from autoaxe.domain.weekly_fold import WeeklyAnchor, build_weekly_fold
+from autoaxe.domain.weekly_fold import TrainWeek, WeeklyAnchor, build_weekly_fold
 from autoaxe.domain.weekly_holdout import DevelopmentPlan
 from autoaxe.domain.weekly_research import PriceFix, Target
 
@@ -65,21 +65,15 @@ def _correlation(x: tuple[Fraction, ...], y: tuple[Fraction, ...]) -> Decimal:
     return _sqrt34(cov * cov / (vx * vy), negative=cov < 0)
 
 
-def summarize_development_correlation(
+def _development_pairs(
     *,
     series_id: str,
     target: Target,
     plan: DevelopmentPlan,
     anchors: tuple[WeeklyAnchor, ...],
     rows: tuple[PriceFix, ...],
-) -> WeeklyCorrelationResult:
-    """Pair the frozen Friday close with the S02 target return, not its direction.
-
-    Only facts known strictly before the fit are offered to S05; neither
-    validation nor final-holdout features or outcomes enter either statistic.
-    Average ranks are computed on the exact admitted values, and each signed
-    correlation is rounded once for display. Neither statistic selects a model.
-    """
+) -> tuple[BaselineWindow, tuple[TrainWeek, ...], tuple[Fraction, ...], tuple[Fraction, ...]]:
+    """Resolve raw training evidence once, including the exact guarded feature/return values."""
     if not isinstance(series_id, str) or not series_id or type(target) is not str:
         raise ValueError("weekly correlation requires a series and target")
     if target not in get_args(Target):
@@ -110,6 +104,27 @@ def summarize_development_correlation(
 
     x = tuple(_number(w.feature.price) for w in fold.train)
     y = tuple(_number(w.label.return_pct) for w in fold.train)
+    return window, fold.train, x, y
+
+
+def summarize_development_correlation(
+    *,
+    series_id: str,
+    target: Target,
+    plan: DevelopmentPlan,
+    anchors: tuple[WeeklyAnchor, ...],
+    rows: tuple[PriceFix, ...],
+) -> WeeklyCorrelationResult:
+    """Pair the frozen Friday close with the S02 target return, not its direction.
+
+    Only facts known strictly before the fit are offered to S05; neither
+    validation nor final-holdout features or outcomes enter either statistic.
+    Average ranks are computed on the exact admitted values, and each signed
+    correlation is rounded once for display. Neither statistic selects a model.
+    """
+    window, _, x, y = _development_pairs(
+        series_id=series_id, target=target, plan=plan, anchors=anchors, rows=rows
+    )
     n = len(x)
     reason: CorrelationReason | None = None
     pearson = spearman = None
