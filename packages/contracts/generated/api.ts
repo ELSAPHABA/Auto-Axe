@@ -55,6 +55,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/dashboard/authorized/friday-research-report": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Friday Research Report
+         * @description Return the fixed, synthetic development example, not a live market or trading signal.
+         */
+        get: operations["getAuthorizedFridayResearchReport"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/dashboard/authorized/manual/{series_id}": {
         parameters: {
             query?: never;
@@ -2064,6 +2084,151 @@ export interface components {
              * @enum {string}
              */
             status: "completed" | "failed";
+        };
+        /** FridayResearchCounts */
+        FridayResearchCounts: {
+            /** Baseline Abstained Count */
+            baseline_abstained_count: number;
+            /** Feature Dropped Count */
+            feature_dropped_count: number;
+            /** Knn Abstained Count */
+            knn_abstained_count: number;
+            /** Not Yet Issued Count */
+            not_yet_issued_count: number;
+            /** Paired Count */
+            paired_count: number;
+            /** Scored Count */
+            scored_count: number;
+            /** Unresolved Count */
+            unresolved_count: number;
+            /** Validation Count */
+            validation_count: number;
+        };
+        /** FridayResearchData */
+        FridayResearchData: {
+            /**
+             * Calendar Version
+             * @constant
+             */
+            calendar_version: "xnys_regular_2024_2028_reviewed_20261129";
+            /**
+             * External Order Allowed
+             * @constant
+             */
+            external_order_allowed: false;
+            /** Folds */
+            folds: components["schemas"]["FridayResearchFold"][];
+            /**
+             * Holdout Start
+             * Format: date-time
+             */
+            holdout_start: string;
+            /**
+             * Mode
+             * @constant
+             */
+            mode: "RESEARCH_EOD";
+            pooled: components["schemas"]["FridayResearchSummary"];
+            /**
+             * Schema
+             * @constant
+             */
+            schema: "friday-research-report-v1";
+            /**
+             * Scope
+             * @constant
+             */
+            scope: "synthetic-development";
+            /**
+             * Score At
+             * Format: date-time
+             */
+            score_at: string;
+            /**
+             * Series Id
+             * @constant
+             */
+            series_id: "DEMO";
+            /**
+             * Target
+             * @constant
+             */
+            target: "MONDAY_GAP";
+        };
+        /** FridayResearchFold */
+        FridayResearchFold: {
+            baseline: components["schemas"]["FridayResearchMetrics"];
+            counts: components["schemas"]["FridayResearchCounts"];
+            /**
+             * Fit At
+             * Format: date-time
+             */
+            fit_at: string;
+            knn: components["schemas"]["FridayResearchMetrics"];
+            /** Reason Counts */
+            reason_counts: {
+                [key: string]: number;
+            };
+            /**
+             * Validation End
+             * Format: date-time
+             */
+            validation_end: string;
+        };
+        /** FridayResearchMeta */
+        FridayResearchMeta: {
+            /**
+             * Permission
+             * @default fixture_only
+             * @constant
+             */
+            permission: "fixture_only";
+            /**
+             * Report Id
+             * @default friday-demo-v1
+             * @constant
+             */
+            report_id: "friday-demo-v1";
+            /** Request Id */
+            request_id: string;
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /**
+             * Source
+             * @default synthetic_fixture
+             * @constant
+             */
+            source: "synthetic_fixture";
+        };
+        /** FridayResearchMetrics */
+        FridayResearchMetrics: {
+            /** Accuracy */
+            accuracy: string | null;
+            /** Accuracy Exact */
+            accuracy_exact: string | null;
+            /** Brier */
+            brier: string | null;
+            /** Brier Exact */
+            brier_exact: string | null;
+        };
+        /** FridayResearchResponse */
+        FridayResearchResponse: {
+            data: components["schemas"]["FridayResearchData"];
+            meta: components["schemas"]["FridayResearchMeta"];
+        };
+        /** FridayResearchSummary */
+        FridayResearchSummary: {
+            baseline: components["schemas"]["FridayResearchMetrics"];
+            counts: components["schemas"]["FridayResearchCounts"];
+            knn: components["schemas"]["FridayResearchMetrics"];
+            /** Reason Counts */
+            reason_counts: {
+                [key: string]: number;
+            };
         };
         /** Generation */
         Generation: {
@@ -5268,6 +5433,73 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    getAuthorizedFridayResearchReport: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: {
+                "__Host-autoaxe-sid"?: string | null;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FridayResearchResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
         };

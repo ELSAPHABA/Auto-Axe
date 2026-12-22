@@ -33,6 +33,7 @@ from autoaxe.adapters.contracts import (
 )
 from autoaxe.adapters.dashboard_api import router as dashboard_router
 from autoaxe.adapters.expiry_api import router as expiry_router
+from autoaxe.adapters.friday_research_api import router as friday_research_router
 from autoaxe.adapters.guidance_api import router as guidance_router
 from autoaxe.adapters.manual_typed_api import router as manual_typed_router
 from autoaxe.adapters.market_api import router as market_router
@@ -202,6 +203,7 @@ def create_app() -> FastAPI:
     api.include_router(manual_typed_router)
     api.include_router(authorized_seibro_router)
     api.include_router(authorized_dashboard_router)
+    api.include_router(friday_research_router)
     api.include_router(auth_router)
     api.include_router(workflow_router)
     return api

@@ -1,3 +1,4 @@
+import { lazy, Suspense } from "react";
 import { Link, NavLink, Route, Routes } from "react-router";
 import {
   DashboardHome,
@@ -8,6 +9,8 @@ import {
 import { useAuthorizedStream, useAuthorizedSnapshot } from "./authorized-live";
 import { GroupsPage, WorkflowsPage } from "./strategy";
 import { WorkflowCount } from "./strategy-monitor";
+
+const FridayResearchPage = lazy(() => import("./friday-research-page"));
 
 const NAV = [
   { to: "/", label: "시장 대시보드", icon: "◫" },
@@ -108,7 +111,17 @@ function Shell() {
             <Route path="/workflows" element={<WorkflowsPage />} />
             <Route
               path="/strategies/friday-close"
-              element={<Placeholder name="금요일 종가 전략" />}
+              element={
+                <Suspense
+                  fallback={
+                    <p className="panel" role="status">
+                      연구 화면을 여는 중입니다.
+                    </p>
+                  }
+                >
+                  <FridayResearchPage />
+                </Suspense>
+              }
             />
             <Route
               path="/settings"

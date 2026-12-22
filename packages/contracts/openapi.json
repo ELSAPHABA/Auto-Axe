@@ -3122,6 +3122,372 @@
         "title": "FixtureRefreshInput",
         "type": "object"
       },
+      "FridayResearchCounts": {
+        "additionalProperties": false,
+        "properties": {
+          "baseline_abstained_count": {
+            "maximum": 4096.0,
+            "minimum": 0.0,
+            "title": "Baseline Abstained Count",
+            "type": "integer"
+          },
+          "feature_dropped_count": {
+            "maximum": 4096.0,
+            "minimum": 0.0,
+            "title": "Feature Dropped Count",
+            "type": "integer"
+          },
+          "knn_abstained_count": {
+            "maximum": 4096.0,
+            "minimum": 0.0,
+            "title": "Knn Abstained Count",
+            "type": "integer"
+          },
+          "not_yet_issued_count": {
+            "maximum": 4096.0,
+            "minimum": 0.0,
+            "title": "Not Yet Issued Count",
+            "type": "integer"
+          },
+          "paired_count": {
+            "maximum": 4096.0,
+            "minimum": 0.0,
+            "title": "Paired Count",
+            "type": "integer"
+          },
+          "scored_count": {
+            "maximum": 4096.0,
+            "minimum": 0.0,
+            "title": "Scored Count",
+            "type": "integer"
+          },
+          "unresolved_count": {
+            "maximum": 4096.0,
+            "minimum": 0.0,
+            "title": "Unresolved Count",
+            "type": "integer"
+          },
+          "validation_count": {
+            "maximum": 4096.0,
+            "minimum": 0.0,
+            "title": "Validation Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "validation_count",
+          "not_yet_issued_count",
+          "feature_dropped_count",
+          "baseline_abstained_count",
+          "knn_abstained_count",
+          "paired_count",
+          "unresolved_count",
+          "scored_count"
+        ],
+        "title": "FridayResearchCounts",
+        "type": "object"
+      },
+      "FridayResearchData": {
+        "additionalProperties": false,
+        "properties": {
+          "calendar_version": {
+            "const": "xnys_regular_2024_2028_reviewed_20261129",
+            "title": "Calendar Version",
+            "type": "string"
+          },
+          "external_order_allowed": {
+            "const": false,
+            "title": "External Order Allowed",
+            "type": "boolean"
+          },
+          "folds": {
+            "items": {
+              "$ref": "#/components/schemas/FridayResearchFold"
+            },
+            "maxItems": 32,
+            "minItems": 1,
+            "title": "Folds",
+            "type": "array"
+          },
+          "holdout_start": {
+            "format": "date-time",
+            "pattern": "Z$",
+            "title": "Holdout Start",
+            "type": "string"
+          },
+          "mode": {
+            "const": "RESEARCH_EOD",
+            "title": "Mode",
+            "type": "string"
+          },
+          "pooled": {
+            "$ref": "#/components/schemas/FridayResearchSummary"
+          },
+          "schema": {
+            "const": "friday-research-report-v1",
+            "title": "Schema",
+            "type": "string"
+          },
+          "scope": {
+            "const": "synthetic-development",
+            "title": "Scope",
+            "type": "string"
+          },
+          "score_at": {
+            "format": "date-time",
+            "pattern": "Z$",
+            "title": "Score At",
+            "type": "string"
+          },
+          "series_id": {
+            "const": "DEMO",
+            "title": "Series Id",
+            "type": "string"
+          },
+          "target": {
+            "const": "MONDAY_GAP",
+            "title": "Target",
+            "type": "string"
+          }
+        },
+        "required": [
+          "schema",
+          "scope",
+          "mode",
+          "external_order_allowed",
+          "series_id",
+          "target",
+          "calendar_version",
+          "score_at",
+          "holdout_start",
+          "folds",
+          "pooled"
+        ],
+        "title": "FridayResearchData",
+        "type": "object"
+      },
+      "FridayResearchFold": {
+        "additionalProperties": false,
+        "properties": {
+          "baseline": {
+            "$ref": "#/components/schemas/FridayResearchMetrics"
+          },
+          "counts": {
+            "$ref": "#/components/schemas/FridayResearchCounts"
+          },
+          "fit_at": {
+            "format": "date-time",
+            "pattern": "Z$",
+            "title": "Fit At",
+            "type": "string"
+          },
+          "knn": {
+            "$ref": "#/components/schemas/FridayResearchMetrics"
+          },
+          "reason_counts": {
+            "additionalProperties": {
+              "maximum": 4096.0,
+              "minimum": 1.0,
+              "type": "integer"
+            },
+            "propertyNames": {
+              "enum": [
+                "incomplete_features",
+                "no_training_rows",
+                "insufficient_training_rows",
+                "training_numeric_limit",
+                "validation_numeric_limit",
+                "distance_numeric_limit",
+                "target_unavailable_at_score",
+                "target_basis_mismatch"
+              ]
+            },
+            "title": "Reason Counts",
+            "type": "object"
+          },
+          "validation_end": {
+            "format": "date-time",
+            "pattern": "Z$",
+            "title": "Validation End",
+            "type": "string"
+          }
+        },
+        "required": [
+          "counts",
+          "reason_counts",
+          "baseline",
+          "knn",
+          "fit_at",
+          "validation_end"
+        ],
+        "title": "FridayResearchFold",
+        "type": "object"
+      },
+      "FridayResearchMeta": {
+        "additionalProperties": false,
+        "properties": {
+          "permission": {
+            "const": "fixture_only",
+            "default": "fixture_only",
+            "title": "Permission",
+            "type": "string"
+          },
+          "report_id": {
+            "const": "friday-demo-v1",
+            "default": "friday-demo-v1",
+            "title": "Report Id",
+            "type": "string"
+          },
+          "request_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Request Id",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "source": {
+            "const": "synthetic_fixture",
+            "default": "synthetic_fixture",
+            "title": "Source",
+            "type": "string"
+          }
+        },
+        "required": [
+          "request_id"
+        ],
+        "title": "FridayResearchMeta",
+        "type": "object"
+      },
+      "FridayResearchMetrics": {
+        "additionalProperties": false,
+        "properties": {
+          "accuracy": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "pattern": "^(0(\\.[0-9]*[1-9])?|1)$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Accuracy"
+          },
+          "accuracy_exact": {
+            "anyOf": [
+              {
+                "maxLength": 1024,
+                "pattern": "^(0|[1-9][0-9]*)/[1-9][0-9]*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Accuracy Exact"
+          },
+          "brier": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "pattern": "^(0(\\.[0-9]*[1-9])?|1)$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Brier"
+          },
+          "brier_exact": {
+            "anyOf": [
+              {
+                "maxLength": 1024,
+                "pattern": "^(0|[1-9][0-9]*)/[1-9][0-9]*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Brier Exact"
+          }
+        },
+        "required": [
+          "brier_exact",
+          "accuracy_exact",
+          "brier",
+          "accuracy"
+        ],
+        "title": "FridayResearchMetrics",
+        "type": "object"
+      },
+      "FridayResearchResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/FridayResearchData"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/FridayResearchMeta"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "FridayResearchResponse",
+        "type": "object"
+      },
+      "FridayResearchSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "baseline": {
+            "$ref": "#/components/schemas/FridayResearchMetrics"
+          },
+          "counts": {
+            "$ref": "#/components/schemas/FridayResearchCounts"
+          },
+          "knn": {
+            "$ref": "#/components/schemas/FridayResearchMetrics"
+          },
+          "reason_counts": {
+            "additionalProperties": {
+              "maximum": 4096.0,
+              "minimum": 1.0,
+              "type": "integer"
+            },
+            "propertyNames": {
+              "enum": [
+                "incomplete_features",
+                "no_training_rows",
+                "insufficient_training_rows",
+                "training_numeric_limit",
+                "validation_numeric_limit",
+                "distance_numeric_limit",
+                "target_unavailable_at_score",
+                "target_basis_mismatch"
+              ]
+            },
+            "title": "Reason Counts",
+            "type": "object"
+          }
+        },
+        "required": [
+          "counts",
+          "reason_counts",
+          "baseline",
+          "knn"
+        ],
+        "title": "FridayResearchSummary",
+        "type": "object"
+      },
       "Generation": {
         "additionalProperties": false,
         "properties": {
@@ -12063,6 +12429,96 @@
           }
         },
         "summary": "Get Authorized Cnn Graphs",
+        "tags": [
+          "dashboard-authorized"
+        ]
+      }
+    },
+    "/api/v1/dashboard/authorized/friday-research-report": {
+      "get": {
+        "description": "Return the fixed, synthetic development example, not a live market or trading signal.",
+        "operationId": "getAuthorizedFridayResearchReport",
+        "parameters": [
+          {
+            "in": "cookie",
+            "name": "__Host-autoaxe-sid",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "  Host-Autoaxe-Sid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FridayResearchResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Friday Research Report",
         "tags": [
           "dashboard-authorized"
         ]
