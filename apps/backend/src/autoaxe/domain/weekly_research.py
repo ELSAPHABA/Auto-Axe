@@ -26,8 +26,11 @@ class PriceFix:
     final: bool
 
     def __post_init__(self) -> None:
-        for stamp in (self.event_at, self.available_at, self.ingested_at):
-            utc_datetime(stamp)
+        # Repeated wall times (DST fold) from the same zone compare equal in
+        # Python. Admission, duplicate detection and known_at require instants.
+        object.__setattr__(self, "event_at", utc_datetime(self.event_at))
+        object.__setattr__(self, "available_at", utc_datetime(self.available_at))
+        object.__setattr__(self, "ingested_at", utc_datetime(self.ingested_at))
         if (
             min(self.available_at, self.ingested_at) < self.event_at
             or self.revision < 1
@@ -126,8 +129,8 @@ def resolve_weekly_inputs(
     rows: tuple[PriceFix, ...],
 ) -> WeeklyInputs:
     """Resolve exact pinned facts shared by labels and their manifest."""
-    utc_datetime(friday_cutoff)
-    utc_datetime(label_cutoff)
+    friday_cutoff = utc_datetime(friday_cutoff)
+    label_cutoff = utc_datetime(label_cutoff)
     if (
         friday.weekday() != 4
         or friday_cutoff.astimezone(NY).date() != friday
