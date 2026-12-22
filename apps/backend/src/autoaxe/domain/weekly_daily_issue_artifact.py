@@ -26,6 +26,7 @@ from autoaxe.domain.weekly_daily_comparison import (
     _score_frozen,
     _ScoreInput,
 )
+from autoaxe.domain.weekly_daily_feature_fold import Basis
 from autoaxe.domain.weekly_daily_knn import KNN_VERSION, DailyKNNNeighbor, DailyKNNPrediction
 from autoaxe.domain.weekly_daily_scaler import MAX_RATIONAL_BITS, SCALER_VERSION
 from autoaxe.domain.weekly_dataset import MAX_DATASET_ANCHORS, _json
@@ -226,7 +227,7 @@ def _not_number(text: str) -> NoReturn:
     raise ValueError("floating-point or nonfinite JSON numbers are not portable issue fields")
 
 
-def _decode(payload: bytes) -> _ScoreInput:
+def _decode(payload: bytes) -> tuple[Basis | None, _ScoreInput]:
     try:
         data: object = json.loads(
             payload.decode("utf-8"),
@@ -240,7 +241,7 @@ def _decode(payload: bytes) -> _ScoreInput:
         raise ValueError("portable issue exceeds supported structural or timestamp limits") from exc
 
 
-def _validate(data: object, payload: bytes) -> _ScoreInput:
+def _validate(data: object, payload: bytes) -> tuple[Basis | None, _ScoreInput]:
     obj = _fields(
         data,
         "schema scope calendar_version policy_version scaler_version knn_version k "
@@ -257,7 +258,7 @@ def _validate(data: object, payload: bytes) -> _ScoreInput:
     n = _count(obj["train_count"], 0, MAX_DATASET_ANCHORS)
     up = _count(obj["up_count"], 0, n)
     raw = obj["rows"]
-    basis = None if obj["basis"] is None else _ids(obj["basis"], 4)
+    basis = None if obj["basis"] is None else cast(Basis, _ids(obj["basis"], 4))
     if (
         type(raw) is not list
         or n + len(raw) > MAX_DATASET_ANCHORS
@@ -351,7 +352,9 @@ def _validate(data: object, payload: bytes) -> _ScoreInput:
         raise ValueError("portable issue cohort contradicts its training summary")
     if _json(obj) != payload:
         raise ValueError("portable issue bytes are not canonical JSON")
-    return _ScoreInput(series, target, w, holdout, Fraction(up, n) if n else None, tuple(forecasts))
+    return basis, _ScoreInput(
+        series, target, w, holdout, Fraction(up, n) if n else None, tuple(forecasts)
+    )
 
 
 def _neighbor(n: DailyKNNNeighbor) -> dict[str, object]:
@@ -424,10 +427,8 @@ def freeze_weekly_daily_issue(*, issue: WeeklyDailyComparisonIssue) -> WeeklyDai
     return WeeklyDailyIssueArtifact(payload, sha256(payload).hexdigest())
 
 
-def score_weekly_daily_issue_artifact(
-    *, payload: bytes, trusted_sha256: str, score_at: datetime, rows: Sequence[PriceFix]
-) -> WeeklyDailyComparisonScore:
-    """Score separately pinned canonical issue bytes and a bounded later outcome tape."""
+def _verify_pinned(payload: bytes, trusted_sha256: str) -> tuple[Basis | None, _ScoreInput]:
+    """Verify once and preserve the basis, even for a trained fold with no validation rows."""
     if (
         type(payload) is not bytes
         or not 1 <= len(payload) <= MAX_ARTIFACT_BYTES
@@ -436,4 +437,12 @@ def score_weekly_daily_issue_artifact(
         or sha256(payload).hexdigest() != trusted_sha256
     ):
         raise ValueError("portable issue differs from separately pinned bounded bytes")
-    return _score_frozen(_decode(payload), _cut(score_at), rows)
+    return _decode(payload)
+
+
+def score_weekly_daily_issue_artifact(
+    *, payload: bytes, trusted_sha256: str, score_at: datetime, rows: Sequence[PriceFix]
+) -> WeeklyDailyComparisonScore:
+    """Score separately pinned canonical issue bytes and a bounded later outcome tape."""
+    _, frozen = _verify_pinned(payload, trusted_sha256)
+    return _score_frozen(frozen, _cut(score_at), rows)
