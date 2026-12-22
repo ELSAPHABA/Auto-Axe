@@ -5,6 +5,7 @@ import {
   countLabels,
   FridayReportError,
   readFridayReport,
+  readApprovedFridayReport,
   reasonLabels,
   targetLabels,
   type FridaySummary,
@@ -109,11 +110,20 @@ function Utc({ value }: { value: string }) {
   );
 }
 
-function OwnerReport() {
+type ReportKind = "demo" | "approved";
+
+function OwnerReport({ kind }: { kind: ReportKind }) {
   const [manualRead, setManualRead] = useState(false);
   const query = useQuery({
-    queryKey: ["authorized", "friday-research-report", "friday-demo-v1"],
-    queryFn: ({ signal }) => readFridayReport(signal),
+    queryKey: [
+      "authorized",
+      "friday-research-report",
+      kind === "demo" ? "friday-demo-v1" : "approved-registry",
+    ],
+    queryFn: async ({ signal }) =>
+      kind === "approved"
+        ? readApprovedFridayReport(signal)
+        : { data: await readFridayReport(signal), reportId: null },
     staleTime: 0,
     gcTime: 0,
     refetchOnMount: "always",
@@ -140,18 +150,22 @@ function OwnerReport() {
       </p>
     );
   if (query.isError || !query.isFetchedAfterMount || !query.data) {
-    const kind =
+    const failure =
       query.error instanceof FridayReportError
         ? query.error.kind
         : "unavailable";
     return (
       <div className="panel" role="alert">
         <p>
-          {kind === "session"
-            ? "세션을 확인할 수 없습니다. 다시 로그인해 주세요."
-            : kind === "owner"
-              ? "이 보고서는 소유자 계정으로만 볼 수 있습니다."
-              : "보고서를 불러올 수 없습니다. 연결 후 다시 조회해 주세요."}
+          {failure === "not-configured"
+            ? "서버에 승인된 합성 보고서가 설정되어 있지 않습니다."
+            : failure === "session"
+              ? "세션을 확인할 수 없습니다. 다시 로그인해 주세요."
+              : failure === "owner"
+                ? "이 보고서는 소유자 계정으로만 볼 수 있습니다."
+                : kind === "approved"
+                  ? "승인된 합성 보고서를 확인할 수 없습니다. 잠시 후 다시 조회해 주세요."
+                  : "보고서를 불러올 수 없습니다. 연결 후 다시 조회해 주세요."}
         </p>
         <button type="button" onClick={() => void readAgain()}>
           다시 조회
@@ -159,12 +173,18 @@ function OwnerReport() {
       </div>
     );
   }
-  const report = query.data;
+  const { data: report, reportId } = query.data;
   return (
     <>
       <section className="panel" aria-label="보고서 기준">
         <h2>보고서 기준</h2>
         <dl className="strategy-metrics">
+          {reportId !== null && (
+            <div>
+              <dt>승인 보고서 ID</dt>
+              <dd>{reportId}</dd>
+            </div>
+          )}
           <div>
             <dt>합성 시계열</dt>
             <dd>{report.series_id}</dd>
@@ -218,16 +238,49 @@ function OwnerReport() {
   );
 }
 
+function PrivateReports() {
+  const [kind, setKind] = useState<ReportKind>("demo");
+  return (
+    <>
+      <section className="panel" aria-labelledby="friday-research-source">
+        <h2 id="friday-research-source">보고서 선택</h2>
+        <div className="segment-tabs" role="group" aria-label="보고서 종류">
+          <button
+            type="button"
+            aria-pressed={kind === "demo"}
+            onClick={() => setKind("demo")}
+          >
+            고정 합성 예시
+          </button>
+          <button
+            type="button"
+            aria-pressed={kind === "approved"}
+            onClick={() => setKind("approved")}
+          >
+            승인된 합성 보고서
+          </button>
+        </div>
+        <p>
+          {kind === "demo"
+            ? "화면을 설명하기 위해 미리 정한 예시입니다. 직접 승인한 연구 결과와는 별개입니다."
+            : "서버에서 지정한 승인 보고서 한 건만 조회합니다. 조회할 수 없을 때 고정 예시로 대체하지 않습니다."}
+        </p>
+      </section>
+      <OwnerReport key={kind} kind={kind} />
+    </>
+  );
+}
+
 export default function FridayResearchPage() {
   const session = useAuthorizedSession();
   return (
     <div className="dashboard-view">
       <div className="page-heading">
         <div>
-          <p className="eyebrow">RESEARCH_EOD · 합성 연구 예시</p>
+          <p className="eyebrow">RESEARCH_EOD · 합성 연구</p>
           <h1>금요일 종가 연구 보고서</h1>
           <p>
-            합성 데이터로 계산한 연구용 예시입니다. 실제 투자 성과가 아니며, 이
+            합성 데이터로 계산한 연구 결과입니다. 실제 투자 성과가 아니며, 이
             화면에서는 주문할 수 없습니다.
           </p>
         </div>
@@ -237,7 +290,7 @@ export default function FridayResearchPage() {
           세션을 확인하는 중입니다.
         </p>
       ) : session.data === true && !session.isError ? (
-        <OwnerReport />
+        <PrivateReports />
       ) : (
         <p className="panel" role="status">
           소유자 계정으로 로그인하면 연구 보고서를 볼 수 있습니다.

@@ -75,6 +75,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/dashboard/authorized/friday-research-report/approved": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Approved Friday Research Report
+         * @description Read the server-selected owner's approved synthetic aggregate, never the demo fallback.
+         */
+        get: operations["getAuthorizedApprovedFridayResearchReport"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/dashboard/authorized/manual/{series_id}": {
         parameters: {
             query?: never;
@@ -1073,6 +1093,90 @@ export interface components {
              * @enum {string}
              */
             status: "awaiting_refresh" | "intent" | "rejected";
+        };
+        /** ApprovedFridayResearchData */
+        ApprovedFridayResearchData: {
+            /**
+             * Calendar Version
+             * @constant
+             */
+            calendar_version: "xnys_regular_2024_2028_reviewed_20261129";
+            /**
+             * External Order Allowed
+             * @constant
+             */
+            external_order_allowed: false;
+            /** Folds */
+            folds: components["schemas"]["FridayResearchFold"][];
+            /**
+             * Holdout Start
+             * Format: date-time
+             */
+            holdout_start: string;
+            /**
+             * Mode
+             * @constant
+             */
+            mode: "RESEARCH_EOD";
+            pooled: components["schemas"]["FridayResearchSummary"];
+            /**
+             * Schema
+             * @constant
+             */
+            schema: "friday-research-report-v1";
+            /**
+             * Scope
+             * @constant
+             */
+            scope: "synthetic-development";
+            /**
+             * Score At
+             * Format: date-time
+             */
+            score_at: string;
+            /** Series Id */
+            series_id: string;
+            /**
+             * Target
+             * @enum {string}
+             */
+            target: "MONDAY_CLOSE" | "MONDAY_GAP" | "MONDAY_INTRADAY";
+        };
+        /** ApprovedFridayResearchMeta */
+        ApprovedFridayResearchMeta: {
+            /**
+             * Permission
+             * @default fixture_only
+             * @constant
+             */
+            permission: "fixture_only";
+            /** Report Id */
+            report_id: string;
+            /**
+             * Report Kind
+             * @default approved_registry
+             * @constant
+             */
+            report_kind: "approved_registry";
+            /** Request Id */
+            request_id: string;
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /**
+             * Source
+             * @default synthetic_fixture
+             * @constant
+             */
+            source: "synthetic_fixture";
+        };
+        /** ApprovedFridayResearchResponse */
+        ApprovedFridayResearchResponse: {
+            data: components["schemas"]["ApprovedFridayResearchData"];
+            meta: components["schemas"]["ApprovedFridayResearchMeta"];
         };
         /** AuthorizedMeta */
         AuthorizedMeta: {
@@ -2104,7 +2208,10 @@ export interface components {
             /** Validation Count */
             validation_count: number;
         };
-        /** FridayResearchData */
+        /**
+         * FridayResearchData
+         * @description The original, fixed S63 demonstration remains narrower than an approved aggregate.
+         */
         FridayResearchData: {
             /**
              * Calendar Version
@@ -5477,6 +5584,82 @@ export interface operations {
             };
             /** @description Forbidden */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    getAuthorizedApprovedFridayResearchReport: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: {
+                "__Host-autoaxe-sid"?: string | null;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApprovedFridayResearchResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not Found */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

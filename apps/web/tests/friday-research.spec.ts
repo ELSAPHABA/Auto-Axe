@@ -1,5 +1,8 @@
 import { expect, test } from "@playwright/test";
-import { reportFixture } from "./friday-research-fixture";
+import {
+  approvedReportFixture,
+  reportFixture,
+} from "./friday-research-fixture";
 
 const reportPath = "/api/v1/dashboard/authorized/friday-research-report";
 
@@ -98,4 +101,100 @@ test("existing menu opens a synthetic read-only report; denied refresh or logout
   expect(reportReads.length).toBeGreaterThanOrEqual(3);
   expect(new Set(reportReads)).toEqual(new Set(["GET"]));
   expect(writes).toEqual([]);
+});
+
+test("registered and example sources stay distinct on the same Friday page, with no client selectors", async ({
+  page,
+}) => {
+  const approvedPath = reportPath + "/approved";
+  let status = 404;
+  const requests: {
+    method: string;
+    query: string;
+    body: string | null;
+    source: string;
+  }[] = [];
+  await page.route("**/api/v1/**", (route) => {
+    const req = route.request(),
+      url = new URL(req.url());
+    if (url.pathname === "/api/v1/auth/session")
+      return route.fulfill({ json: { meta: { authenticated: true } } });
+    if (url.pathname === reportPath || url.pathname === approvedPath) {
+      requests.push({
+        method: req.method(),
+        query: url.search,
+        body: req.postData(),
+        source: url.pathname,
+      });
+      if (url.pathname === reportPath)
+        return route.fulfill({ json: reportFixture() });
+      return route.fulfill({
+        status,
+        json:
+          status === 200
+            ? approvedReportFixture()
+            : { detail: "NEVER_SHOW_REGISTRY_PATH_OR_PIN" },
+      });
+    }
+    if (url.pathname.endsWith("/authorized/snapshot"))
+      return route.fulfill({
+        json: {
+          data: [],
+          meta: {
+            mode: "market_read",
+            schema_version: 1,
+            versions: {},
+            as_of: "2024-07-26T19:59:59.999999Z",
+          },
+        },
+      });
+    return route.fulfill({ status: 404, json: {} });
+  });
+  await page.goto("/settings");
+  await page.getByRole("link", { name: "금요일 전략" }).click();
+  const main = page.getByRole("main");
+  const demo = main.getByRole("button", { name: "고정 합성 예시" }),
+    approved = main.getByRole("button", { name: "승인된 합성 보고서" });
+  await expect(main.getByText("DEMO", { exact: true })).toBeVisible();
+  await expect(demo).toHaveAttribute("aria-pressed", "true");
+  expect(requests.some((r) => r.source === approvedPath)).toBe(false);
+  await approved.focus();
+  await page.keyboard.press("Enter");
+  await expect(main.getByRole("alert")).toContainText(
+    "서버에 승인된 합성 보고서가 설정되어 있지 않습니다.",
+  );
+  await expect(main.getByRole("table")).toHaveCount(0);
+  await expect(approved).toHaveAttribute("aria-pressed", "true");
+  status = 200;
+  await main.getByRole("button", { name: "다시 조회" }).click();
+  await expect(main.getByText("weekly_2026-01", { exact: true })).toBeVisible();
+  await expect(main.getByText("fixture-series", { exact: true })).toBeVisible();
+  await expect(main.getByText("2024-07-26 19:59:59.999999 UTC")).toBeVisible();
+  const pooled = main.getByRole("table", { name: "전체 모델 점수" });
+  await expect(pooled.getByText("정확한 값: 11/48")).toBeVisible();
+  await expect(pooled.getByText("정확한 값: 5/18")).toBeVisible();
+  await expect(
+    main.getByRole("heading", { name: "검증 구간별 결과 (2개)" }),
+  ).toBeVisible();
+  status = 503;
+  await main.getByRole("button", { name: "보고서 다시 조회" }).click();
+  await expect(main.getByRole("alert")).toContainText(
+    "승인된 합성 보고서를 확인할 수 없습니다.",
+  );
+  await expect(main.getByRole("table")).toHaveCount(0);
+  await expect(
+    main.getByText(
+      /weekly_2026-01|fixture-series|NEVER_SHOW_REGISTRY_PATH_OR_PIN|DEMO/,
+    ),
+  ).toHaveCount(0);
+  await expect(main.getByRole("textbox")).toHaveCount(0);
+  await demo.click();
+  await expect(main.getByText("DEMO", { exact: true })).toBeVisible();
+  await expect(pooled.getByText("정확한 값: 1/9")).toHaveCount(2);
+  await expect(page).toHaveURL(/\/strategies\/friday-close$/);
+  expect(
+    requests.every(
+      (r) => r.method === "GET" && r.query === "" && r.body === null,
+    ),
+  ).toBe(true);
 });

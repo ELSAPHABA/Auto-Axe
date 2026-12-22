@@ -3,6 +3,9 @@ import { z } from "zod";
 export const fridayReportUrl =
   "/api/v1/dashboard/authorized/friday-research-report";
 
+export const approvedFridayReportUrl =
+  "/api/v1/dashboard/authorized/friday-research-report/approved";
+
 export const countLabels = {
   validation_count: "검증 대상",
   not_yet_issued_count: "예측 시점 전",
@@ -137,17 +140,53 @@ const envelope = z.strictObject({
     report_id: z.literal("friday-demo-v1"),
   }),
 });
+// This browser view is deliberately narrower than offline S62: render printable
+// identifiers only. Python str.isprintable accepts ASCII space inside text.
+const seriesText = z
+  .string()
+  .min(1)
+  .max(512)
+  .refine(
+    (s) =>
+      s.trim() === s &&
+      [...s].length <= 256 &&
+      !/[\p{C}\p{Z}]/u.test(s.replaceAll(" ", "")),
+  );
+const registeredId = z
+  .string()
+  .min(1)
+  .max(64)
+  .regex(/^[a-z0-9][a-z0-9_-]*$/)
+  .refine((id) => id !== "friday-demo-v1");
+const approvedEnvelope = z.strictObject({
+  data: envelope.shape.data.extend({
+    series_id: seriesText,
+    target: z.enum(["MONDAY_CLOSE", "MONDAY_GAP", "MONDAY_INTRADAY"]),
+  }),
+  meta: envelope.shape.meta.extend({
+    report_id: registeredId,
+    report_kind: z.literal("approved_registry"),
+  }),
+});
 export type FridayReport = z.infer<typeof envelope>["data"];
+export type ApprovedFridayReport = z.infer<typeof approvedEnvelope>["data"];
 export class FridayReportError extends Error {
-  constructor(public readonly kind: "session" | "owner" | "unavailable") {
+  constructor(
+    public readonly kind:
+      "session" | "owner" | "unavailable" | "not-configured",
+  ) {
     super("Friday report unavailable");
   }
 }
 
-export async function readFridayReport(
+// URL and schema are paired locally; callers cannot supply a selector, owner,
+// pin, path or arbitrary URL. Never render an error payload or metadata as HTML.
+async function requestReport<T>(
+  endpoint: typeof fridayReportUrl | typeof approvedFridayReportUrl,
+  schema: z.ZodType<T>,
   signal: AbortSignal,
-): Promise<FridayReport> {
-  const response = await fetch(fridayReportUrl, {
+): Promise<T> {
+  const response = await fetch(endpoint, {
     method: "GET",
     credentials: "same-origin",
     cache: "no-store",
@@ -160,9 +199,26 @@ export async function readFridayReport(
         ? "session"
         : response.status === 403
           ? "owner"
-          : "unavailable",
+          : response.status === 404 && endpoint === approvedFridayReportUrl
+            ? "not-configured"
+            : "unavailable",
     );
-  const parsed = envelope.safeParse(await response.json());
+  const parsed = schema.safeParse(await response.json());
   if (!parsed.success) throw new FridayReportError("unavailable");
-  return parsed.data.data;
+  return parsed.data;
+}
+export async function readFridayReport(
+  signal: AbortSignal,
+): Promise<FridayReport> {
+  return (await requestReport(fridayReportUrl, envelope, signal)).data;
+}
+export async function readApprovedFridayReport(
+  signal: AbortSignal,
+): Promise<{ data: ApprovedFridayReport; reportId: string }> {
+  const result = await requestReport(
+    approvedFridayReportUrl,
+    approvedEnvelope,
+    signal,
+  );
+  return { data: result.data, reportId: result.meta.report_id };
 }
