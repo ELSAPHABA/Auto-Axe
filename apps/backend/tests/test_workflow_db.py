@@ -22,6 +22,7 @@ from test_workflow_core import (
 from testcontainers.postgres import PostgresContainer
 
 from autoaxe.domain.canonical import canonical_sha256
+from autoaxe.domain.workflow_calendar import XNYS_VERSION
 from autoaxe.domain.workflow_core import Evaluation, Graph
 from autoaxe.entrypoints.api import create_app
 from autoaxe.infrastructure import workflow_store as store
@@ -782,6 +783,11 @@ def test_phase3_versioned_registry_and_durable_dry_run(monkeypatch):
         market_graph = Graph.model_validate(
             {
                 **child.model_dump(mode="json"),
+                # Captures use the real database clock, unlike the fixed 2026 events.
+                "reset_policy": {
+                    **child.reset_policy.model_dump(mode="json"),
+                    "calendar_version": XNYS_VERSION,
+                },
                 "workflow_id": "market-preview",
                 "nodes": [
                     node(

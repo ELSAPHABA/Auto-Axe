@@ -19,7 +19,7 @@ from autoaxe.domain.canonical import canonical_sha256
 from autoaxe.domain.market import Candidate
 from autoaxe.domain.types import utc_string
 from autoaxe.domain.workflow_calendar import XNYS_VERSION, in_regular_session
-from autoaxe.domain.workflow_core import Graph, RunState
+from autoaxe.domain.workflow_core import Evaluation, Graph, Observation, RunState, Truth, evaluate
 from autoaxe.entrypoints.api import create_app
 from autoaxe.entrypoints.workflow_market_ingress_cli import run_once
 from autoaxe.infrastructure import market_store, workflow_capture, workflow_inbox
@@ -36,6 +36,8 @@ def market_graph() -> Graph:
         {
             **child_graph().model_dump(mode="json"),
             "workflow_id": "ingress-wf",
+            # These ingress fixtures use the actual DB clock, not a fixed 2024–2026 cut.
+            "reset_policy": {"calendar_version": XNYS_VERSION},
             "nodes": [
                 node(
                     "c",
@@ -59,6 +61,56 @@ def test_market_ingress_dependency_scope():
     }
     with pytest.raises(store.Conflict, match="condition-only"):
         ingress.dependencies(store.Imported(graph=Graph.model_validate(graph_data()), groups=()))
+
+
+def test_wall_clock_ingress_fixture_pins_reviewed_calendar_across_year_boundary():
+    reviewed = market_graph()
+    legacy = reviewed.model_copy(update={"reset_policy": child_graph().reset_policy})
+    assert reviewed.reset_policy.calendar_version == XNYS_VERSION
+    assert legacy.reset_policy.calendar_version == "fixture-1"
+    close = datetime(2026, 12, 31, 21, tzinfo=UTC)
+    open_ = datetime(2027, 1, 4, 14, 30, tzinfo=UTC)
+
+    def tick(graph, at, state):
+        return evaluate(
+            graph,
+            state,
+            Evaluation(
+                event_id=f"cut-{utc_string(at)}",
+                evaluation_at=at,
+                observations=(
+                    Observation(
+                        series_id="UST_10Y",
+                        observation_id=f"obs-{utc_string(at)}",
+                        unit="percent",
+                        value="4.2",
+                        source_event_at=at,
+                        available_at=at,
+                        quality="fixture",
+                    ),
+                ),
+            ),
+        )
+
+    before = close - timedelta(microseconds=1)
+    old = tick(legacy, before, RunState(run_id="legacy"))
+    new = tick(reviewed, before, RunState(run_id="reviewed"))
+    assert old.nodes["out"].effective == new.nodes["out"].effective == Truth.TRUE
+    with pytest.raises(ValueError, match="workflow calendar coverage exhausted"):
+        tick(legacy, close, old.state)
+    for at in (close, datetime(2027, 1, 1, 3, 33, tzinfo=UTC), open_ - timedelta(microseconds=1)):
+        new = tick(reviewed, at, new.state)
+        assert new.state.cycle is not None and new.state.cycle.first_open == open_
+        assert new.state.reset_epoch == 1
+        assert all(n.effective == Truth.UNEVALUATED for n in new.nodes.values())
+        assert all(n.reason == "outside_regular_session" for n in new.nodes.values())
+        assert not new.source_quality_ok and not new.new_intents and not new.refresh_requests
+
+    entered = tick(reviewed, open_, new.state)
+    assert entered.nodes["out"].effective == Truth.TRUE
+    assert not entered.new_intents
+    with pytest.raises(ValueError):
+        tick(reviewed, datetime(2029, 1, 2, 15, tzinfo=UTC), RunState(run_id="future"))
 
 
 @pytest.mark.integration
@@ -633,7 +685,10 @@ def test_committed_market_ingress_reference_checkpoint(monkeypatch, tmp_path, ar
         assert audited["nodes"] == snapshot["historical"]["nodes"]
         # This test retains the real DB clock. Outside the regular session
         # the evaluator must not invent a child invocation.
-        outside = audited["nodes"]["left"]["reason"] == "outside_regular_session"
+        outside = not in_regular_session(
+            datetime.fromisoformat(audited["as_of"]), graph.reset_policy.calendar_version
+        )
+        assert (audited["nodes"]["left"]["reason"] == "outside_regular_session") is outside
         expected_paths = {()} if outside else {(), ("left",), ("right",)}
         assert {tuple(p["path"]) for p in audited["paths"]} == expected_paths
         assert all(
