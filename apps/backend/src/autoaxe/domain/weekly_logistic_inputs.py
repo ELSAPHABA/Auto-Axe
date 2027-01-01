@@ -101,6 +101,15 @@ def _project(value: Decimal) -> float | None:
     return projected
 
 
+def _validation_projection(fitted: WeeklyPreprocessing, candidate: ValidationWeek) -> float | None:
+    """Apply the same frozen transform and binary64 admission to one Friday."""
+    try:
+        scaled_close = transform_weekly_validation(fitted, (candidate,))[0].scaled_close
+        return _project(scaled_close) if scaled_close is not None else None
+    except ArithmeticError:
+        return None
+
+
 def prepare_development_logistic_inputs(
     *,
     series_id: str,
@@ -168,11 +177,7 @@ def prepare_development_logistic_inputs(
         )
     validation_rows: list[WeeklyLogisticValidationRow] = []
     for candidate in validation:
-        try:
-            scaled_close = transform_weekly_validation(fitted, (candidate,))[0].scaled_close
-            projected = _project(scaled_close) if scaled_close is not None else None
-        except ArithmeticError:
-            projected = None
+        projected = _validation_projection(fitted, candidate)
         validation_rows.append(
             WeeklyLogisticValidationRow(
                 candidate.anchor,
