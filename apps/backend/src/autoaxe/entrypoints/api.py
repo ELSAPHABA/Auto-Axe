@@ -39,6 +39,9 @@ from autoaxe.adapters.manual_typed_api import router as manual_typed_router
 from autoaxe.adapters.market_api import router as market_router
 from autoaxe.adapters.official_events_api import router as official_events_router
 from autoaxe.adapters.synthetic_replay_report_api import router as synthetic_replay_report_router
+from autoaxe.adapters.synthetic_split_exit_report_api import (
+    router as synthetic_split_exit_report_router,
+)
 from autoaxe.adapters.workflow_api import router as workflow_router
 from autoaxe.application.fixtures import get_quote
 from autoaxe.domain.canonical import canonical_sha256
@@ -206,6 +209,7 @@ def create_app() -> FastAPI:
     api.include_router(authorized_dashboard_router)
     api.include_router(friday_research_router)
     api.include_router(synthetic_replay_report_router)
+    api.include_router(synthetic_split_exit_report_router)
     api.include_router(auth_router)
     api.include_router(workflow_router)
     return api

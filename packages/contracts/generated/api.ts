@@ -183,6 +183,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/dashboard/authorized/synthetic-split-exit-report/approved": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Approved Synthetic Split Exit Report
+         * @description Owner-only realized synthetic results from the immutable approved local registry.
+         */
+        get: operations["getAuthorizedApprovedSyntheticSplitExitReport"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/dashboard/binance-options-expirations": {
         parameters: {
             query?: never;
@@ -1264,6 +1284,84 @@ export interface components {
         ApprovedSyntheticReplayResponse: {
             data: components["schemas"]["ApprovedSyntheticReplayData"];
             meta: components["schemas"]["ApprovedSyntheticReplayMeta"];
+        };
+        /** ApprovedSyntheticSplitExitData */
+        ApprovedSyntheticSplitExitData: {
+            /**
+             * Coverage Status
+             * @enum {string}
+             */
+            coverage_status: "COMPLETE" | "INCOMPLETE_COVERAGE";
+            /**
+             * Currency
+             * @constant
+             */
+            currency: "USD";
+            /** End At */
+            end_at: string;
+            equity: components["schemas"]["SplitExitReportEquity"] | null;
+            /**
+             * External Order Allowed
+             * @constant
+             */
+            external_order_allowed: false;
+            /**
+             * Format Version
+             * @constant
+             */
+            format_version: "synthetic-split-exit-job-report-v1";
+            /** Job Count */
+            job_count: number;
+            job_status_counts: components["schemas"]["SplitExitJobStatusCounts"];
+            /** Opening Balance */
+            opening_balance: string;
+            payoff: components["schemas"]["SplitExitReportPayoff"] | null;
+            /**
+             * Scope
+             * @constant
+             */
+            scope: "HYPOTHETICAL_SYNTHETIC_REPLAY";
+            sharpe: components["schemas"]["SplitExitReportSharpe"];
+            /** Start At */
+            start_at: string;
+            /** Trade Log */
+            trade_log: components["schemas"]["SplitExitReportClose"][];
+            /** Weeks */
+            weeks: components["schemas"]["SplitExitReportWeek"][];
+        };
+        /** ApprovedSyntheticSplitExitMeta */
+        ApprovedSyntheticSplitExitMeta: {
+            /**
+             * Permission
+             * @default fixture_only
+             * @constant
+             */
+            permission: "fixture_only";
+            /**
+             * Report Kind
+             * @default approved_registry
+             * @constant
+             */
+            report_kind: "approved_registry";
+            /** Request Id */
+            request_id: string;
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /**
+             * Source
+             * @default synthetic_fixture
+             * @constant
+             */
+            source: "synthetic_fixture";
+        };
+        /** ApprovedSyntheticSplitExitResponse */
+        ApprovedSyntheticSplitExitResponse: {
+            data: components["schemas"]["ApprovedSyntheticSplitExitData"];
+            meta: components["schemas"]["ApprovedSyntheticSplitExitMeta"];
         };
         /** AuthorizedMeta */
         AuthorizedMeta: {
@@ -5347,6 +5445,92 @@ export interface components {
             /** Version */
             version: number;
         };
+        /** SplitExitJobStatusCounts */
+        SplitExitJobStatusCounts: {
+            /** Closed */
+            CLOSED: number;
+            /** Entry Unfilled */
+            ENTRY_UNFILLED: number;
+            /** Indeterminate */
+            INDETERMINATE: number;
+            /** No Signal */
+            NO_SIGNAL: number;
+            /** Open Unvalued */
+            OPEN_UNVALUED: number;
+            /** Partially Closed */
+            PARTIALLY_CLOSED: number;
+        };
+        /** SplitExitReportClose */
+        SplitExitReportClose: {
+            /** Closed At */
+            closed_at: string;
+            /** Net */
+            net: string;
+        };
+        /** SplitExitReportEquity */
+        SplitExitReportEquity: {
+            /** Ending Balance */
+            ending_balance: string;
+            /** Max Absolute Drawdown Amount */
+            max_absolute_drawdown_amount: string;
+            /** Max Relative Drawdown Fraction */
+            max_relative_drawdown_fraction: string;
+        };
+        /** SplitExitReportPayoff */
+        SplitExitReportPayoff: {
+            /** Loss Count */
+            loss_count: number;
+            /** Net */
+            net: string;
+            /** Payoff Ratio */
+            payoff_ratio: string | null;
+            /** Win Count */
+            win_count: number;
+            /** Zero Count */
+            zero_count: number;
+        };
+        /** SplitExitReportSharpe */
+        SplitExitReportSharpe: {
+            /** Annualized Sharpe */
+            annualized_sharpe: string | null;
+            /** Periods Per Year */
+            periods_per_year: number;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "OK" | "INCOMPLETE_COVERAGE" | "NONPOSITIVE_OPENING" | "INSUFFICIENT_WEEKS" | "ZERO_VARIANCE";
+            /** Weekly Risk Free */
+            weekly_risk_free: string;
+            /** Weekly Sharpe */
+            weekly_sharpe: string | null;
+        };
+        /** SplitExitReportWeek */
+        SplitExitReportWeek: {
+            /**
+             * Activity Status
+             * @enum {string}
+             */
+            activity_status: "ACTIVE" | "CONFIRMED_IDLE" | "UNKNOWN";
+            /** Effective Complete */
+            effective_complete: boolean;
+            /** End At */
+            end_at: string;
+            /** Ending Balance */
+            ending_balance: string | null;
+            /** Net */
+            net: string | null;
+            /** Opening Balance */
+            opening_balance: string | null;
+            /** Return Fraction */
+            return_fraction: string | null;
+            /** Start At */
+            start_at: string;
+            /** Supplied Complete */
+            supplied_complete: boolean;
+            /** Trade Count */
+            trade_count: number | null;
+        };
         /** StockGroup */
         StockGroup: {
             /**
@@ -5951,6 +6135,82 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ApprovedSyntheticReplayResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    getAuthorizedApprovedSyntheticSplitExitReport: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: {
+                "__Host-autoaxe-sid"?: string | null;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApprovedSyntheticSplitExitResponse"];
                 };
             };
             /** @description Bad Request */

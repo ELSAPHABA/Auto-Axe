@@ -12,6 +12,9 @@ import { WorkflowCount } from "./strategy-monitor";
 
 const FridayResearchPage = lazy(() => import("./friday-research-page"));
 const SyntheticReplayPage = lazy(() => import("./synthetic-replay-page"));
+const SyntheticSplitExitPage = lazy(
+  () => import("./synthetic-split-exit-page"),
+);
 
 const NAV = [
   { to: "/", label: "시장 대시보드", icon: "◫" },
@@ -20,6 +23,7 @@ const NAV = [
   { to: "/workflows", label: "워크플로", icon: "⌘" },
   { to: "/strategies/friday-close", label: "금요일 전략", icon: "◷" },
   { to: "/strategies/synthetic-replay", label: "합성 리플레이", icon: "▤" },
+  { to: "/strategies/synthetic-split-exit", label: "합성 분할청산", icon: "▥" },
   { to: "/settings", label: "설정", icon: "⚙" },
 ];
 
@@ -136,6 +140,20 @@ function Shell() {
                   }
                 >
                   <SyntheticReplayPage />
+                </Suspense>
+              }
+            />
+            <Route
+              path="/strategies/synthetic-split-exit"
+              element={
+                <Suspense
+                  fallback={
+                    <p className="panel" role="status">
+                      연구 화면을 여는 중입니다.
+                    </p>
+                  }
+                >
+                  <SyntheticSplitExitPage />
                 </Suspense>
               }
             />

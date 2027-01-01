@@ -386,6 +386,185 @@
         "title": "ApprovedSyntheticReplayResponse",
         "type": "object"
       },
+      "ApprovedSyntheticSplitExitData": {
+        "additionalProperties": false,
+        "properties": {
+          "coverage_status": {
+            "enum": [
+              "COMPLETE",
+              "INCOMPLETE_COVERAGE"
+            ],
+            "title": "Coverage Status",
+            "type": "string"
+          },
+          "currency": {
+            "const": "USD",
+            "title": "Currency",
+            "type": "string"
+          },
+          "end_at": {
+            "maxLength": 27,
+            "minLength": 27,
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{6}Z$",
+            "title": "End At",
+            "type": "string"
+          },
+          "equity": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SplitExitReportEquity"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "external_order_allowed": {
+            "const": false,
+            "title": "External Order Allowed",
+            "type": "boolean"
+          },
+          "format_version": {
+            "const": "synthetic-split-exit-job-report-v1",
+            "title": "Format Version",
+            "type": "string"
+          },
+          "job_count": {
+            "maximum": 32.0,
+            "minimum": 1.0,
+            "title": "Job Count",
+            "type": "integer"
+          },
+          "job_status_counts": {
+            "$ref": "#/components/schemas/SplitExitJobStatusCounts"
+          },
+          "opening_balance": {
+            "maxLength": 1024,
+            "minLength": 1,
+            "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?(e-?(0|[1-9][0-9]*))?$",
+            "title": "Opening Balance",
+            "type": "string"
+          },
+          "payoff": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SplitExitReportPayoff"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "scope": {
+            "const": "HYPOTHETICAL_SYNTHETIC_REPLAY",
+            "title": "Scope",
+            "type": "string"
+          },
+          "sharpe": {
+            "$ref": "#/components/schemas/SplitExitReportSharpe"
+          },
+          "start_at": {
+            "maxLength": 27,
+            "minLength": 27,
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{6}Z$",
+            "title": "Start At",
+            "type": "string"
+          },
+          "trade_log": {
+            "items": {
+              "$ref": "#/components/schemas/SplitExitReportClose"
+            },
+            "maxItems": 32,
+            "title": "Trade Log",
+            "type": "array"
+          },
+          "weeks": {
+            "items": {
+              "$ref": "#/components/schemas/SplitExitReportWeek"
+            },
+            "maxItems": 256,
+            "minItems": 1,
+            "title": "Weeks",
+            "type": "array"
+          }
+        },
+        "required": [
+          "format_version",
+          "scope",
+          "external_order_allowed",
+          "currency",
+          "coverage_status",
+          "start_at",
+          "end_at",
+          "opening_balance",
+          "job_count",
+          "job_status_counts",
+          "weeks",
+          "trade_log",
+          "equity",
+          "payoff",
+          "sharpe"
+        ],
+        "title": "ApprovedSyntheticSplitExitData",
+        "type": "object"
+      },
+      "ApprovedSyntheticSplitExitMeta": {
+        "additionalProperties": false,
+        "properties": {
+          "permission": {
+            "const": "fixture_only",
+            "default": "fixture_only",
+            "title": "Permission",
+            "type": "string"
+          },
+          "report_kind": {
+            "const": "approved_registry",
+            "default": "approved_registry",
+            "title": "Report Kind",
+            "type": "string"
+          },
+          "request_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Request Id",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "source": {
+            "const": "synthetic_fixture",
+            "default": "synthetic_fixture",
+            "title": "Source",
+            "type": "string"
+          }
+        },
+        "required": [
+          "request_id"
+        ],
+        "title": "ApprovedSyntheticSplitExitMeta",
+        "type": "object"
+      },
+      "ApprovedSyntheticSplitExitResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/ApprovedSyntheticSplitExitData"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ApprovedSyntheticSplitExitMeta"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "ApprovedSyntheticSplitExitResponse",
+        "type": "object"
+      },
       "AuthorizedMeta": {
         "additionalProperties": false,
         "properties": {
@@ -12110,6 +12289,353 @@
         "title": "SnapshotPoint",
         "type": "object"
       },
+      "SplitExitJobStatusCounts": {
+        "additionalProperties": false,
+        "properties": {
+          "CLOSED": {
+            "maximum": 32.0,
+            "minimum": 0.0,
+            "title": "Closed",
+            "type": "integer"
+          },
+          "ENTRY_UNFILLED": {
+            "maximum": 32.0,
+            "minimum": 0.0,
+            "title": "Entry Unfilled",
+            "type": "integer"
+          },
+          "INDETERMINATE": {
+            "maximum": 32.0,
+            "minimum": 0.0,
+            "title": "Indeterminate",
+            "type": "integer"
+          },
+          "NO_SIGNAL": {
+            "maximum": 32.0,
+            "minimum": 0.0,
+            "title": "No Signal",
+            "type": "integer"
+          },
+          "OPEN_UNVALUED": {
+            "maximum": 32.0,
+            "minimum": 0.0,
+            "title": "Open Unvalued",
+            "type": "integer"
+          },
+          "PARTIALLY_CLOSED": {
+            "maximum": 32.0,
+            "minimum": 0.0,
+            "title": "Partially Closed",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "CLOSED",
+          "NO_SIGNAL",
+          "INDETERMINATE",
+          "ENTRY_UNFILLED",
+          "OPEN_UNVALUED",
+          "PARTIALLY_CLOSED"
+        ],
+        "title": "SplitExitJobStatusCounts",
+        "type": "object"
+      },
+      "SplitExitReportClose": {
+        "additionalProperties": false,
+        "properties": {
+          "closed_at": {
+            "maxLength": 27,
+            "minLength": 27,
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{6}Z$",
+            "title": "Closed At",
+            "type": "string"
+          },
+          "net": {
+            "maxLength": 1024,
+            "minLength": 1,
+            "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?(e-?(0|[1-9][0-9]*))?$",
+            "title": "Net",
+            "type": "string"
+          }
+        },
+        "required": [
+          "closed_at",
+          "net"
+        ],
+        "title": "SplitExitReportClose",
+        "type": "object"
+      },
+      "SplitExitReportEquity": {
+        "additionalProperties": false,
+        "properties": {
+          "ending_balance": {
+            "maxLength": 1024,
+            "minLength": 1,
+            "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?(e-?(0|[1-9][0-9]*))?$",
+            "title": "Ending Balance",
+            "type": "string"
+          },
+          "max_absolute_drawdown_amount": {
+            "maxLength": 1024,
+            "minLength": 1,
+            "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?(e-?(0|[1-9][0-9]*))?$",
+            "title": "Max Absolute Drawdown Amount",
+            "type": "string"
+          },
+          "max_relative_drawdown_fraction": {
+            "maxLength": 1024,
+            "minLength": 1,
+            "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?(e-?(0|[1-9][0-9]*))?$",
+            "title": "Max Relative Drawdown Fraction",
+            "type": "string"
+          }
+        },
+        "required": [
+          "ending_balance",
+          "max_absolute_drawdown_amount",
+          "max_relative_drawdown_fraction"
+        ],
+        "title": "SplitExitReportEquity",
+        "type": "object"
+      },
+      "SplitExitReportPayoff": {
+        "additionalProperties": false,
+        "properties": {
+          "loss_count": {
+            "maximum": 32.0,
+            "minimum": 0.0,
+            "title": "Loss Count",
+            "type": "integer"
+          },
+          "net": {
+            "maxLength": 1024,
+            "minLength": 1,
+            "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?(e-?(0|[1-9][0-9]*))?$",
+            "title": "Net",
+            "type": "string"
+          },
+          "payoff_ratio": {
+            "anyOf": [
+              {
+                "maxLength": 1024,
+                "minLength": 1,
+                "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?(e-?(0|[1-9][0-9]*))?$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Payoff Ratio"
+          },
+          "win_count": {
+            "maximum": 32.0,
+            "minimum": 0.0,
+            "title": "Win Count",
+            "type": "integer"
+          },
+          "zero_count": {
+            "maximum": 32.0,
+            "minimum": 0.0,
+            "title": "Zero Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "win_count",
+          "loss_count",
+          "zero_count",
+          "net",
+          "payoff_ratio"
+        ],
+        "title": "SplitExitReportPayoff",
+        "type": "object"
+      },
+      "SplitExitReportSharpe": {
+        "additionalProperties": false,
+        "properties": {
+          "annualized_sharpe": {
+            "anyOf": [
+              {
+                "maxLength": 1024,
+                "minLength": 1,
+                "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?(e-?(0|[1-9][0-9]*))?$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Annualized Sharpe"
+          },
+          "periods_per_year": {
+            "maximum": 366.0,
+            "minimum": 1.0,
+            "title": "Periods Per Year",
+            "type": "integer"
+          },
+          "status": {
+            "enum": [
+              "OK",
+              "INCOMPLETE_COVERAGE",
+              "NONPOSITIVE_OPENING",
+              "INSUFFICIENT_WEEKS",
+              "ZERO_VARIANCE"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "weekly_risk_free": {
+            "maxLength": 1024,
+            "minLength": 1,
+            "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?(e-?(0|[1-9][0-9]*))?$",
+            "title": "Weekly Risk Free",
+            "type": "string"
+          },
+          "weekly_sharpe": {
+            "anyOf": [
+              {
+                "maxLength": 1024,
+                "minLength": 1,
+                "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?(e-?(0|[1-9][0-9]*))?$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Weekly Sharpe"
+          }
+        },
+        "required": [
+          "status",
+          "weekly_risk_free",
+          "periods_per_year",
+          "weekly_sharpe",
+          "annualized_sharpe"
+        ],
+        "title": "SplitExitReportSharpe",
+        "type": "object"
+      },
+      "SplitExitReportWeek": {
+        "additionalProperties": false,
+        "properties": {
+          "activity_status": {
+            "enum": [
+              "ACTIVE",
+              "CONFIRMED_IDLE",
+              "UNKNOWN"
+            ],
+            "title": "Activity Status",
+            "type": "string"
+          },
+          "effective_complete": {
+            "title": "Effective Complete",
+            "type": "boolean"
+          },
+          "end_at": {
+            "maxLength": 27,
+            "minLength": 27,
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{6}Z$",
+            "title": "End At",
+            "type": "string"
+          },
+          "ending_balance": {
+            "anyOf": [
+              {
+                "maxLength": 1024,
+                "minLength": 1,
+                "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?(e-?(0|[1-9][0-9]*))?$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ending Balance"
+          },
+          "net": {
+            "anyOf": [
+              {
+                "maxLength": 1024,
+                "minLength": 1,
+                "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?(e-?(0|[1-9][0-9]*))?$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Net"
+          },
+          "opening_balance": {
+            "anyOf": [
+              {
+                "maxLength": 1024,
+                "minLength": 1,
+                "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?(e-?(0|[1-9][0-9]*))?$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Opening Balance"
+          },
+          "return_fraction": {
+            "anyOf": [
+              {
+                "maxLength": 1024,
+                "minLength": 1,
+                "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?(e-?(0|[1-9][0-9]*))?$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Return Fraction"
+          },
+          "start_at": {
+            "maxLength": 27,
+            "minLength": 27,
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{6}Z$",
+            "title": "Start At",
+            "type": "string"
+          },
+          "supplied_complete": {
+            "title": "Supplied Complete",
+            "type": "boolean"
+          },
+          "trade_count": {
+            "anyOf": [
+              {
+                "maximum": 32.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trade Count"
+          }
+        },
+        "required": [
+          "start_at",
+          "end_at",
+          "supplied_complete",
+          "effective_complete",
+          "activity_status",
+          "trade_count",
+          "net",
+          "opening_balance",
+          "ending_balance",
+          "return_fraction"
+        ],
+        "title": "SplitExitReportWeek",
+        "type": "object"
+      },
       "StockGroup": {
         "additionalProperties": false,
         "properties": {
@@ -13503,6 +14029,106 @@
           }
         },
         "summary": "Approved Synthetic Replay Report",
+        "tags": [
+          "dashboard-authorized"
+        ]
+      }
+    },
+    "/api/v1/dashboard/authorized/synthetic-split-exit-report/approved": {
+      "get": {
+        "description": "Owner-only realized synthetic results from the immutable approved local registry.",
+        "operationId": "getAuthorizedApprovedSyntheticSplitExitReport",
+        "parameters": [
+          {
+            "in": "cookie",
+            "name": "__Host-autoaxe-sid",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "  Host-Autoaxe-Sid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApprovedSyntheticSplitExitResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Approved Synthetic Split Exit Report",
         "tags": [
           "dashboard-authorized"
         ]
