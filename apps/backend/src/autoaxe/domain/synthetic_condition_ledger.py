@@ -19,6 +19,7 @@ from decimal import (
     localcontext,
 )
 from hashlib import sha256
+from itertools import pairwise
 from typing import Literal
 
 from autoaxe.domain.calendars import EventRevision
@@ -28,6 +29,7 @@ from autoaxe.domain.replay_job_request import (
     encode_replay_job_request,
 )
 from autoaxe.domain.round_trip_cost import RoundTripCost, SyntheticFill, account_round_trip
+from autoaxe.domain.split_exit_cost import SplitExitCost
 from autoaxe.domain.types import decimal_string, utc_datetime, utc_string
 from autoaxe.domain.weekly_research import PriceFix
 from autoaxe.domain.workflow_calendar import XNYS_VERSION, in_regular_session
@@ -98,16 +100,23 @@ def _request(
     signals: tuple[EventRevision, ...],
     prices: tuple[PriceFix, ...],
     through: int,
+    *,
+    expected_cuts: Literal[3, 4] = 3,
 ) -> tuple[tuple[datetime, ...], ReplayJobRequest]:
+    label = "three" if expected_cuts == 3 else "four"
     if (
         type(schedule) is not tuple
-        or len(schedule) != 3
+        or len(schedule) != expected_cuts
         or any(not isinstance(t, datetime) for t in schedule)
     ):
-        raise ValueError("declare exactly three fixture cuts")
+        raise ValueError(f"declare exactly {label} fixture cuts")
     cuts = tuple(utc_datetime(t) for t in schedule)
-    if not cuts[0] < cuts[1] < cuts[2] or type(through) is not int or not 1 <= through <= 3:
-        raise ValueError("invalid three-cut schedule or prefix")
+    if (
+        any(left >= right for left, right in pairwise(cuts))
+        or type(through) is not int
+        or not 1 <= through <= expected_cuts
+    ):
+        raise ValueError(f"invalid {label}-cut schedule or prefix")
     if (
         type(signals) is not tuple
         or len(signals) > MAX_REPLAY_ROWS
@@ -156,6 +165,8 @@ def _leg(
     side: Literal["BUY", "SELL"],
     cut: datetime,
     prices: tuple[PriceFix, ...],
+    *,
+    quantity: Decimal = _QTY,
 ) -> tuple[SyntheticFill | None, dict[str, object] | None, str | None]:
     if not in_regular_session(cut, XNYS_VERSION):
         return None, None, "outside_regular_session"
@@ -220,7 +231,7 @@ def _leg(
     except ValueError:
         return None, evidence, "unsupported_fill_precision"
     fill = SyntheticFill(
-        _MIDPOINT, "USD", side, cut, cut, _QTY, fix.price, executed, _HALF_SPREAD, _FEE
+        _MIDPOINT, "USD", side, cut, cut, quantity, fix.price, executed, _HALF_SPREAD, _FEE
     )
     return fill, evidence, None
 
@@ -234,7 +245,7 @@ def _derived_amount(value: Decimal) -> str:
     return fixed.rstrip("0").rstrip(".") if "." in fixed else fixed
 
 
-def _amounts(cost: RoundTripCost) -> dict[str, str]:
+def _amounts(cost: RoundTripCost | SplitExitCost) -> dict[str, str]:
     return {
         name: _derived_amount(getattr(cost, name))
         for name in (
