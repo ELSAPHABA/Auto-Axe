@@ -10,6 +10,7 @@ from autoaxe.domain.weekly_fold import WeeklyAnchor
 from autoaxe.domain.weekly_holdout import DevelopmentPlan
 from autoaxe.domain.weekly_logistic_inputs import (
     LogisticInputReason,
+    WeeklyLogisticInputs,
     WeeklyLogisticTrainRow,
     prepare_development_logistic_inputs,
 )
@@ -103,18 +104,15 @@ def _diagnostics(
     )
 
 
-def check_development_logistic_objective(
+def _training_inputs(
     *,
     series_id: str,
     target: Target,
     plan: DevelopmentPlan,
     anchors: tuple[WeeklyAnchor, ...],
     rows: tuple[PriceFix, ...],
-    intercept: int | float,
-    coefficient: int | float,
-) -> WeeklyLogisticObjectiveResult:
-    """Evaluate just the training sum, gradient and fixture tolerance at one supplied point."""
-    b, w = _parameter(intercept), _parameter(coefficient)
+) -> WeeklyLogisticInputs:
+    """Reuse the exact S50 training-only boundary without offering validation features."""
     if not isinstance(plan, DevelopmentPlan) or len(plan.windows) != 1:
         raise ValueError("logistic objective requires exactly one development window")
     window = plan.windows[0]
@@ -134,6 +132,24 @@ def check_development_logistic_objective(
     )
     if inputs.n_train > 1024:
         raise ValueError("logistic objective exceeds synthetic training cohort bound")
+    return inputs
+
+
+def check_development_logistic_objective(
+    *,
+    series_id: str,
+    target: Target,
+    plan: DevelopmentPlan,
+    anchors: tuple[WeeklyAnchor, ...],
+    rows: tuple[PriceFix, ...],
+    intercept: int | float,
+    coefficient: int | float,
+) -> WeeklyLogisticObjectiveResult:
+    """Evaluate just the training sum, gradient and fixture tolerance at one supplied point."""
+    b, w = _parameter(intercept), _parameter(coefficient)
+    inputs = _training_inputs(
+        series_id=series_id, target=target, plan=plan, anchors=anchors, rows=rows
+    )
     diagnostics = None
     reason: LogisticInputReason | Literal["unsupported_arithmetic"] | None = inputs.reason
     if reason is None:
