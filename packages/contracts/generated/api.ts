@@ -203,6 +203,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/dashboard/authorized/weekly-logistic-evaluation-report/approved": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Approved Weekly Logistic Evaluation Report
+         * @description Return only the owner-authorized, server-selected approved aggregate.
+         */
+        get: operations["getAuthorizedApprovedWeeklyLogisticEvaluationReport"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/dashboard/binance-options-expirations": {
         parameters: {
             query?: never;
@@ -1362,6 +1382,89 @@ export interface components {
         ApprovedSyntheticSplitExitResponse: {
             data: components["schemas"]["ApprovedSyntheticSplitExitData"];
             meta: components["schemas"]["ApprovedSyntheticSplitExitMeta"];
+        };
+        /** ApprovedWeeklyLogisticEvaluationData */
+        ApprovedWeeklyLogisticEvaluationData: {
+            baseline: components["schemas"]["WeeklyLogisticEvaluationMetrics"];
+            /** Baseline Probability Exact */
+            baseline_probability_exact: string[] | null;
+            /** Baseline Reason */
+            baseline_reason: ("no_training_rows" | "single_training_class") | null;
+            counts: components["schemas"]["WeeklyLogisticEvaluationCounts"];
+            /**
+             * External Order Allowed
+             * @constant
+             */
+            external_order_allowed: false;
+            /** Fit Reason */
+            fit_reason: ("insufficient_training_rows" | "single_training_class" | "constant_training_feature" | "unsupported_projection" | "unsupported_arithmetic" | "not_converged") | null;
+            /** Holdout Start */
+            holdout_start: string;
+            /** Issued As Of */
+            issued_as_of: string;
+            logistic: components["schemas"]["WeeklyLogisticEvaluationMetrics"];
+            /**
+             * Mode
+             * @constant
+             */
+            mode: "RESEARCH_EOD";
+            /**
+             * Model Version
+             * @constant
+             */
+            model_version: "weekly-logistic-l2-c1-v1";
+            /** N Train */
+            n_train: number;
+            /**
+             * Schema
+             * @constant
+             */
+            schema: "weekly-logistic-evaluation-report-v1";
+            /**
+             * Scope
+             * @constant
+             */
+            scope: "synthetic-development";
+            /** Score At */
+            score_at: string;
+            /**
+             * Target
+             * @enum {string}
+             */
+            target: "MONDAY_CLOSE" | "MONDAY_GAP" | "MONDAY_INTRADAY";
+            /** Up Count */
+            up_count: number;
+            window: components["schemas"]["WeeklyLogisticEvaluationWindow"];
+        };
+        /** ApprovedWeeklyLogisticEvaluationMeta */
+        ApprovedWeeklyLogisticEvaluationMeta: {
+            /**
+             * Permission
+             * @constant
+             */
+            permission: "fixture_only";
+            /**
+             * Report Kind
+             * @constant
+             */
+            report_kind: "approved_registry";
+            /** Request Id */
+            request_id: string;
+            /**
+             * Schema Version
+             * @constant
+             */
+            schema_version: 1;
+            /**
+             * Source
+             * @constant
+             */
+            source: "synthetic_fixture";
+        };
+        /** ApprovedWeeklyLogisticEvaluationResponse */
+        ApprovedWeeklyLogisticEvaluationResponse: {
+            data: components["schemas"]["ApprovedWeeklyLogisticEvaluationData"];
+            meta: components["schemas"]["ApprovedWeeklyLogisticEvaluationMeta"];
         };
         /** AuthorizedMeta */
         AuthorizedMeta: {
@@ -5657,6 +5760,45 @@ export interface components {
             /** Version */
             version: number;
         };
+        /** WeeklyLogisticEvaluationCounts */
+        WeeklyLogisticEvaluationCounts: {
+            /** Baseline Abstained Count */
+            baseline_abstained_count: number;
+            /** Feature Dropped Count */
+            feature_dropped_count: number;
+            /** Logistic Abstained Count */
+            logistic_abstained_count: number;
+            /** Not Yet Issued Count */
+            not_yet_issued_count: number;
+            /** Paired Count */
+            paired_count: number;
+            /** Scored Count */
+            scored_count: number;
+            /** Unresolved Count */
+            unresolved_count: number;
+            /** Validation Count */
+            validation_count: number;
+        };
+        /** WeeklyLogisticEvaluationMetrics */
+        WeeklyLogisticEvaluationMetrics: {
+            /** Accuracy */
+            accuracy: string | null;
+            /** Accuracy Exact */
+            accuracy_exact: string[] | null;
+            /** Brier */
+            brier: string | null;
+            /** Brier Exact */
+            brier_exact: string[] | null;
+            /** Log Loss */
+            log_loss: string | null;
+        };
+        /** WeeklyLogisticEvaluationWindow */
+        WeeklyLogisticEvaluationWindow: {
+            /** Fit At */
+            fit_at: string;
+            /** Validation End */
+            validation_end: string;
+        };
         /**
          * Witching
          * @enum {string}
@@ -6211,6 +6353,82 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ApprovedSyntheticSplitExitResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    getAuthorizedApprovedWeeklyLogisticEvaluationReport: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: {
+                "__Host-autoaxe-sid"?: string | null;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApprovedWeeklyLogisticEvaluationResponse"];
                 };
             };
             /** @description Bad Request */

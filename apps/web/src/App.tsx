@@ -12,6 +12,7 @@ import { WorkflowCount } from "./strategy-monitor";
 
 const FridayResearchPage = lazy(() => import("./friday-research-page"));
 const SyntheticReplayPage = lazy(() => import("./synthetic-replay-page"));
+const LogisticEvaluationPage = lazy(() => import("./logistic-evaluation-page"));
 const SyntheticSplitExitPage = lazy(
   () => import("./synthetic-split-exit-page"),
 );
@@ -24,6 +25,11 @@ const NAV = [
   { to: "/strategies/friday-close", label: "금요일 전략", icon: "◷" },
   { to: "/strategies/synthetic-replay", label: "합성 리플레이", icon: "▤" },
   { to: "/strategies/synthetic-split-exit", label: "합성 분할청산", icon: "▥" },
+  {
+    to: "/strategies/logistic-evaluation",
+    label: "합성 로지스틱 평가",
+    icon: "▤",
+  },
   { to: "/settings", label: "설정", icon: "⚙" },
 ];
 
@@ -154,6 +160,20 @@ function Shell() {
                   }
                 >
                   <SyntheticSplitExitPage />
+                </Suspense>
+              }
+            />
+            <Route
+              path="/strategies/logistic-evaluation"
+              element={
+                <Suspense
+                  fallback={
+                    <p className="panel" role="status">
+                      연구 화면을 여는 중입니다.
+                    </p>
+                  }
+                >
+                  <LogisticEvaluationPage />
                 </Suspense>
               }
             />
