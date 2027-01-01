@@ -9,6 +9,7 @@ from decimal import Decimal
 import httpx
 import pytest
 from test_equity_cache_http import CAL, NOW, contract, response
+from test_equity_calendar_runtime_fixture import install_runtime_calendar_fixture
 
 from autoaxe.adapters.equity_http import (
     CHART,
@@ -191,7 +192,7 @@ def test_fingerprint_independent_expected_canonical_vector():
 
 
 @pytest.mark.integration
-def test_bound_daily_runtime_disposable(monkeypatch):
+def test_bound_daily_runtime_disposable(monkeypatch, tmp_path):
     """One mock HTTP capture through worker and real disposable grant/PIT ledger."""
     import secrets
     from pathlib import Path
@@ -257,7 +258,7 @@ def test_bound_daily_runtime_disposable(monkeypatch):
             calls.append(req.url.path)
             return httpx.Response(200, json=payload)
 
-        monkeypatch.setattr(equity_worker, "load_calendar", lambda **kw: CAL)
+        calendar = install_runtime_calendar_fixture(tmp_path, monkeypatch)
         monkeypatch.setattr(equity_worker, "expected_sessions", lambda *args: [DAY, second])
         monkeypatch.setattr(equity_worker, "_fundamental_due", lambda *args: False)
         with (
@@ -265,10 +266,11 @@ def test_bound_daily_runtime_disposable(monkeypatch):
             httpx.Client(transport=httpx.MockTransport(respond), trust_env=False) as client,
         ):
 
+            def database_clock():
+                return conn.execute("SELECT clock_timestamp()").fetchone()[0]
+
             def clock():
-                return min(
-                    datetime.now(UTC), conn.execute("SELECT clock_timestamp()").fetchone()[0]
-                )
+                return min(datetime.now(UTC), database_clock())
 
             monkeypatch.setattr(equity_worker, "utc_now", clock)
             monkeypatch.setattr(
@@ -279,12 +281,27 @@ def test_bound_daily_runtime_disposable(monkeypatch):
             version = gate(conn, "NVDA_DAILY_OHLCV")["permission_version"]
             assert not equity_worker.daily_symbol(conn, "NVDA", version, c)
             assert len(calls) == 1
-            rows = equity_worker._local_bars(conn, "NVDA_DAILY_OHLCV", clock(), version)
+            # The worker capture must not be in the host's future, but
+            # committed PIT reads use the database's actual ingestion clock.
+            # Keep these two clock domains distinct on Docker/Windows.
+            read_at = database_clock()
+            rows = equity_worker._local_bars(conn, "NVDA_DAILY_OHLCV", read_at, version)
             assert len(rows) == 1 and rows[0].key == DAY.isoformat()
+            ingested_at = conn.execute(
+                """SELECT ingested_at FROM market.observations WHERE
+                series_id=%s AND source_event_key=%s AND permission_version=%s""",
+                ("NVDA_DAILY_OHLCV", DAY.isoformat(), version),
+            ).fetchone()[0]
+            assert (
+                equity_worker._local_bars(
+                    conn, "NVDA_DAILY_OHLCV", ingested_at - timedelta(microseconds=1), version
+                )
+                == []
+            )
             bound = rows[0]
             assert bound.metadata["finality_binding_version"] == 2
             assert bound.metadata["capture_permission_version"] == version
-            assert confirmed_cache(rows, "NVDA", clock(), CAL, c.adjustment_generation)
+            assert confirmed_cache(rows, "NVDA", read_at, calendar, c.adjustment_generation)
             with psycopg.connect(admin, dbname="autoaxe_market") as authority:
                 set_permission(
                     authority,
@@ -302,7 +319,7 @@ def test_bound_daily_runtime_disposable(monkeypatch):
                 equity_worker._local_bars(
                     conn,
                     "NVDA_DAILY_OHLCV",
-                    clock(),
+                    database_clock(),
                     gate(conn, "NVDA_DAILY_OHLCV")["permission_version"],
                 )
                 == []

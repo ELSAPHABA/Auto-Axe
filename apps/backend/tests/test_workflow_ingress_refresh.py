@@ -8,6 +8,7 @@ from pathlib import Path
 import psycopg
 import pytest
 from psycopg.errors import InsufficientPrivilege
+from test_equity_calendar_runtime_fixture import install_runtime_calendar_fixture
 from test_workflow_core import edge, node
 from test_workflow_db import IMAGE, OWNER, SCOPES
 from test_workflow_intraday_market import NOW, group, price
@@ -62,7 +63,7 @@ def refresh_graph():
 
 
 @pytest.mark.integration
-def test_ingress_refresh_journal_and_barrier(monkeypatch):
+def test_ingress_refresh_journal_and_barrier(monkeypatch, tmp_path):
     monkeypatch.setenv("AUTOAXE_DISPOSABLE_DB", "true")
     monkeypatch.setenv("AUTOAXE_OWNER_SUBJECT_REF", OWNER)
     simulated = NOW
@@ -829,6 +830,9 @@ def test_ingress_refresh_journal_and_barrier(monkeypatch):
         # trading-session calendar is replaced for this disposable scenario
         # so it also runs outside regular US trading hours.
         with monkeypatch.context() as live_clock:
+            # Only the actual-clock branch can see this synthetic 2027 review.
+            # The preceding historical simulations intentionally predate it.
+            calendar = install_runtime_calendar_fixture(tmp_path, live_clock)
             live_clock.setattr(ingress, "market_snapshot", original_snapshot)
 
             def session(day, _version):
@@ -988,6 +992,7 @@ def test_ingress_refresh_journal_and_barrier(monkeypatch):
                     at = min(market_now, datetime.now(UTC)) - timedelta(
                         seconds=3 if quote_batches == 0 else 1
                     )
+                    day = at.astimezone(workflow_calendar.NY).date()
                     for symbol, value in (("NVDA", "100"), ("QLD", "50")):
                         item = price(symbol, value, at)
                         ingest(
@@ -996,9 +1001,10 @@ def test_ingress_refresh_journal_and_barrier(monkeypatch):
                                 item,
                                 metadata={
                                     **item.metadata,
-                                    "session_date": at.astimezone(workflow_calendar.NY)
-                                    .date()
-                                    .isoformat(),
+                                    "session_date": day.isoformat(),
+                                    "calendar_version": calendar.year(
+                                        symbol, day, as_of=day
+                                    ).version,
                                 },
                             ),
                         )

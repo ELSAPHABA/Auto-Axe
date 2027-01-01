@@ -9,6 +9,7 @@ from pathlib import Path
 import psycopg
 import pytest
 from psycopg.conninfo import conninfo_to_dict
+from test_equity_calendar_runtime_fixture import install_runtime_calendar_fixture
 from test_workflow_browser import typed_roundtrip_rows
 from test_workflow_core import edge, node
 from test_workflow_db import IMAGE, OWNER, ROOT, SCOPES
@@ -194,7 +195,11 @@ def market_rows(reader):
 
 
 @pytest.mark.integration
-def test_pinned_daily_pair_rejects_new_adjustment_generation_without_fallback(daily_owner):
+def test_pinned_daily_pair_rejects_new_adjustment_generation_without_fallback(
+    daily_owner, tmp_path, monkeypatch
+):
+    # The actual ingestion clock can be in 2027; the historical bar basis stays pinned to 2026.
+    install_runtime_calendar_fixture(tmp_path, monkeypatch)
     owner, app, mode, writer, reader = daily_owner
     path, old_group = save_group(owner, DAILY, 0)
     # Keep a genuine different latest Group to reject an implicit latest fallback.

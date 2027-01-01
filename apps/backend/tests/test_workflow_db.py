@@ -9,6 +9,7 @@ import psycopg
 import pytest
 from fastapi.testclient import TestClient
 from psycopg.errors import InsufficientPrivilege, UniqueViolation
+from test_equity_calendar_runtime_fixture import install_runtime_calendar_fixture
 from test_workflow_activations import activation_graph
 from test_workflow_core import (
     child_graph,
@@ -40,7 +41,7 @@ ROOT = "/api/v1/strategy"
 
 
 @pytest.mark.integration
-def test_phase3_versioned_registry_and_durable_dry_run(monkeypatch):
+def test_phase3_versioned_registry_and_durable_dry_run(monkeypatch, tmp_path):
     monkeypatch.setenv("AUTOAXE_DISPOSABLE_DB", "true")
     with PostgresContainer(
         IMAGE, username="fixture_admin", password=secrets.token_urlsafe(32), dbname="postgres"
@@ -851,6 +852,9 @@ def test_phase3_versioned_registry_and_durable_dry_run(monkeypatch):
             ).status_code
             == 200
         )
+        # Actual runtime clock may have advanced beyond the historical bar seed.
+        # Use the scoped synthetic reviewed manifest, not a relaxed calendar gate.
+        install_runtime_calendar_fixture(tmp_path, monkeypatch)
         daily_path = daily_url + "/daily-market-preview"
         params = {"version": 1, "current_session": "2026-11-25", "baseline_session": "2026-11-24"}
         assert other.get(daily_path, params=params).status_code == 401
