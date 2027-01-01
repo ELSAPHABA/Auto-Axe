@@ -38,7 +38,7 @@ class FridayResearchResponse(Contract):
     meta: FridayResearchMeta
 
 
-def _owner(request: Request, sid: str | None) -> str:
+def _owner(request: Request, sid: str | None, *, require_workflow_scope: bool = False) -> str:
     if not sid or len(sid) > 256 or not sid.isascii():
         raise HTTPException(401, "session invalid or insufficient scope")
     pool = request_pool(request)
@@ -55,6 +55,8 @@ def _owner(request: Request, sid: str | None) -> str:
         raise HTTPException(401, "session invalid or insufficient scope") from None
     except psycopg.Error:
         raise HTTPException(503, "identity authority unavailable") from None
+    if require_workflow_scope and "workflows:read" not in grant.scopes:
+        raise HTTPException(401, "session invalid or insufficient scope")
     # The configured owner is an authenticated OIDC subject, not a claimed
     # role, request header, report selector or blanket indicator-read grant.
     try:

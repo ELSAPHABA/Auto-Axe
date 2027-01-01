@@ -249,6 +249,143 @@
         "title": "ApprovedFridayResearchResponse",
         "type": "object"
       },
+      "ApprovedSyntheticReplayData": {
+        "additionalProperties": false,
+        "properties": {
+          "condition_result_count": {
+            "maximum": 99.0,
+            "minimum": 1.0,
+            "title": "Condition Result Count",
+            "type": "integer"
+          },
+          "cut_count": {
+            "maximum": 256.0,
+            "minimum": 1.0,
+            "title": "Cut Count",
+            "type": "integer"
+          },
+          "definite_support_count": {
+            "maximum": 25344.0,
+            "minimum": 0.0,
+            "title": "Definite Support Count",
+            "type": "integer"
+          },
+          "effective_truth_counts": {
+            "$ref": "#/components/schemas/SyntheticReplayTruthCounts"
+          },
+          "external_order_allowed": {
+            "const": false,
+            "title": "External Order Allowed",
+            "type": "boolean"
+          },
+          "format_version": {
+            "const": "synthetic-replay-report-v1",
+            "title": "Format Version",
+            "type": "string"
+          },
+          "missing_offer_cut_count": {
+            "maximum": 256.0,
+            "minimum": 0.0,
+            "title": "Missing Offer Cut Count",
+            "type": "integer"
+          },
+          "offered_cut_count": {
+            "maximum": 256.0,
+            "minimum": 0.0,
+            "title": "Offered Cut Count",
+            "type": "integer"
+          },
+          "scope": {
+            "const": "SYNTHETIC_CONDITION_REPLAY",
+            "title": "Scope",
+            "type": "string"
+          },
+          "source_quality_not_ok_cut_count": {
+            "maximum": 256.0,
+            "minimum": 0.0,
+            "title": "Source Quality Not Ok Cut Count",
+            "type": "integer"
+          },
+          "source_quality_ok_cut_count": {
+            "maximum": 256.0,
+            "minimum": 0.0,
+            "title": "Source Quality Ok Cut Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "format_version",
+          "scope",
+          "external_order_allowed",
+          "cut_count",
+          "condition_result_count",
+          "offered_cut_count",
+          "missing_offer_cut_count",
+          "source_quality_ok_cut_count",
+          "source_quality_not_ok_cut_count",
+          "effective_truth_counts",
+          "definite_support_count"
+        ],
+        "title": "ApprovedSyntheticReplayData",
+        "type": "object"
+      },
+      "ApprovedSyntheticReplayMeta": {
+        "additionalProperties": false,
+        "properties": {
+          "permission": {
+            "const": "fixture_only",
+            "default": "fixture_only",
+            "title": "Permission",
+            "type": "string"
+          },
+          "report_kind": {
+            "const": "approved_registry",
+            "default": "approved_registry",
+            "title": "Report Kind",
+            "type": "string"
+          },
+          "request_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Request Id",
+            "type": "string"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "source": {
+            "const": "synthetic_fixture",
+            "default": "synthetic_fixture",
+            "title": "Source",
+            "type": "string"
+          }
+        },
+        "required": [
+          "request_id"
+        ],
+        "title": "ApprovedSyntheticReplayMeta",
+        "type": "object"
+      },
+      "ApprovedSyntheticReplayResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/ApprovedSyntheticReplayData"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ApprovedSyntheticReplayMeta"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "ApprovedSyntheticReplayResponse",
+        "type": "object"
+      },
       "AuthorizedMeta": {
         "additionalProperties": false,
         "properties": {
@@ -12094,6 +12231,50 @@
         "title": "SwitchNode",
         "type": "object"
       },
+      "SyntheticReplayTruthCounts": {
+        "additionalProperties": false,
+        "properties": {
+          "FALSE": {
+            "maximum": 25344.0,
+            "minimum": 0.0,
+            "title": "False",
+            "type": "integer"
+          },
+          "SKIPPED": {
+            "maximum": 25344.0,
+            "minimum": 0.0,
+            "title": "Skipped",
+            "type": "integer"
+          },
+          "TRUE": {
+            "maximum": 25344.0,
+            "minimum": 0.0,
+            "title": "True",
+            "type": "integer"
+          },
+          "UNEVALUATED": {
+            "maximum": 25344.0,
+            "minimum": 0.0,
+            "title": "Unevaluated",
+            "type": "integer"
+          },
+          "UNKNOWN": {
+            "maximum": 25344.0,
+            "minimum": 0.0,
+            "title": "Unknown",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "TRUE",
+          "FALSE",
+          "UNKNOWN",
+          "SKIPPED",
+          "UNEVALUATED"
+        ],
+        "title": "SyntheticReplayTruthCounts",
+        "type": "object"
+      },
       "TimerConfig": {
         "additionalProperties": false,
         "properties": {
@@ -13222,6 +13403,106 @@
           }
         },
         "summary": "Snapshot",
+        "tags": [
+          "dashboard-authorized"
+        ]
+      }
+    },
+    "/api/v1/dashboard/authorized/synthetic-replay-report/approved": {
+      "get": {
+        "description": "Owner-only descriptive synthetic condition counts from the approved offline registry.",
+        "operationId": "getAuthorizedApprovedSyntheticReplayReport",
+        "parameters": [
+          {
+            "in": "cookie",
+            "name": "__Host-autoaxe-sid",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "  Host-Autoaxe-Sid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApprovedSyntheticReplayResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Approved Synthetic Replay Report",
         "tags": [
           "dashboard-authorized"
         ]

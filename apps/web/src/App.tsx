@@ -11,6 +11,7 @@ import { GroupsPage, WorkflowsPage } from "./strategy";
 import { WorkflowCount } from "./strategy-monitor";
 
 const FridayResearchPage = lazy(() => import("./friday-research-page"));
+const SyntheticReplayPage = lazy(() => import("./synthetic-replay-page"));
 
 const NAV = [
   { to: "/", label: "시장 대시보드", icon: "◫" },
@@ -18,6 +19,7 @@ const NAV = [
   { to: "/groups", label: "주식 그룹", icon: "◈" },
   { to: "/workflows", label: "워크플로", icon: "⌘" },
   { to: "/strategies/friday-close", label: "금요일 전략", icon: "◷" },
+  { to: "/strategies/synthetic-replay", label: "합성 리플레이", icon: "▤" },
   { to: "/settings", label: "설정", icon: "⚙" },
 ];
 
@@ -120,6 +122,20 @@ function Shell() {
                   }
                 >
                   <FridayResearchPage />
+                </Suspense>
+              }
+            />
+            <Route
+              path="/strategies/synthetic-replay"
+              element={
+                <Suspense
+                  fallback={
+                    <p className="panel" role="status">
+                      연구 화면을 여는 중입니다.
+                    </p>
+                  }
+                >
+                  <SyntheticReplayPage />
                 </Suspense>
               }
             />

@@ -163,6 +163,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/dashboard/authorized/synthetic-replay-report/approved": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Approved Synthetic Replay Report
+         * @description Owner-only descriptive synthetic condition counts from the approved offline registry.
+         */
+        get: operations["getAuthorizedApprovedSyntheticReplayReport"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/dashboard/binance-options-expirations": {
         parameters: {
             query?: never;
@@ -1177,6 +1197,73 @@ export interface components {
         ApprovedFridayResearchResponse: {
             data: components["schemas"]["ApprovedFridayResearchData"];
             meta: components["schemas"]["ApprovedFridayResearchMeta"];
+        };
+        /** ApprovedSyntheticReplayData */
+        ApprovedSyntheticReplayData: {
+            /** Condition Result Count */
+            condition_result_count: number;
+            /** Cut Count */
+            cut_count: number;
+            /** Definite Support Count */
+            definite_support_count: number;
+            effective_truth_counts: components["schemas"]["SyntheticReplayTruthCounts"];
+            /**
+             * External Order Allowed
+             * @constant
+             */
+            external_order_allowed: false;
+            /**
+             * Format Version
+             * @constant
+             */
+            format_version: "synthetic-replay-report-v1";
+            /** Missing Offer Cut Count */
+            missing_offer_cut_count: number;
+            /** Offered Cut Count */
+            offered_cut_count: number;
+            /**
+             * Scope
+             * @constant
+             */
+            scope: "SYNTHETIC_CONDITION_REPLAY";
+            /** Source Quality Not Ok Cut Count */
+            source_quality_not_ok_cut_count: number;
+            /** Source Quality Ok Cut Count */
+            source_quality_ok_cut_count: number;
+        };
+        /** ApprovedSyntheticReplayMeta */
+        ApprovedSyntheticReplayMeta: {
+            /**
+             * Permission
+             * @default fixture_only
+             * @constant
+             */
+            permission: "fixture_only";
+            /**
+             * Report Kind
+             * @default approved_registry
+             * @constant
+             */
+            report_kind: "approved_registry";
+            /** Request Id */
+            request_id: string;
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /**
+             * Source
+             * @default synthetic_fixture
+             * @constant
+             */
+            source: "synthetic_fixture";
+        };
+        /** ApprovedSyntheticReplayResponse */
+        ApprovedSyntheticReplayResponse: {
+            data: components["schemas"]["ApprovedSyntheticReplayData"];
+            meta: components["schemas"]["ApprovedSyntheticReplayMeta"];
         };
         /** AuthorizedMeta */
         AuthorizedMeta: {
@@ -5318,6 +5405,19 @@ export interface components {
              */
             node_type: "switch";
         };
+        /** SyntheticReplayTruthCounts */
+        SyntheticReplayTruthCounts: {
+            /** False */
+            FALSE: number;
+            /** Skipped */
+            SKIPPED: number;
+            /** True */
+            TRUE: number;
+            /** Unevaluated */
+            UNEVALUATED: number;
+            /** Unknown */
+            UNKNOWN: number;
+        };
         /** TimerConfig */
         TimerConfig: {
             /** Seconds */
@@ -5829,6 +5929,82 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    getAuthorizedApprovedSyntheticReplayReport: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: {
+                "__Host-autoaxe-sid"?: string | null;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApprovedSyntheticReplayResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
         };
