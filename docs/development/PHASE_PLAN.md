@@ -127,7 +127,7 @@ Exit: graph contracts §2,10; complete relevant workflow/group acceptance sectio
 
 ## 7. Phase 4 — 전체 트리거 및 퀀트 분석
 
-상태: **IN_PROGRESS**. [Session 01](../../.ai-context/phases/phase-04/2026-12-20-01.md)에서 합성 P4.3/P4.5 시점 경계만 검증했다. 후속 구현 순서·조건은 세션 인계를 참고한다.
+상태: **IN_PROGRESS**. [Session 01](../../.ai-context/phases/phase-04/2026-12-20-01.md)에서 합성 P4.3/P4.5 시점 경계만 검증했다. 후속 구현 순서·조건은 세션 인계를 참고한다. [Session 88 기준 현재 7개 작업 영역과 14개 우선순위 근거 대조](PHASE_04_CURRENT_EVIDENCE.md)를 참고한다. 전체 수용 조건은 미충족이다.
 
 기준: FR-509,512~515,519~521의 비브로커 기능, FR-601~610, remaining FR-506~508/511/523~524; function/friday-close-strategy.md, tech-stack/quant-analytics.md.
 

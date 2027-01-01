@@ -51,6 +51,10 @@ P4.7의 종료를 선언하지 않는다. [Phase 3 승인 합성 범위][phase3-
 
 실제 공급자·계좌·주문, Phase 5 및 LIVE는 이 점검에 포함되지 않는다. 다음 작업은 번호만 올리지 말고 남은 항목과 검증 방법을 연결한다. 각 세션의 자료·기준 시각·명령·실패 및 재시험은 링크한 원본 기록을 따른다.
 
+## 2027-01-01 · Session 88 현재 근거 갱신
+
+S87 기준 [현재 Phase 4 일곱 영역과 14개 우선순위의 상세 대조](PHASE_04_CURRENT_EVIDENCE.md)를 따로 기록했다. 위 S35–36 표 및 S73 당시 점검은 기존 증거로 보존한다. S74–87 보강 후에도 13 PARTIAL/P2-02 OPEN 및 Graph 19종(12 허용/7 차단)은 변경되지 않았다. P4.7 영속 condition-only 작업과 S75/76 가상 원장의 통합 미완료; 다음 S89–91의 구체적 수용 증거는 현재 대조 문서에서 확인한다.
+
 [workflow-priority]: ../function/trading-workflow.md#L383-L402
 [workflow-acceptance]: ../function/trading-workflow.md#L404-L425
 [phase-plan]: PHASE_PLAN.md#L128-L144
